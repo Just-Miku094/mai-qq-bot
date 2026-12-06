@@ -1,0 +1,67 @@
+{
+  "name": "mai-qq-bot-core",
+  "version": "0.9.16",
+  "private": false,
+  "description": "Mai-QQ-Bot Core: Fused Linux QQ Agent (OneBot v11 + MaiBot-inspired ACP/MCP, Heartflow, Expression/Jargon Learners & 3-Layer Memory). Based on qq-agent-plus (MIT).",
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "server": "node src/server.js",
+    "ops": "node src/ops.js",
+    "test": "node scripts/test-suite.mjs",
+    "test:unit": "node scripts/test-suite.mjs unit",
+    "test:unit:win": "node scripts/test-windows.mjs",
+    "test:local": "node scripts/test-suite.mjs local",
+    "test:regression": "node scripts/test-suite.mjs regression",
+    "test:browser": "playwright test",
+    "test:coverage": "node scripts/coverage.mjs",
+    "release:check": "node scripts/release-check.mjs",
+    "test:prompt": "node test/test-prompt.mjs",
+    "test:render": "node test/render-test.mjs",
+    "test:scroll": "node test/scroll-test.mjs",
+    "test:usage": "node test/usage-e2e.mjs",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "humanize:eval": "node scripts/humanize-eval.mjs",
+    "skill:pack": "node scripts/skill-pack.mjs",
+    "skill:check": "node scripts/skill-market-check.mjs"
+  },
+  "dependencies": {
+    "jce": "0.2.3",
+    "node-html-parser": "^9.0.7",
+    "silk-wasm": "^3.7.1",
+    "undici": "^8.12.4",
+    "ws": "^8.22.2"
+  },
+  "license": "MIT",
+  "author": "sakurawwwxh",
+  "keywords": [
+    "qq",
+    "bot",
+    "agent",
+    "openai",
+    "onebot",
+    "llm",
+    "linux",
+    "systemd"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sakurawwwxh/qq-agent-plus.git"
+  },
+  "bugs": {
+    "url": "https://github.com/sakurawwwxh/qq-agent-plus/issues"
+  },
+  "homepage": "https://github.com/sakurawwwxh/qq-agent-plus#readme",
+  "devDependencies": {
+    "@playwright/test": "1.65.0",
+    "eslint": "^10.14.0",
+    "eslint-scope": "^9.1.2",
+    "espree": "^11.2.0",
+    "globals": "^17.14.0",
+    "happy-dom": "^21.0.4"
+  }
+}

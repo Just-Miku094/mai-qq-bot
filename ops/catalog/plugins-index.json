@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "mode": "local-autonomy",
+  "generatedAt": "2026-11-19T15:02:00+08:00",
+  "plugins": [
+    {
+      "id": "diary",
+      "name": "日记本与小窝联动",
+      "version": "2.0.0",
+      "sourceDir": "/mnt/data/qq-agent/ops/plugins-src/diary",
+      "installedDir": "/mnt/data/qq-agent/data/plugins/diary",
+      "tools": [
+        "diary_write",
+        "diary_recent",
+        "dorm_shift"
+      ]
+    },
+    {
+      "id": "hot-trends",
+      "name": "热梗与热点",
+      "version": "2.0.0",
+      "sourceDir": "/mnt/data/qq-agent/ops/plugins-src/hot-trends",
+      "installedDir": "/mnt/data/qq-agent/data/plugins/hot-trends",
+      "tools": [
+        "hot_brief"
+      ]
+    }
+  ]
+}

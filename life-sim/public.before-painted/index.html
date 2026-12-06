@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#080f2c" />
+  <title>02 的海边小屋</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">✦</span><div><strong>02 的小屋</strong><small>海边书房 · 生活记录</small></div></div>
+      <div class="top-actions"><span class="live-dot" aria-hidden="true"></span><span id="clock">--:--</span><button id="pauseBtn" class="pause-btn" type="button" aria-pressed="false"><span>Ⅱ</span><b>暂停</b></button></div>
+    </header>
+    <div class="content-grid">
+      <section class="scene-wrap" aria-label="宿舍等距场景">
+        <div class="scene-label"><span class="eyebrow">TODAY'S LITTLE WORLD</span><span id="previewBadge" class="preview-badge" hidden>PREVIEW</span><h1 id="activityTitle">午后，02</h1><p id="activitySubtitle">她把今天交给海风、书页和一小块柔软的云。</p></div>
+        <svg id="dormScene" class="dorm-scene" viewBox="0 0 900 690" role="img" aria-labelledby="sceneTitle sceneDesc">
+  <title id="sceneTitle">海边樱花主题的等距宿舍</title>
+  <desc id="sceneDesc">蓝色墙面的舒适房间，包含有蓬松被褥的床、书桌、书架、窗、植物、圆毯和海洋玩偶；Zero Two Code002 在睡觉、画画或抱枕休息。</desc>
+  <defs>
+    <linearGradient id="wallL" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#b8d9eb"/><stop offset="1" stop-color="#7098b9"/></linearGradient>
+    <linearGradient id="wallR" x1="1" y1="0" x2="0" y2="1"><stop stop-color="#9fc7df"/><stop offset="1" stop-color="#5d83a7"/></linearGradient>
+    <linearGradient id="ceiling" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#e7f2f2"/><stop offset="1" stop-color="#b9d4df"/></linearGradient>
+    <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#c89472"/><stop offset="1" stop-color="#8d5d50"/></linearGradient>
+    <linearGradient id="quilt" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff1db"/><stop offset="1" stop-color="#e8b9a8"/></linearGradient>
+    <linearGradient id="rug" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f5c8c2"/><stop offset="1" stop-color="#c98ca0"/></linearGradient>
+    <linearGradient id="cardigan" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#fff8e8"/><stop offset="1" stop-color="#e5d7c5"/></linearGradient>
+    <linearGradient id="hair" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#ffd7e1"/><stop offset="1" stop-color="#df8eae"/></linearGradient>
+    <filter id="roomShadow" x="-30%" y="-30%" width="160%" height="180%"><feGaussianBlur stdDeviation="9"/></filter>
+    <filter id="smallShadow"><feGaussianBlur stdDeviation="2.5"/></filter>
+    <pattern id="wallTexture" width="38" height="38" patternUnits="userSpaceOnUse"><path d="M38 0H0V38" fill="none" stroke="#fff" stroke-opacity=".16"/></pattern>
+  </defs>
+  <!-- blue room shell and cutaway walls -->
+  <path d="M92 140 450 34 808 140 450 274Z" fill="url(#ceiling)" stroke="#6f96ae" stroke-width="3"/>
+  <path d="M92 140 450 274 450 596 92 430Z" fill="url(#wallL)" stroke="#507694" stroke-width="3"/>
+  <path d="M450 274 808 140 808 430 450 596Z" fill="url(#wallR)" stroke="#507694" stroke-width="3"/>
+  <path d="M92 140 450 274 450 596 92 430Z" fill="url(#wallTexture)" opacity=".4"/>
+  <path d="M450 274 808 140 808 430 450 596Z" fill="url(#wallTexture)" opacity=".28"/>
+  <!-- window with ocean and cherry branches -->
+  <g class="window">
+    <path d="M158 137 292 186 292 302 158 248Z" fill="#416f9b" stroke="#f4eadb" stroke-width="10"/>
+    <path d="M166 145 284 188 284 292 166 244Z" fill="#92c9d5"/>
+    <path d="M166 216Q220 193 284 222V292L166 244Z" fill="#438aa5"/>
+    <path d="M166 221Q220 202 284 226" fill="none" stroke="#d9f1ed" stroke-width="5" opacity=".8"/>
+    <path d="M220 164V266M167 207 284 250" stroke="#f4eadb" stroke-width="5"/>
+    <path d="M179 166Q194 138 212 153M211 153Q226 130 243 152" fill="none" stroke="#654a55" stroke-width="5"/>
+    <circle cx="190" cy="154" r="8" fill="#f2a8bb"/><circle cx="217" cy="145" r="7" fill="#f6c5cf"/><circle cx="241" cy="153" r="8" fill="#e998b0"/>
+    <path d="M138 257 309 320" stroke="#fff2cd" stroke-width="22" opacity=".16" filter="url(#smallShadow)"/>
+  </g>
+  <!-- floor boards -->
+  <path d="M92 430 450 596 808 430 450 274Z" fill="url(#floor)" stroke="#714b48" stroke-width="3"/>
+  <g fill="none" stroke="#f2c59d" stroke-opacity=".34" stroke-width="2">
+    <path d="M134 450 450 596 766 450M178 430 450 556 722 430M226 409 450 516 674 409M274 388 450 474 626 388"/>
+    <path d="M186 472 218 448M280 517 313 492M590 493 625 468M693 447 727 423M424 580 449 568"/>
+  </g>
+  <!-- round rug and soft cast shadow -->
+  <ellipse cx="477" cy="493" rx="223" ry="67" fill="#4d3e4a" opacity=".28" filter="url(#roomShadow)"/>
+  <ellipse cx="478" cy="478" rx="190" ry="57" fill="url(#rug)" stroke="#f7dfd3" stroke-width="4" transform="rotate(2 478 478)"/>
+  <ellipse cx="478" cy="478" rx="147" ry="42" fill="none" stroke="#fff0e2" stroke-opacity=".55" stroke-width="3" stroke-dasharray="9 8" transform="rotate(2 478 478)"/>
+  <!-- bookshelf -->
+  <g class="bookshelf">
+    <path d="M569 165 704 114 704 324 569 376Z" fill="#704957" opacity=".35" filter="url(#smallShadow)"/>
+    <path d="M558 157 692 108 692 306 558 355Z" fill="#8a5b5a" stroke="#f0c5a8" stroke-width="4"/>
+    <path d="M558 209 692 160M558 263 692 214" stroke="#62414d" stroke-width="9"/>
+    <g stroke="#553c48" stroke-width="2">
+      <path d="M572 163 585 158V196L572 201ZM590 157 604 152V189L590 194ZM611 149 625 144V182L611 187ZM634 141 646 137V176L634 180Z" fill="#f0c17f"/>
+      <path d="M570 216 583 211V250L570 255ZM589 209 606 203V242L589 248ZM612 201 624 197V235L612 240ZM632 193 647 188V226L632 232Z" fill="#7ab8b1"/>
+      <path d="M572 270 586 265V300L572 306ZM592 263 608 257V293L592 299ZM613 255 625 251V287L613 292Z" fill="#eaa6b3"/>
+    </g>
+    <path d="M548 355 704 299 704 315 548 372Z" fill="#62414d"/>
+  </g>
+  <!-- bed with headboard, pillows and quilt -->
+  <g class="bed">
+    <path d="M120 321 335 242 475 306 260 397Z" fill="#4b3944" opacity=".34" filter="url(#roomShadow)"/>
+    <path d="M137 295 344 218 465 273 258 353Z" fill="#714752" stroke="#f1c2b2" stroke-width="5"/>
+    <path d="M137 295V409L258 465V353Z" fill="#9e665e" stroke="#70494d" stroke-width="4"/>
+    <path d="M258 353 465 273V388L258 465Z" fill="#7e4d57" stroke="#70494d" stroke-width="4"/>
+    <path d="M145 291 343 219 452 269 254 345Z" fill="#f7eadb" stroke="#dfb7a7" stroke-width="3"/>
+    <path d="M155 284 224 259 273 281 203 308Z" fill="#fff9ec" stroke="#e0c4b5" stroke-width="3"/>
+    <path d="M273 283 335 260 388 284 326 309Z" fill="#fff9ec" stroke="#e0c4b5" stroke-width="3"/>
+    <path d="M237 329 374 279 451 314 310 365Z" fill="url(#quilt)" stroke="#d89d9c" stroke-width="3"/>
+    <path d="M259 330 278 352M300 315 320 339M340 300 360 324M381 291 400 310" stroke="#bd7d87" stroke-width="3" opacity=".6"/>
+    <path d="M142 384 258 438M142 406 258 460M258 425 462 347" stroke="#d98c8d" stroke-width="4" opacity=".45"/>
+    <path d="M129 407 258 466 470 386" fill="none" stroke="#f7d0bb" stroke-width="5" opacity=".5"/>
+  </g>
+  <!-- desk, monitor, chair and objects -->
+  <g class="desk">
+    <path d="M560 363 742 296 793 322 610 398Z" fill="#4e3940" opacity=".32" filter="url(#roomShadow)"/>
+    <path d="M556 347 730 282 782 306 608 374Z" fill="#c88966" stroke="#f3c298" stroke-width="4"/>
+    <path d="M608 374V489M556 347V453M730 282V399M782 306V423" stroke="#714846" stroke-width="12"/>
+    <path d="M636 349 691 328 713 338 658 359Z" fill="#5a413e"/>
+    <path d="M642 297 713 271 713 323 642 349Z" fill="#3c5c75" stroke="#f0d5bd" stroke-width="4"/>
+    <path d="M650 303 705 283 705 316 650 336Z" fill="#a7d2d0"/>
+    <path d="M722 300 749 290 754 315 728 325Z" fill="#f7e2bd"/><path d="M729 301 744 296" stroke="#a9766c" stroke-width="3"/>
+    <path d="M584 347 604 339 616 344 596 353Z" fill="#f6dec0"/><circle cx="594" cy="345" r="4" fill="#b96d72"/>
+    <path d="M754 289V248" stroke="#715158" stroke-width="5"/><path d="M731 251Q755 231 778 251L768 257 740 257Z" fill="#f6d7a9" stroke="#9d6e6a" stroke-width="3"/>
+    <path d="M754 251 754 286" stroke="#f7dda8" stroke-width="4" opacity=".4"/>
+    <path d="M618 430Q652 398 686 430V487H618Z" fill="#6a8fa0" stroke="#496876" stroke-width="4"/><path d="M624 487 620 519M680 487 686 519" stroke="#4f5e69" stroke-width="8"/>
+  </g>
+  <!-- plants -->
+  <g class="plant">
+    <path d="M741 404V493M758 407V493" stroke="#604b49" stroke-width="8"/>
+    <path d="M722 480H779L769 532H733Z" fill="#d48779" stroke="#f0b39d" stroke-width="3"/>
+    <path d="M750 417Q714 383 703 404Q706 431 748 426M756 416Q758 373 782 373Q796 397 761 425M750 419Q727 377 711 379Q700 400 747 429" fill="#78ae87" stroke="#4e806b" stroke-width="3"/>
+  </g>
+  <!-- ocean whale plush -->
+  <g class="plush"><ellipse cx="692" cy="494" rx="39" ry="22" fill="#4c718e" stroke="#31556f" stroke-width="3"/><path d="M655 491Q630 472 641 457Q660 466 669 483M723 488Q744 475 749 492Q738 507 722 505" fill="#5d91aa" stroke="#31556f" stroke-width="3"/><circle cx="681" cy="488" r="3" fill="#fff8df"/><path d="M697 501Q708 505 716 499" fill="none" stroke="#d7f0e6" stroke-width="2"/></g>
+  <!-- shadow under standing/seated characters -->
+  <ellipse id="charShadow" cx="490" cy="478" rx="65" ry="20" fill="#3a303e" opacity=".3" filter="url(#smallShadow)"/>
+  <!-- Zero Two Code002: pale pink hair, blunt fringe, turquoise eyes, red horns -->
+<g id="char-sleep" class="character"><g transform="rotate(-72 323 338)"><g transform="translate(323 338) scale(0.76)" stroke-linejoin="round">
+ <path d="M-38-45Q-44-73 0-75Q44-73 39-42L48 69Q25 88 3 74Q-18 87-48 69Z" fill="#e5a8be" stroke="#aa718b" stroke-width="1.8"/>
+ <path d="M-35-36Q-25-53 0-50Q25-53 35-36L31-7Q25 12 0 17Q-25 12-31-7Z" fill="#ffe7dc" stroke="#b88084" stroke-width="1.5"/>
+ <path d="M-36-44Q-39-72 0-72Q39-72 36-44L32-30 25-33 23-45 20-33 10-34 8-47 5-34-5-34-7-47-10-34-21-33-23-45-25-32-34-29Z" fill="#f4c4d5" stroke="#b48099" stroke-width="1.5"/>
+ <path d="M-31-59-28-83Q-20-81-19-62Z M19-62Q20-81 28-83L31-59Z" fill="#c83e58" stroke="#912e49" stroke-width="1.5"/>
+ <path d="M-37-36Q-35 16-42 63L-29 55-27-27M37-36Q35 15 42 63L29 55 27-27" fill="#f1bdd0" stroke="#bc839e" stroke-width="1.2"/>
+ <path d="M-21-19q7 6 14 0M7-19q7 6 14 0" fill="none" stroke="#554450" stroke-width="2.5" stroke-linecap="round"/><ellipse cx="-24" cy="-5" rx="7" ry="3" fill="#efacb0" opacity=".6"/><ellipse cx="24" cy="-5" rx="7" ry="3" fill="#efacb0" opacity=".6"/>
+ <path d="M-5 2Q0 7 6 2" fill="none" stroke="#b77180" stroke-width="1.7" stroke-linecap="round"/>
+ <path d="M-10 14V24H10V14" fill="#ffe7dc"/><path d="M-12 21-28 27Q-41 43-35 65L-30 82H31L36 64Q40 42 28 27L12 21 0 33Z" fill="#f8f1e6" stroke="#c4a9a4" stroke-width="1.7"/>
+ <path d="M-12 22 0 34 12 22M0 34V78" fill="none" stroke="#ac586a" stroke-width="2"/>
+ <path d="M0 34-12 30-10 41 0 36 10 41 12 30Z" fill="#a83e58"/>
+ <path d="M-28 31Q-43 44-33 62L-17 68M28 31Q43 44 33 62L17 68" fill="none" stroke="#eee3d8" stroke-width="15" stroke-linecap="round"/>
+ <path d="M-25 80Q-34 88-27 95H-6M25 80Q34 88 27 95H6" fill="none" stroke="#f2d4cb" stroke-width="11" stroke-linecap="round"/>
+ </g></g><path d="M286 351Q348 331 386 354L393 385Q342 408 276 385Z" fill="#e6bdc7" stroke="#c28f9f" stroke-width="2"/></g>
+<g id="char-desk" class="character"><g transform="translate(634 333) scale(0.77)" stroke-linejoin="round">
+ <path d="M-38-45Q-44-73 0-75Q44-73 39-42L48 69Q25 88 3 74Q-18 87-48 69Z" fill="#e5a8be" stroke="#aa718b" stroke-width="1.8"/>
+ <path d="M-35-36Q-25-53 0-50Q25-53 35-36L31-7Q25 12 0 17Q-25 12-31-7Z" fill="#ffe7dc" stroke="#b88084" stroke-width="1.5"/>
+ <path d="M-36-44Q-39-72 0-72Q39-72 36-44L32-30 25-33 23-45 20-33 10-34 8-47 5-34-5-34-7-47-10-34-21-33-23-45-25-32-34-29Z" fill="#f4c4d5" stroke="#b48099" stroke-width="1.5"/>
+ <path d="M-31-59-28-83Q-20-81-19-62Z M19-62Q20-81 28-83L31-59Z" fill="#c83e58" stroke="#912e49" stroke-width="1.5"/>
+ <path d="M-37-36Q-35 16-42 63L-29 55-27-27M37-36Q35 15 42 63L29 55 27-27" fill="#f1bdd0" stroke="#bc839e" stroke-width="1.2"/>
+ <g><path d="M-24-23q10-7 20 0v10q-10 7-20 0Z M5-23q10-7 20 0v10q-10 7-20 0Z" fill="#fff"/><ellipse cx="-13" cy="-18" rx="6" ry="9" fill="#48a68d"/><ellipse cx="15" cy="-18" rx="6" ry="9" fill="#48a68d"/><ellipse cx="-12" cy="-17" rx="2.5" ry="6" fill="#254b50"/><ellipse cx="16" cy="-17" rx="2.5" ry="6" fill="#254b50"/><g fill="#fff"><circle cx="-15" cy="-22" r="2.4"/><circle cx="13" cy="-22" r="2.4"/></g><path d="M-25-25q11-5 21 1M5-24q11-6 21 0" fill="none" stroke="#68444f" stroke-width="2.5"/></g><ellipse cx="-24" cy="-5" rx="7" ry="3" fill="#efacb0" opacity=".6"/><ellipse cx="24" cy="-5" rx="7" ry="3" fill="#efacb0" opacity=".6"/>
+ <path d="M-5 2Q0 7 6 2" fill="none" stroke="#b77180" stroke-width="1.7" stroke-linecap="round"/>
+ <path d="M-10 14V24H10V14" fill="#ffe7dc"/><path d="M-12 21-28 27Q-41 43-35 65L-30 82H31L36 64Q40 42 28 27L12 21 0 33Z" fill="#f8f1e6" stroke="#c4a9a4" stroke-width="1.7"/>
+ <path d="M-12 22 0 34 12 22M0 34V78" fill="none" stroke="#ac586a" stroke-width="2"/>
+ <path d="M0 34-12 30-10 41 0 36 10 41 12 30Z" fill="#a83e58"/>
+ <path d="M-28 31Q-43 44-33 62L-17 68M28 31Q43 44 33 62L17 68" fill="none" stroke="#eee3d8" stroke-width="15" stroke-linecap="round"/>
+ <path d="M-25 80Q-34 88-27 95H-6M25 80Q34 88 27 95H6" fill="none" stroke="#f2d4cb" stroke-width="11" stroke-linecap="round"/>
+ </g><path d="M617 379 588 369" stroke="#f5e4d5" stroke-width="9" stroke-linecap="round"/><path d="M589 369 577 361" stroke="#8d6b5a" stroke-width="2"/></g>
+<g id="char-rest" class="character"><g transform="translate(483 411) scale(0.95)" stroke-linejoin="round">
+ <path d="M-38-45Q-44-73 0-75Q44-73 39-42L48 69Q25 88 3 74Q-18 87-48 69Z" fill="#e5a8be" stroke="#aa718b" stroke-width="1.8"/>
+ <path d="M-35-36Q-25-53 0-50Q25-53 35-36L31-7Q25 12 0 17Q-25 12-31-7Z" fill="#ffe7dc" stroke="#b88084" stroke-width="1.5"/>
+ <path d="M-36-44Q-39-72 0-72Q39-72 36-44L32-30 25-33 23-45 20-33 10-34 8-47 5-34-5-34-7-47-10-34-21-33-23-45-25-32-34-29Z" fill="#f4c4d5" stroke="#b48099" stroke-width="1.5"/>
+ <path d="M-31-59-28-83Q-20-81-19-62Z M19-62Q20-81 28-83L31-59Z" fill="#c83e58" stroke="#912e49" stroke-width="1.5"/>
+ <path d="M-37-36Q-35 16-42 63L-29 55-27-27M37-36Q35 15 42 63L29 55 27-27" fill="#f1bdd0" stroke="#bc839e" stroke-width="1.2"/>
+ <g><path d="M-24-23q10-7 20 0v10q-10 7-20 0Z M5-23q10-7 20 0v10q-10 7-20 0Z" fill="#fff"/><ellipse cx="-13" cy="-18" rx="6" ry="9" fill="#48a68d"/><ellipse cx="15" cy="-18" rx="6" ry="9" fill="#48a68d"/><ellipse cx="-12" cy="-17" rx="2.5" ry="6" fill="#254b50"/><ellipse cx="16" cy="-17" rx="2.5" ry="6" fill="#254b50"/><g fill="#fff"><circle cx="-15" cy="-22" r="2.4"/><circle cx="13" cy="-22" r="2.4"/></g><path d="M-25-25q11-5 21 1M5-24q11-6 21 0" fill="none" stroke="#68444f" stroke-width="2.5"/></g><ellipse cx="-24" cy="-5" rx="7" ry="3" fill="#efacb0" opacity=".6"/><ellipse cx="24" cy="-5" rx="7" ry="3" fill="#efacb0" opacity=".6"/>
+ <path d="M-5 2Q0 7 6 2" fill="none" stroke="#b77180" stroke-width="1.7" stroke-linecap="round"/>
+ <path d="M-10 14V24H10V14" fill="#ffe7dc"/><path d="M-12 21-28 27Q-41 43-35 65L-30 82H31L36 64Q40 42 28 27L12 21 0 33Z" fill="#f8f1e6" stroke="#c4a9a4" stroke-width="1.7"/>
+ <path d="M-12 22 0 34 12 22M0 34V78" fill="none" stroke="#ac586a" stroke-width="2"/>
+ <path d="M0 34-12 30-10 41 0 36 10 41 12 30Z" fill="#a83e58"/>
+ <path d="M-28 31Q-43 44-33 62L-17 68M28 31Q43 44 33 62L17 68" fill="none" stroke="#eee3d8" stroke-width="15" stroke-linecap="round"/>
+ <path d="M-25 80Q-34 88-27 95H-6M25 80Q34 88 27 95H6" fill="none" stroke="#f2d4cb" stroke-width="11" stroke-linecap="round"/>
+ </g><path d="M453 454Q481 442 510 454L513 481Q483 493 450 480Z" fill="#b3ccd3" stroke="#799ba9" stroke-width="2"/></g>
+  <!-- warm daylight dust and tiny storybook accents -->
+  <g fill="#fff1bd" opacity=".85"><circle cx="384" cy="214" r="4"/><circle cx="419" cy="179" r="3"/><circle cx="526" cy="230" r="4"/><circle cx="520" cy="190" r="2"/></g>
+  <g stroke="#f5d7a8" stroke-width="2" opacity=".7"><path d="M376 202V226M364 214H388M522 218V242M510 230H534"/></g>
+</svg>
+      </section>
+      <aside class="side-panel" aria-label="状态与活动">
+        <div class="status-card"><div class="card-top"><span class="eyebrow">DORM STATUS</span><span id="periodPill" class="period-pill">DAY</span></div><div class="energy-row"><span class="energy-icon">☀</span><div><strong id="energyValue">72</strong><small>ENERGY</small></div><div class="mood-copy"><span id="moodValue">温柔</span><small id="remaining">还有 38 分钟</small></div></div><div class="meter"><i id="energyMeter" style="width:72%"></i></div><div class="stats"><div><span>心情</span><b id="moodStat">88</b></div><div><span>饱腹</span><b id="hungerStat">64</b></div><div><span>整洁</span><b id="cleanStat">91</b></div></div></div>
+        <div class="timeline-card"><div class="timeline-head"><div><span class="eyebrow">LITTLE MOMENTS</span><h2>今日活动</h2></div><span class="date-chip">今日</span></div><ol id="timeline"><li class="active"><span class="time">14:20</span><span class="event-dot"></span><span class="event-label">回到房间 · 换上柔软家居服</span></li><li><span class="time">13:10</span><span class="event-dot"></span><span class="event-label">在书桌前画海边故事</span></li><li><span class="time">11:45</span><span class="event-dot"></span><span class="event-label">樱桃汽水和一本童话书</span></li></ol></div>
+        <p class="hint"><span>✦</span> 每个柔软的白昼，都值得被记住。</p>
+      </aside>
+    </div>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>

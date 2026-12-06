@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#080f2c" />
+  <title>Blue Hour Dorm</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">✦</span><div><strong>BLUE HOUR</strong><small>DORM 07 · 晚间记录</small></div></div>
+      <div class="top-actions"><span class="live-dot" aria-hidden="true"></span><span id="clock">--:--</span><button id="pauseBtn" class="pause-btn" type="button" aria-pressed="false"><span>Ⅱ</span><b>暂停</b></button></div>
+    </header>
+    <div class="content-grid">
+      <section class="scene-wrap" aria-label="宿舍等距场景">
+        <div class="scene-label"><span class="eyebrow">TODAY'S LITTLE WORLD</span><span id="previewBadge" class="preview-badge" hidden>PREVIEW</span><h1 id="activityTitle">晚安，02</h1><p id="activitySubtitle">她把今晚交给柔软的梦。</p></div>
+        <svg id="dormScene" class="dorm-scene" viewBox="0 0 900 690" role="img" aria-labelledby="sceneTitle sceneDesc">
+          <title id="sceneTitle">蓝色等距卧室</title><desc id="sceneDesc">带有床、书桌、书架、地毯、植物和粉发小角角色的舒适宿舍场景。</desc>
+          <defs>
+            <linearGradient id="wallL" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#344f9d"/><stop offset="1" stop-color="#1c2f72"/></linearGradient>
+            <linearGradient id="wallR" x1="1" y1="0" x2="0" y2="1"><stop stop-color="#2b448c"/><stop offset="1" stop-color="#16265e"/></linearGradient>
+            <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#24377d"/><stop offset="1" stop-color="#111d50"/></linearGradient>
+            <linearGradient id="rug" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#cfb2db"/><stop offset="1" stop-color="#836ea8"/></linearGradient>
+            <filter id="shadow"><feGaussianBlur stdDeviation="10"/></filter>
+            <filter id="soft"><feGaussianBlur stdDeviation="3"/></filter>
+            <pattern id="wallLines" width="42" height="42" patternUnits="userSpaceOnUse"><path d="M42 0H0V42" fill="none" stroke="#aec2ff" opacity=".07"/></pattern>
+          </defs>
+          <!-- room shell -->
+          <path d="M98 140L450 40 802 140 450 268Z" fill="#718bd0" opacity=".3"/>
+          <path d="M98 140L450 268 450 596 98 430Z" fill="url(#wallL)"/>
+          <path d="M450 268L802 140 802 430 450 596Z" fill="url(#wallR)"/>
+          <path d="M98 140L450 268 802 140 450 40Z" fill="#3e579d" opacity=".55"/>
+          <path d="M98 140L450 268 450 596 98 430Z" fill="url(#wallLines)"/>
+          <path d="M450 268L802 140 802 430 450 596Z" fill="url(#wallLines)"/>
+          <!-- window -->
+          <g class="window"><path d="M172 115L278 153 278 265 172 218Z" fill="#14265e" stroke="#819bea" stroke-width="7"/><path d="M225 134V242M174 190L276 228" stroke="#7792da" stroke-width="4"/><circle cx="212" cy="171" r="5" fill="#ffe7a7"/><circle cx="251" cy="203" r="3" fill="#fff0bd"/></g>
+          <!-- moon light --> <path d="M154 251L292 302" stroke="#a9c8ff" opacity=".12" stroke-width="22"/>
+          <!-- floor -->
+          <path d="M98 430L450 596 802 430 450 273Z" fill="url(#floor)" stroke="#5269b2" stroke-width="2"/>
+          <path d="M160 451L450 588 740 451" fill="none" stroke="#8ca1e1" opacity=".11"/>
+          <!-- rug shadow/rug -->
+          <ellipse cx="481" cy="489" rx="218" ry="70" fill="#050a24" opacity=".45" filter="url(#shadow)"/>
+          <path d="M287 458L468 378 672 474 480 561Z" fill="url(#rug)" stroke="#e1c6e6" stroke-width="3"/>
+          <path d="M332 460L467 402 625 475 481 534Z" fill="none" stroke="#f4d8ee" opacity=".32" stroke-width="3" stroke-dasharray="8 10"/>
+          <!-- back bookshelf -->
+          <g class="bookshelf"><path d="M566 177L700 129 700 311 566 363Z" fill="#5b3470"/><path d="M558 179L692 131 692 306 558 358Z" fill="#7a4a78" stroke="#bd8bc0" stroke-width="3"/><path d="M558 230L692 182M558 282L692 234" stroke="#422750" stroke-width="8"/>
+            <path d="M573 184l14-5v35l-14 5zm22-8l11-4v34l-11 4zm30-10l16-6v35l-16 6zM570 240l17-6v35l-17 6zm25-9l10-4v35l-10 4zm28-10l16-6v35l-16 6z" fill="#d1b25e"/><path d="M575 301l20-8v34l-20 8zm29-11l12-5v34l-12 5zm24-9l19-7v34l-19 7z" fill="#8ed4c5"/>
+          </g>
+          <!-- desk -->
+          <g class="desk"><path d="M570 365L733 306 733 392 570 457Z" fill="#57365e"/><path d="M570 365L733 306 784 329 621 395Z" fill="#c48a83" stroke="#f1b9aa" stroke-width="3"/><path d="M621 395V513M570 365V479M733 306V422" stroke="#4b2c59" stroke-width="13"/><path d="M612 371L681 345 702 354 633 382Z" fill="#182c63"/><rect x="635" y="326" width="55" height="35" rx="3" fill="#152658" transform="rotate(-20 635 326)"/><path d="M641 333l43-15" stroke="#92c9ed" stroke-width="2" opacity=".7"/><path d="M706 343l18 7M715 340l13 5" stroke="#ffd68f" stroke-width="4"/><circle cx="706" cy="343" r="10" fill="#ffd68f" opacity=".25" filter="url(#soft)"/></g>
+          <!-- bed left -->
+          <g class="bed"><path d="M144 331L340 262 464 319 268 397Z" fill="#432c5f"/><path d="M142 329L338 257 454 309 258 383Z" fill="#b882aa" stroke="#e1adcb" stroke-width="3"/><path d="M154 319L333 254 420 293 242 364Z" fill="#ead3dc"/><path d="M151 316L207 295 250 314 194 336Z" fill="#f1e1df"/><path d="M142 329L142 430 258 482 258 383Z" fill="#744675"/><path d="M258 383L454 309 454 409 258 482Z" fill="#563267"/><path d="M177 402L177 446M219 420L219 465M402 340V393" stroke="#d493bb" stroke-width="7" opacity=".55"/><path d="M160 350L249 390" stroke="#ffd0dd" opacity=".35" stroke-width="5"/></g>
+          <!-- plant -->
+          <g class="plant"><path d="M735 405v77M748 408v74" stroke="#4f355a" stroke-width="8"/><path d="M718 483h53l-9 43h-34z" fill="#ce7f8c"/><path d="M744 410c-26-34-42-18-35-6 6 10 20 13 35 6zm4-2c4-39 25-42 28-27 3 15-10 26-28 27zm-5-7c-5-35-24-40-29-26-4 13 10 25 29 26z" fill="#77c39c" stroke="#a9e0b7" stroke-width="2"/></g>
+          <!-- character shadow --> <ellipse id="charShadow" cx="486" cy="462" rx="51" ry="18" fill="#11143d" opacity=".5"/>
+          <!-- chibi character -->
+          <g id="character" class="character"><path d="M449 444c-5-29 10-51 38-54 31-3 49 20 45 49-3 24-19 43-43 43-22 0-36-16-40-38z" fill="#f4a6c5" stroke="#642c68" stroke-width="4"/><path d="M456 404l-8-21 20 10m50 15l18-19-3 27" fill="#f4a6c5" stroke="#642c68" stroke-width="4" stroke-linejoin="round"/><path d="M465 426c8-9 15-10 21-5m23 3c7-7 13-6 19 0" stroke="#382050" stroke-width="5" stroke-linecap="round"/><circle cx="482" cy="436" r="3" fill="#382050"/><circle cx="514" cy="436" r="3" fill="#382050"/><path d="M487 452c9 7 17 7 26 0" stroke="#b64d84" stroke-width="3" fill="none"/><path d="M453 469c17-13 57-13 78 1l-3 52h-74z" fill="#7d77c9" stroke="#4b397c" stroke-width="4"/><path d="M456 518l-8 22m73-22l8 22" stroke="#f2b0c8" stroke-width="10" stroke-linecap="round"/><path d="M471 490l14 14m29-14l-14 14" stroke="#b5a3f0" stroke-width="4"/><path d="M474 464c-12 10-15 19-11 31m52-31c12 10 15 19 11 31" stroke="#f4a6c5" stroke-width="10" stroke-linecap="round"/></g>
+          <!-- sparkles --> <g fill="#ffe6aa"><circle cx="390" cy="216" r="3"/><circle cx="420" cy="181" r="2"/><circle cx="526" cy="236" r="3"/></g><g stroke="#ffdca6" stroke-width="2" opacity=".7"><path d="M381 205v20m-10-10h20M535 217v22m-11-11h22"/></g>
+        </svg>
+      </section>
+      <aside class="side-panel" aria-label="状态与活动">
+        <div class="status-card"><div class="card-top"><span class="eyebrow">DORM STATUS</span><span id="periodPill" class="period-pill">NIGHT</span></div><div class="energy-row"><span class="energy-icon">☾</span><div><strong id="energyValue">72</strong><small>ENERGY</small></div><div class="mood-copy"><span id="moodValue">温柔</span><small id="remaining">还有 38 分钟</small></div></div><div class="meter"><i id="energyMeter" style="width:72%"></i></div><div class="stats"><div><span>心情</span><b id="moodStat">88</b></div><div><span>饱腹</span><b id="hungerStat">64</b></div><div><span>整洁</span><b id="cleanStat">91</b></div></div></div>
+        <div class="timeline-card"><div class="timeline-head"><div><span class="eyebrow">LITTLE MOMENTS</span><h2>今日活动</h2></div><span class="date-chip">11.16</span></div><ol id="timeline"><li class="active"><span class="time">22:40</span><span class="event-dot"></span><span class="event-label">回到房间 · 换上睡衣</span></li><li><span class="time">21:15</span><span class="event-dot"></span><span class="event-label">在书桌前读了一会儿</span></li><li><span class="time">19:30</span><span class="event-dot"></span><span class="event-label">晚餐和一杯热牛奶</span></li></ol></div>
+        <p class="hint"><span>✦</span> 每个安静的夜晚，都值得被记住。</p>
+      </aside>
+    </div>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>

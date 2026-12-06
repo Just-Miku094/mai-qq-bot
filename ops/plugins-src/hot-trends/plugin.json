@@ -1,0 +1,54 @@
+{
+  "id": "hot-trends",
+  "apiVersion": 1,
+  "name": "热梗与热点",
+  "version": "2.0.0",
+  "description": "结构化抓取 B站/百度实时热搜卡片并支持 30 分钟本地缓存与 24 小时断网降级；聊天读缓存零外网阻塞。",
+  "author": "self",
+  "entry": "index.mjs",
+  "capabilities": [
+    "tools",
+    "schedule",
+    "storage",
+    "http",
+    "log"
+  ],
+  "httpDomains": [
+    "s.search.bilibili.com",
+    "top.baidu.com"
+  ],
+  "schedule": [
+    {
+      "name": "fetch",
+      "everyMs": 21600000
+    }
+  ],
+  "tools": [
+    {
+      "name": "hot_brief",
+      "description": "看看网上现在在聊什么：返回最近抓到的热搜词与热门话题卡片。群友提到不懂的新词、或你想接一句当下的热点时先看这个。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "number",
+            "description": "要几条，默认 12，最多 30"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "all",
+              "bilibili",
+              "baidu"
+            ],
+            "description": "可选：筛选来源（all=全部, bilibili=B站热搜, baidu=百度热搜）"
+          },
+          "refresh": {
+            "type": "boolean",
+            "description": "传 true 表示现在就重新抓一次（默认只读缓存）"
+          }
+        }
+      }
+    }
+  ]
+}

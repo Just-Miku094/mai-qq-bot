@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "mode": "local-autonomy",
+  "generatedAt": "2026-11-19T15:02:00+08:00",
+  "skills": [
+    {
+      "id": "file-reading",
+      "name": "读群文件",
+      "version": "1.0.0",
+      "installedDir": "/mnt/data/qq-agent/data/skills/file-reading"
+    }
+  ]
+}

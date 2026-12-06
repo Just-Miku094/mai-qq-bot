@@ -1,0 +1,30 @@
+{
+  "name": "mai-qq-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Mai-QQ-Bot: Fused Linux QQ AI Agent Monorepo combining OneBot v11 core, MaiBot-inspired ACP/MCP & Heartflow, 2D/3D virtual life-sim cabin, and self-hosted ops.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Just-Miku094",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "start": "npm --prefix app start",
+    "start:life-sim": "node life-sim/server.mjs",
+    "test:core": "npm --prefix app run test:unit",
+    "test:ops": "node --test ops/plugins-src/*/*.test.mjs",
+    "test:life-sim": "node --test life-sim/simulation.test.mjs"
+  },
+  "keywords": [
+    "qq-bot",
+    "onebot-v11",
+    "napcat",
+    "maibot",
+    "acp",
+    "mcp",
+    "ai-agent",
+    "life-sim",
+    "monorepo"
+  ]
+}

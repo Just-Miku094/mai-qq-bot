@@ -1,0 +1,21 @@
+# Runtime data, secrets, chats & backups (NEVER commit)
+data/
+backups/
+archive/
+.runtime/
+.env
+.env.*
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.log
+*.tar.gz
+*.bak
+
+# Dependencies & OS artifacts
+node_modules/
+**/node_modules/
+.DS_Store
+Thumbs.db
+*.tmp

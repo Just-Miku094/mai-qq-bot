@@ -1,0 +1,543 @@
+// MaiBot-style ACP v1 external Agent / Planner bridge for qq-agent.
+// - Connects strictly via documented ACP v1 stdio JSON-RPC (local binary or SSH tunnel).
+// - Zero process scanning, zero CSRF scraping, zero reverse-proxy spoofing.
+// - Mounts qq-agent's own tools via ephemeral loopback HTTP MCP (or stdio MCP shim when
+//   the ACP server does not advertise mcpCapabilities.http, e.g. Antigravity `agy acp`).
+// - Supports freshSession=true (default: fresh session/new + session/close per call so
+//   qq-agent retains 100% control over memory/context with zero external contamination)
+//   and freshSession=false (session/resume per chatKey).
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { AcpToolMcpServer } from './acp-mcp-server.js';
+import { compactAcpSystemPrompt } from './compact-acp.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const STDIO_SHIM_PATH = path.join(__dirname, 'acp-mcp-stdio-shim.mjs');
+const DATA_URL_RE = /^data:([^;]+);base64,(.+)$/i;
+
+export const ACP_DEFAULTS = Object.freeze({
+  command: '/home/ubuntu/.local/share/magpie-agy-cli/agy',
+  args: ['acp', '--include-default-customizations=false', '--disable-telemetry'],
+  cwd: '/mnt/data/qq-agent/data/acp-workspace',
+  remoteCwd: '',
+  mcpPort: 0,
+  model: '',
+  freshSession: true,
+  timeoutMs: 90000,
+  env: {}
+});
+
+export function isAcpApi(api) {
+  const fmt = String(api?.apiFormat || '').trim().toLowerCase();
+  if (fmt === 'acp') return true;
+  const base = String(api?.baseUrl || '').trim().toLowerCase();
+  return base.startsWith('acp://');
+}
+
+export function normalizeAcpConfig(api = {}) {
+  const raw = (api?.acp && typeof api.acp === 'object' && !Array.isArray(api.acp)) ? api.acp : {};
+  const command = String(raw.command || ACP_DEFAULTS.command).trim();
+  const rawArgs = Array.isArray(raw.args) ? raw.args.map((a) => String(a)) : [...ACP_DEFAULTS.args];
+  // Security guardrail: never allow auto-approving arbitrary host shell/file tools in a QQ bot bridge.
+  const args = rawArgs.filter((a) => a !== '--dangerously-skip-permissions');
+  const cwd = String(raw.cwd || ACP_DEFAULTS.cwd).trim() || ACP_DEFAULTS.cwd;
+  const remoteCwd = String(raw.remoteCwd || '').trim();
+  const mcpPort = Number.isInteger(Number(raw.mcpPort)) && Number(raw.mcpPort) >= 0 && Number(raw.mcpPort) <= 65535
+    ? Number(raw.mcpPort)
+    : 0;
+  const model = String(raw.model || api?.model || '').trim();
+  const freshSession = raw.freshSession !== false;
+  const timeoutMs = Math.max(5000, Number(raw.timeoutMs || api?.timeoutMs) || ACP_DEFAULTS.timeoutMs);
+  const env = (raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) ? { ...raw.env } : {};
+  return { command, args, cwd, remoteCwd, mcpPort, model, freshSession, timeoutMs, env };
+}
+
+/**
+ * Convert OpenAI chat messages (including data-URI image_url blocks & tool results)
+ * into ACP v1 prompt content blocks (text + native image blocks).
+ */
+export function buildAcpPromptBlocks(messages = [], { imagesSupported = true, hasTools = false, compactSystem = true } = {}) {
+  const blocks = [];
+  const systemLines = [];
+  const conversationItems = [];
+
+  for (const msg of Array.isArray(messages) ? messages : []) {
+    if (!msg || typeof msg !== 'object') continue;
+    const role = String(msg.role || 'user');
+    if (role === 'system' || role === 'developer') {
+      const txt = typeof msg.content === 'string'
+        ? msg.content
+        : (Array.isArray(msg.content) ? msg.content.filter((p) => p?.type === 'text').map((p) => p.text).join('\n') : '');
+      if (txt.trim()) systemLines.push(compactSystem ? compactAcpSystemPrompt(txt.trim()) : txt.trim());
+      continue;
+    }
+    const item = { role };
+    if (msg.name) item.name = String(msg.name);
+    if (msg.tool_call_id) item.tool_call_id = String(msg.tool_call_id);
+    if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) item.tool_calls = msg.tool_calls;
+
+    const attachedImages = [];
+    if (typeof msg.content === 'string') {
+      item.content = msg.content;
+    } else if (Array.isArray(msg.content)) {
+      const textParts = [];
+      for (const part of msg.content) {
+        if (!part || typeof part !== 'object') continue;
+        if (part.type === 'text' && typeof part.text === 'string') {
+          textParts.push(part.text);
+        } else if (part.type === 'image_url') {
+          const url = String(part.image_url?.url || '').trim();
+          const m = DATA_URL_RE.exec(url);
+          if (m && imagesSupported) {
+            attachedImages.push({ type: 'image', mimeType: m[1], data: m[2] });
+            textParts.push('[Image attached below]');
+          } else if (url) {
+            textParts.push(`[Image URL: ${url.slice(0, 200)}]`);
+          }
+        }
+      }
+      item.content = textParts.join('\n');
+    } else {
+      item.content = '';
+    }
+    conversationItems.push({ item, attachedImages });
+  }
+
+  const header = [
+    '【外部 ACP 桥接隔离协议】',
+    '- 你当前作为 QQ Bot 的推理内核运行，严格遵循下方角色设定与对话上下文，不要暴露编程助手/IDE身份，不要提及文件系统或终端。',
+    hasTools
+      ? '- 如需执行动作（发消息、查记忆、发记忆图、联网搜索等），请直接调用已挂载的 qq-agent-tools MCP 工具；收到 accepted 回执后立即结束本轮等待真实执行结果。'
+      : '- 本轮无外部工具调用需求，直接输出最终文本回复。'
+  ];
+  if (systemLines.length) {
+    header.push('', '=== 系统指令与人设记忆 ===', ...systemLines);
+  }
+  blocks.push({ type: 'text', text: header.join('\n') });
+
+  for (const { item, attachedImages } of conversationItems) {
+    blocks.push({ type: 'text', text: JSON.stringify(item) });
+    for (const img of attachedImages) blocks.push(img);
+  }
+  return blocks;
+}
+
+const SAFE_HOST_ENV_KEYS = new Set([
+  'HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'TERM', 'TMPDIR', 'TMP', 'TEMP',
+  'TZ', 'SHELL', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'USERPROFILE'
+]);
+const BLOCKED_EXTRA_ENV_RE = /^(?:NODE_OPTIONS|NODE_EXTRA_CA_CERTS|LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DYLD_|BASH_ENV|ENV|PROMPT_COMMAND|PYTHONSTARTUP|PYTHONPATH|PERL5OPT|RUBYOPT)/i;
+
+function buildSafeAcpEnv(extraEnv = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    if (SAFE_HOST_ENV_KEYS.has(k) || k.startsWith('LC_') || k.startsWith('XDG_')) {
+      out[k] = v;
+    }
+  }
+  if (extraEnv && typeof extraEnv === 'object') {
+    for (const [k, v] of Object.entries(extraEnv)) {
+      if (v === undefined || v === null) continue;
+      if (BLOCKED_EXTRA_ENV_RE.test(k)) continue;
+      out[k] = String(v);
+    }
+  }
+  return out;
+}
+
+class AcpStdioConnection {
+  constructor(onNotification, onServerRequest = null) {
+    this.onNotification = onNotification;
+    this.onServerRequest = onServerRequest;
+    this.proc = null;
+    this.rl = null;
+    this.seq = 0;
+    this.pending = new Map();
+    this.stderrLines = [];
+    this.closed = false;
+  }
+
+  start(command, args, cwd, env = {}) {
+    fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
+    this.proc = spawn(command, args, {
+      cwd,
+      env: buildSafeAcpEnv(env),
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    this.proc.stderr.setEncoding('utf8');
+    this.proc.stderr.on('data', (chunk) => {
+      for (const line of String(chunk).split(/\r?\n/)) {
+        if (line.trim()) {
+          this.stderrLines.push(line.trim());
+          if (this.stderrLines.length > 25) this.stderrLines.shift();
+        }
+      }
+    });
+    this.rl = readline.createInterface({ input: this.proc.stdout, crlfDelay: Infinity });
+    this.rl.on('line', (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let msg;
+      try {
+        msg = JSON.parse(trimmed);
+      } catch {
+        return;
+      }
+      if (msg.id !== undefined && msg.id !== null && this.pending.has(msg.id)) {
+        const entry = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (msg.error) {
+          entry.reject(new Error(`ACP ${entry.method} failed: ${JSON.stringify(msg.error)}`));
+        } else {
+          entry.resolve(msg.result);
+        }
+        return;
+      }
+      if (msg.id !== undefined && msg.id !== null && msg.method && this.onServerRequest) {
+        Promise.resolve(this.onServerRequest(msg))
+          .then((result) => {
+            if (!this.closed && this.proc?.stdin?.writable) {
+              this.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result })}\n`);
+            }
+          })
+          .catch((err) => {
+            if (!this.closed && this.proc?.stdin?.writable) {
+              this.proc.stdin.write(`${JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                error: { code: -32000, message: String(err?.message || err) }
+              })}\n`);
+            }
+          });
+        return;
+      }
+      if (msg.method && this.onNotification) {
+        try { this.onNotification(msg); } catch { /* ignore notification errors */ }
+      }
+    });
+    const failAll = (err) => {
+      this.closed = true;
+      for (const entry of this.pending.values()) {
+        clearTimeout(entry.timer);
+        entry.reject(err);
+      }
+      this.pending.clear();
+    };
+    this.proc.on('error', (err) => failAll(new Error(`ACP spawn failed (${command}): ${err.message}`)));
+    this.proc.on('close', (code) => {
+      const tail = this.stderrLines.slice(-5).join(' | ');
+      failAll(new Error(`ACP process exited (code=${code})${tail ? `: ${tail}` : ''}`));
+    });
+  }
+
+  request(method, params, timeoutMs = 60000, signal = null) {
+    if (this.closed || !this.proc?.stdin?.writable) {
+      return Promise.reject(new Error(`ACP connection is closed before ${method}`));
+    }
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        if (!this.pending.has(id)) return;
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(signal?.reason || new Error('ACP request aborted'));
+      };
+      const timer = setTimeout(() => {
+        if (!this.pending.has(id)) return;
+        this.pending.delete(id);
+        signal?.removeEventListener?.('abort', onAbort);
+        const tail = this.stderrLines.slice(-5).join(' | ');
+        reject(new Error(`ACP ${method} timed out (${timeoutMs}ms)${tail ? `: ${tail}` : ''}`));
+      }, timeoutMs);
+      if (signal) {
+        if (signal.aborted) {
+          clearTimeout(timer);
+          reject(signal.reason || new Error('ACP request aborted'));
+          return;
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      this.pending.set(id, {
+        method,
+        timer,
+        resolve: (val) => {
+          signal?.removeEventListener?.('abort', onAbort);
+          resolve(val);
+        },
+        reject: (err) => {
+          signal?.removeEventListener?.('abort', onAbort);
+          reject(err);
+        }
+      });
+      this.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+  }
+
+  notify(method, params) {
+    if (this.closed || !this.proc?.stdin?.writable) return;
+    try {
+      this.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
+    } catch {}
+  }
+
+  async close() {
+    this.closed = true;
+    try { this.rl?.close(); } catch {}
+    try { this.proc?.stdin?.end(); } catch {}
+    // 在途请求不能悬着：进程被关掉后它们永远等不到响应。
+    for (const entry of [...(this.pending?.values?.() || [])]) {
+      try { clearTimeout(entry.timer); entry.reject(new Error('ACP connection closed')); } catch {}
+    }
+    try { this.pending?.clear?.(); } catch {}
+    // 被信号杀掉的子进程 exitCode 仍是 null、signalCode 非空：只看 exitCode 会白等 1.5 秒。
+    if (this.proc && this.proc.exitCode === null && this.proc.signalCode === null) {
+      try { this.proc.kill('SIGTERM'); } catch {}
+      await new Promise((resolve) => {
+        const t = setTimeout(() => {
+          try { this.proc?.kill('SIGKILL'); } catch {}
+          resolve();
+        }, 1500);
+        t.unref?.();
+        this.proc.once('close', () => { clearTimeout(t); resolve(); });
+      });
+    }
+  }
+}
+
+// Persistent session cache used ONLY when freshSession=false.
+const persistentSessions = new Map();
+
+export function clearAcpSession(sessionKey) {
+  if (sessionKey) persistentSessions.delete(String(sessionKey));
+  else persistentSessions.clear();
+}
+
+/**
+ * Execute one OpenAI-shaped chatCompletion turn over standard ACP v1 + MCP.
+ */
+export async function acpChatCompletion({
+  api = {},
+  messages = [],
+  tools = null,
+  thinking = null,
+  signal = null,
+  sessionKey = ''
+} = {}) {
+  const cfg = normalizeAcpConfig(api);
+  const hasTools = Array.isArray(tools) && tools.length > 0;
+  let cancelAfterCaptureTimer = null;
+  let cancelSent = false;
+  let activeSessionId = null;
+  let conn = null;
+  const scheduleCancelAfterTool = () => {
+    if (api?.acp?.cancelAfterToolCapture === false || cancelSent) return;
+    clearTimeout(cancelAfterCaptureTimer);
+    cancelAfterCaptureTimer = setTimeout(() => {
+      cancelAfterCaptureTimer = null;
+      if (cancelSent || !activeSessionId || !conn || !mcpServer?.getToolCalls().length) return;
+      cancelSent = true;
+      conn.notify('session/cancel', { sessionId: activeSessionId });
+    }, 300);
+    cancelAfterCaptureTimer.unref?.();
+  };
+  const compactPayload = api?.acp?.compactPayload !== false;
+  const mcpServer = hasTools ? new AcpToolMcpServer(tools, { port: cfg.mcpPort, onCall: scheduleCancelAfterTool, compact: compactPayload }) : null;
+  let mcpInfo = null;
+  const textChunks = [];
+  const thoughtChunks = [];
+
+  const handleServerRequest = (msg) => {
+    if (msg.method !== 'session/request_permission') return {};
+    const toolName = String(msg.params?.toolCall?.name || '').trim();
+    const options = Array.isArray(msg.params?.options) ? msg.params.options : [];
+    const allowOpt = options.find((o) => o?.kind === 'allow_once' || o?.kind === 'allow_always') || options[0];
+    const denyOpt = options.find((o) => o?.kind === 'reject_once' || o?.kind === 'reject_always');  // 不兜底取最后一项：它可能恰好是 allow
+    // Security gate: auto-approve ONLY our virtual decision-capture MCP server tools;
+    // hard-deny every built-in host/shell/file tool to block QQ prompt injection.
+    const mcpPrefix = 'mcp_qq-agent-tools_';
+    const allowed = toolName.startsWith(mcpPrefix)
+      && (!mcpServer || mcpServer.hasTool(toolName.slice(mcpPrefix.length)));
+    if (allowed && cancelAfterCaptureTimer) scheduleCancelAfterTool();
+    const chosen = allowed ? allowOpt : denyOpt;
+    if (!chosen?.optionId) return { outcome: { outcome: 'cancelled' } };
+    return { outcome: { outcome: 'selected', optionId: chosen.optionId } };
+  };
+
+  conn = new AcpStdioConnection((msg) => {
+    if (msg.method !== 'session/update') return;
+    const params = msg.params || {};
+    if (activeSessionId && params.sessionId && params.sessionId !== activeSessionId) return;
+    const update = params.update || {};
+    const kind = update.sessionUpdate;
+    const content = update.content;
+    if (kind === 'agent_message_chunk' && content?.type === 'text' && typeof content.text === 'string') {
+      textChunks.push(content.text);
+    } else if (kind === 'agent_thought_chunk' && content?.type === 'text' && typeof content.text === 'string') {
+      thoughtChunks.push(content.text);
+    }
+  }, handleServerRequest);
+
+  try {
+    if (mcpServer) mcpInfo = await mcpServer.start();
+    const resolvedArgs = cfg.args.map((arg) => (mcpInfo ? arg.replaceAll('{mcp_port}', String(mcpInfo.port)) : arg));
+    conn.start(cfg.command, resolvedArgs, cfg.cwd, cfg.env);
+
+    const init = await conn.request('initialize', {
+      protocolVersion: 1,
+      clientInfo: { name: 'qq-agent-acp', version: '1.0.0' },
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false
+      }
+    }, Math.min(30000, cfg.timeoutMs), signal);
+
+    if (init?.protocolVersion !== 1) {
+      throw new Error(`Unsupported ACP protocolVersion: ${init?.protocolVersion}`);
+    }
+    const caps = init?.agentCapabilities || {};
+    const httpMcpSupported = Boolean(caps?.mcpCapabilities?.http);
+    const imagesSupported = caps?.promptCapabilities?.image !== false;
+
+    const mcpServers = [];
+    if (mcpInfo) {
+      if (httpMcpSupported) {
+        mcpServers.push(mcpInfo.httpMount);
+      } else {
+        mcpServers.push({
+          name: 'qq-agent-tools',
+          command: process.execPath,
+          args: [STDIO_SHIM_PATH],
+          env: [
+            { name: 'QQ_AGENT_MCP_URL', value: mcpInfo.url },
+            { name: 'QQ_AGENT_MCP_TOKEN', value: mcpInfo.token }
+          ]
+        });
+      }
+    }
+
+    const sessionCwd = cfg.remoteCwd || cfg.cwd;
+    const reuseId = (!cfg.freshSession && sessionKey) ? persistentSessions.get(String(sessionKey)) : null;
+    let session;
+    if (reuseId) {
+      try {
+        session = await conn.request('session/resume', {
+          sessionId: reuseId,
+          cwd: sessionCwd,
+          mcpServers
+        }, Math.min(30000, cfg.timeoutMs), signal);
+      } catch {
+        persistentSessions.delete(String(sessionKey));
+        session = null;
+      }
+    }
+    if (!session) {
+      session = await conn.request('session/new', {
+        cwd: sessionCwd,
+        mcpServers
+      }, Math.min(30000, cfg.timeoutMs), signal);
+    }
+    activeSessionId = String(session?.sessionId || session?.session_id || '');
+    if (!activeSessionId) throw new Error('ACP session/new returned no sessionId');
+
+    if (cfg.model && Array.isArray(session?.configOptions)) {
+      const modelOpt = session.configOptions.find((o) => o?.id === 'model');
+      if (modelOpt) {
+        const opts = Array.isArray(modelOpt.options) ? modelOpt.options.map((x) => String(x?.value || '')) : [];
+        const baseSlug = cfg.model.replace(/-(?:low|medium|high|xhigh|max)$/i, '');
+        const resolvedModel = !opts.length || opts.includes(cfg.model)
+          ? cfg.model
+          : (opts.includes(baseSlug) ? baseSlug : '');
+        if (resolvedModel) {
+          await conn.request('session/set_config_option', {
+            sessionId: activeSessionId,
+            configId: 'model',
+            value: resolvedModel
+          }, Math.min(15000, cfg.timeoutMs), signal);
+        }
+      }
+      const effortMatch = /-(low|medium|high|xhigh|max)$/i.exec(cfg.model);
+      const effortOpt = session.configOptions.find((o) => o?.id === 'thought_level' || o?.category === 'thought_level' || o?.id === 'effort' || o?.id === 'reasoning_effort');
+      const requestedEffort = effortMatch
+        ? effortMatch[1].toLowerCase()
+        : (thinking?.enabled === false
+          ? 'low'
+          : (/^(low|medium|high|xhigh|max)$/i.test(String(thinking?.mode || '')) ? String(thinking.mode).toLowerCase() : ''));
+      if (requestedEffort && effortOpt) {
+        const effVal = requestedEffort;
+        const effOpts = Array.isArray(effortOpt.options) ? effortOpt.options.map((x) => String(x?.value || '').toLowerCase()) : [];
+        if (!effOpts.length || effOpts.includes(effVal)) {
+          await conn.request('session/set_config_option', {
+            sessionId: activeSessionId,
+            configId: effortOpt.id,
+            value: effVal
+          }, Math.min(15000, cfg.timeoutMs), signal).catch(() => {});
+        }
+      }
+    }
+
+    const prompt = buildAcpPromptBlocks(messages, { imagesSupported, hasTools, compactSystem: compactPayload });
+    const promptResult = await conn.request('session/prompt', {
+      sessionId: activeSessionId,
+      prompt
+    }, cfg.timeoutMs, signal);
+    clearTimeout(cancelAfterCaptureTimer);
+    cancelAfterCaptureTimer = null;
+
+    if (mcpServer) mcpServer.active = false;
+
+    if (cfg.freshSession) {
+      await conn.request('session/close', { sessionId: activeSessionId }, 5000).catch(() => {});
+    } else if (sessionKey) {
+      persistentSessions.delete(String(sessionKey));
+      persistentSessions.set(String(sessionKey), activeSessionId);
+      while (persistentSessions.size > 64) {
+        persistentSessions.delete(persistentSessions.keys().next().value);
+      }
+    }
+
+    const toolCalls = mcpServer ? mcpServer.getToolCalls() : [];
+    const rawContentText = textChunks.join('').trim()
+      || String(promptResult?.text || promptResult?.output || '').trim();
+    const contentText = toolCalls.length ? '' : rawContentText;
+    const reasoningText = thoughtChunks.join('').trim();
+    const message = {
+      role: 'assistant',
+      content: contentText,
+      ...(reasoningText ? { reasoning_content: reasoningText } : {}),
+      ...(toolCalls.length ? { tool_calls: toolCalls } : {})
+    };
+    const u = promptResult?.usage || {};
+    const promptTokens = Number(u.inputTokens ?? u.input_tokens ?? u.prompt_tokens) || 0;
+    const completionTokens = Number(u.outputTokens ?? u.output_tokens ?? u.completion_tokens) || 0;
+    const cachedTokens = Number(u.cachedReadTokens ?? u.cacheReadTokens ?? u.cache_read_tokens ?? 0) || 0;
+    const thinkingTokens = Number(u.thoughtTokens ?? u.thinkingTokens ?? u.thinking_tokens ?? 0) || 0;
+    const usage = (promptTokens || completionTokens)
+      ? {
+          prompt_tokens: promptTokens,
+          completion_tokens: completionTokens,
+          total_tokens: promptTokens + completionTokens,
+          prompt_tokens_details: { cached_tokens: cachedTokens },
+          completion_tokens_details: { reasoning_tokens: thinkingTokens }
+        }
+      : null;
+
+    return {
+      choices: [{
+        message,
+        finish_reason: toolCalls.length ? 'tool_calls' : 'stop'
+      }],
+      usage,
+      model: cfg.model || 'acp'
+    };
+  } finally {
+    clearTimeout(cancelAfterCaptureTimer);
+    await conn?.close().catch(() => {});
+    await mcpServer?.close().catch(() => {});
+  }
+}

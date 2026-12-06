@@ -1,0 +1,8 @@
+[Unit]
+Description=梗wiki 增量同步（cnmeme.wiki → /mnt/data/qq-agent/data/memes-wiki.json）
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /mnt/data/qq-agent/ops/sidecars/meme-wiki-sync.py --max-pages 8
+TimeoutStartSec=15min

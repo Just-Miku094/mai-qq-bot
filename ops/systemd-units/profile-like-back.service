@@ -1,0 +1,12 @@
+[Unit]
+Description=QQ 名片点赞自动回赞（零 token，夜间静默 + 随机间隔）
+
+[Service]
+Type=oneshot
+WorkingDirectory=/mnt/data/qq-agent/ops/sidecars
+ExecStart=/usr/bin/python3 /mnt/data/qq-agent/ops/sidecars/profile-like-back.py
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+MemoryMax=128M
+TimeoutStartSec=120s

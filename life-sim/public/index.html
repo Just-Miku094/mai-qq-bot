@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#080f2c" />
+  <title>02 的海边小屋 · 2D 插画</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">✦</span><div><strong>02 的小屋</strong><small>海边书房 · 实时生活联动 2.0</small></div></div>
+      <div class="top-actions">
+        <nav class="view-nav" aria-label="视图切换">
+          <a href="/" class="view-pill active" aria-current="page">2D 插画</a>
+          <a href="/3d" class="view-pill">3D 单间</a>
+          <a href="/house" class="view-pill">3D 大平层</a>
+        </nav>
+        <span class="live-dot" aria-hidden="true"></span><span id="clock">--:--</span>
+        <button id="pauseBtn" class="pause-btn" type="button" aria-pressed="false"><span>Ⅱ</span><b>暂停</b></button>
+      </div>
+    </header>
+    <div class="content-grid">
+      <section class="scene-wrap" aria-label="宿舍等距场景">
+        <div class="scene-label"><span class="eyebrow">TODAY'S LITTLE WORLD</span><span id="previewBadge" class="preview-badge" hidden>PREVIEW</span><h1 id="activityTitle">午后，02</h1><p id="activitySubtitle">她把今天交给海风、书页和一小块柔软的云。</p></div>
+        <div id="dormScene" class="painted-scene" role="img" aria-label="02 的海边宿舍">
+          <img class="painted-room" src="/room.webp" alt="海景窗边的温暖木色宿舍" />
+          <img id="char-sleep" class="painted-character pose-sleep" src="/sleep.png" alt="02 睡在床上" />
+          <img id="char-desk" class="painted-character pose-desk" src="/desk.png" alt="02 坐在书桌前" />
+          <img id="char-rest" class="painted-character pose-rest" src="/rest.png" alt="02 抱枕休息" />
+          <div class="scene-fx" aria-hidden="true">
+            <i class="dust dust-a"></i><i class="dust dust-b"></i><i class="dust dust-c"></i><i class="dust dust-d"></i><i class="dust dust-e"></i>
+            <span class="zzz z1">z</span><span class="zzz z2">z</span><span class="zzz z3">z</span>
+            <i class="glow monitor-glow"></i><i class="glow lamp-glow"></i>
+          </div>
+        </div>
+      </section>
+      <aside class="side-panel" aria-label="状态与活动">
+        <div class="status-card"><div class="card-top"><span class="eyebrow">DORM STATUS</span><span id="periodPill" class="period-pill">DAY</span></div><div class="energy-row"><span class="energy-icon">☀</span><div><strong id="energyValue">72</strong><small>ENERGY</small></div><div class="mood-copy"><span id="moodValue">温柔</span><small id="remaining">还有 38 分钟</small></div></div><div class="meter"><i id="energyMeter" style="width:72%"></i></div><div class="stats"><div><span>心情</span><b id="moodStat">88</b></div><div><span>饱腹</span><b id="hungerStat">64</b></div><div><span>整洁</span><b id="cleanStat">91</b></div></div></div>
+        <div class="shift-card" aria-label="切换日常状态">
+          <div class="card-top"><span class="eyebrow">SWITCH MOMENT</span><span class="sub-hint">点击即刻切换</span></div>
+          <div id="subChips" class="chip-grid">
+            <button type="button" data-sub="honey_treat">蜂蜜松饼</button>
+            <button type="button" data-sub="storybook">睡前故事</button>
+            <button type="button" data-sub="draw">桌前看书</button>
+            <button type="button" data-sub="window_gaze">窗边看云</button>
+            <button type="button" data-sub="music_hum">耳机哼歌</button>
+            <button type="button" data-sub="anime_game">看番手柄</button>
+            <button type="button" data-sub="night_candy">拆棒棒糖</button>
+            <button type="button" data-sub="cushion_nap">抱垫小憩</button>
+            <button type="button" data-sub="morning_stretch">喝温牛奶</button>
+            <button type="button" data-sub="deep_sleep">窝进被窝</button>
+          </div>
+        </div>
+        <div class="timeline-card"><div class="timeline-head"><div><span class="eyebrow">LITTLE MOMENTS</span><h2>今日活动</h2></div><span class="date-chip">今日</span></div><ol id="timeline"><li class="active"><span class="time">14:20</span><span class="event-dot"></span><span class="event-label">回到房间 · 换上柔软家居服</span></li></ol></div>
+        <p class="hint"><span>✦</span> 每个柔软的白昼，都值得被记住。</p>
+      </aside>
+    </div>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>

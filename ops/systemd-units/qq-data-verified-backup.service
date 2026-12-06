@@ -1,0 +1,11 @@
+[Unit]
+Description=Consistent QQ data backup and temporary SQLite restoration check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /mnt/data/qq-agent/ops/sidecars/verified-backup.py
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+MemoryMax=256M
+TimeoutStartSec=10min

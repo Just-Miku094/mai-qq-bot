@@ -1,0 +1,22 @@
+[Unit]
+Description=QQ virtual dorm simulation
+After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+WorkingDirectory=/mnt/data/qq-agent/life-sim
+ExecStart=/mnt/data/qq-agent/app/.runtime/node-v22.23.3-linux-x64/bin/node /mnt/data/qq-agent/life-sim/server.mjs
+Environment=LIFE_DATA_DIR=/mnt/data/qq-agent/life-data
+Environment=PORT=8340
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+UMask=0077
+MemoryHigh=192M
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

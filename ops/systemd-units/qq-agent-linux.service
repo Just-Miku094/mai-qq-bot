@@ -1,0 +1,23 @@
+[Unit]
+Description=QQ Agent Linux (isolated stateless instance)
+After=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/data/qq-agent/app
+Environment="QQ_AGENT_DATA_DIR=/mnt/data/qq-agent/data"
+Environment=NODE_ENV=production
+Environment="SNOWLUMA_WEBUI_URL=http://127.0.0.1:5099"
+Environment="QQ_AGENT_WEBUI_PORT=5099"
+ExecStart="/mnt/data/qq-agent/app/.runtime/node-v22.23.3-linux-x64/bin/node" "/mnt/data/qq-agent/app/src/server.js"
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

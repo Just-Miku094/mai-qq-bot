@@ -1,0 +1,102 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { verifyPersonImpression, filterVerifiedImpressions } from '../src/maibot/person-fact-verifier.js';
+import { MaiBotLearnerManager, mineJargonCandidates, isWithinActiveHours } from '../src/maibot/learners.js';
+
+test('PersonFactVerifier blocks temporary, joking, question, and third-party misattributions while keeping stable facts', () => {
+  assert.equal(verifyPersonImpression({ content: '喜欢打鸣潮和星铁，主力抽卡偏XP党' }).ok, true);
+  assert.equal(verifyPersonImpression({ content: '今天打算去吃火锅' }).code, 'temporary');
+  assert.equal(verifyPersonImpression({ content: '自称是秦始皇让v我50哈哈哈' }).code, 'joke_or_meme');
+  assert.equal(verifyPersonImpression({ content: '是不是住在北京？' }).code, 'question');
+  assert.equal(verifyPersonImpression({
+    content: '他喜欢喝美式',
+    evidenceQuote: '我朋友喜欢喝美式'
+  }).code, 'other_subject');
+  assert.equal(verifyPersonImpression({
+    content: '喜欢早起跑步',
+    evidenceQuote: '我每天都早起跑步',
+    recentUserMessages: [{ text: '我每天都早起跑步，骗你的哈哈哈' }]
+  }).code, 'quote_reversed');
+
+  const filtered = filterVerifiedImpressions(
+    ['喜欢写Rust和看番', '明天可能去剪头发', '我是秦始皇哈哈哈哈'],
+    { existingImpressions: [] }
+  );
+  assert.deepEqual(filtered.kept, ['喜欢写Rust和看番']);
+  assert.equal(filtered.rejected.length, 2);
+});
+
+test('MaiBotLearnerManager mines jargon, enforces persona guardrails & daytime activeHours, and matches jargon by context', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-maibot-learn-'));
+  try {
+    const daytimeMs = Date.parse('2026-12-05T06:00:00Z'); // 14:00 CST
+    const nighttimeMs = Date.parse('2026-12-04T19:00:00Z'); // 03:00 CST
+    assert.equal(isWithinActiveHours({ start: '09:30', end: '23:00' }, daytimeMs).active, true);
+    assert.equal(isWithinActiveHours({ start: '09:30', end: '23:00' }, nighttimeMs).active, false);
+
+    const sampleMsgs = [
+      { senderId: '101', senderName: '小明', text: '今天又大保底歪了，直接启动省流模式', ts: daytimeMs - 5000 },
+      { senderId: '102', senderName: '小红', text: '大保底太痛了，我也歪了', ts: daytimeMs - 4000 },
+      { senderId: '103', senderName: '小君', text: '别急，下次一定不歪大保底', ts: daytimeMs - 3000 }
+    ];
+    const mined = mineJargonCandidates(sampleMsgs, { minCount: 2 });
+    assert.ok(mined.some((m) => m.term === '大保底'));
+
+    const fakeStore = {
+      listChats: () => ['group:1000001'],
+      readRecent: () => sampleMsgs
+    };
+    const fakeLlm = async () => ({
+      message: {
+        content: JSON.stringify({
+          expressions: [
+            { situation: '群友抽卡歪了', style: '先利落调侃一句再补安慰' },
+            { situation: '撒娇场景', style: '加波浪号～软乎乎发嗲' }
+          ],
+          jargons: [
+            { term: '大保底', meaning: '抽卡歪一次后必定出当期UP角色的保底机制', contextHint: '二游抽卡' }
+          ]
+        })
+      }
+    });
+
+    let llmCalls = 0;
+    const nightMgr = new MaiBotLearnerManager({
+      dataDir: tmpDir,
+      store: fakeStore,
+      getConfig: () => ({ api: { model: 'gemini-4-hydrogen' }, runtime: { paused: false } }),
+      chatCompletion: async () => { llmCalls += 1; return fakeLlm(); },
+      now: () => nighttimeMs
+    });
+    const skippedNight = await nightMgr.runDistill({ force: false, reason: 'scheduled' });
+    assert.equal(skippedNight.skipped, true);
+    assert.equal(skippedNight.reason, 'outside_active_hours');
+    assert.equal(llmCalls, 0);
+
+    const dayMgr = new MaiBotLearnerManager({
+      dataDir: tmpDir,
+      store: fakeStore,
+      getConfig: () => ({ api: { model: 'gemini-4-hydrogen' }, runtime: { paused: false } }),
+      chatCompletion: fakeLlm,
+      now: () => daytimeMs
+    });
+    dayMgr.updateConfig({ minHumanMessages: 2 });
+    const r = await dayMgr.runDistill({ force: false, reason: 'scheduled-random' });
+    assert.equal(r.ok, true);
+    assert.equal(r.learnedExpr, 1);
+    assert.equal(r.learnedJargon, 1);
+
+    const exprPrompt = dayMgr.formatForPrompt({ chatKey: 'group:1000001', recentTexts: ['抽卡又歪了'] });
+    assert.match(exprPrompt, /先利落调侃一句再补安慰/);
+    assert.doesNotMatch(exprPrompt, /波浪号/);
+
+    assert.equal(dayMgr.formatJargonForPrompt({ chatKey: 'group:1000001', recentTexts: ['晚饭吃什么'] }), '');
+    const jargonPrompt = dayMgr.formatJargonForPrompt({ chatKey: 'group:1000001', recentTexts: ['我吃大保底了'] });
+    assert.match(jargonPrompt, /大保底/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

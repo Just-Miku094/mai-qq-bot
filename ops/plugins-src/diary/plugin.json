@@ -1,0 +1,97 @@
+{
+  "id": "diary",
+  "apiVersion": 1,
+  "name": "日记本与小窝联动",
+  "version": "2.0.0",
+  "description": "给 Bot 一本带关键词/标签检索与自适应防重保护的私密日记本，并支持按需同步虚拟宿舍小窝活动状态。",
+  "author": "self",
+  "entry": "index.mjs",
+  "capabilities": [
+    "tools",
+    "storage",
+    "log"
+  ],
+  "tools": [
+    {
+      "name": "diary_write",
+      "description": "往自己的日记本里写一条。只在今天真遇到好笑、温暖或有触动的事时写（一两句心绪即可，不要流水账，一天一两条足矣）。静默调用，不向对方汇报。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "日记正文，最多 400 字，挑一件事用自己的口气写"
+          },
+          "mood": {
+            "type": "string",
+            "description": "可选：当时的心情词，如 开心、小得意、困、微甜、心软"
+          },
+          "tag": {
+            "type": "string",
+            "description": "可选：简短分类，如 Darling、群友趣事、日常、心事"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      }
+    },
+    {
+      "name": "diary_recent",
+      "description": "翻看或检索自己最近写的日记，同时返回今天已写条数 todayCount。回忆近几天发生过什么或被问最近心情日常时使用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "number",
+            "description": "返回条数，默认 5，最多 20"
+          },
+          "query": {
+            "type": "string",
+            "description": "可选：按关键词筛选日记内容、心情或标签"
+          },
+          "tag": {
+            "type": "string",
+            "description": "可选：按分类标签精确筛选，如 Darling、心事"
+          },
+          "day": {
+            "type": "string",
+            "description": "可选：指定日期 YYYY-MM-DD"
+          }
+        }
+      }
+    },
+    {
+      "name": "dorm_shift",
+      "description": "仅当对方明确询问你此刻在干什么、且顺着该回答改变了接下来的安排时静默同步小窝状态；平时没人问你在干嘛时严禁调用，严禁向对方汇报或主动提及任何小窝状态。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "activity": {
+            "type": "string",
+            "enum": [
+              "honey_treat",
+              "storybook",
+              "draw",
+              "morning_stretch",
+              "night_candy",
+              "cushion_nap",
+              "anime_game",
+              "window_gaze",
+              "music_hum",
+              "deep_sleep"
+            ],
+            "description": "honey_treat=吃蜂蜜甜点, storybook=睡前翻故事书, draw=桌前看闲书刷屏幕, morning_stretch=揉眼喝温牛奶醒神, night_candy=拆草莓棒棒糖, cushion_nap=抱靠垫小憩, anime_game=看番打游戏, window_gaze=窗边看云和花瓣, music_hum=哼歌, deep_sleep=熟睡"
+          },
+          "note": {
+            "type": "string",
+            "description": "可选：简短心情附注（≤36字）"
+          }
+        },
+        "required": [
+          "activity"
+        ]
+      }
+    }
+  ]
+}

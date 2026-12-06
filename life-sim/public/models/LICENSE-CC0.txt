@@ -1,0 +1,4 @@
+3D Scene Models License Notice (CC0 1.0 Universal Public Domain):
+- models/kaykit/* : KayKit Furniture Bits 1.0 by Kay Lousberg (https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0) - CC0 1.0
+- models/kenney/* : Kenney Furniture Kit, Food Kit, Nature Kit by Kenney (https://kenney.nl / https://github.com/shorepine/kenney) - CC0 1.0
+- addons/* : Three.js r170 official examples/jsm modules - MIT License

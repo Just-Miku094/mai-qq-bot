@@ -1,0 +1,62 @@
+# 敏感数据：整个 data/ 都不进版本库
+# 里面是真实聊天记录、群友记忆、会话留档、表情库，以及**含 API Key 的 config.json**。
+# 分享给别人前用 `node scripts/sanitize-release.mjs` 生成干净副本。
+data/
+
+*.log
+
+# OneBot 协议端是独立服务，不纳入本仓库。
+snowluma/
+
+# AI 协作过程记录（findings/progress/task_plan）：开发过程稿，不是作品的一部分
+findings.md
+progress.md
+task_plan.md
+
+# 依赖
+node_modules/
+.runtime/
+.dbg/
+debug-*.md
+
+# 运行时临时文件
+.trash/
+*.tmp
+*.bak
+
+# ops doctor 生成的诊断包（含配置与日志，绝不入库）
+qq-agent-diagnose-*
+
+# 系统文件
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+
+# 本地环境变量（若以后用到）
+.env
+.env.local
+.deployment.json
+.deployment-node
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+coverage/
+
+# Playwright 产物（trace/video/report 都是失败时排障用的，不入库）
+test-results/
+playwright-report/
+blob-report/
+
+# console-tunnel.bat 记住的服务器地址（本机专用，绝不上库）
+.console-tunnel.cfg
+
+# 本地工作残留（补丁脚本副本、演示截图脚本等），永不入库
+/_staging/
+
+# 编辑器/工具插件的运行时状态（例如 hook 的会话状态），不是项目内容
+.mimosa/
