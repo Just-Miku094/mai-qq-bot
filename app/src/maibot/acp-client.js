@@ -13,6 +13,12 @@ import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { AcpToolMcpServer } from './acp-mcp-server.js';
 import { compactAcpSystemPrompt } from './compact-acp.js';
+import {
+  ACP_POOL_DEFAULTS,
+  collectSeedSnapshot,
+  computeAcpSystemHash,
+  defaultAcpSessionPool
+} from './acp-session-pool.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STDIO_SHIM_PATH = path.join(__dirname, 'acp-mcp-stdio-shim.mjs');
@@ -26,6 +32,8 @@ export const ACP_DEFAULTS = Object.freeze({
   mcpPort: 0,
   model: '',
   freshSession: true,
+  sessionIdleMinutes: ACP_POOL_DEFAULTS.sessionIdleMinutes,
+  sessionMaxTurns: ACP_POOL_DEFAULTS.sessionMaxTurns,
   timeoutMs: 90000,
   env: {}
 });
@@ -50,9 +58,11 @@ export function normalizeAcpConfig(api = {}) {
     : 0;
   const model = String(raw.model || api?.model || '').trim();
   const freshSession = raw.freshSession !== false;
+  const sessionIdleMinutes = Math.min(240, Math.max(1, Math.round(Number(raw.sessionIdleMinutes) || ACP_DEFAULTS.sessionIdleMinutes)));
+  const sessionMaxTurns = Math.min(50, Math.max(2, Math.round(Number(raw.sessionMaxTurns) || ACP_DEFAULTS.sessionMaxTurns)));
   const timeoutMs = Math.max(5000, Number(raw.timeoutMs || api?.timeoutMs) || ACP_DEFAULTS.timeoutMs);
   const env = (raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) ? { ...raw.env } : {};
-  return { command, args, cwd, remoteCwd, mcpPort, model, freshSession, timeoutMs, env };
+  return { command, args, cwd, remoteCwd, mcpPort, model, freshSession, sessionIdleMinutes, sessionMaxTurns, timeoutMs, env };
 }
 
 /**
@@ -310,12 +320,73 @@ class AcpStdioConnection {
   }
 }
 
-// Persistent session cache used ONLY when freshSession=false.
-const persistentSessions = new Map();
-
+// Persistent per-chat session pool used ONLY when freshSession=false.
 export function clearAcpSession(sessionKey) {
-  if (sessionKey) persistentSessions.delete(String(sessionKey));
-  else persistentSessions.clear();
+  defaultAcpSessionPool.invalidate(sessionKey);
+}
+
+function resolveRequestedEffort(model = '', thinking = null) {
+  const effortMatch = /-(low|medium|high|xhigh|max)$/i.exec(String(model || ''));
+  if (effortMatch) return effortMatch[1].toLowerCase();
+  if (thinking?.enabled === false) return 'low';
+  const mode = String(thinking?.mode || '').trim().toLowerCase();
+  return /^(low|medium|high|xhigh|max)$/.test(mode) ? mode : '';
+}
+
+async function applySessionConfigOptions(conn, session, sessionId, cfg, thinking, signal) {
+  if (!cfg.model || !Array.isArray(session?.configOptions)) return;
+  const modelOpt = session.configOptions.find((o) => o?.id === 'model');
+  if (modelOpt) {
+    const opts = Array.isArray(modelOpt.options) ? modelOpt.options.map((x) => String(x?.value || '')) : [];
+    const baseSlug = cfg.model.replace(/-(?:low|medium|high|xhigh|max)$/i, '');
+    const resolvedModel = !opts.length || opts.includes(cfg.model)
+      ? cfg.model
+      : (opts.includes(baseSlug) ? baseSlug : '');
+    if (resolvedModel) {
+      await conn.request('session/set_config_option', {
+        sessionId,
+        configId: 'model',
+        value: resolvedModel
+      }, Math.min(15000, cfg.timeoutMs), signal);
+    }
+  }
+  const effortOpt = session.configOptions.find(
+    (o) => o?.id === 'thought_level' || o?.category === 'thought_level' || o?.id === 'effort' || o?.id === 'reasoning_effort'
+  );
+  const requestedEffort = resolveRequestedEffort(cfg.model, thinking);
+  if (requestedEffort && effortOpt) {
+    const effOpts = Array.isArray(effortOpt.options) ? effortOpt.options.map((x) => String(x?.value || '').toLowerCase()) : [];
+    if (!effOpts.length || effOpts.includes(requestedEffort)) {
+      await conn.request('session/set_config_option', {
+        sessionId,
+        configId: effortOpt.id,
+        value: requestedEffort
+      }, Math.min(15000, cfg.timeoutMs), signal).catch(() => { /* ignore optional effort failure */ });
+    }
+  }
+}
+
+export function normalizeAcpUsage(u = {}) {
+  const rawInputTokens = Number(u?.inputTokens ?? u?.input_tokens ?? u?.prompt_tokens) || 0;
+  const completionTokens = Number(u?.outputTokens ?? u?.output_tokens ?? u?.completion_tokens) || 0;
+  const cachedTokens = Number(u?.cachedReadTokens ?? u?.cacheReadTokens ?? u?.cache_read_tokens ?? 0) || 0;
+  const thinkingTokens = Number(u?.thoughtTokens ?? u?.thinkingTokens ?? u?.thinking_tokens ?? 0) || 0;
+  const reportedTotal = Number(u?.totalTokens ?? u?.total_tokens) || 0;
+  const inputExcludesCache = cachedTokens > 0 && (
+    reportedTotal > 0
+      ? Math.abs((rawInputTokens + cachedTokens + completionTokens) - reportedTotal)
+        < Math.abs((rawInputTokens + completionTokens) - reportedTotal)
+      : rawInputTokens < cachedTokens
+  );
+  const promptTokens = inputExcludesCache ? (rawInputTokens + cachedTokens) : rawInputTokens;
+  if (!promptTokens && !completionTokens) return null;
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: promptTokens + completionTokens,
+    prompt_tokens_details: { cached_tokens: cachedTokens },
+    completion_tokens_details: { reasoning_tokens: thinkingTokens }
+  };
 }
 
 /**
@@ -331,10 +402,21 @@ export async function acpChatCompletion({
 } = {}) {
   const cfg = normalizeAcpConfig(api);
   const hasTools = Array.isArray(tools) && tools.length > 0;
+  const compactPayload = api?.acp?.compactPayload !== false;
+  const requestedEffort = resolveRequestedEffort(cfg.model, thinking);
+  const systemHash = computeAcpSystemHash({
+    messages,
+    model: cfg.model,
+    effort: requestedEffort,
+    tools,
+    compactSystem: compactPayload
+  });
+
   let cancelAfterCaptureTimer = null;
   let cancelSent = false;
   let activeSessionId = null;
   let conn = null;
+  let markedInFlight = false;
   const scheduleCancelAfterTool = () => {
     if (api?.acp?.cancelAfterToolCapture === false || cancelSent) return;
     clearTimeout(cancelAfterCaptureTimer);
@@ -346,7 +428,6 @@ export async function acpChatCompletion({
     }, 300);
     cancelAfterCaptureTimer.unref?.();
   };
-  const compactPayload = api?.acp?.compactPayload !== false;
   const mcpServer = hasTools ? new AcpToolMcpServer(tools, { port: cfg.mcpPort, onCall: scheduleCancelAfterTool, compact: compactPayload }) : null;
   let mcpInfo = null;
   const textChunks = [];
@@ -357,7 +438,7 @@ export async function acpChatCompletion({
     const toolName = String(msg.params?.toolCall?.name || '').trim();
     const options = Array.isArray(msg.params?.options) ? msg.params.options : [];
     const allowOpt = options.find((o) => o?.kind === 'allow_once' || o?.kind === 'allow_always') || options[0];
-    const denyOpt = options.find((o) => o?.kind === 'reject_once' || o?.kind === 'reject_always');  // 不兜底取最后一项：它可能恰好是 allow
+    const denyOpt = options.find((o) => o?.kind === 'reject_once' || o?.kind === 'reject_always');
     // Security gate: auto-approve ONLY our virtual decision-capture MCP server tools;
     // hard-deny every built-in host/shell/file tool to block QQ prompt injection.
     const mcpPrefix = 'mcp_qq-agent-tools_';
@@ -422,83 +503,96 @@ export async function acpChatCompletion({
     }
 
     const sessionCwd = cfg.remoteCwd || cfg.cwd;
-    const reuseId = (!cfg.freshSession && sessionKey) ? persistentSessions.get(String(sessionKey)) : null;
-    let session;
-    if (reuseId) {
-      try {
-        session = await conn.request('session/resume', {
-          sessionId: reuseId,
-          cwd: sessionCwd,
-          mcpServers
-        }, Math.min(30000, cfg.timeoutMs), signal);
-      } catch {
-        persistentSessions.delete(String(sessionKey));
-        session = null;
-      }
+    const buildSeedBlocks = () => buildAcpPromptBlocks(messages, { imagesSupported, hasTools, compactSystem: compactPayload });
+    const usePool = !cfg.freshSession && Boolean(String(sessionKey || '').trim());
+    const plan = usePool
+      ? defaultAcpSessionPool.prepareTurn({
+        sessionKey,
+        messages,
+        systemHash,
+        imagesSupported,
+        idleMs: cfg.sessionIdleMinutes * 60_000,
+        maxTurns: cfg.sessionMaxTurns,
+        buildSeedBlocks
+      })
+      : { mode: 'stateless', promptBlocks: buildSeedBlocks(), snapshot: null, closeAfterPrompt: true };
+
+    if (usePool && plan.mode !== 'stateless') {
+      defaultAcpSessionPool.markInFlight(sessionKey, true);
+      markedInFlight = true;
     }
-    if (!session) {
-      session = await conn.request('session/new', {
+
+    let effectiveMode = plan.mode;
+    let effectiveSnapshot = plan.snapshot;
+    let effectiveCloseAfter = Boolean(plan.closeAfterPrompt);
+    let promptResult = null;
+
+    const runFreshSeed = async () => {
+      textChunks.length = 0;
+      thoughtChunks.length = 0;
+      cancelSent = false;
+      clearTimeout(cancelAfterCaptureTimer);
+      cancelAfterCaptureTimer = null;
+      if (mcpServer) {
+        mcpServer.calls = [];
+        mcpServer.active = true;
+      }
+      const session = await conn.request('session/new', {
         cwd: sessionCwd,
         mcpServers
       }, Math.min(30000, cfg.timeoutMs), signal);
-    }
-    activeSessionId = String(session?.sessionId || session?.session_id || '');
-    if (!activeSessionId) throw new Error('ACP session/new returned no sessionId');
+      activeSessionId = String(session?.sessionId || session?.session_id || '');
+      if (!activeSessionId) throw new Error('ACP session/new returned no sessionId');
+      await applySessionConfigOptions(conn, session, activeSessionId, cfg, thinking, signal);
+      return await conn.request('session/prompt', {
+        sessionId: activeSessionId,
+        prompt: buildSeedBlocks()
+      }, cfg.timeoutMs, signal);
+    };
 
-    if (cfg.model && Array.isArray(session?.configOptions)) {
-      const modelOpt = session.configOptions.find((o) => o?.id === 'model');
-      if (modelOpt) {
-        const opts = Array.isArray(modelOpt.options) ? modelOpt.options.map((x) => String(x?.value || '')) : [];
-        const baseSlug = cfg.model.replace(/-(?:low|medium|high|xhigh|max)$/i, '');
-        const resolvedModel = !opts.length || opts.includes(cfg.model)
-          ? cfg.model
-          : (opts.includes(baseSlug) ? baseSlug : '');
-        if (resolvedModel) {
-          await conn.request('session/set_config_option', {
-            sessionId: activeSessionId,
-            configId: 'model',
-            value: resolvedModel
-          }, Math.min(15000, cfg.timeoutMs), signal);
-        }
+    if (effectiveMode === 'resume-turn' || effectiveMode === 'resume-intra') {
+      try {
+        const session = await conn.request('session/resume', {
+          sessionId: plan.sessionId,
+          cwd: sessionCwd,
+          mcpServers
+        }, Math.min(30000, cfg.timeoutMs), signal);
+        activeSessionId = String(session?.sessionId || session?.session_id || plan.sessionId || '');
+        if (!activeSessionId) throw new Error('ACP session/resume returned no sessionId');
+        await applySessionConfigOptions(conn, session, activeSessionId, cfg, thinking, signal);
+        promptResult = await conn.request('session/prompt', {
+          sessionId: activeSessionId,
+          prompt: plan.promptBlocks
+        }, cfg.timeoutMs, signal);
+      } catch (resumeErr) {
+        // Fallback transparently to a fresh full seed if resume failed before any tool call was captured.
+        if (signal?.aborted || (mcpServer && mcpServer.getToolCalls().length > 0)) throw resumeErr;
+        defaultAcpSessionPool.invalidate(sessionKey, { isFallback: true });
+        effectiveMode = 'seed';
+        effectiveSnapshot = collectSeedSnapshot(messages, imagesSupported);
+        effectiveCloseAfter = cfg.sessionMaxTurns <= 1;
+        promptResult = await runFreshSeed();
       }
-      const effortMatch = /-(low|medium|high|xhigh|max)$/i.exec(cfg.model);
-      const effortOpt = session.configOptions.find((o) => o?.id === 'thought_level' || o?.category === 'thought_level' || o?.id === 'effort' || o?.id === 'reasoning_effort');
-      const requestedEffort = effortMatch
-        ? effortMatch[1].toLowerCase()
-        : (thinking?.enabled === false
-          ? 'low'
-          : (/^(low|medium|high|xhigh|max)$/i.test(String(thinking?.mode || '')) ? String(thinking.mode).toLowerCase() : ''));
-      if (requestedEffort && effortOpt) {
-        const effVal = requestedEffort;
-        const effOpts = Array.isArray(effortOpt.options) ? effortOpt.options.map((x) => String(x?.value || '').toLowerCase()) : [];
-        if (!effOpts.length || effOpts.includes(effVal)) {
-          await conn.request('session/set_config_option', {
-            sessionId: activeSessionId,
-            configId: effortOpt.id,
-            value: effVal
-          }, Math.min(15000, cfg.timeoutMs), signal).catch(() => {});
-        }
-      }
+    } else {
+      promptResult = await runFreshSeed();
     }
 
-    const prompt = buildAcpPromptBlocks(messages, { imagesSupported, hasTools, compactSystem: compactPayload });
-    const promptResult = await conn.request('session/prompt', {
-      sessionId: activeSessionId,
-      prompt
-    }, cfg.timeoutMs, signal);
     clearTimeout(cancelAfterCaptureTimer);
     cancelAfterCaptureTimer = null;
-
     if (mcpServer) mcpServer.active = false;
 
-    if (cfg.freshSession) {
-      await conn.request('session/close', { sessionId: activeSessionId }, 5000).catch(() => {});
-    } else if (sessionKey) {
-      persistentSessions.delete(String(sessionKey));
-      persistentSessions.set(String(sessionKey), activeSessionId);
-      while (persistentSessions.size > 64) {
-        persistentSessions.delete(persistentSessions.keys().next().value);
-      }
+    if (cfg.freshSession || !usePool || effectiveMode === 'stateless' || effectiveCloseAfter) {
+      await conn.request('session/close', { sessionId: activeSessionId }, 5000).catch(() => { /* ignore close error */ });
+    }
+    if (usePool && effectiveMode !== 'stateless') {
+      defaultAcpSessionPool.commitSuccess(sessionKey, {
+        sessionId: activeSessionId,
+        systemHash,
+        mode: effectiveMode,
+        snapshot: effectiveSnapshot,
+        closeAfterPrompt: effectiveCloseAfter
+      });
+      markedInFlight = false;
     }
 
     const toolCalls = mcpServer ? mcpServer.getToolCalls() : [];
@@ -512,20 +606,7 @@ export async function acpChatCompletion({
       ...(reasoningText ? { reasoning_content: reasoningText } : {}),
       ...(toolCalls.length ? { tool_calls: toolCalls } : {})
     };
-    const u = promptResult?.usage || {};
-    const promptTokens = Number(u.inputTokens ?? u.input_tokens ?? u.prompt_tokens) || 0;
-    const completionTokens = Number(u.outputTokens ?? u.output_tokens ?? u.completion_tokens) || 0;
-    const cachedTokens = Number(u.cachedReadTokens ?? u.cacheReadTokens ?? u.cache_read_tokens ?? 0) || 0;
-    const thinkingTokens = Number(u.thoughtTokens ?? u.thinkingTokens ?? u.thinking_tokens ?? 0) || 0;
-    const usage = (promptTokens || completionTokens)
-      ? {
-          prompt_tokens: promptTokens,
-          completion_tokens: completionTokens,
-          total_tokens: promptTokens + completionTokens,
-          prompt_tokens_details: { cached_tokens: cachedTokens },
-          completion_tokens_details: { reasoning_tokens: thinkingTokens }
-        }
-      : null;
+    const usage = normalizeAcpUsage(promptResult?.usage || {});
 
     return {
       choices: [{
@@ -536,8 +617,9 @@ export async function acpChatCompletion({
       model: cfg.model || 'acp'
     };
   } finally {
+    if (markedInFlight) defaultAcpSessionPool.markInFlight(sessionKey, false);
     clearTimeout(cancelAfterCaptureTimer);
-    await conn?.close().catch(() => {});
-    await mcpServer?.close().catch(() => {});
+    await conn?.close().catch(() => { /* ignore conn close error */ });
+    await mcpServer?.close().catch(() => { /* ignore mcp close error */ });
   }
 }

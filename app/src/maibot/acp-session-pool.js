@@ -1,0 +1,482 @@
+// Per-chat stateful ACP session pool with incremental context delta slicing and cache reuse.
+// Keeps 0 MB idle agy processes by reusing ACP sessionId via session/resume across calls,
+// while rotating automatically on idle timeout, max turns, persona/config hash change, or retraction.
+import crypto from 'node:crypto';
+import { compactAcpSystemPrompt } from './compact-acp.js';
+
+export const ACP_POOL_DEFAULTS = Object.freeze({
+  sessionIdleMinutes: 30,
+  sessionMaxTurns: 12,
+  maxCachedSessions: 64,
+  maxSeenMessageIds: 400,
+  maxSeenImageHashes: 64
+});
+
+const DATA_URL_RE = /^data:([^;]+);base64,(.+)$/i;
+const MSG_LINE_RE = /^\[[\d-]+\s+[\d:]+\]\s+#(-?\d+)\s+.*$/gm;
+
+const MEMORY_SECTION_PREFIXES = [
+  '【记忆】',
+  '【对群友的全局印象】',
+  '【相关长期记忆】',
+  '【本群梗库】'
+];
+
+const OMIT_ON_RESUME_PREFIXES = [
+  '【可用表情包】',
+  '【可用技能】',
+  '【上次会话交接】'
+];
+
+function sha256(text) {
+  return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
+}
+
+function capSet(set, limit) {
+  while (set.size > limit) {
+    const oldest = set.values().next().value;
+    set.delete(oldest);
+  }
+}
+
+export function extractTextAndImages(content, { imagesSupported = true } = {}) {
+  const textParts = [];
+  const images = [];
+  if (typeof content === 'string') {
+    textParts.push(content);
+  } else if (Array.isArray(content)) {
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue;
+      if (part.type === 'text' && typeof part.text === 'string') {
+        textParts.push(part.text);
+      } else if (part.type === 'image_url') {
+        const url = String(part.image_url?.url || '').trim();
+        const m = DATA_URL_RE.exec(url);
+        if (m && imagesSupported) {
+          images.push({
+            mimeType: m[1],
+            data: m[2],
+            hash: sha256(m[2]).slice(0, 16)
+          });
+        } else if (url) {
+          textParts.push(`[Image URL: ${url.slice(0, 200)}]`);
+        }
+      }
+    }
+  }
+  return { text: textParts.join('\n'), images };
+}
+
+export function computeAcpSystemHash({
+  messages = [],
+  model = '',
+  effort = '',
+  tools = null,
+  compactSystem = true
+} = {}) {
+  const sysParts = [];
+  for (const msg of Array.isArray(messages) ? messages : []) {
+    if (!msg || typeof msg !== 'object') continue;
+    const role = String(msg.role || '');
+    if (role !== 'system' && role !== 'developer') continue;
+    const { text } = extractTextAndImages(msg.content, { imagesSupported: false });
+    const trimmed = text.trim();
+    if (trimmed) sysParts.push(compactSystem ? compactAcpSystemPrompt(trimmed) : trimmed);
+  }
+  const toolNames = Array.isArray(tools)
+    ? tools.map((t) => String(t?.function?.name || t?.name || '').trim()).filter(Boolean).sort()
+    : [];
+  const payload = `${sysParts.join('\n')}\n|model=${model}|effort=${effort}|tools=${toolNames.join(',')}`;
+  return sha256(payload);
+}
+
+function extractMessageLines(text) {
+  const out = [];
+  const src = String(text || '');
+  MSG_LINE_RE.lastIndex = 0;
+  let match;
+  while ((match = MSG_LINE_RE.exec(src)) !== null) {
+    out.push({ id: match[1], line: match[0] });
+  }
+  return out;
+}
+
+function splitSections(text) {
+  const src = String(text || '');
+  if (!src.trim()) return [];
+  return src.split(/(?=^【)/m).map((s) => s.trim()).filter(Boolean);
+}
+
+function isMemorySection(sec) {
+  return MEMORY_SECTION_PREFIXES.some((p) => sec.startsWith(p));
+}
+
+function isOmittedStaticSection(sec) {
+  return OMIT_ON_RESUME_PREFIXES.some((p) => sec.startsWith(p));
+}
+
+function computeMemoryFingerprint(sections) {
+  const mem = sections.filter(isMemorySection);
+  return mem.length ? sha256(mem.join('\n\n')) : '';
+}
+
+function hasRetractionInvalidation(userText, seenMessageIds) {
+  const src = String(userText || '');
+  if (src.includes('撤回了一条消息')) return true;
+  if (!src.includes('[已撤回]') || !seenMessageIds?.size) return false;
+  for (const { id, line } of extractMessageLines(src)) {
+    if (line.includes('[已撤回]') && seenMessageIds.has(id)) return true;
+  }
+  return false;
+}
+
+export function collectSeedSnapshot(messages, imagesSupported) {
+  const seenMessageIds = new Set();
+  const seenImageHashes = new Set();
+  const userSections = [];
+  for (const msg of Array.isArray(messages) ? messages : []) {
+    if (!msg || typeof msg !== 'object') continue;
+    const role = String(msg.role || 'user');
+    if (role === 'system' || role === 'developer') continue;
+    const { text, images } = extractTextAndImages(msg.content, { imagesSupported });
+    for (const { id } of extractMessageLines(text)) seenMessageIds.add(id);
+    for (const img of images) seenImageHashes.add(img.hash);
+    if (role === 'user') userSections.push(...splitSections(text));
+  }
+  capSet(seenMessageIds, ACP_POOL_DEFAULTS.maxSeenMessageIds);
+  capSet(seenImageHashes, ACP_POOL_DEFAULTS.maxSeenImageHashes);
+  return {
+    seenMessageIds,
+    seenImageHashes,
+    lastMemoryFingerprint: computeMemoryFingerprint(userSections),
+    messagesLen: Array.isArray(messages) ? messages.length : 0
+  };
+}
+
+function buildIncrementalTurnBlocks(userMsg, entry, { imagesSupported = true, maxTurns = 12 } = {}) {
+  const { text, images } = extractTextAndImages(userMsg?.content, { imagesSupported });
+  const sections = splitSections(text);
+  const nextTurn = entry.turns + 1;
+  const addedMessageIds = [];
+  const addedImageHashes = [];
+  const blocks = [];
+
+  const header = `【增量续聊（第 ${nextTurn}/${maxTurns} 轮）】上一轮你的工具调用已由宿主执行完毕；请继续沿用本会话开头的【角色设定】与规则处理下方增量上下文。`;
+  const textOut = [header];
+
+  const hasPastSection = sections.some((s) => s.startsWith('【过去状态】'));
+  const hasWakeSection = sections.some((s) => s.startsWith('【本次唤醒】'));
+  const currentMemFp = computeMemoryFingerprint(sections);
+  const memoryChanged = Boolean(currentMemFp) && currentMemFp !== entry.lastMemoryFingerprint;
+
+  if (!hasPastSection && !hasWakeSection) {
+    if (text.trim()) textOut.push(text.trim());
+    for (const { id } of extractMessageLines(text)) addedMessageIds.push(id);
+  } else {
+    for (const sec of sections) {
+      if (sec.startsWith('【过去状态】')) {
+        const lines = extractMessageLines(sec);
+        const unseen = [];
+        for (const item of lines) {
+          addedMessageIds.push(item.id);
+          if (!entry.seenMessageIds.has(item.id)) unseen.push(item.line);
+        }
+        if (unseen.length) {
+          textOut.push(['【上轮之后补齐的聊天记录】', ...unseen].join('\n'));
+        }
+        continue;
+      }
+      if (isOmittedStaticSection(sec)) continue;
+      if (isMemorySection(sec)) {
+        if (memoryChanged) {
+          textOut.push(sec);
+        }
+        continue;
+      }
+      if (sec.startsWith('【本次唤醒】')) {
+        for (const { id } of extractMessageLines(sec)) addedMessageIds.push(id);
+      }
+      textOut.push(sec);
+    }
+  }
+
+  const attachedImages = [];
+  let skippedImages = 0;
+  for (const img of images) {
+    if (entry.seenImageHashes.has(img.hash)) {
+      skippedImages += 1;
+      continue;
+    }
+    addedImageHashes.push(img.hash);
+    attachedImages.push({ type: 'image', mimeType: img.mimeType, data: img.data });
+  }
+  if (skippedImages > 0) {
+    textOut.push(`[Image already shown earlier in session x${skippedImages}]`);
+  }
+
+  blocks.push({ type: 'text', text: textOut.join('\n\n') });
+  for (const imgBlock of attachedImages) blocks.push(imgBlock);
+
+  return {
+    promptBlocks: blocks,
+    snapshot: {
+      addedMessageIds,
+      addedImageHashes,
+      lastMemoryFingerprint: currentMemFp || entry.lastMemoryFingerprint,
+      messagesLen: 2
+    }
+  };
+}
+
+function buildIntraTurnBlocks(tailMessages, entry, { imagesSupported = true } = {}) {
+  const blocks = [];
+  const textOut = ['【同轮工具结果与补充消息】'];
+  const attachedImages = [];
+  const addedMessageIds = [];
+  const addedImageHashes = [];
+  let usefulCount = 0;
+
+  for (const msg of tailMessages) {
+    if (!msg || typeof msg !== 'object') continue;
+    const role = String(msg.role || '');
+    if (role === 'assistant' || role === 'system' || role === 'developer') continue;
+    const { text, images } = extractTextAndImages(msg.content, { imagesSupported });
+    for (const { id } of extractMessageLines(text)) addedMessageIds.push(id);
+    if (role === 'tool') {
+      const label = String(msg.name || msg.tool_call_id || 'tool').trim();
+      textOut.push(`【工具返回：${label}】\n${text}`);
+      usefulCount += 1;
+    } else if (role === 'user') {
+      if (text.trim()) {
+        textOut.push(text.trim());
+        usefulCount += 1;
+      }
+    }
+    for (const img of images) {
+      if (entry.seenImageHashes.has(img.hash)) {
+        textOut.push('[Image already shown earlier in session]');
+        continue;
+      }
+      addedImageHashes.push(img.hash);
+      attachedImages.push({ type: 'image', mimeType: img.mimeType, data: img.data });
+      usefulCount += 1;
+    }
+  }
+
+  if (!usefulCount) return null;
+  blocks.push({ type: 'text', text: textOut.join('\n\n') });
+  for (const imgBlock of attachedImages) blocks.push(imgBlock);
+  return {
+    promptBlocks: blocks,
+    snapshot: {
+      addedMessageIds,
+      addedImageHashes,
+      lastMemoryFingerprint: entry.lastMemoryFingerprint
+    }
+  };
+}
+
+export class AcpSessionPool {
+  constructor({ maxEntries = ACP_POOL_DEFAULTS.maxCachedSessions } = {}) {
+    this.maxEntries = Math.max(1, Number(maxEntries) || ACP_POOL_DEFAULTS.maxCachedSessions);
+    this.entries = new Map();
+    this.stats = {
+      totalSeeds: 0,
+      totalResumes: 0,
+      resumeFallbacks: 0
+    };
+  }
+
+  getStats() {
+    return {
+      activeSessions: this.entries.size,
+      totalSeeds: this.stats.totalSeeds,
+      totalResumes: this.stats.totalResumes,
+      resumeFallbacks: this.stats.resumeFallbacks
+    };
+  }
+
+  getEntry(sessionKey) {
+    return sessionKey ? (this.entries.get(String(sessionKey)) || null) : null;
+  }
+
+  markInFlight(sessionKey, flag) {
+    if (!sessionKey) return;
+    const entry = this.entries.get(String(sessionKey));
+    if (entry) entry.inFlight = Boolean(flag);
+  }
+
+  invalidate(sessionKey, { isFallback = false } = {}) {
+    if (sessionKey) this.entries.delete(String(sessionKey));
+    else this.entries.clear();
+    if (isFallback) this.stats.resumeFallbacks += 1;
+  }
+
+  reset() {
+    this.entries.clear();
+    this.stats = { totalSeeds: 0, totalResumes: 0, resumeFallbacks: 0 };
+  }
+
+  prepareTurn({
+    sessionKey = '',
+    messages = [],
+    systemHash = '',
+    imagesSupported = true,
+    idleMs = ACP_POOL_DEFAULTS.sessionIdleMinutes * 60_000,
+    maxTurns = ACP_POOL_DEFAULTS.sessionMaxTurns,
+    now = Date.now(),
+    buildSeedBlocks
+  } = {}) {
+    const key = String(sessionKey || '').trim();
+    if (!key) {
+      return { mode: 'stateless', promptBlocks: buildSeedBlocks(), snapshot: null, closeAfterPrompt: true };
+    }
+
+    const entry = this.entries.get(key) || null;
+    if (entry?.inFlight) {
+      return { mode: 'stateless', promptBlocks: buildSeedBlocks(), snapshot: null, closeAfterPrompt: true };
+    }
+
+    const hasAssistantOrTool = (Array.isArray(messages) ? messages : [])
+      .some((m) => m && (m.role === 'assistant' || m.role === 'tool'));
+    const lastUserMsg = [...(Array.isArray(messages) ? messages : [])]
+      .reverse()
+      .find((m) => m && m.role === 'user');
+    const lastUserText = lastUserMsg ? extractTextAndImages(lastUserMsg.content, { imagesSupported: false }).text : '';
+
+    const expired = !entry || (now - entry.lastActiveAt > idleMs);
+    const hashMismatch = Boolean(entry && entry.systemHash !== systemHash);
+    const overTurns = Boolean(entry && !hasAssistantOrTool && entry.turns >= maxTurns);
+    const retracted = Boolean(entry && hasRetractionInvalidation(lastUserText, entry.seenMessageIds));
+
+    if (!entry || expired || hashMismatch || overTurns || retracted) {
+      const retireSessionId = entry?.sessionId || '';
+      if (entry) this.entries.delete(key);
+      return {
+        mode: 'seed',
+        retireSessionId,
+        promptBlocks: buildSeedBlocks(),
+        snapshot: collectSeedSnapshot(messages, imagesSupported),
+        closeAfterPrompt: maxTurns <= 1
+      };
+    }
+
+    if (hasAssistantOrTool) {
+      if (messages.length > entry.lastSyncedMessagesLen) {
+        const tail = messages.slice(entry.lastSyncedMessagesLen);
+        const intra = buildIntraTurnBlocks(tail, entry, { imagesSupported });
+        if (intra) {
+          intra.snapshot.messagesLen = messages.length;
+          return {
+            mode: 'resume-intra',
+            sessionId: entry.sessionId,
+            promptBlocks: intra.promptBlocks,
+            snapshot: intra.snapshot,
+            closeAfterPrompt: false
+          };
+        }
+      }
+      this.entries.delete(key);
+      return {
+        mode: 'seed',
+        retireSessionId: entry.sessionId,
+        promptBlocks: buildSeedBlocks(),
+        snapshot: collectSeedSnapshot(messages, imagesSupported),
+        closeAfterPrompt: maxTurns <= 1
+      };
+    }
+
+    if (!lastUserMsg) {
+      this.entries.delete(key);
+      return {
+        mode: 'seed',
+        retireSessionId: entry.sessionId,
+        promptBlocks: buildSeedBlocks(),
+        snapshot: collectSeedSnapshot(messages, imagesSupported),
+        closeAfterPrompt: maxTurns <= 1
+      };
+    }
+
+    const inc = buildIncrementalTurnBlocks(lastUserMsg, entry, { imagesSupported, maxTurns });
+    inc.snapshot.messagesLen = messages.length;
+    const closeAfterPrompt = (entry.turns + 1) >= maxTurns;
+    return {
+      mode: 'resume-turn',
+      sessionId: entry.sessionId,
+      promptBlocks: inc.promptBlocks,
+      snapshot: inc.snapshot,
+      closeAfterPrompt
+    };
+  }
+
+  commitSuccess(sessionKey, {
+    sessionId = '',
+    systemHash = '',
+    mode = 'seed',
+    snapshot = null,
+    closeAfterPrompt = false,
+    now = Date.now()
+  } = {}) {
+    const key = String(sessionKey || '').trim();
+    if (!key || mode === 'stateless') return;
+
+    if (mode === 'seed') this.stats.totalSeeds += 1;
+    else if (mode === 'resume-turn' || mode === 'resume-intra') this.stats.totalResumes += 1;
+
+    if (closeAfterPrompt || !sessionId) {
+      this.entries.delete(key);
+      return;
+    }
+
+    const prev = this.entries.get(key);
+    let next;
+    if (mode === 'seed' || !prev || prev.sessionId !== sessionId) {
+      next = {
+        sessionId: String(sessionId),
+        systemHash: String(systemHash || ''),
+        turns: 1,
+        createdAt: now,
+        lastActiveAt: now,
+        seenMessageIds: new Set(snapshot?.seenMessageIds || []),
+        seenImageHashes: new Set(snapshot?.seenImageHashes || []),
+        lastMemoryFingerprint: String(snapshot?.lastMemoryFingerprint || ''),
+        lastSyncedMessagesLen: Number(snapshot?.messagesLen) || 0,
+        inFlight: false
+      };
+    } else {
+      next = prev;
+      next.lastActiveAt = now;
+      next.inFlight = false;
+      if (mode === 'resume-turn') next.turns += 1;
+      for (const id of snapshot?.addedMessageIds || []) next.seenMessageIds.add(id);
+      for (const h of snapshot?.addedImageHashes || []) next.seenImageHashes.add(h);
+      if (snapshot?.lastMemoryFingerprint !== undefined) {
+        next.lastMemoryFingerprint = String(snapshot.lastMemoryFingerprint || '');
+      }
+      if (Number.isFinite(Number(snapshot?.messagesLen))) {
+        next.lastSyncedMessagesLen = Number(snapshot.messagesLen);
+      }
+    }
+
+    capSet(next.seenMessageIds, ACP_POOL_DEFAULTS.maxSeenMessageIds);
+    capSet(next.seenImageHashes, ACP_POOL_DEFAULTS.maxSeenImageHashes);
+
+    // Refresh LRU order
+    this.entries.delete(key);
+    this.entries.set(key, next);
+    while (this.entries.size > this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      this.entries.delete(oldestKey);
+    }
+  }
+}
+
+export const defaultAcpSessionPool = new AcpSessionPool();
+
+export function getAcpSessionPoolStats() {
+  return defaultAcpSessionPool.getStats();
+}
+
+export function resetAcpSessionPool() {
+  defaultAcpSessionPool.reset();
+}

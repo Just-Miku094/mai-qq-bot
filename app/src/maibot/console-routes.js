@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { acpChatCompletion, normalizeAcpConfig } from './acp-client.js';
+import { getAcpSessionPoolStats } from './acp-session-pool.js';
 
 const ACP_ALLOWED_BASENAMES = new Set(['agy', 'agy.exe', 'dsh', 'ssh']);
 const UNTRUSTED = { error: '请求来源不被信任，已拒绝。' };
@@ -36,6 +37,9 @@ export function acpStatusOf(cfg, home = os.homedir()) {
     commandExists,
     model: acp.model,
     freshSession: acp.freshSession,
+    sessionIdleMinutes: acp.sessionIdleMinutes,
+    sessionMaxTurns: acp.sessionMaxTurns,
+    sessionPool: getAcpSessionPoolStats(),
     timeoutMs: acp.timeoutMs,
     loggedIn: acct.loggedIn,
     account: acct.account

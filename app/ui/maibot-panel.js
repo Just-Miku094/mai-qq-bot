@@ -55,15 +55,17 @@ import { esc } from './core/dom.js';
     return `
       <div class="field" style="margin-top:14px">
         <label>MaiBot ACP 通道（官方 agy acp，每轮新开会话）</label>
-        <div class="hint" id="maibot-acp-state">当前通道：${esc(channel)} · ${login} · agy ${s.commandExists ? '存在' : '未找到'}</div>
+        <div class="hint" id="maibot-acp-state">当前通道：${esc(channel)} · ${login} · agy ${s.commandExists ? '存在' : '未找到'}${!s.freshSession && s.sessionPool ? ` · 活跃专属会话 ${Number(s.sessionPool.activeSessions) || 0} 个（续聊 ${Number(s.sessionPool.totalResumes) || 0} 次）` : ''}</div>
         <div class="field-row" style="margin-top:8px">
           <label class="field"><span>agy 路径</span><input id="cfg-acp-command" type="text" value="${esc(s.command || '')}" /></label>
           <label class="field"><span>模型</span><input id="cfg-acp-model" type="text" list="cfg-acp-model-list" value="${esc(s.model || 'gemini-4-hydrogen')}" />
             <datalist id="cfg-acp-model-list">${ACP_MODELS.map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist></label>
           <label class="field"><span>超时（毫秒）</span><input id="cfg-acp-timeout" type="number" min="5000" max="300000" step="1000" value="${esc(s.timeoutMs || 90000)}" /></label>
+          <label class="field"><span>空闲换窗（分钟）</span><input id="cfg-acp-idle-min" type="number" min="1" max="240" step="1" value="${esc(s.sessionIdleMinutes || 30)}" /></label>
+          <label class="field"><span>单窗轮数上限</span><input id="cfg-acp-max-turns" type="number" min="2" max="50" step="1" value="${esc(s.sessionMaxTurns || 12)}" /></label>
         </div>
         <label class="checkbox-row"><input type="checkbox" id="cfg-acp-fresh" ${s.freshSession !== false ? 'checked' : ''} />
-          <span>每轮新开会话（隔离反重力上下文，记忆与缓存只用 Bot 自己的）</span></label>
+          <span>每轮强制新开会话（关闭则按群/私聊复用专属会话吃缓存）</span></label>
         <div class="settings-actions">
           <button type="button" class="btn btn-small" id="maibot-acp-test">测试 ACP</button>
           <button type="button" class="btn btn-small btn-primary" id="maibot-acp-enable">启用 ACP 通道</button>
@@ -78,6 +80,8 @@ import { esc } from './core/dom.js';
       command: String(card.querySelector('#cfg-acp-command')?.value || '').trim(),
       model: String(card.querySelector('#cfg-acp-model')?.value || '').trim() || 'gemini-4-hydrogen',
       timeoutMs: Math.round(clamp(card.querySelector('#cfg-acp-timeout')?.value, 5000, 300000, 90000)),
+      sessionIdleMinutes: Math.round(clamp(card.querySelector('#cfg-acp-idle-min')?.value, 1, 240, 30)),
+      sessionMaxTurns: Math.round(clamp(card.querySelector('#cfg-acp-max-turns')?.value, 2, 50, 12)),
       freshSession: card.querySelector('#cfg-acp-fresh')?.checked !== false
     };
   }
@@ -123,6 +127,8 @@ import { esc } from './core/dom.js';
                 cwd: '/mnt/data/qq-agent/data/acp-workspace',
                 model: d.model,
                 freshSession: d.freshSession,
+                sessionIdleMinutes: d.sessionIdleMinutes,
+                sessionMaxTurns: d.sessionMaxTurns,
                 timeoutMs: d.timeoutMs
               }
             }
