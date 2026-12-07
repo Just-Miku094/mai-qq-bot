@@ -59,7 +59,10 @@ export function normalizeAcpConfig(api = {}) {
   const model = String(raw.model || api?.model || '').trim();
   const freshSession = raw.freshSession !== false;
   const sessionIdleMinutes = Math.min(240, Math.max(1, Math.round(Number(raw.sessionIdleMinutes) || ACP_DEFAULTS.sessionIdleMinutes)));
-  const sessionMaxTurns = Math.min(50, Math.max(2, Math.round(Number(raw.sessionMaxTurns) || ACP_DEFAULTS.sessionMaxTurns)));
+  const rawMaxTurns = Number(raw.sessionMaxTurns);
+  const sessionMaxTurns = Number.isFinite(rawMaxTurns) && rawMaxTurns > 0
+    ? Math.min(500, Math.max(2, Math.round(rawMaxTurns)))
+    : 0;
   const timeoutMs = Math.max(5000, Number(raw.timeoutMs || api?.timeoutMs) || ACP_DEFAULTS.timeoutMs);
   const env = (raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) ? { ...raw.env } : {};
   return { command, args, cwd, remoteCwd, mcpPort, model, freshSession, sessionIdleMinutes, sessionMaxTurns, timeoutMs, env };
@@ -570,7 +573,7 @@ export async function acpChatCompletion({
         defaultAcpSessionPool.invalidate(sessionKey, { isFallback: true });
         effectiveMode = 'seed';
         effectiveSnapshot = collectSeedSnapshot(messages, imagesSupported);
-        effectiveCloseAfter = cfg.sessionMaxTurns <= 1;
+        effectiveCloseAfter = cfg.sessionMaxTurns === 1;
         promptResult = await runFreshSeed();
       }
     } else {

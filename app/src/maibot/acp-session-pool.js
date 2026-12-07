@@ -6,7 +6,7 @@ import { compactAcpSystemPrompt } from './compact-acp.js';
 
 export const ACP_POOL_DEFAULTS = Object.freeze({
   sessionIdleMinutes: 30,
-  sessionMaxTurns: 12,
+  sessionMaxTurns: 0,
   maxCachedSessions: 64,
   maxSeenMessageIds: 400,
   maxSeenImageHashes: 64
@@ -153,7 +153,7 @@ export function collectSeedSnapshot(messages, imagesSupported) {
   };
 }
 
-function buildIncrementalTurnBlocks(userMsg, entry, { imagesSupported = true, maxTurns = 12 } = {}) {
+function buildIncrementalTurnBlocks(userMsg, entry, { imagesSupported = true, maxTurns = 0 } = {}) {
   const { text, images } = extractTextAndImages(userMsg?.content, { imagesSupported });
   const sections = splitSections(text);
   const nextTurn = entry.turns + 1;
@@ -161,7 +161,8 @@ function buildIncrementalTurnBlocks(userMsg, entry, { imagesSupported = true, ma
   const addedImageHashes = [];
   const blocks = [];
 
-  const header = `【增量续聊（第 ${nextTurn}/${maxTurns} 轮）】上一轮你的工具调用已由宿主执行完毕；请继续沿用本会话开头的【角色设定】与规则处理下方增量上下文。`;
+  const turnLabel = Number(maxTurns) > 0 ? `第 ${nextTurn}/${maxTurns} 轮` : `第 ${nextTurn} 轮`;
+  const header = `【增量续聊（${turnLabel}）】上一轮你的工具调用已由宿主执行完毕；请继续沿用本会话开头的【角色设定】与规则处理下方增量上下文。`;
   const textOut = [header];
 
   const hasPastSection = sections.some((s) => s.startsWith('【过去状态】'));
@@ -344,9 +345,10 @@ export class AcpSessionPool {
       .find((m) => m && m.role === 'user');
     const lastUserText = lastUserMsg ? extractTextAndImages(lastUserMsg.content, { imagesSupported: false }).text : '';
 
+    const turnCap = Number(maxTurns) > 0 ? Number(maxTurns) : 0;
     const expired = !entry || (now - entry.lastActiveAt > idleMs);
     const hashMismatch = Boolean(entry && entry.systemHash !== systemHash);
-    const overTurns = Boolean(entry && !hasAssistantOrTool && entry.turns >= maxTurns);
+    const overTurns = Boolean(entry && !hasAssistantOrTool && turnCap > 0 && entry.turns >= turnCap);
     const retracted = Boolean(entry && hasRetractionInvalidation(lastUserText, entry.seenMessageIds));
 
     if (!entry || expired || hashMismatch || overTurns || retracted) {
@@ -357,7 +359,7 @@ export class AcpSessionPool {
         retireSessionId,
         promptBlocks: buildSeedBlocks(),
         snapshot: collectSeedSnapshot(messages, imagesSupported),
-        closeAfterPrompt: maxTurns <= 1
+        closeAfterPrompt: turnCap === 1
       };
     }
 
@@ -382,7 +384,7 @@ export class AcpSessionPool {
         retireSessionId: entry.sessionId,
         promptBlocks: buildSeedBlocks(),
         snapshot: collectSeedSnapshot(messages, imagesSupported),
-        closeAfterPrompt: maxTurns <= 1
+        closeAfterPrompt: turnCap === 1
       };
     }
 
@@ -393,13 +395,13 @@ export class AcpSessionPool {
         retireSessionId: entry.sessionId,
         promptBlocks: buildSeedBlocks(),
         snapshot: collectSeedSnapshot(messages, imagesSupported),
-        closeAfterPrompt: maxTurns <= 1
+        closeAfterPrompt: turnCap === 1
       };
     }
 
-    const inc = buildIncrementalTurnBlocks(lastUserMsg, entry, { imagesSupported, maxTurns });
+    const inc = buildIncrementalTurnBlocks(lastUserMsg, entry, { imagesSupported, maxTurns: turnCap });
     inc.snapshot.messagesLen = messages.length;
-    const closeAfterPrompt = (entry.turns + 1) >= maxTurns;
+    const closeAfterPrompt = turnCap > 0 && (entry.turns + 1) >= turnCap;
     return {
       mode: 'resume-turn',
       sessionId: entry.sessionId,

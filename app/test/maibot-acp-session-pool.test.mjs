@@ -91,7 +91,7 @@ test('AcpSessionPool: Turn 1 seeds, Turn 2 sends only incremental delta + unseen
   assert.equal(p2.mode, 'resume-turn');
   assert.equal(p2.sessionId, 'sid-1');
   const t2Text = p2.promptBlocks.map((b) => b.text || '').join('\n');
-  assert.equal(t2Text.includes('【增量续聊（第 2/12 轮）】'), true);
+  assert.equal(t2Text.includes('【增量续聊（第 2 轮）】'), true);
   assert.equal(t2Text.includes('我是测试角色'), false, 'must not resend system prompt');
   assert.equal(t2Text.includes('可用表情包'), false, 'must omit static sticker list');
   assert.equal(t2Text.includes('上次会话交接'), false, 'must omit handoff');
@@ -253,6 +253,22 @@ test('AcpSessionPool: rotates on idle timeout, maxTurns, systemHash change, and 
 
   const pT4 = pool.prepareTurn({ sessionKey: key, messages: baseMsg, systemHash: hash2, idleMs: 30 * 60_000, maxTurns: 3, now: t0 + 36 * 60_000, buildSeedBlocks: seedBlocks });
   assert.equal(pT4.mode, 'seed', 'turn after maxTurns must start a fresh seed');
+
+  // Default maxTurns=0 (idle-only): 20 consecutive active turns never cut off early, only idle timeout rotates
+  const idleKey = 'qq-agent:group:1000003:idle-only';
+  const i1 = pool.prepareTurn({ sessionKey: idleKey, messages: baseMsg, systemHash: hash2, idleMs: 30 * 60_000, now: t0, buildSeedBlocks: seedBlocks });
+  assert.equal(i1.mode, 'seed');
+  assert.equal(i1.closeAfterPrompt, false);
+  pool.commitSuccess(idleKey, { sessionId: 's-idle-1', systemHash: hash2, mode: 'seed', snapshot: i1.snapshot, closeAfterPrompt: false, now: t0 });
+  for (let turn = 2; turn <= 20; turn += 1) {
+    const ts = t0 + (turn - 1) * 60_000;
+    const pt = pool.prepareTurn({ sessionKey: idleKey, messages: baseMsg, systemHash: hash2, idleMs: 30 * 60_000, now: ts, buildSeedBlocks: seedBlocks });
+    assert.equal(pt.mode, 'resume-turn', `turn ${turn} should stay resumed under idle-only rule`);
+    assert.equal(pt.closeAfterPrompt, false);
+    pool.commitSuccess(idleKey, { sessionId: 's-idle-1', systemHash: hash2, mode: 'resume-turn', snapshot: pt.snapshot, closeAfterPrompt: false, now: ts });
+  }
+  const afterIdle = pool.prepareTurn({ sessionKey: idleKey, messages: baseMsg, systemHash: hash2, idleMs: 30 * 60_000, now: t0 + 19 * 60_000 + 31 * 60_000, buildSeedBlocks: seedBlocks });
+  assert.equal(afterIdle.mode, 'seed', 'must rotate once idle exceeds 30 minutes');
 });
 
 test('normalizeAcpUsage & normalizeAcpConfig handle agy split cache accounting and pool defaults', () => {
@@ -272,7 +288,7 @@ test('normalizeAcpUsage & normalizeAcpConfig handle agy split cache accounting a
   const cfgDef = normalizeAcpConfig({ apiFormat: 'acp' });
   assert.equal(cfgDef.freshSession, true);
   assert.equal(cfgDef.sessionIdleMinutes, 30);
-  assert.equal(cfgDef.sessionMaxTurns, 12);
+  assert.equal(cfgDef.sessionMaxTurns, 0);
 
   const cfgCustom = normalizeAcpConfig({ apiFormat: 'acp', acp: { freshSession: false, sessionIdleMinutes: 45, sessionMaxTurns: 15 } });
   assert.equal(cfgCustom.freshSession, false);
