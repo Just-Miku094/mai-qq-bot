@@ -27,7 +27,8 @@ const MEMORY_SECTION_PREFIXES = [
 const OMIT_ON_RESUME_PREFIXES = [
   '【可用表情包】',
   '【可用技能】',
-  '【上次会话交接】'
+  '【上次会话交接】',
+  '【当前对话线程】'
 ];
 
 function sha256(text) {

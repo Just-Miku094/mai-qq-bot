@@ -260,6 +260,22 @@ export class MaiBotHeartFlow {
     this.#scheduleSave();
   }
 
+  observeExternalSelfReply(chatKey, { now = this.now() } = {}) {
+    if (!chatKey) return;
+    const cfg = this.#cfg();
+    const st = this.#decayedState(chatKey, now);
+    const next = {
+      ...st,
+      focus: clamp(Math.max(st.focus, 0.62), 0.08, 1),
+      lastActivityAt: now,
+      lastBotReplyAt: now,
+      updatedAt: now
+    };
+    this.chats.set(chatKey, next);
+    this.#prune(cfg.maxTrackedChats);
+    this.#scheduleSave();
+  }
+
   previewProbability(chatKey, { baseProbability = 50, entries = [], interestKeywords = null, now = this.now() } = {}) {
     const base = clamp(Number(baseProbability), 0, 100);
     const cfg = this.#cfg();

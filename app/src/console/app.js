@@ -70,6 +70,7 @@ import { registerSearchRoutes } from './routes/search.js';
 import { chatCompletion, chatCompletionWithRetry, cachedTokensOfUsage, llmRuntimeStats, addUsage, emptyUsage } from '../llm/llm.js';
 import { MaiBotLearnerManager } from '../maibot/learners.js';
 import { MaiBotHeartFlow } from '../maibot/heartflow.js';
+import { syncExternalSelfEcho } from '../maibot/external-self-sync.js';
 import { registerMaibotRoutes } from '../maibot/console-routes.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { imageGenKeyStale } from '../llm/image-gen.js';
@@ -1545,6 +1546,9 @@ function buildApp({
       if (released !== 'pending') return;   // 'acked' = 只存档，不触发 wake
     }
     if (!isSelf) orchestrator.onIncoming(chatKey, stored);
+    else if (!backlog && !recordOnly && stored?.eventKind !== 'game-secret') {
+      syncExternalSelfEcho({ chatKey, kind, id, stored, segments: options.segments, selfId: onebot.selfId, getConfig, store, heartFlow });
+    }
   }
 
   async function ingestMessage(kind, id, event, arrivedInactive = false, backlog = false) {
@@ -1647,7 +1651,7 @@ function buildApp({
     emit('chat-update', chatKey);
 
     if (!deferred) {
-      await dispatchStoredIncoming({ chatKey, kind, id, stored, isSelf, recordOnly, backlog });
+      await dispatchStoredIncoming({ chatKey, kind, id, stored, segments, isSelf, recordOnly, backlog });
       return;
     }
 
