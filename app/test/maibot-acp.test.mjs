@@ -9,6 +9,7 @@ import {
   buildAcpPromptBlocks,
   clearAcpSession,
   isAcpApi,
+  isAllowedAcpToolPermission,
   normalizeAcpConfig
 } from '../src/maibot/acp-client.js';
 import { chatCompletion } from '../src/llm/llm.js';
@@ -212,6 +213,55 @@ test('normalizeAcpConfig strips --dangerously-skip-permissions and isAcpApi dete
   });
   assert.equal(cfg.args.includes('--dangerously-skip-permissions'), false);
   assert.equal(cfg.freshSession, true);
+});
+
+test('isAllowedAcpToolPermission approves eager and lazy qq-agent-tools MCP calls while blocking host/foreign tools', () => {
+  const srv = new AcpToolMcpServer([
+    { type: 'function', function: { name: 'send_message', description: 'Send QQ message', parameters: { type: 'object' } } },
+    { type: 'function', function: { name: 'send_voice', description: 'Send voice', parameters: { type: 'object' } } }
+  ]);
+
+  // Eager MCP tool names
+  assert.equal(isAllowedAcpToolPermission({ name: 'mcp_qq-agent-tools_send_message' }, srv), true);
+  assert.equal(isAllowedAcpToolPermission({ name: 'qq-agent-tools:send_voice' }, srv), true);
+  assert.equal(isAllowedAcpToolPermission({ name: 'mcp_qq-agent-tools_unknown_tool' }, srv), false);
+
+  // Lazy call_mcp_tool wrapper (agy Mendel lazy MCP loading)
+  assert.equal(isAllowedAcpToolPermission({
+    name: 'call_mcp_tool',
+    args: { ServerName: 'qq-agent-tools', ToolName: 'send_message', Arguments: { messages: ['hi'] } }
+  }, srv), true);
+  assert.equal(isAllowedAcpToolPermission({
+    name: 'call_mcp_tool',
+    rawInput: { ServerName: '"qq-agent-tools"', ToolName: '"send_voice"', Arguments: {} }
+  }, srv), true);
+  assert.equal(isAllowedAcpToolPermission({
+    name: 'call_mcp_tool',
+    args: { ServerName: 'chrome-devtools', ToolName: 'send_message', Arguments: {} }
+  }, srv), false);
+  assert.equal(isAllowedAcpToolPermission({
+    name: 'call_mcp_tool',
+    args: { ServerName: 'qq-agent-tools', ToolName: 'exec_shell', Arguments: {} }
+  }, srv), false);
+
+  // Defensive schema read_file under ~/.gemini/.../mcp/qq-agent-tools/<tool>.json only
+  assert.equal(isAllowedAcpToolPermission({
+    name: 'read_file',
+    args: { Path: '/home/ubuntu/.gemini/antigravity-cli/mcp/qq-agent-tools/send_message.json' }
+  }, srv), true);
+  assert.equal(isAllowedAcpToolPermission({
+    name: 'read_file',
+    args: { Path: '/mnt/data/qq-agent/data/config.json' }
+  }, srv), false);
+  assert.equal(isAllowedAcpToolPermission({
+    name: 'read_file',
+    args: { Path: '/home/ubuntu/.gemini/antigravity-cli/mcp/qq-agent-tools/../../config.json' }
+  }, srv), false);
+
+  // Built-in host tools must always be denied
+  assert.equal(isAllowedAcpToolPermission({ name: 'run_command', args: { CommandLine: 'id' } }, srv), false);
+  assert.equal(isAllowedAcpToolPermission({ name: 'write_file', args: { Path: '/tmp/x' } }, srv), false);
+  assert.equal(isAllowedAcpToolPermission({ name: 'edit_file', args: { Path: '/tmp/x' } }, srv), false);
 });
 
 test('ACP v1 works over HTTP MCP, stdio MCP shim, native images, and llm.js chatCompletion', async () => {

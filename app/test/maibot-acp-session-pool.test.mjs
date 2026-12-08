@@ -287,13 +287,78 @@ test('normalizeAcpUsage & normalizeAcpConfig handle agy split cache accounting a
 
   const cfgDef = normalizeAcpConfig({ apiFormat: 'acp' });
   assert.equal(cfgDef.freshSession, true);
-  assert.equal(cfgDef.sessionIdleMinutes, 30);
+  assert.equal(cfgDef.sessionIdleMinutes, 720);
   assert.equal(cfgDef.sessionMaxTurns, 0);
+  assert.equal(cfgDef.coldHeavyIdleMinutes, 6);
+  assert.equal(cfgDef.coldHeavyTokens, 60000);
 
-  const cfgCustom = normalizeAcpConfig({ apiFormat: 'acp', acp: { freshSession: false, sessionIdleMinutes: 45, sessionMaxTurns: 15 } });
+  const cfgCustom = normalizeAcpConfig({ apiFormat: 'acp', acp: { freshSession: false, sessionIdleMinutes: 720, sessionMaxTurns: 15, coldHeavyIdleMinutes: 8, coldHeavyTokens: 75000 } });
   assert.equal(cfgCustom.freshSession, false);
-  assert.equal(cfgCustom.sessionIdleMinutes, 45);
+  assert.equal(cfgCustom.sessionIdleMinutes, 720);
   assert.equal(cfgCustom.sessionMaxTurns, 15);
+  assert.equal(cfgCustom.coldHeavyIdleMinutes, 8);
+  assert.equal(cfgCustom.coldHeavyTokens, 75000);
+
+  const cfgDisabledCold = normalizeAcpConfig({ apiFormat: 'acp', acp: { sessionIdleMinutes: 1440, coldHeavyIdleMinutes: 0, coldHeavyTokens: 0 } });
+  assert.equal(cfgDisabledCold.sessionIdleMinutes, 1440);
+  assert.equal(cfgDisabledCold.coldHeavyIdleMinutes, 0);
+  assert.equal(cfgDisabledCold.coldHeavyTokens, 0);
+});
+
+test('AcpSessionPool: 12h outer window + cold-heavy (>6m & >=60k tokens) adaptive rollover', () => {
+  const pool = new AcpSessionPool();
+  const key = 'qq-agent:group:1000010:dual';
+  const t0 = 1_700_000_000_000;
+  const baseMsg = [
+    { role: 'system', content: SYS_TEXT },
+    { role: 'user', content: makeUserPrompt({ wakeLines: ['[12-08 12:00] #5001 Alice：第一句'] }) }
+  ];
+  const hash = computeAcpSystemHash({ messages: baseMsg, model: 'gemini-4-hydrogen', effort: 'medium' });
+  const seedBlocks = () => buildAcpPromptBlocks(baseMsg, { imagesSupported: true, hasTools: true });
+
+  // 1. Seed with light context (38k)
+  const p1 = pool.prepareTurn({ sessionKey: key, messages: baseMsg, systemHash: hash, idleMs: 720 * 60_000, coldHeavyIdleMs: 6 * 60_000, coldHeavyTokens: 60_000, now: t0, buildSeedBlocks: seedBlocks });
+  assert.equal(p1.mode, 'seed');
+  pool.commitSuccess(key, { sessionId: 's-dual-1', systemHash: hash, mode: 'seed', snapshot: p1.snapshot, promptTokens: 38_000, now: t0 });
+
+  // 2. Slow light chat after 3 hours (180m < 720m, 38k < 60k) -> must stay resumed
+  const tLight = t0 + 180 * 60_000;
+  const pLight = pool.prepareTurn({ sessionKey: key, messages: baseMsg, systemHash: hash, idleMs: 720 * 60_000, coldHeavyIdleMs: 6 * 60_000, coldHeavyTokens: 60_000, now: tLight, buildSeedBlocks: seedBlocks });
+  assert.equal(pLight.mode, 'resume-turn');
+  assert.equal(pool.getStats().coldHeavyRollovers, 0);
+  pool.commitSuccess(key, { sessionId: 's-dual-1', systemHash: hash, mode: 'resume-turn', snapshot: pLight.snapshot, promptTokens: 85_000, now: tLight });
+
+  // 3. Hot burst after 2m (< 6m) even when heavy (85k >= 60k) -> must stay resumed
+  const tHot = tLight + 2 * 60_000;
+  const pHot = pool.prepareTurn({ sessionKey: key, messages: baseMsg, systemHash: hash, idleMs: 720 * 60_000, coldHeavyIdleMs: 6 * 60_000, coldHeavyTokens: 60_000, now: tHot, buildSeedBlocks: seedBlocks });
+  assert.equal(pHot.mode, 'resume-turn');
+  assert.equal(pool.getStats().coldHeavyRollovers, 0);
+  pool.commitSuccess(key, { sessionId: 's-dual-1', systemHash: hash, mode: 'resume-turn', snapshot: pHot.snapshot, promptTokens: 75_000, now: tHot });
+
+  // 4. Intra-turn tool continuation after 8m (> 6m) & heavy (75k) -> must NOT cut off mid-turn
+  const intraMsgs = [
+    ...baseMsg,
+    { role: 'assistant', content: '', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'send_message', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'c1', name: 'send_message', content: '{"ok":true}' }
+  ];
+  const tIntra = tHot + 8 * 60_000;
+  const pIntra = pool.prepareTurn({ sessionKey: key, messages: intraMsgs, systemHash: hash, idleMs: 720 * 60_000, coldHeavyIdleMs: 6 * 60_000, coldHeavyTokens: 60_000, now: tIntra, buildSeedBlocks: seedBlocks });
+  assert.equal(pIntra.mode, 'resume-intra');
+  assert.equal(pool.getStats().coldHeavyRollovers, 0);
+  pool.commitSuccess(key, { sessionId: 's-dual-1', systemHash: hash, mode: 'resume-intra', snapshot: pIntra.snapshot, promptTokens: 68_000, now: tIntra });
+
+  // 5. Cold + heavy next user turn after 7m (> 6m) & 68k (>= 60k) -> must rotate to seed
+  const tColdHeavy = tIntra + 7 * 60_000;
+  const pCold = pool.prepareTurn({ sessionKey: key, messages: baseMsg, systemHash: hash, idleMs: 720 * 60_000, coldHeavyIdleMs: 6 * 60_000, coldHeavyTokens: 60_000, now: tColdHeavy, buildSeedBlocks: seedBlocks });
+  assert.equal(pCold.mode, 'seed');
+  assert.equal(pool.getStats().coldHeavyRollovers, 1);
+  pool.commitSuccess(key, { sessionId: 's-dual-2', systemHash: hash, mode: 'seed', snapshot: pCold.snapshot, promptTokens: 38_000, now: tColdHeavy });
+
+  // 6. Outer 12h expiration (721m) rotates even light chat (38k < 60k) without incrementing coldHeavyRollovers
+  const tExpire = tColdHeavy + 721 * 60_000;
+  const pExp = pool.prepareTurn({ sessionKey: key, messages: baseMsg, systemHash: hash, idleMs: 720 * 60_000, coldHeavyIdleMs: 6 * 60_000, coldHeavyTokens: 60_000, now: tExpire, buildSeedBlocks: seedBlocks });
+  assert.equal(pExp.mode, 'seed');
+  assert.equal(pool.getStats().coldHeavyRollovers, 1);
 });
 
 test('acpChatCompletion mock ACP server: session/new -> session/resume -> fallback on resume error', async () => {

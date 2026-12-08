@@ -34,6 +34,8 @@ export const ACP_DEFAULTS = Object.freeze({
   freshSession: true,
   sessionIdleMinutes: ACP_POOL_DEFAULTS.sessionIdleMinutes,
   sessionMaxTurns: ACP_POOL_DEFAULTS.sessionMaxTurns,
+  coldHeavyIdleMinutes: ACP_POOL_DEFAULTS.coldHeavyIdleMinutes,
+  coldHeavyTokens: ACP_POOL_DEFAULTS.coldHeavyTokens,
   timeoutMs: 90000,
   env: {}
 });
@@ -58,14 +60,22 @@ export function normalizeAcpConfig(api = {}) {
     : 0;
   const model = String(raw.model || api?.model || '').trim();
   const freshSession = raw.freshSession !== false;
-  const sessionIdleMinutes = Math.min(240, Math.max(1, Math.round(Number(raw.sessionIdleMinutes) || ACP_DEFAULTS.sessionIdleMinutes)));
+  const sessionIdleMinutes = Math.min(1440, Math.max(1, Math.round(Number(raw.sessionIdleMinutes) || ACP_DEFAULTS.sessionIdleMinutes)));
   const rawMaxTurns = Number(raw.sessionMaxTurns);
   const sessionMaxTurns = Number.isFinite(rawMaxTurns) && rawMaxTurns > 0
     ? Math.min(500, Math.max(2, Math.round(rawMaxTurns)))
     : 0;
+  const rawColdIdle = raw.coldHeavyIdleMinutes;
+  const coldHeavyIdleMinutes = (rawColdIdle === 0 || rawColdIdle === '0')
+    ? 0
+    : Math.min(1440, Math.max(1, Math.round(Number(rawColdIdle) || ACP_DEFAULTS.coldHeavyIdleMinutes)));
+  const rawColdTokens = raw.coldHeavyTokens;
+  const coldHeavyTokens = (rawColdTokens === 0 || rawColdTokens === '0')
+    ? 0
+    : Math.min(1_000_000, Math.max(1000, Math.round(Number(rawColdTokens) || ACP_DEFAULTS.coldHeavyTokens)));
   const timeoutMs = Math.max(5000, Number(raw.timeoutMs || api?.timeoutMs) || ACP_DEFAULTS.timeoutMs);
   const env = (raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) ? { ...raw.env } : {};
-  return { command, args, cwd, remoteCwd, mcpPort, model, freshSession, sessionIdleMinutes, sessionMaxTurns, timeoutMs, env };
+  return { command, args, cwd, remoteCwd, mcpPort, model, freshSession, sessionIdleMinutes, sessionMaxTurns, coldHeavyIdleMinutes, coldHeavyTokens, timeoutMs, env };
 }
 
 /**
@@ -392,6 +402,43 @@ export function normalizeAcpUsage(u = {}) {
   };
 }
 
+export function isAllowedAcpToolPermission(toolCall, mcpServer = null) {
+  if (!toolCall || typeof toolCall !== 'object') return false;
+  const unquote = (v) => String(v ?? '').trim().replace(/^"(.*)"$/s, '$1').trim();
+  const toolName = unquote(toolCall.name);
+  if (!toolName) return false;
+
+  // 1. Eager MCP tool name: mcp_qq-agent-tools_<tool> or qq-agent-tools:<tool> / qq-agent-tools/<tool>
+  const eagerMatch = /^(?:mcp_qq-agent-tools_|qq-agent-tools[:/])([a-zA-Z0-9_-]+)$/.exec(toolName);
+  if (eagerMatch) {
+    return !mcpServer || mcpServer.hasTool(eagerMatch[1]);
+  }
+
+  // 2. Lazy-loaded MCP tool wrapper in agy: call_mcp_tool({ ServerName: "qq-agent-tools", ToolName: "<tool>", Arguments })
+  if (toolName === 'call_mcp_tool') {
+    const input = (toolCall.args && typeof toolCall.args === 'object' && !Array.isArray(toolCall.args))
+      ? toolCall.args
+      : ((toolCall.rawInput && typeof toolCall.rawInput === 'object' && !Array.isArray(toolCall.rawInput)) ? toolCall.rawInput : {});
+    const serverName = unquote(input.ServerName ?? input.serverName ?? input.server_name);
+    const subTool = unquote(input.ToolName ?? input.toolName ?? input.tool_name);
+    return serverName === 'qq-agent-tools' && Boolean(subTool) && (!mcpServer || mcpServer.hasTool(subTool));
+  }
+
+  // 3. Defensive read-only schema lookup for lazy MCP tool JSON under ~/.gemini/.../mcp/qq-agent-tools/<tool>.json
+  if (toolName === 'read_file') {
+    const input = (toolCall.args && typeof toolCall.args === 'object') ? toolCall.args : (toolCall.rawInput || {});
+    const rawPath = unquote(input.Path ?? input.path ?? '');
+    if (!rawPath || rawPath.includes('..')) return false;
+    const schemaMatch = /[/\\]\.gemini[/\\][^/\\]+[/\\]mcp[/\\]qq-agent-tools[/\\]([a-zA-Z0-9_-]+)\.json$/.exec(rawPath);
+    if (schemaMatch) {
+      return !mcpServer || mcpServer.hasTool(schemaMatch[1]);
+    }
+    return false;
+  }
+
+  return false;
+}
+
 /**
  * Execute one OpenAI-shaped chatCompletion turn over standard ACP v1 + MCP.
  */
@@ -438,15 +485,13 @@ export async function acpChatCompletion({
 
   const handleServerRequest = (msg) => {
     if (msg.method !== 'session/request_permission') return {};
-    const toolName = String(msg.params?.toolCall?.name || '').trim();
     const options = Array.isArray(msg.params?.options) ? msg.params.options : [];
     const allowOpt = options.find((o) => o?.kind === 'allow_once' || o?.kind === 'allow_always') || options[0];
     const denyOpt = options.find((o) => o?.kind === 'reject_once' || o?.kind === 'reject_always');
-    // Security gate: auto-approve ONLY our virtual decision-capture MCP server tools;
+    // Security gate: auto-approve ONLY our virtual decision-capture MCP server tools
+    // (both eager mcp_qq-agent-tools_* and lazy call_mcp_tool / schema read);
     // hard-deny every built-in host/shell/file tool to block QQ prompt injection.
-    const mcpPrefix = 'mcp_qq-agent-tools_';
-    const allowed = toolName.startsWith(mcpPrefix)
-      && (!mcpServer || mcpServer.hasTool(toolName.slice(mcpPrefix.length)));
+    const allowed = isAllowedAcpToolPermission(msg.params?.toolCall, mcpServer);
     if (allowed && cancelAfterCaptureTimer) scheduleCancelAfterTool();
     const chosen = allowed ? allowOpt : denyOpt;
     if (!chosen?.optionId) return { outcome: { outcome: 'cancelled' } };
@@ -516,6 +561,8 @@ export async function acpChatCompletion({
         imagesSupported,
         idleMs: cfg.sessionIdleMinutes * 60_000,
         maxTurns: cfg.sessionMaxTurns,
+        coldHeavyIdleMs: cfg.coldHeavyIdleMinutes * 60_000,
+        coldHeavyTokens: cfg.coldHeavyTokens,
         buildSeedBlocks
       })
       : { mode: 'stateless', promptBlocks: buildSeedBlocks(), snapshot: null, closeAfterPrompt: true };
@@ -584,6 +631,7 @@ export async function acpChatCompletion({
     cancelAfterCaptureTimer = null;
     if (mcpServer) mcpServer.active = false;
 
+    const usage = normalizeAcpUsage(promptResult?.usage || {});
     if (cfg.freshSession || !usePool || effectiveMode === 'stateless' || effectiveCloseAfter) {
       await conn.request('session/close', { sessionId: activeSessionId }, 5000).catch(() => { /* ignore close error */ });
     }
@@ -593,7 +641,8 @@ export async function acpChatCompletion({
         systemHash,
         mode: effectiveMode,
         snapshot: effectiveSnapshot,
-        closeAfterPrompt: effectiveCloseAfter
+        closeAfterPrompt: effectiveCloseAfter,
+        promptTokens: Number(usage?.prompt_tokens) || 0
       });
       markedInFlight = false;
     }
@@ -609,7 +658,6 @@ export async function acpChatCompletion({
       ...(reasoningText ? { reasoning_content: reasoningText } : {}),
       ...(toolCalls.length ? { tool_calls: toolCalls } : {})
     };
-    const usage = normalizeAcpUsage(promptResult?.usage || {});
 
     return {
       choices: [{

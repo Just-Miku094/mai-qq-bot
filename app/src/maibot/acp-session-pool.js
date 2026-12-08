@@ -5,8 +5,10 @@ import crypto from 'node:crypto';
 import { compactAcpSystemPrompt } from './compact-acp.js';
 
 export const ACP_POOL_DEFAULTS = Object.freeze({
-  sessionIdleMinutes: 30,
+  sessionIdleMinutes: 720,
   sessionMaxTurns: 0,
+  coldHeavyIdleMinutes: 6,
+  coldHeavyTokens: 60_000,
   maxCachedSessions: 64,
   maxSeenMessageIds: 400,
   maxSeenImageHashes: 64
@@ -284,7 +286,8 @@ export class AcpSessionPool {
     this.stats = {
       totalSeeds: 0,
       totalResumes: 0,
-      resumeFallbacks: 0
+      resumeFallbacks: 0,
+      coldHeavyRollovers: 0
     };
   }
 
@@ -293,7 +296,8 @@ export class AcpSessionPool {
       activeSessions: this.entries.size,
       totalSeeds: this.stats.totalSeeds,
       totalResumes: this.stats.totalResumes,
-      resumeFallbacks: this.stats.resumeFallbacks
+      resumeFallbacks: this.stats.resumeFallbacks,
+      coldHeavyRollovers: this.stats.coldHeavyRollovers
     };
   }
 
@@ -315,7 +319,7 @@ export class AcpSessionPool {
 
   reset() {
     this.entries.clear();
-    this.stats = { totalSeeds: 0, totalResumes: 0, resumeFallbacks: 0 };
+    this.stats = { totalSeeds: 0, totalResumes: 0, resumeFallbacks: 0, coldHeavyRollovers: 0 };
   }
 
   prepareTurn({
@@ -325,6 +329,8 @@ export class AcpSessionPool {
     imagesSupported = true,
     idleMs = ACP_POOL_DEFAULTS.sessionIdleMinutes * 60_000,
     maxTurns = ACP_POOL_DEFAULTS.sessionMaxTurns,
+    coldHeavyIdleMs = ACP_POOL_DEFAULTS.coldHeavyIdleMinutes * 60_000,
+    coldHeavyTokens = ACP_POOL_DEFAULTS.coldHeavyTokens,
     now = Date.now(),
     buildSeedBlocks
   } = {}) {
@@ -346,12 +352,23 @@ export class AcpSessionPool {
     const lastUserText = lastUserMsg ? extractTextAndImages(lastUserMsg.content, { imagesSupported: false }).text : '';
 
     const turnCap = Number(maxTurns) > 0 ? Number(maxTurns) : 0;
-    const expired = !entry || (now - entry.lastActiveAt > idleMs);
+    const idleElapsed = entry ? (now - entry.lastActiveAt) : 0;
+    const expired = !entry || (idleElapsed > idleMs);
+    const coldHeavy = Boolean(
+      entry
+      && !expired
+      && !hasAssistantOrTool
+      && coldHeavyIdleMs > 0
+      && coldHeavyTokens > 0
+      && idleElapsed > coldHeavyIdleMs
+      && (Number(entry.lastPromptTokens) || 0) >= coldHeavyTokens
+    );
     const hashMismatch = Boolean(entry && entry.systemHash !== systemHash);
     const overTurns = Boolean(entry && !hasAssistantOrTool && turnCap > 0 && entry.turns >= turnCap);
     const retracted = Boolean(entry && hasRetractionInvalidation(lastUserText, entry.seenMessageIds));
 
-    if (!entry || expired || hashMismatch || overTurns || retracted) {
+    if (!entry || expired || coldHeavy || hashMismatch || overTurns || retracted) {
+      if (coldHeavy) this.stats.coldHeavyRollovers += 1;
       const retireSessionId = entry?.sessionId || '';
       if (entry) this.entries.delete(key);
       return {
@@ -417,6 +434,7 @@ export class AcpSessionPool {
     mode = 'seed',
     snapshot = null,
     closeAfterPrompt = false,
+    promptTokens = 0,
     now = Date.now()
   } = {}) {
     const key = String(sessionKey || '').trim();
@@ -443,6 +461,7 @@ export class AcpSessionPool {
         seenImageHashes: new Set(snapshot?.seenImageHashes || []),
         lastMemoryFingerprint: String(snapshot?.lastMemoryFingerprint || ''),
         lastSyncedMessagesLen: Number(snapshot?.messagesLen) || 0,
+        lastPromptTokens: Math.max(0, Number(promptTokens) || 0),
         inFlight: false
       };
     } else {
@@ -450,6 +469,7 @@ export class AcpSessionPool {
       next.lastActiveAt = now;
       next.inFlight = false;
       if (mode === 'resume-turn') next.turns += 1;
+      if (Number(promptTokens) > 0) next.lastPromptTokens = Number(promptTokens);
       for (const id of snapshot?.addedMessageIds || []) next.seenMessageIds.add(id);
       for (const h of snapshot?.addedImageHashes || []) next.seenImageHashes.add(h);
       if (snapshot?.lastMemoryFingerprint !== undefined) {

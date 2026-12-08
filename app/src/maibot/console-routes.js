@@ -39,6 +39,8 @@ export function acpStatusOf(cfg, home = os.homedir()) {
     freshSession: acp.freshSession,
     sessionIdleMinutes: acp.sessionIdleMinutes,
     sessionMaxTurns: acp.sessionMaxTurns,
+    coldHeavyIdleMinutes: acp.coldHeavyIdleMinutes,
+    coldHeavyTokens: acp.coldHeavyTokens,
     sessionPool: getAcpSessionPoolStats(),
     timeoutMs: acp.timeoutMs,
     loggedIn: acct.loggedIn,
