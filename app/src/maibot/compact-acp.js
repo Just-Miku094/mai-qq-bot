@@ -21,7 +21,7 @@ const COMPACT_TOOL_DESC = Object.freeze({
   send_face: '发QQ小黄脸表情。',
   react_to_message: '给群消息贴/撤回QQ表情回应。',
   get_message_reactions: '查消息表情回应。',
-  send_poke: '发QQ拍一拍。',
+  send_poke: '发QQ拍一拍（回戳或偶发轻戳熟人；单独回戳也算完整回应）。',
   recall_message: '撤回自己刚发错的消息。',
   web_search: '联网搜实时信息/梗/资料（短词，单轮≤4次）。',
   web_fetch: '抓取网页URL正文。',
@@ -137,7 +137,7 @@ const COMPACT_SYSTEM_SECTIONS = [
   ['【发送与汇报禁令', ''],
   ['【每次运行的决策顺序】', ''],
   ['【玩法与工具箱】', '【玩法与工具箱】定时提醒用 remind（持久化，区分 to/from）；画图用 generate_image（按张计费，仅对方要求时用）。'],
-  ['【发言与沉默 —— 每次结束前必读】', '【发言与沉默（必读）】正文文本是草稿纸，对方永远看不到；说话必须调 send_message（多气泡放同一数组并传 done:true 一步收尾）；沉默则零输出或调 finish，禁止写“已回复/已发送”汇报语。']
+  ['【发言与沉默 —— 每次结束前必读】', '【发言与沉默（必读）】正文文本是草稿纸，对方永远看不到；文字说话调 send_message（多气泡放同一数组并传 done:true 一步收尾，语音/表情包/回戳等动作工具也可单独作为回应）；沉默则零输出或调 finish，禁止写“已回复/已发送”汇报语。']
 ];
 
 /**

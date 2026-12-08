@@ -1945,7 +1945,7 @@ function buildApp({
     let text;
     if (String(targetId) === String(selfId)) {
       // 明确写出主客体：旧文案“你拍了拍你”容易被模型理解成对方拍自己。
-      text = sanitizeUserText(`[拍一拍] ${operatorName} 戳了你（机器人）一下`);
+      text = sanitizeUserText(`[拍一拍] ${operatorName} 轻轻戳了你一下`);
     } else {
       const targetName = isGroup ? (await nameBudget.run(resolveAtName(id, targetId), null)) || targetId : targetId;
       text = operatorId === targetId ? `[拍一拍] ${operatorName} 戳了自己` : `[拍一拍] ${operatorName} 戳了 ${targetName}`;
