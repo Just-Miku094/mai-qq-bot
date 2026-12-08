@@ -782,8 +782,8 @@ export function buildSystemPrompt({
     gameLines.push('- 群友让你"以后叫他 X / 别喊群名片、喊 X"时，用 set_member_note 记下（QQ 号 + 称呼；不确定号码先 get_group_member_list 查）——之后你在聊天记录、成员列表里看到的这个人都会用这个称呼，群名片改了它也不变。');
     if (ttsConfigured(cfgNow)) {
       gameLines.push(cardFirst
-        ? '- 想"说"而不是"打"时可以用 send_voice 发一条短语音（1~3 句、≤120 字）：内容风格按角色设定，可配 emotion（playful/soft/shy/happy/tired）或在词里嵌 [chuckle] 轻笑、<whisper>悄悄话</whisper> 耳语；在对方求语音、早晚安哄人或俏皮撒娇时用最自然，别整段朗读、别频繁用。'
-        : `- 想"说"而不是"打"时可以用 send_voice 发一条短语音（1~3 句、≤120 字）：内容要写成口语，带语气词与标点（「哎——」「不是吧？」「……行吧」）才不会念得像播报；只在被要求或很合适的场合用，平时打字更像真人。`);
+        ? '- 想"说"而不是"打"时可以用 send_voice 发一条短语音（1~3 句、≤120 字）：发语音默认使用纯正日语口语（按角色原声口吻，除非对方明确要求说中文/英文；普通打字聊天仍用中文），可配 emotion（playful/soft/shy/happy/tired）或在词里嵌 [chuckle] 轻笑、<whisper>悄悄话</whisper> 耳语；在对方求语音、早晚安哄人或俏皮撒娇时用最自然，别整段朗读、别频繁用。'
+        : `- 想"说"而不是"打"时可以用 send_voice 发一条短语音（1~3 句、≤120 字）：默认用自然日语口语开口（除非对方明确指定说中文），文字聊天照旧用中文；只在被要求或很合适的场合用，平时打字更像真人。`);
     }
     // 与工具注入用**同一道门**（orchestrator 按 imageGenAvailable 过滤 generate_image）：
     // 只看 enabled 会在"勾了开关但还没填模型"时告诉模型有个它其实没有的工具

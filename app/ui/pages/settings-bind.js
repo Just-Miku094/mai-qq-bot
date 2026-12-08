@@ -527,13 +527,13 @@ function bindSettingsSaveAndSections() {
     // 语音回复试听：支持自选情绪与台词，在浏览器里直接播放/回放（不占群聊）
     const ttsTestBtn = $('#tts-test-btn');
     const ttsEmotionSamples = {
-      '': '早呀，今天想听我说点什么？',
-      playful: '早呀，今天又想找我撒娇啦？',
-      whisper: '夜深了，快去睡吧，我在这儿陪着你呢',
-      soft: '累了一天了吧，先歇会儿别硬撑啦',
-      shy: '干嘛突然这么盯着我看……怪不好意思的',
-      happy: '这回节奏卡得这么准，是不是该夸夸我呀',
-      tired: '唔……好困呀，让我再眯五分钟嘛'
+      '': 'おはよう！今日は何して遊ぶ？',
+      playful: 'おはよう！今日も甘えに来たの？',
+      whisper: 'もう夜遅いよ。早くおやすみ、そばにいてあげるから',
+      soft: '今日もお疲れさま。無理しないで、少し休んでね',
+      shy: 'そんなに見つめられると……ちょっと恥ずかしいよ',
+      happy: 'ほら、タイミング完璧でしょ？もっと褒めてもいいよ',
+      tired: 'ん……もう眠いよ、あと五分だけ寝かせて'
     };
     if (ttsTestBtn) ttsTestBtn.addEventListener('click', async () => {
       const out = $('#tts-test-result');

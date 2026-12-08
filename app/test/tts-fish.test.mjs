@@ -104,3 +104,20 @@ test('applyFishEmotionActing maps emotions to S3-Pro tags, auto-whispers goodnig
   assert.equal(applyFishEmotionActing('[chuckle] 早就猜到了', { emotion: 'playful' }), '[chuckle] 早就猜到了');
   assert.equal(applyFishEmotionActing('<whisper> 悄悄告诉你 </whisper>', { emotion: 'whisper' }), '<whisper> 悄悄告诉你 </whisper>');
 });
+
+test('synthesizeFish auto-disables normalize for Japanese kana and auto-whispers Japanese goodnight soft lines', async () => {
+  const { synthesizeFish } = await import('../src/llm/tts-fish.js');
+  const seen = [];
+  const fakeMp3 = Buffer.from([0xff, 0xfb, 0x90, 0xc4, 0x01, 0x02]);
+  const fetchFn = async (_url, init) => {
+    seen.push(JSON.parse(init.body));
+    return new Response(fakeMp3, { status: 200 });
+  };
+  await synthesizeFish({ cfg: { apiKey: 'sk-test-fish-dummy' }, text: 'もう夜遅いよ、おやすみ', emotion: 'soft', fetchFn });
+  assert.equal(seen[0].normalize, false);
+  assert.equal(seen[0].text, '<whisper> もう夜遅いよ、おやすみ </whisper>');
+
+  await synthesizeFish({ cfg: { apiKey: 'sk-test-fish-dummy' }, text: '今天心情不错', emotion: 'happy', fetchFn });
+  assert.equal(seen[1].normalize, true);
+  assert.equal(seen[1].text, '[happy] 今天心情不错');
+});

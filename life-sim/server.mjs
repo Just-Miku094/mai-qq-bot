@@ -13,47 +13,47 @@ const botConfigPath = process.env.QQ_AGENT_CONFIG_FILE || '/mnt/data/qq-agent/da
 
 const CABIN_VOICE_LINES = {
   deep_sleep: [
-    { display: '唔……别闹我呀，再让我赖五分钟床嘛', tts: '<whisper> 唔……别闹我呀，再让我赖五分钟床嘛 </whisper>' },
-    { display: '被窝里好暖和……你也早点休息呀', tts: '<whisper> 被窝里好暖和……你也早点休息呀 </whisper>' }
+    { display: 'ん……邪魔しないでよ、あと五分だけ寝かせて…（唔…别闹我呀，再让我赖五分钟床嘛）', tts: '<whisper> ん……邪魔しないでよ、あと五分だけ寝かせて… </whisper>' },
+    { display: 'お布団あったかい……君も早くおやすみ（被窝里好暖和…你也早点睡呀）', tts: '<whisper> お布団あったかい……君も早くおやすみ </whisper>' }
   ],
   cushion_nap: [
-    { display: '抱着软垫眯一会儿最舒服了……要坐过来靠着吗', tts: '[sleepy] [sigh] 抱着软垫眯一会儿最舒服了……要坐过来靠着吗' },
-    { display: '午后的风好软呀，我都快融化在抱枕里了', tts: '[speaking softly and gently] 午后的风好软呀，我都快融化在抱枕里了' }
+    { display: 'クッション気持ちいい……隣、座る？（抱着软垫好舒服…要坐过来吗？）', tts: '[sleepy] [sigh] クッション気持ちいい……隣、座る？' },
+    { display: '午後の風、すごく優しいね（午后的海风好温柔呀）', tts: '[speaking softly and gently] 午後の風、すごく優しいね' }
   ],
   honey_treat: [
-    { display: '刚淋满蜂蜜的热松饼，第一口分你一半', tts: '[chuckle] 刚淋满蜂蜜的热松饼，第一口分你一半' },
-    { display: '哼哼，甜度刚刚好，果然还是蜂蜜最棒了', tts: '[happy] 哼哼，甜度刚刚好，果然还是蜂蜜最棒了' }
+    { display: 'はちみつたっぷりのパンケーキ、最初の一口あげる！（淋满蜂蜜的热松饼，第一口分你！）', tts: '[playful] [chuckle] はちみつたっぷりのパンケーキ、最初の一口あげる！' },
+    { display: 'んーっ、甘くて最高！やっぱりはちみつが一番だね（唔～甜度满分，果然蜂蜜最棒了）', tts: '[happy] んーっ、甘くて最高！やっぱりはちみつが一番だね' }
   ],
   morning_stretch: [
-    { display: '早呀，刚热好的温牛奶，喝完浑身都暖洋洋的', tts: '[happy] 早呀，刚热好的温牛奶，喝完浑身都暖洋洋的' },
-    { display: '伸个懒腰，今天窗外海风好清透呀', tts: '[chuckle] 伸个懒腰，今天窗外海风好清透呀' }
+    { display: 'おはよう！温かいミルク入れたよ、一緒に飲む？（早呀！热好了温牛奶，一起喝吗？）', tts: '[happy] おはよう！温かいミルク入れたよ、一緒に飲む？' },
+    { display: 'ふぁ……今日の海風、すごく澄んでて気持ちいいね（伸个懒腰…今天的海风好清透呀）', tts: '[chuckle] ふぁ……今日の海風、すごく澄んでて気持ちいいね' }
   ],
   storybook: [
-    { display: '翻到绘本最喜欢的那一页了，念给你听好不好', tts: '<whisper> 翻到绘本最喜欢的那一页了，念给你听好不好 </whisper>' },
-    { display: '安静看两页故事，时间好像都慢下来了', tts: '[speaking softly and gently] 安静看两页故事，时间好像都慢下来了' }
+    { display: '絵本のいちばん好きなページ、読んであげようか？（翻到绘本最喜欢的一页了，念给你听好吗？）', tts: '<whisper> 絵本のいちばん好きなページ、読んであげようか？ </whisper>' },
+    { display: '静かに物語を読んでると、時間がゆっくり流れるね（安静看故事的时候，时间都慢下来了呢）', tts: '[speaking softly and gently] 静かに物語を読んでると、時間がゆっくり流れるね' }
   ],
   draw: [
-    { display: '这两页正好挺有意思的，你也凑过来看看？', tts: '[calm] 这两页正好挺有意思的，你也凑过来看看？' },
-    { display: '嘘，别挡着台灯光线啦，我马上看完这段', tts: '[playful] [chuckle] 嘘，别挡着台灯光线啦，我马上看完这段' }
+    { display: 'このページすごく面白いよ、こっち来て一緒に見る？（这两页很有意思哦，凑过来一起看？）', tts: '[calm] このページすごく面白いよ、こっち来て一緒に見る？' },
+    { display: 'こら、明かりが陰っちゃうよ、もうちょっと待ってて（喂，挡着台灯光啦，再等我一下下）', tts: '[playful] [chuckle] こら、明かりが陰っちゃうよ、もうちょっと待ってて' }
   ],
   window_gaze: [
-    { display: '你看窗外那朵云，被海风吹得慢悠悠的', tts: '[speaking softly and gently] 你看窗外那朵云，被海风吹得慢悠悠的' },
-    { display: '海面亮晶晶的，待会儿一起去看海吧', tts: '[happy] 海面亮晶晶的，待会儿一起去看海吧' }
+    { display: '見て、あの雲……海風に吹かれてゆっくり流れてくよ（你看那朵云…被海风吹得慢悠悠的）', tts: '[speaking softly and gently] 見て、あの雲……海風に吹かれてゆっくり流れてくよ' },
+    { display: '海がキラキラしてる！あとで一緒に海辺へ行こうよ（海面亮晶晶的！待会儿一起去海边吧）', tts: '[happy] 海がキラキラしてる！あとで一緒に海辺へ行こうよ' }
   ],
   music_hum: [
-    { display: '分你一只耳机，这首曲子前奏超好听', tts: '[chuckle] 分你一只耳机，这首曲子前奏超好听' },
-    { display: '跟着旋律晃两下，心情一下子就轻快起来啦', tts: '[happy] 跟着旋律晃两下，心情一下子就轻快起来啦' }
+    { display: 'イヤホン片方あげる。このイントロ、すごく好きなんだ（分你一只耳机，这段前奏我超喜欢）', tts: '[chuckle] イヤホン片方あげる。このイントロ、すごく好きなんだ' },
+    { display: 'リズムに乗ってると、気分まで軽くなるね（跟着旋律晃两下，心情都轻快起来了）', tts: '[happy] リズムに乗ってると、気分まで軽くなるね' }
   ],
   anime_game: [
-    { display: '这关马上就要打通啦，快替我盯着点右边！', tts: '[excited] 这关马上就要打通啦，快替我盯着点右边！' },
-    { display: '嘿嘿，这波操作是不是很帅，快夸我', tts: '[playful] [chuckle] 嘿嘿，这波操作是不是很帅，快夸我' }
+    { display: 'もうすぐクリアできそう！右のほう、ちゃんと見ててね！（马上要通关啦，帮我盯紧右边！）', tts: '[excited] もうすぐクリアできそう！右のほう、ちゃんと見ててね！' },
+    { display: 'えへへっ、今のプレイ最高にかっこよかったでしょ？（嘿嘿，刚才那波操作超帅吧？）', tts: '[playful] [chuckle] えへへっ、今のプレイ最高にかっこよかったでしょ？' }
   ],
   night_candy: [
-    { display: '夜里偷吃一颗草莓味棒棒糖，可不许告状哦', tts: '[playful] [chuckle] 夜里偷吃一颗草莓味棒棒糖，可不许告状哦' },
-    { display: '甜甜的味道最适合夜色了，要分你一颗吗', tts: '[shy] 甜甜的味道最适合夜色了，要分你一颗吗' }
+    { display: '夜中に内緒でイチゴ味のキャンディ……誰にも言っちゃダメだよ（半夜偷吃草莓棒棒糖…不许告状哦）', tts: '[playful] [chuckle] 夜中に内緒でイチゴ味のキャンディ……誰にも言っちゃダメだよ' },
+    { display: '甘いもの食べてるときがいちばん幸せ……ひとつ欲しい？（吃甜食的时候最幸福了…要分你一颗吗？）', tts: '[shy] 甘いもの食べてるときがいちばん幸せ……ひとつ欲しい？' }
   ],
   default: [
-    { display: '怎么突然来小屋看我啦，想我了吗？', tts: '[playful] [chuckle] 怎么突然来小屋看我啦，想我了吗？' }
+    { display: '急に遊びに来るなんて、ボクに会いたくなったの？（突然跑来小屋看我，是想我了吗？）', tts: '[playful] [chuckle] 急に遊びに来るなんて、ボクに会いたくなったの？' }
   ]
 };
 
@@ -85,7 +85,7 @@ async function synthesizeCabinVoice(subActivity) {
   const url = String(tts.baseUrl || 'https://api.fish.audio/v1/tts').trim() || 'https://api.fish.audio/v1/tts';
   const model = String(tts.model || 's3-pro-free').trim() || 's3-pro-free';
   const voice = String(tts.voice || '').trim();
-  const body = { text: item.tts, format: 'mp3', mp3_bitrate: 128, normalize: true, latency: 'normal' };
+  const body = { text: item.tts, format: 'mp3', mp3_bitrate: 128, normalize: false, latency: 'normal' };
   if (voice && voice !== 'default') body.reference_id = voice;
 
   const ac = new AbortController();

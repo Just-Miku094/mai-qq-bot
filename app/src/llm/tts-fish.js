@@ -11,7 +11,8 @@ const MAX_TEXT_CHARS = 300;
 const ALLOWED_FORMATS = new Set(['mp3', 'wav', 'opus', 'pcm']);
 
 const EXPLICIT_TAG_RE = /<\/?whisper>|\[(?:chuckle|sigh|giggles|laughs|whisper|whispering|shy|happy|sad|angry|excited|sleepy|soft|calm|playful|pouting|speaking)[^\]]*\]/i;
-const WHISPER_HINT_RE = /晚安|夜深|快去睡|好梦|嘘|悄悄|小声|睡吧/;
+const HAS_KANA_RE = /[\u3040-\u30ff]/;
+const WHISPER_HINT_RE = /晚安|夜深|快去睡|好梦|嘘|悄悄|小声|睡吧|おやすみ|夜遅い|内緒|ひそひそ|眠い/;
 
 const EMOTION_ALIASES = Object.freeze({
   平静: 'neutral', 自然: 'neutral', 一般: 'neutral',
@@ -118,7 +119,7 @@ export async function synthesizeFish({
   const payload = {
     text: actedText,
     format,
-    normalize: true,
+    normalize: !HAS_KANA_RE.test(actedText),
     latency: 'normal'
   };
   if (format === 'mp3') payload.mp3_bitrate = 128;
