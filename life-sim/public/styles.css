@@ -55,3 +55,8 @@ body[data-connected="false"] .scene-fx{opacity:.35}
 .chip-grid button:hover{background:#2d466d;color:#fff}
 .chip-grid button.is-current{background:#ba8093;border-color:#e9b7cd;color:#fff;font-weight:600}
 @media(max-width:700px){.topbar{height:auto;flex-wrap:wrap;gap:10px}}
+
+.voice-btn{border-color:#e9b7cd88;background:rgba(186,128,147,.28);color:#fff}
+.voice-btn:hover{background:rgba(186,128,147,.52)}
+.painted-character{cursor:pointer}
+.voice-bubble{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);z-index:12;max-width:86%;padding:9px 16px;border-radius:999px;background:rgba(17,29,51,.88);border:1px solid rgba(233,183,205,.6);color:#f8fafc;font-size:13px;line-height:1.45;backdrop-filter:blur(10px);box-shadow:0 8px 24px rgba(0,0,0,.34);text-align:center;pointer-events:none}

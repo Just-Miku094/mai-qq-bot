@@ -524,17 +524,37 @@ function bindSettingsSaveAndSections() {
     bindTtsControls();
     bindImageGenPreset();
 
-    // 语音回复试听：合成一条样例在浏览器里播（不占群聊）
+    // 语音回复试听：支持自选情绪与台词，在浏览器里直接播放/回放（不占群聊）
     const ttsTestBtn = $('#tts-test-btn');
+    const ttsEmotionSamples = {
+      '': '早呀，今天想听我说点什么？',
+      playful: '早呀，今天又想找我撒娇啦？',
+      whisper: '夜深了，快去睡吧，我在这儿陪着你呢',
+      soft: '累了一天了吧，先歇会儿别硬撑啦',
+      shy: '干嘛突然这么盯着我看……怪不好意思的',
+      happy: '这回节奏卡得这么准，是不是该夸夸我呀',
+      tired: '唔……好困呀，让我再眯五分钟嘛'
+    };
     if (ttsTestBtn) ttsTestBtn.addEventListener('click', async () => {
       const out = $('#tts-test-result');
+      const emotion = String($('#tts-test-emotion')?.value || '').trim();
+      const customText = String($('#tts-test-text')?.value || '').trim();
+      const text = customText || ttsEmotionSamples[emotion] || ttsEmotionSamples[''];
+      const player = $('#tts-test-player');
       if (out) out.textContent = '合成中…';
       try {
-        const r = await api('/api/tts/test', { method: 'POST', body: JSON.stringify({ text: '大家好呀，我是小鲸鱼，这是一条试听。' }) });
+        const r = await api('/api/tts/test', { method: 'POST', body: JSON.stringify({ text, emotion }) });
         if (r.ok && r.audio) {
-          const audio = new Audio(`data:audio/${r.format === 'wav' ? 'wav' : 'mpeg'};base64,${r.audio}`);
-          await audio.play().catch(() => {});
-          if (out) out.textContent = '已合成并开始播放（先保存设置再试听才生效）';
+          const src = `data:audio/${r.format === 'wav' ? 'wav' : 'mpeg'};base64,${r.audio}`;
+          if (player) {
+            player.src = src;
+            player.style.display = '';
+            await player.play().catch(() => { /* ignore autoplay policy */ });
+          } else {
+            const audio = new Audio(src);
+            await audio.play().catch(() => { /* ignore autoplay policy */ });
+          }
+          if (out) out.textContent = '已合成并播放';
         } else if (out) out.textContent = r.error || '合成失败';
       } catch (e) { if (out) out.textContent = `失败：${e.message}`; }
     });

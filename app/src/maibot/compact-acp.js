@@ -4,7 +4,8 @@
 import { safeSlice } from '../core/util.js';
 
 const COMPACT_TOOL_DESC = Object.freeze({
-  send_message: '发QQ消息（唯一发声通道）。多气泡一次放进messages数组并传done:true一步结束，勿分轮连调。',
+  send_message: '发QQ文字消息（主力发言通道）。多气泡一次放进messages数组并传done:true一步结束，勿分轮连调。',
+  send_voice: '发QQ原生语音条（1~3句自然口语≤120字；传emotion选情绪，也可在text内嵌[chuckle]轻笑、[sigh]轻叹或<whisper>悄悄话</whisper>；适合对方求语音、早晚安哄人或俏皮撒娇，发了语音勿再用send_message复读）。',
   finish: '无话可说或需交接时结束；发完消息直接用send_message(done:true)省一轮。',
   remind: '持久化定时提醒(add/list/cancel)；minutes或HH:MM二选一，A让提醒B填to/from，周期用repeat。',
   generate_image: '按张计费生图并自动发送，仅对方要求画图时用。',
@@ -71,6 +72,7 @@ const KEEP_PROP_DESC = Object.freeze({
   at: 'HH:MM北京时间',
   repeat: '周期{kind,hour,minute,weekday,cron}',
   meme: '查梗设true',
+  emotion: '说话情绪',
   threadDisposition: 'active/listening/close'
 });
 
@@ -153,7 +155,9 @@ export function compactAcpSystemPrompt(systemPrompt) {
     let replaced = null;
     for (const [prefix, compact] of COMPACT_SYSTEM_SECTIONS) {
       if (trimmed.startsWith(prefix)) {
-        replaced = compact;
+        replaced = (prefix === '【玩法与工具箱】' && trimmed.includes('send_voice'))
+          ? `${compact}；想“说”而不是“打”时可用 send_voice 发短语音（1~3句自然口语≤120字，只在对方求语音或很合适时用，平时打字）。`
+          : compact;
         break;
       }
     }

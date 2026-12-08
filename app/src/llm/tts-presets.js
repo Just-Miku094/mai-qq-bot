@@ -227,6 +227,27 @@ export const TTS_SERVICES = [
       + '音色是内置候选，实际可用与否看账号开通情况；报错会带 HTTP 状态与上游原因。'
   },
   {
+    id: 'fish',
+    label: 'Fish Audio（支持 s3-pro-free 免费档与社区/克隆音色）',
+    provider: 'fish',
+    creds: ['key'],
+    baseUrl: 'https://api.fish.audio/v1/tts',
+    hosts: ['api.fish.audio'],
+    keyUrl: 'https://fish.audio/go-api/api-keys/',
+    models: [
+      { id: 's3-pro-free', voices: [] },
+      { id: 's3-pro', voices: [] },
+      { id: 's2.1-pro-free', voices: [] },
+      { id: 's2.1-pro', voices: [] }
+    ],
+    voicesFlat: [
+      { id: '253921dc42e544d292f22754cbc0413d', label: 'Zero Two（日版原声跨语种 #1）', cat: 'Fish 社区音色' },
+      { id: '112e2b6035e548bea8be13b113e28790', label: 'Zero Two!（日版原声 #2）', cat: 'Fish 社区音色' },
+      { id: 'a946cda8f5104128b042da15af969001', label: 'ゼロツー（日版原声 #3）', cat: 'Fish 社区音色' }
+    ],
+    note: '模型选 s3-pro-free 即走官方免费开发者档（$0，无需绑卡）；音色栏填 32 位 reference_id（可直接选内置候选或粘贴 fish.audio/m/<id> 末尾 ID）。'
+  },
+  {
     id: 'custom',
     label: '自定义 / 自建（OpenAI 兼容 /audio/speech）',
     provider: 'openai',

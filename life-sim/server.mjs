@@ -9,6 +9,105 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(here, 'public');
 const data = process.env.LIFE_DATA_DIR || path.join(here, 'data');
 const diaryStoragePath = process.env.DIARY_STORAGE_FILE || '/mnt/data/qq-agent/data/plugin-data/diary/storage.json';
+const botConfigPath = process.env.QQ_AGENT_CONFIG_FILE || '/mnt/data/qq-agent/data/config.json';
+
+const CABIN_VOICE_LINES = {
+  deep_sleep: [
+    { display: '唔……别闹我呀，再让我赖五分钟床嘛', tts: '<whisper> 唔……别闹我呀，再让我赖五分钟床嘛 </whisper>' },
+    { display: '被窝里好暖和……你也早点休息呀', tts: '<whisper> 被窝里好暖和……你也早点休息呀 </whisper>' }
+  ],
+  cushion_nap: [
+    { display: '抱着软垫眯一会儿最舒服了……要坐过来靠着吗', tts: '[sleepy] [sigh] 抱着软垫眯一会儿最舒服了……要坐过来靠着吗' },
+    { display: '午后的风好软呀，我都快融化在抱枕里了', tts: '[speaking softly and gently] 午后的风好软呀，我都快融化在抱枕里了' }
+  ],
+  honey_treat: [
+    { display: '刚淋满蜂蜜的热松饼，第一口分你一半', tts: '[chuckle] 刚淋满蜂蜜的热松饼，第一口分你一半' },
+    { display: '哼哼，甜度刚刚好，果然还是蜂蜜最棒了', tts: '[happy] 哼哼，甜度刚刚好，果然还是蜂蜜最棒了' }
+  ],
+  morning_stretch: [
+    { display: '早呀，刚热好的温牛奶，喝完浑身都暖洋洋的', tts: '[happy] 早呀，刚热好的温牛奶，喝完浑身都暖洋洋的' },
+    { display: '伸个懒腰，今天窗外海风好清透呀', tts: '[chuckle] 伸个懒腰，今天窗外海风好清透呀' }
+  ],
+  storybook: [
+    { display: '翻到绘本最喜欢的那一页了，念给你听好不好', tts: '<whisper> 翻到绘本最喜欢的那一页了，念给你听好不好 </whisper>' },
+    { display: '安静看两页故事，时间好像都慢下来了', tts: '[speaking softly and gently] 安静看两页故事，时间好像都慢下来了' }
+  ],
+  draw: [
+    { display: '这两页正好挺有意思的，你也凑过来看看？', tts: '[calm] 这两页正好挺有意思的，你也凑过来看看？' },
+    { display: '嘘，别挡着台灯光线啦，我马上看完这段', tts: '[playful] [chuckle] 嘘，别挡着台灯光线啦，我马上看完这段' }
+  ],
+  window_gaze: [
+    { display: '你看窗外那朵云，被海风吹得慢悠悠的', tts: '[speaking softly and gently] 你看窗外那朵云，被海风吹得慢悠悠的' },
+    { display: '海面亮晶晶的，待会儿一起去看海吧', tts: '[happy] 海面亮晶晶的，待会儿一起去看海吧' }
+  ],
+  music_hum: [
+    { display: '分你一只耳机，这首曲子前奏超好听', tts: '[chuckle] 分你一只耳机，这首曲子前奏超好听' },
+    { display: '跟着旋律晃两下，心情一下子就轻快起来啦', tts: '[happy] 跟着旋律晃两下，心情一下子就轻快起来啦' }
+  ],
+  anime_game: [
+    { display: '这关马上就要打通啦，快替我盯着点右边！', tts: '[excited] 这关马上就要打通啦，快替我盯着点右边！' },
+    { display: '嘿嘿，这波操作是不是很帅，快夸我', tts: '[playful] [chuckle] 嘿嘿，这波操作是不是很帅，快夸我' }
+  ],
+  night_candy: [
+    { display: '夜里偷吃一颗草莓味棒棒糖，可不许告状哦', tts: '[playful] [chuckle] 夜里偷吃一颗草莓味棒棒糖，可不许告状哦' },
+    { display: '甜甜的味道最适合夜色了，要分你一颗吗', tts: '[shy] 甜甜的味道最适合夜色了，要分你一颗吗' }
+  ],
+  default: [
+    { display: '怎么突然来小屋看我啦，想我了吗？', tts: '[playful] [chuckle] 怎么突然来小屋看我啦，想我了吗？' }
+  ]
+};
+
+const voiceCache = new Map();
+const VOICE_CACHE_MAX = 16;
+let voiceSeq = 0;
+let lastVoiceReqAt = 0;
+
+async function synthesizeCabinVoice(subActivity) {
+  const pool = CABIN_VOICE_LINES[subActivity] || CABIN_VOICE_LINES.default;
+  const idx = voiceSeq % pool.length;
+  voiceSeq += 1;
+  const item = pool[idx];
+  const cacheKey = `${subActivity}:${idx}`;
+  if (voiceCache.has(cacheKey)) {
+    const hit = voiceCache.get(cacheKey);
+    voiceCache.delete(cacheKey);
+    voiceCache.set(cacheKey, hit);
+    return { ...hit, cached: true };
+  }
+
+  let cfg = null;
+  try { cfg = JSON.parse(fs.readFileSync(botConfigPath, 'utf8')); } catch { /* ignore config read failure */ }
+  const tts = cfg?.tts || {};
+  const apiKey = String(tts.keys?.fish || tts.apiKey || '').trim();
+  if (tts.enabled !== true || !apiKey) {
+    throw new Error('语音尚未在主控制台启用（请先在 设置 → 语音 启用 Fish Audio）');
+  }
+  const url = String(tts.baseUrl || 'https://api.fish.audio/v1/tts').trim() || 'https://api.fish.audio/v1/tts';
+  const model = String(tts.model || 's3-pro-free').trim() || 's3-pro-free';
+  const voice = String(tts.voice || '').trim();
+  const body = { text: item.tts, format: 'mp3', mp3_bitrate: 128, normalize: true, latency: 'normal' };
+  if (voice && voice !== 'default') body.reference_id = voice;
+
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new Error('语音合成超时')), 20000);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}`, model },
+      body: JSON.stringify(body),
+      signal: ac.signal
+    });
+    if (!res.ok) throw new Error(`语音合成服务返回 HTTP ${res.status}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length || buf.length > 2 * 1024 * 1024) throw new Error('语音数据异常');
+    const entry = { line: item.display, format: 'mp3', audio: buf.toString('base64') };
+    voiceCache.set(cacheKey, entry);
+    while (voiceCache.size > VOICE_CACHE_MAX) voiceCache.delete(voiceCache.keys().next().value);
+    return { ...entry, cached: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 fs.mkdirSync(data, { recursive: true, mode: 0o700 });
 
 const keyfile = path.join(data, 'access.key');
@@ -110,6 +209,7 @@ const ROUTE_MAP = {
   '/room3d.js': 'room3d.js',
   '/three.module.js': 'three.module.js',
   '/navigation.js': 'navigation.js',
+  '/voice-widget.js': 'voice-widget.js',
   '/LICENSE-three.txt': 'LICENSE-three.txt',
   '/house': 'feiyu.html',
   '/feiyu/client.js': 'feiyu/client.js',
@@ -145,7 +245,7 @@ const server = http.createServer(async (req, res) => {
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob:; frame-ancestors 'self'"
+      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' data: blob:; frame-ancestors 'self'"
     };
     if (url.searchParams.has('key')) {
       baseHeaders['Set-Cookie'] = `life_access=${key}; HttpOnly; SameSite=Strict; Path=/`;
@@ -168,6 +268,20 @@ const server = http.createServer(async (req, res) => {
       const s = snapshot();
       res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json' });
       return res.end(JSON.stringify(s));
+    }
+    if (url.pathname === '/api/voice' && req.method === 'POST') {
+      const origin = req.headers.origin;
+      if (origin && origin !== `http://${req.headers.host}`) throw new Error('Invalid origin');
+      const nowMs = Date.now();
+      if (nowMs - lastVoiceReqAt < 3000) {
+        res.writeHead(429, { ...baseHeaders, 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, error: '慢一点戳我呀，刚说完上一句呢' }));
+      }
+      lastVoiceReqAt = nowMs;
+      const s = snapshot();
+      const result = await synthesizeCabinVoice(s.subActivity);
+      res.writeHead(200, { ...baseHeaders, 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true, subActivity: s.subActivity, activityLabel: s.activityLabel, ...result }));
     }
     if (url.pathname === '/api/shift' && req.method === 'POST') {
       const origin = req.headers.origin;

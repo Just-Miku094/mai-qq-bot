@@ -53,7 +53,9 @@ test('ttsKeyFor 只认自有属性：service=constructor 不会把函数源码�
 
 test('预设表：七家齐全，火山 v1 / 豆包 2.0 / MiniMax / MiMo 标记了 provider 与凭据需求', () => {
   const ids = TTS_SERVICES.map((s) => s.id);
-  assert.deepEqual(ids, ['siliconflow', 'openai', 'volc', 'doubao', 'minimax', 'mimo', 'custom']);
+  assert.deepEqual(ids, ['siliconflow', 'openai', 'volc', 'doubao', 'minimax', 'mimo', 'fish', 'custom']);
+  assert.equal(ttsServiceById('fish').provider, 'fish');
+  assert.deepEqual(ttsServiceById('fish').creds, ['key']);
   assert.equal(ttsServiceById('volc').provider, 'volc');
   assert.deepEqual(ttsServiceById('volc').creds, ['appId', 'key']);
   assert.equal(ttsServiceById('doubao').provider, 'doubao');

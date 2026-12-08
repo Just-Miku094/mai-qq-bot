@@ -257,9 +257,22 @@ function renderAsrSection(c) {
         <input type="number" id="cfg-tts-max-perchat" min="1" max="200" value="${esc(Number(c.tts?.maxPerHourPerChat) > 0 ? Number(c.tts.maxPerHourPerChat) : 6)}" />
         <div class="hint">防止单个群刷爆全局额度，默认 6。</div></div>
     </div>
-    <div class="hint">短句 1~3 句最自然；改完先「保存设置」再试听：
-      <button class="btn btn-small" id="tts-test-btn" type="button" style="margin-left:8px">试听</button>
-      <span id="tts-test-result" class="muted"></span></div>
+    <div class="hint" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
+      <span>情绪试音台（先保存设置）：</span>
+      <select id="tts-test-emotion" style="width:auto;min-width:110px">
+        <option value="">默认自然</option>
+        <option value="playful">俏皮轻笑</option>
+        <option value="whisper">深夜耳语</option>
+        <option value="soft">温柔哄人</option>
+        <option value="shy">害羞小声</option>
+        <option value="happy">开心得意</option>
+        <option value="tired">犯困轻叹</option>
+      </select>
+      <input type="text" id="tts-test-text" placeholder="自定义试听台词（留空按情绪配词）" style="flex:1;min-width:180px" />
+      <button class="btn btn-small" id="tts-test-btn" type="button">试听</button>
+      <audio id="tts-test-player" controls style="display:none;height:30px;max-width:240px"></audio>
+      <span id="tts-test-result" class="muted"></span>
+    </div>
     <h3 id="settings-imagegen">图片生成（按张计费）</h3>
     <div class="checkbox-row"><input type="checkbox" id="cfg-img-enabled" ${c.imageGen?.enabled === true ? 'checked' : ''} />
       <label for="cfg-img-enabled">允许机器人画图（generate_image 工具；默认关）</label></div>
@@ -436,6 +449,10 @@ async function bindTtsControls() {
       const mimo = services.find((x) => x.id === 'mimo');
       if (mimo) return mimo;
     }
+    if (prov === 'fish') {
+      const fish = services.find((x) => x.id === 'fish');
+      if (fish) return fish;
+    }
     if (prov === 'openai' || prov === 'custom') {
       const custom = services.find((x) => x.id === 'custom');
       if (custom) return custom;
@@ -542,6 +559,13 @@ async function bindTtsControls() {
     if (keyHint && prov === 'mimo') {
       keyHint.textContent = '填 token-plan 的 API Key（请求头是 api-key，不是 Bearer）。'
         + '模型用 mimo-v2.5-tts，音色先在控制台确认已开通；服务地址填到 /v1 即可。';
+      keyHint.style.display = '';
+    }
+    if (keyLabel && prov === 'fish') {
+      keyLabel.textContent = 'API Key（Fish Audio；按供应商分别保存，留空/掩码 = 保持不变）';
+    }
+    if (keyHint && prov === 'fish') {
+      keyHint.textContent = '填 fish.audio 后台的 sk-fish-... 密钥；模型选 s3-pro-free 即走官方免费档，音色填 32 位 reference_id。';
       keyHint.style.display = '';
     }
     // 模型栏：这一家不要模型名就整栏藏掉（火山 v1 / 豆包）；「自定义/自建」虽然 models 为空

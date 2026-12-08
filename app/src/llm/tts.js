@@ -13,6 +13,7 @@ import { withModelReplacement } from '../core/model-replacement.js';
 import { synthesizeSpeech as openaiSpeech } from './tts-openai.js';
 import { synthesizeDoubao, explainVolcError } from './tts-doubao.js';
 import { synthesizeMimo } from './tts-mimo.js';
+import { synthesizeFish } from './tts-fish.js';
 import { callJson } from './tts-http.js';
 import { ttsServiceOfBaseUrl, ttsServiceOf, ttsKeyFor } from './tts-presets.js';
 
@@ -127,10 +128,11 @@ async function synthesizeSpeechOnce(args = {}) {
   // 认不出才用配置里的 provider（手写的 config.json 也就不用再猜 provider）
   const declared = String(args?.cfg?.provider || '').trim().toLowerCase();
   const inferred = ttsServiceOfBaseUrl(args?.cfg?.baseUrl || '')?.provider || '';
-  const provider = inferred || (['openai', 'volc', 'volcengine', 'doubao', 'minimax', 'mimo'].includes(declared) ? declared : 'openai');
+  const provider = inferred || (['openai', 'volc', 'volcengine', 'doubao', 'minimax', 'mimo', 'fish'].includes(declared) ? declared : 'openai');
   // Key 按"当前这家"取（keys 映射 → 旧的单 apiKey 兜底），再交给适配器
   const resolved = { ...(args.cfg || {}), apiKey: ttsKeyFor(args?.cfg, ttsServiceOf(args?.cfg)?.id) };
   const next = { ...args, cfg: resolved };
+  if (provider === 'fish') return synthesizeFish(next);
   if (provider === 'mimo') return synthesizeMimo(next);
   if (provider === 'doubao') return synthesizeDoubao(next);
   if (provider === 'volc' || provider === 'volcengine') return synthesizeVolc(next);
