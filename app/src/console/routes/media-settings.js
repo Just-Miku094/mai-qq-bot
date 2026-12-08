@@ -73,7 +73,7 @@ export function registerMediaSettingsRoutes(router, deps = {}) {
     const cfgNow = getConfig();
     try {
       const body = await readBody(req);
-      const text = String(body.text ?? '').trim().slice(0, 120) || 'おはよう！今日は何して遊ぶ？';
+      const text = String(body.text ?? '').trim().slice(0, 80) || 'おはよう！今日は何して遊ぶ？';
       const emotion = String(body.emotion ?? '').trim().slice(0, 32);
       if (cfgNow.tts?.enabled !== true) return json(res, 400, { ok: false, error: '语音回复未启用（勾上并保存后再试听）' });
       const { buffer, format } = await synthesizeSpeech({ cfg: cfgNow.tts, text, emotion });

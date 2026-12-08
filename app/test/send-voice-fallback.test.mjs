@@ -57,3 +57,31 @@ test('send_voice：语音合成失败时回落成文字，不把这轮回复吞�
   assert.deepEqual(sent[0].messages, ['今天有点累……']);
   assert.equal(ctx.session.visibleReply, true);
 });
+
+test('send_voice：超过 80 字直接拦截防风控（不触发合成也不回落长文），且回落文字自动剥离 S3-Pro 标签', async () => {
+  const sent = [];
+  let voiceCalled = false;
+  const ctx = {
+    chatKey: 'group:124',
+    signal: new AbortController().signal,
+    session: {},
+    sender: {
+      voice: async () => { voiceCalled = true; },
+      sendTextBatch: async (chatKey, messages) => { sent.push({ chatKey, messages }); return { sent: [{ text: messages[0], messageId: 2 }], failed: [] }; }
+    }
+  };
+  const tooLong = await executeTool(defs, ctx, 'send_voice', JSON.stringify({
+    text: '这是一段超过八十个字用来测试语音防风控拦截机制的超长文段，无论别人贴过来还是自己想说都绝不能念出来。'.repeat(2)
+  }));
+  assert.equal(tooLong.isError, true);
+  assert.match(tooLong.content, /80 字/);
+  assert.equal(voiceCalled, false);
+  assert.equal(sent.length, 0);
+
+  const taggedFallback = await executeTool(defs, ctx, 'send_voice', JSON.stringify({
+    text: '[chuckle] <whisper>今天有点累……</whisper>',
+    emotion: 'soft'
+  }));
+  assert.equal(taggedFallback.isError, undefined);
+  assert.deepEqual(sent[0].messages, ['今天有点累……']);
+});

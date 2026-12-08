@@ -121,3 +121,25 @@ test('synthesizeFish auto-disables normalize for Japanese kana and auto-whispers
   assert.equal(seen[1].normalize, true);
   assert.equal(seen[1].text, '[happy] 今天心情不错');
 });
+
+test('synthesizeFish enforces 80-char spoken anti-risk limit while excluding S3-Pro acting tags', async () => {
+  const { synthesizeFish, FISH_MAX_SPOKEN_CHARS } = await import('../src/llm/tts-fish.js');
+  assert.equal(FISH_MAX_SPOKEN_CHARS, 80);
+  const longText = 'あ'.repeat(85);
+  await assert.rejects(
+    () => synthesizeFish({ cfg: { apiKey: 'sk-test-fish-dummy' }, text: longText }),
+    /防风控上限/
+  );
+  // 70 spoken chars wrapped in <whisper>...</whisper> (total 91 raw chars) must pass
+  let sentBody = null;
+  const okFetch = async (_url, init) => {
+    sentBody = JSON.parse(init.body);
+    return new Response(Buffer.from([0xff, 0xfb, 0x90, 0xc4]), { status: 200 });
+  };
+  await synthesizeFish({
+    cfg: { apiKey: 'sk-test-fish-dummy' },
+    text: `<whisper> ${'あ'.repeat(70)} </whisper>`,
+    fetchFn: okFetch
+  });
+  assert.equal(sentBody.normalize, false);
+});

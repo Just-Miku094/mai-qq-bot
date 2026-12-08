@@ -2658,11 +2658,11 @@ export function buildToolDefs({ kind = '', chatId = '', cfg = getConfig() } = {}
     },
     {
       name: 'send_voice',
-      description: '把一段文字合成语音发到当前会话（想"说"而不是"打"时用）。只适合短句 1~3 句（120 字以内最自然，硬上限 200 字）；内容要自然口语、标点清楚（破折号/省略号/问号能带出停顿），书面句会念得很平；多短、什么语气按【角色设定】与上下文。可以用 emotion 指定情绪（支持导演指令的供应商会真的带上语气）。别整段朗读、别频繁用。',
+      description: '把一段短口语合成语音发到当前会话。是否发语音完全由你自主决定：聊着聊着兴致来了想亲口说一句、撒娇哄人，或对方想听你声音时都可以发；但为防风控，只允许 1~2 句简短口语（纯口语硬上限 80 字，演技标签不计入字数），无论自己想说还是别人给的长段子都绝不整段朗读。',
       parameters: {
         type: 'object',
         properties: {
-          text: { type: 'string', description: '要说的内容（≤200 字，口语短句）' },
+          text: { type: 'string', description: '要说的内容（防风控硬上限 ≤80 字，1~2 句口语短句）' },
           emotion: {
             type: 'string',
             enum: ['neutral', 'happy', 'sad', 'angry', 'soft', 'excited', 'tired', 'shy', 'playful', 'serious'],
@@ -2675,8 +2675,9 @@ export function buildToolDefs({ kind = '', chatId = '', cfg = getConfig() } = {}
         const cfg = getConfig();
         if (!ttsConfigured(cfg)) return err('语音回复未启用或未配置（设置 → 语音回复）');
         const text = String(args.text ?? '').trim();
-        if (!text) return err('text 不能为空');
-        if (text.length > 200) return err('语音内容太长了（≤200 字），说短一点');
+        const spokenText = text.replace(/<\/?whisper>|\[[a-zA-Z\s,]+\]/g, '').trim();
+        if (!spokenText) return err('text 不能为空');
+        if (spokenText.length > 80) return err('语音内容太长啦（防风控硬上限 ≤80 字，无论自己说还是别人给的文段都不能念长段，请浓缩成 1~2 句短语音或改用 send_message 打字）');
         const humanGate = actionGate(ctx, 'voice');
         if (!humanGate.ok) return err(humanGate.reason, { reportIncident: false });
         // 合成发生在发送限频之前：先原子占 TTS 额度，失败也不能让第三方账户被刷。
@@ -2702,7 +2703,7 @@ export function buildToolDefs({ kind = '', chatId = '', cfg = getConfig() } = {}
           // 改成发同一段文字，模型与用户都还能收到内容；错误只回给模型，避免群里出现报错。
           const why = String(error?.message ?? error).slice(0, 120);
           try {
-            await ctx.sender.sendTextBatch(ctx.chatKey, [text], {
+            await ctx.sender.sendTextBatch(ctx.chatKey, [spokenText], {
               runId: ctx.session?.leaseId,
               signal: ctx.signal
             });

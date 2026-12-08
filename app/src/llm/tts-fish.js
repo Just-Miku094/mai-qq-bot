@@ -7,7 +7,8 @@ import { readBytesBounded, readTextBounded } from '../core/http-body.js';
 
 export const FISH_DEFAULT_URL = 'https://api.fish.audio/v1/tts';
 export const FISH_DEFAULT_MODEL = 's3-pro-free';
-const MAX_TEXT_CHARS = 300;
+export const FISH_MAX_SPOKEN_CHARS = 80;
+const MAX_TEXT_CHARS = 400;
 const ALLOWED_FORMATS = new Set(['mp3', 'wav', 'opus', 'pcm']);
 
 const EXPLICIT_TAG_RE = /<\/?whisper>|\[(?:chuckle|sigh|giggles|laughs|whisper|whispering|shy|happy|sad|angry|excited|sleepy|soft|calm|playful|pouting|speaking)[^\]]*\]/i;
@@ -40,6 +41,14 @@ const EMOTION_ACTORS = Object.freeze({
   angry: (t) => `[pouting] ${t}`,
   serious: (t) => `[calm] ${t}`
 });
+
+/** 剥离 S3-Pro 表演标签（用于计算纯口语字数或回落文字时防标签泄露）。 */
+export function stripFishActingTags(text) {
+  return String(text || '')
+    .replace(/<\/?whisper>|\[[a-zA-Z\s,]+\]/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
 
 /** 清洗口语文本：去 URL/Markdown/裸 Emoji，修正生僻多音字，保留 S3-Pro 演技标签。 */
 export function sanitizeFishSpeechText(rawText) {
@@ -113,7 +122,11 @@ export async function synthesizeFish({
   const cleanText = sanitizeFishSpeechText(text);
 
   if (!key) throw new Error('Fish Audio 语音合成需要 API Key（fish.audio 控制台 → API Keys）');
-  if (!cleanText) throw new Error('要合成的文本为空');
+  const spokenText = stripFishActingTags(cleanText);
+  if (!spokenText) throw new Error('要合成的文本为空');
+  if (spokenText.length > FISH_MAX_SPOKEN_CHARS) {
+    throw new Error(`单条语音超过防风控上限（${spokenText.length} > ${FISH_MAX_SPOKEN_CHARS} 字），请浓缩为 1~2 句短语或改用文字`);
+  }
 
   const actedText = applyFishEmotionActing(cleanText, { emotion, director: cfg?.director });
   const payload = {
