@@ -828,7 +828,7 @@ export class Orchestrator {
     }
     const baseChatStore = storeConfigForChat(chatKey);
     const hfPreview = entries.length > 0
-      ? this.getHeartFlow?.()?.previewProbability?.(chatKey, { baseProbability: baseChatStore.randomPercent, entries })
+      ? this.getHeartFlow?.()?.previewProbability?.(chatKey, { baseProbability: baseChatStore.randomPercent, entries, selfId: cfg.onebot?.selfId || this.onebot.selfId || '' })
       : null;
     const effectiveChatStore = hfPreview?.enabled
       ? { ...baseChatStore, randomPercent: hfPreview.probability }
@@ -1448,6 +1448,7 @@ export class Orchestrator {
         // 防抖窗口内后续到达的消息同样是"未读"状态，会在下一次唤醒时
         // 被一起判定 —— 若期间有人艾特机器人，它们会作为已读上下文带上。
         const marked = this.store.markRead(chatKey, pendingEntries.map((m) => m.id));
+        if (marked) this.getHeartFlow?.()?.observeSkippedBatch?.(chatKey, { entries: pendingEntries, selfId: this.onebot.selfId });
         // 关键：让等待会话**干净消失**，而不是标成"中止"留在列表里
         if (waitingSessionId) this.#discardWaiting(waitingSessionId);
         const decision = buildDecisionSnapshot({ chatKey, tierResult: tierResult0, pendingEntries, cfg: cfgNow, budget, selfId: this.onebot.selfId, conversationMode: conversation?.mode, outcome: 'skipped', roll });
@@ -1496,7 +1497,7 @@ export class Orchestrator {
     if (!tierResult) {
       const baseChatStore = storeConfigForChat(chatKey);
       const hfEval = triggerEntries.length > 0
-        ? this.getHeartFlow?.()?.evaluateProbability?.(chatKey, { baseProbability: baseChatStore.randomPercent, entries: triggerEntries })
+        ? this.getHeartFlow?.()?.evaluateProbability?.(chatKey, { baseProbability: baseChatStore.randomPercent, entries: triggerEntries, selfId: cfgNow.onebot?.selfId || this.onebot.selfId || '' })
         : null;
       const effectiveChatStore = hfEval?.enabled
         ? { ...baseChatStore, randomPercent: hfEval.probability }
@@ -1644,6 +1645,7 @@ export class Orchestrator {
         });
       }
       if (session.sent?.length > 0) this.getHeartFlow?.()?.observeBotReply?.(chatKey);   // lifecycle / threaded 两条路都记
+      this.getHeartFlow?.()?.observeRunCompleted?.(chatKey, { usage: session.usage, replied: session.sent?.length > 0, proactive });
       this.lastDecisions.set(chatKey, buildDecisionSnapshot({ chatKey, tierResult: tierResult || {}, pendingEntries, cfg: cfgNow, budget: budgetStatus(getConfig(), this.sessions?.todayUsage?.(todayKey()) || {}), selfId: this.onebot.selfId, conversationMode: conversation?.mode, outcome: session.sent?.length ? 'replied' : 'noreply' }));
       // 已读回执（platform.readReceipts，默认关）：这批处理完就在 QQ 里标已读，
       // 各端未读数不再堆积；默认关是因为它会改变"你自己打开机器人 QQ 时的未读观感"。

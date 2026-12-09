@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { modelHttpError } from '../llm/model-http-error.js';
 import { AcpToolMcpServer } from './acp-mcp-server.js';
 import { compactAcpSystemPrompt } from './compact-acp.js';
 import {
@@ -440,9 +441,70 @@ export function isAllowedAcpToolPermission(toolCall, mcpServer = null) {
 }
 
 /**
- * Execute one OpenAI-shaped chatCompletion turn over standard ACP v1 + MCP.
+ * Detect synthetic upstream Google Cloud Code 403 VALIDATION_REQUIRED text emitted by agy acp
+ * as a normal stop chunk ("⚠ Verification Required", 0 prompt tokens, 0 tool calls).
  */
-export async function acpChatCompletion({
+export function isAcpUpstreamVerificationChallenge({ rawContentText = '', toolCalls = [], usage = null } = {}) {
+  if (Array.isArray(toolCalls) && toolCalls.length > 0) return false;
+  if (Number(usage?.prompt_tokens) > 0) return false;
+  return /^⚠\s*Verification Required\b/i.test(String(rawContentText || '').trim());
+}
+
+function sleepWithSignal(ms, signal) {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || new Error('ACP request aborted'));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason || new Error('ACP request aborted'));
+    };
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
+ * Execute one OpenAI-shaped chatCompletion turn over standard ACP v1 + MCP.
+ * Automatically evicts wedged pooled sessions and retries up to 2 times with backoff
+ * when upstream emits a transient 403 "⚠ Verification Required" challenge.
+ */
+export async function acpChatCompletion(opts = {}) {
+  const maxRetries = 2;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const attemptOpts = attempt === 0
+      ? opts
+      : {
+          ...opts,
+          api: {
+            ...(opts.api || {}),
+            acp: { ...(opts.api?.acp || {}), freshSession: true }
+          }
+        };
+    try {
+      return await acpChatCompletionOnce(attemptOpts);
+    } catch (err) {
+      if (err?.code === 'ACP_VERIFICATION_REQUIRED' && attempt < maxRetries && !opts.signal?.aborted) {
+        const customDelay = Number(opts?.api?.acp?.verificationRetryDelayMs);
+        const delayMs = Number.isFinite(customDelay) && customDelay >= 0
+          ? customDelay
+          : (attempt === 0 ? 3500 : 7500);
+        console.warn(`[acp] 检测到上游 ⚠ Verification Required 临时校验拦截，${delayMs}ms 后启用新会话重试（${attempt + 1}/${maxRetries}）`);
+        await sleepWithSignal(delayMs, opts.signal);
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+async function acpChatCompletionOnce({
   api = {},
   messages = [],
   tools = null,
@@ -632,6 +694,30 @@ export async function acpChatCompletion({
     if (mcpServer) mcpServer.active = false;
 
     const usage = normalizeAcpUsage(promptResult?.usage || {});
+    const toolCalls = mcpServer ? mcpServer.getToolCalls() : [];
+    const rawContentText = textChunks.join('').trim()
+      || String(promptResult?.text || promptResult?.output || '').trim();
+
+    if (isAcpUpstreamVerificationChallenge({ rawContentText, toolCalls, usage })) {
+      if (usePool) {
+        defaultAcpSessionPool.invalidate(sessionKey, { isFallback: true });
+        if (markedInFlight) {
+          defaultAcpSessionPool.markInFlight(sessionKey, false);
+          markedInFlight = false;
+        }
+      }
+      if (activeSessionId) {
+        await conn.request('session/close', { sessionId: activeSessionId }, 3000).catch(() => { /* ignore close error */ });
+      }
+      const err = modelHttpError(
+        'ACP 上游返回 403 Verification Required（Google Cloud Code 临时校验拦截）',
+        403,
+        rawContentText
+      );
+      err.code = 'ACP_VERIFICATION_REQUIRED';
+      throw err;
+    }
+
     if (cfg.freshSession || !usePool || effectiveMode === 'stateless' || effectiveCloseAfter) {
       await conn.request('session/close', { sessionId: activeSessionId }, 5000).catch(() => { /* ignore close error */ });
     }
@@ -646,10 +732,6 @@ export async function acpChatCompletion({
       });
       markedInFlight = false;
     }
-
-    const toolCalls = mcpServer ? mcpServer.getToolCalls() : [];
-    const rawContentText = textChunks.join('').trim()
-      || String(promptResult?.text || promptResult?.output || '').trim();
     const contentText = toolCalls.length ? '' : rawContentText;
     const reasoningText = thoughtChunks.join('').trim();
     const message = {

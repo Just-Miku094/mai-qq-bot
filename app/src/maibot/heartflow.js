@@ -3,6 +3,7 @@
 // fatigue damping, interest resonance, and associative attention-drift prompt guidance.
 import fs from 'node:fs';
 import path from 'node:path';
+import { VitalityGovernor } from './vitality-governor.js';
 
 export const DRIFT_LEVEL_RULES = Object.freeze({
   subtle: '漂移档位：轻微漂移。只在最近消息里出现非常自然的触发点时，轻轻联想一句；大多数时候继续当前话题。',
@@ -25,6 +26,7 @@ export const REACTION_STYLE_RULES = Object.freeze({
 
 export const HEARTFLOW_DEFAULTS = Object.freeze({
   enabled: true,
+  vitalityEnabled: true,
   driftEnabled: true,
   driftLevel: 'active',
   anchorPolicy: 'balanced',
@@ -50,6 +52,7 @@ export function normalizeHeartFlowConfig(raw = {}) {
   const pickEnum = (val, table, fb) => (Object.prototype.hasOwnProperty.call(table, val) ? val : fb);
   return {
     enabled: src.enabled !== false,
+    vitalityEnabled: src.vitalityEnabled !== false,
     driftEnabled: src.driftEnabled !== false,
     driftLevel: pickEnum(src.driftLevel, DRIFT_LEVEL_RULES, HEARTFLOW_DEFAULTS.driftLevel),
     anchorPolicy: pickEnum(src.anchorPolicy, ANCHOR_POLICY_RULES, HEARTFLOW_DEFAULTS.anchorPolicy),
@@ -83,7 +86,7 @@ export function buildAttentionDriftPrompt(rawCfg = {}, chatState = null) {
   const focus = chatState && Number.isFinite(Number(chatState.focus)) ? Number(chatState.focus) : null;
   const focusLine = focus === null
     ? ''
-    : `- 当前群聊注意力状态：${stateLabelOf(focus)}（专注度 ${Math.round(focus * 100)}%）；专注度高时更积极接梗、聊嗨可自然顺着延伸，专注度低时回复更轻松简短、不强行热场。`;
+    : `- 当前群聊注意力状态：${stateLabelOf(focus)}（专注度 ${Math.round(focus * 100)}%）；专注度高时更积极接梗延伸；专注度偏低时若遇到公开闲聊或有趣的点，用一两句轻巧短话或表情顺手接住即可，不必长篇铺陈。`;
   return [
     '【心流与注意力漂移风格（MaiSaka）】',
     '- 你可以短暂被聊天里新鲜、好笑、反差强或熟悉的人和梗吸引，但每次漂移都必须能从最近消息里找到明确触发点。',
@@ -133,6 +136,7 @@ export class MaiBotHeartFlow {
     this.getConfig = typeof getConfig === 'function' ? getConfig : (() => ({}));
     this.now = now;
     this.chats = new Map();
+    this.vitality = new VitalityGovernor({ dataDir: this.dataDir, now: this.now });
     this.saveTimer = null;
     this.#load();
   }
@@ -147,7 +151,8 @@ export class MaiBotHeartFlow {
     const extra = Array.isArray(root?.lifeFeed?.extraKeywords) ? root.lifeFeed.extraKeywords : [];
     const botName = String(root?.persona?.name || '').trim();
     const defaults = botName ? [botName] : [];
-    return [...new Set([...extra, ...defaults].map((x) => String(x || '').trim()).filter(Boolean))];
+    const generalTopics = ['动漫', '番剧', '音乐', '游戏', '视频', '剪辑', '壁纸', '好看', '好听', '好吃'];
+    return [...new Set([...extra, ...defaults, ...generalTopics].map((x) => String(x || '').trim()).filter(Boolean))];
   }
 
   #load() {
@@ -256,6 +261,7 @@ export class MaiBotHeartFlow {
       updatedAt: now
     };
     this.chats.set(chatKey, next);
+    this.vitality.resetChatDrought(chatKey, now);
     this.#prune(cfg.maxTrackedChats);
     this.#scheduleSave();
   }
@@ -272,11 +278,34 @@ export class MaiBotHeartFlow {
       updatedAt: now
     };
     this.chats.set(chatKey, next);
+    this.vitality.resetChatDrought(chatKey, now);
     this.#prune(cfg.maxTrackedChats);
     this.#scheduleSave();
   }
 
-  previewProbability(chatKey, { baseProbability = 50, entries = [], interestKeywords = null, now = this.now() } = {}) {
+  observeRunCompleted(chatKey, { usage = null, replied = false, proactive = false, now = this.now() } = {}) {
+    this.vitality.recordRun(chatKey, {
+      promptTokens: Number(usage?.promptTokens ?? usage?.prompt_tokens) || 0,
+      cachedTokens: Number(usage?.cachedTokens ?? usage?.cached_tokens) || 0,
+      completionTokens: Number(usage?.completionTokens ?? usage?.completion_tokens) || 0,
+      replied: Boolean(replied),
+      proactive: Boolean(proactive),
+      now
+    });
+  }
+
+  observeSkippedBatch(chatKey, { entries = [], selfId = '', now = this.now() } = {}) {
+    if (!chatKey) return;
+    const st = this.#decayedState(chatKey, now);
+    this.vitality.recordSkippedBatch(chatKey, {
+      entries,
+      selfId,
+      lastBotReplyAt: st.lastBotReplyAt,
+      now
+    });
+  }
+
+  previewProbability(chatKey, { baseProbability = 50, entries = [], selfId = '', interestKeywords = null, now = this.now() } = {}) {
     const base = clamp(Number(baseProbability), 0, 100);
     const cfg = this.#cfg();
     const st = this.#decayedState(chatKey, now);
@@ -308,6 +337,20 @@ export class MaiBotHeartFlow {
       prob -= extra * cfg.fatiguePenaltyPerReply;
     }
     prob = Math.round(clamp(prob, cfg.minProbabilityFloor, cfg.maxProbabilityCap) * 10) / 10;
+    let vitality = null;
+    if (cfg.vitalityEnabled && String(chatKey || '').startsWith('group:')) {
+      vitality = this.vitality.modulateGroupProbability(chatKey, {
+        heartflowProb: prob,
+        entries,
+        selfId,
+        lastBotReplyAt: st.lastBotReplyAt,
+        consecutiveReplies: st.consecutiveReplies,
+        minFloor: cfg.minProbabilityFloor,
+        maxCap: cfg.maxProbabilityCap,
+        now
+      });
+      prob = vitality.probability;
+    }
     return {
       enabled: true,
       baseProbability: base,
@@ -315,11 +358,12 @@ export class MaiBotHeartFlow {
       focus: Math.round(projectedFocus * 1000) / 1000,
       consecutiveReplies: st.consecutiveReplies,
       stateLabel: stateLabelOf(projectedFocus),
-      interestHits: hits
+      interestHits: hits,
+      ...(vitality ? { vitality } : {})
     };
   }
 
-  evaluateProbability(chatKey, { baseProbability = 50, entries = [], interestKeywords = null, now = this.now() } = {}) {
+  evaluateProbability(chatKey, { baseProbability = 50, entries = [], selfId = '', interestKeywords = null, now = this.now() } = {}) {
     const base = clamp(Number(baseProbability), 0, 100);
     const cfg = this.#cfg();
     if (!cfg.enabled || base <= 0 || base >= 100) {
@@ -343,6 +387,20 @@ export class MaiBotHeartFlow {
       prob -= extra * cfg.fatiguePenaltyPerReply;
     }
     prob = Math.round(clamp(prob, cfg.minProbabilityFloor, cfg.maxProbabilityCap) * 10) / 10;
+    let vitality = null;
+    if (cfg.vitalityEnabled && String(chatKey || '').startsWith('group:')) {
+      vitality = this.vitality.modulateGroupProbability(chatKey, {
+        heartflowProb: prob,
+        entries,
+        selfId,
+        lastBotReplyAt: st.lastBotReplyAt,
+        consecutiveReplies: st.consecutiveReplies,
+        minFloor: cfg.minProbabilityFloor,
+        maxCap: cfg.maxProbabilityCap,
+        now
+      });
+      prob = vitality.probability;
+    }
     return {
       enabled: true,
       baseProbability: base,
@@ -350,7 +408,8 @@ export class MaiBotHeartFlow {
       focus: Math.round(st.focus * 1000) / 1000,
       consecutiveReplies: st.consecutiveReplies,
       stateLabel: stateLabelOf(st.focus),
-      interestHits: st.lastInterestHits || []
+      interestHits: st.lastInterestHits || [],
+      ...(vitality ? { vitality } : {})
     };
   }
 
@@ -358,7 +417,13 @@ export class MaiBotHeartFlow {
     const cfg = this.#cfg();
     if (!cfg.enabled || !cfg.driftEnabled) return '';
     const st = chatKey ? this.#decayedState(chatKey, now) : null;
-    return buildAttentionDriftPrompt(cfg, st);
+    const basePrompt = buildAttentionDriftPrompt(cfg, st);
+    if (!basePrompt || !cfg.vitalityEnabled) return basePrompt;
+    const vitalityLine = this.vitality.buildVitalityPromptLine(chatKey, {
+      lastBotReplyAt: st?.lastBotReplyAt || 0,
+      now
+    });
+    return vitalityLine ? `${basePrompt}\n${vitalityLine}` : basePrompt;
   }
 
   status(now = this.now()) {
@@ -374,6 +439,6 @@ export class MaiBotHeartFlow {
         lastActivityAt: st.lastActivityAt
       };
     }
-    return { config: cfg, trackedChats: this.chats.size, chats };
+    return { config: cfg, trackedChats: this.chats.size, vitality: this.vitality.status(now), chats };
   }
 }

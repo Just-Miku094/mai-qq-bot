@@ -155,9 +155,19 @@ export function compactAcpSystemPrompt(systemPrompt) {
     let replaced = null;
     for (const [prefix, compact] of COMPACT_SYSTEM_SECTIONS) {
       if (trimmed.startsWith(prefix)) {
-        replaced = (prefix === '【玩法与工具箱】' && trimmed.includes('send_voice'))
-          ? `${compact}；发语音用 send_voice（用不用由你自主决定：聊着聊着想亲口说一句或对方想听时都可发；默认说纯正日语、自称ボク，防风控硬上限≤80字，绝不念长文段）。`
-          : compact;
+        if (prefix === '【该说/不该说】') {
+          if (trimmed.includes('安静型')) {
+            replaced = '【该说/不该说】偏安静潜水：被 @/引用/拍一拍或私聊必回；群里仅在特别想说时简短插一句，其余安静略过。';
+          } else if (trimmed.includes('活跃型')) {
+            replaced = '【该说/不该说】活跃在场：被 @/引用/拍一拍或私聊必回；群里只要不是别人点名一对一私聊，遇到公开闲聊、晒图视频、好笑槽点或熟悉话题，有半句直觉态度、打趣或好奇就自然搭一句（短句、表情包或贴表情都很灵动，不刷屏即可）；仅在别人明显单聊私事或纯刷屏时安静旁观。';
+          } else {
+            replaced = '【该说/不该说】自然在场：被 @/引用/拍一拍或私聊必回；群里公开话题有顺嘴的态度或槽点就轻巧接一句，别人点名一对一单聊或确实无话可说时安静略过。';
+          }
+        } else if (prefix === '【玩法与工具箱】' && trimmed.includes('send_voice')) {
+          replaced = `${compact}；发语音用 send_voice（用不用由你自主决定：聊着聊着想亲口说一句或对方想听时都可发；默认说纯正日语、自称ボク，防风控硬上限≤80字，绝不念长文段）。`;
+        } else {
+          replaced = compact;
+        }
         break;
       }
     }

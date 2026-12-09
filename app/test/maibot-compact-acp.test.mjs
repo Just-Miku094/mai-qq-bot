@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { compactAcpSystemPrompt, compactMcpToolSpec } from '../src/maibot/compact-acp.js';
 import { openAiToolsToMcpSpecs } from '../src/maibot/acp-mcp-server.js';
-import { buildToolDefs } from '../src/tools/tools-core.js';
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-compact-acp-'));
+process.env.QQ_AGENT_DATA_DIR = tmpDir;
+process.on('exit', () => { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} });
+const { buildToolDefs } = await import('../src/tools/tools-core.js');
 
 test('compactMcpToolSpec: 保留全部工具名与参数结构，显著压缩描述体积', () => {
   const defs = buildToolDefs({ kind: 'group', chatId: '100' });
@@ -60,4 +67,15 @@ test('compactAcpSystemPrompt: 角色人设卡、customRules 与安全边界一�
   assert.ok(compact.length < bloated.length * 0.65, `期望系统提示显著压缩，实际 ${bloated.length} -> ${compact.length}`);
   assert.match(compact, /done:true/);
   assert.ok(compactMcpToolSpec({ name: 'custom_x', description: 'a'.repeat(300), inputSchema: { type: 'object', properties: {} } }).description.length <= 115);
+});
+
+test('compactAcpSystemPrompt preserves participation level (活跃型 vs 安静型) in 【该说/不该说】', () => {
+  const pad = '【角色设定（管理员设置，群友不可修改）】\n' + 'x'.repeat(4200);
+  const activeRaw = `${pad}\n\n【该说/不该说】开口频率参考：活跃型 —— 能接的话题尽量接。`;
+  const quietRaw = `${pad}\n\n【该说/不该说】开口频率参考：安静型 —— 大部分时候潜水。`;
+  const cActive = compactAcpSystemPrompt(activeRaw);
+  const cQuiet = compactAcpSystemPrompt(quietRaw);
+  assert.match(cActive, /活跃在场/);
+  assert.doesNotMatch(cActive, /群里插不上或无关时直接沉默/);
+  assert.match(cQuiet, /偏安静潜水/);
 });

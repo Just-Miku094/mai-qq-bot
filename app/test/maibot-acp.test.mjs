@@ -336,3 +336,12 @@ test('ACP v1 works over HTTP MCP, stdio MCP shim, native images, and llm.js chat
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('isAcpUpstreamVerificationChallenge detects synthetic 403 Verification Required text only on empty 0-token turns', async () => {
+  const { isAcpUpstreamVerificationChallenge } = await import('../src/maibot/acp-client.js');
+  assert.equal(isAcpUpstreamVerificationChallenge({ rawContentText: '⚠ Verification Required', toolCalls: [], usage: null }), true);
+  assert.equal(isAcpUpstreamVerificationChallenge({ rawContentText: '⚠ Verification Required', toolCalls: [], usage: { prompt_tokens: 0 } }), true);
+  assert.equal(isAcpUpstreamVerificationChallenge({ rawContentText: '⚠ Verification Required', toolCalls: [{ id: '1' }], usage: null }), false);
+  assert.equal(isAcpUpstreamVerificationChallenge({ rawContentText: '⚠ Verification Required', toolCalls: [], usage: { prompt_tokens: 12000 } }), false);
+  assert.equal(isAcpUpstreamVerificationChallenge({ rawContentText: '普通中文回复', toolCalls: [], usage: null }), false);
+});
