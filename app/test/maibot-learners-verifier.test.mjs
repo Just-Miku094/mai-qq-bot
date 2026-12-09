@@ -100,3 +100,13 @@ test('MaiBotLearnerManager mines jargon, enforces persona guardrails & daytime a
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('isSafeLearnedExpression blocks persona-conflicting group habits while keeping clean styles', async () => {
+  const { isSafeLearnedExpression } = await import('../src/maibot/learners.js');
+  assert.equal(isSafeLearnedExpression('回应质疑', '用“有没有可能”起手，再分段给出反转事实'), false);
+  assert.equal(isSafeLearnedExpression('刷存在感', '连续使用系统贴表情刷屏，不附带文字'), false);
+  assert.equal(isSafeLearnedExpression('轻微自嘲', '把真实想法放进括号里单独补充'), false);
+  assert.equal(isSafeLearnedExpression('分享经历', '将长句拆成多条短句连续发送，逐步推进细节'), false);
+  assert.equal(isSafeLearnedExpression('顺着话题起哄或把锅甩给群友', '点名艾特把责任推给熟人'), false);
+  assert.equal(isSafeLearnedExpression('日常接话与确认信息', '使用极简短词快速回应，保持对话轻快节奏'), true);
+});

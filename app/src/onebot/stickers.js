@@ -301,7 +301,17 @@ function clipLine(text, max = LABEL_CHARS) {
   return value.length > max ? `${value.slice(0, max)}…` : value;
 }
 
-export function buildStickerContext(entries, max = 10, { vision = true } = {}) {
+function hashRotationSeed(seed) {
+  let h = 2166136261;
+  const s = String(seed || '');
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function buildStickerContext(entries, max = 10, { vision = true, rotationSeed = '', now = 0 } = {}) {
   const all = (Array.isArray(entries) ? entries : [])
     .map(normalizeStickerEntry)
     .filter((entry) => entry && !entry.hidden);
@@ -314,33 +324,47 @@ export function buildStickerContext(entries, max = 10, { vision = true } = {}) {
   // 名单上限 60：这是"给模型看多少"，不是库容量（同步一律拉 500，见 sticker-manager.sync）。
   const limit = Math.max(1, Math.min(60, Number(max) || 10));
   // 选图口径 = 常用保底 + 没用过的轮换。
-  // 以前整份清单按 useCount 降序取前 N，发过的图永远占住名额 —— 几百个收藏里
-  // 只有最先发出去的那几张能被模型看见（用户反馈"收藏了很多，但只会发那几张"）。
-  // 现在一半留给"没用过/最久没用"的：发掉一张，下一张就自然顶上来。
-  // 排序只看 useCount / lastUsedAt / createdAt / id，同一份库每轮结果完全一致 ——
-  // 清单现在走动态 user prompt（Issue #86），候选要稳定，避免同一轮重复渲染时换来换去。
+  // 传 rotationSeed（会话+15分钟时间窗）时：
+  //   1) 10 分钟内刚刚发过的老图在常用位里临时降权，避免连刷同一张；
+  //   2) 未用/久未用候选池按确定性哈希滑窗轮换，打破按 ID 死板排队的“前7张死锁”，
+  //      让库存里几百张表情分批登场，同时同一 15 分钟时间窗内保持完全幂等。
   const hasNote = (e) => Boolean(String(e.localNote || e.desc || '').trim());
+  const seed = String(rotationSeed || '').trim();
+  const recentlyUsed = (e) => Boolean(seed && now > 0 && e.lastUsedAt && (now - e.lastUsedAt) >= 0 && (now - e.lastUsedAt) < 10 * 60_000);
   const byUsage = [...list].sort((a, b) =>
-    (b.useCount || 0) - (a.useCount || 0)
+    ((recentlyUsed(a) ? 1 : 0) - (recentlyUsed(b) ? 1 : 0))
+    || (b.useCount || 0) - (a.useCount || 0)
     || (hasNote(b) ? 1 : 0) - (hasNote(a) ? 1 : 0)
     || (b.lastUsedAt || 0) - (a.lastUsedAt || 0)
     || String(a.id).localeCompare(String(b.id)));
   // 常用位 = min(名额的一半, 真的用过的张数)：老图不够填时，名额让给"没用过的"。
-  // 用户 2026-09-26 反馈"它还是用旧表情包"：库里 39 张只有 11 张用过，而常用位固定占一半名额，
-  // 每次都是同一批老图排在最前面；把用过的张数当上限，轮换位就能多带几张新的进来。
   const usedCount = list.filter((e) => (e.useCount || 0) > 0).length;
   const familiarCount = Math.max(1, Math.min(Math.ceil(limit / 2), Math.max(1, usedCount)));
   const familiar = byUsage.slice(0, familiarCount);
   const picked = new Set(familiar.map((e) => e.id));
-  const rotation = list
+  const rotationPool = list
     .filter((e) => !picked.has(e.id))
     .sort((a, b) =>
       ((a.lastUsedAt || 0) ? 1 : 0) - ((b.lastUsedAt || 0) ? 1 : 0)   // 没用过的排最前
       || (hasNote(b) ? 1 : 0) - (hasNote(a) ? 1 : 0)                  // 能看懂的优先
       || (a.lastUsedAt || 0) - (b.lastUsedAt || 0)                    // 用得越早越先上榜
       || String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
-      || String(a.id).localeCompare(String(b.id)))
-    .slice(0, limit - familiar.length);
+      || String(a.id).localeCompare(String(b.id)));
+  const need = Math.max(0, limit - familiar.length);
+  let rotation;
+  if (seed && need > 0 && rotationPool.length > need) {
+    // 优先在“有备注且未用过”的子池内滑窗；子池不足时对整个 rotationPool 滑窗。
+    const freshNoted = rotationPool.filter((e) => !(e.lastUsedAt || 0) && hasNote(e));
+    const freshAll = rotationPool.filter((e) => !(e.lastUsedAt || 0));
+    const activePool = freshNoted.length >= need ? freshNoted : (freshAll.length >= need ? freshAll : rotationPool);
+    const offset = hashRotationSeed(seed) % activePool.length;
+    rotation = [];
+    for (let i = 0; i < need; i += 1) {
+      rotation.push(activePool[(offset + i) % activePool.length]);
+    }
+  } else {
+    rotation = rotationPool.slice(0, need);
+  }
   const top = [...familiar, ...rotation];
   const lines = top.map((e) => {
     // 备注/标签由模型按群友暗示写入（sticker_note 工具可写），最终拼进**系统提示**的

@@ -641,4 +641,15 @@ describe('ChatStore', () => {
     const { store: normal } = fixture(t, 0, { synchronous: 'NORMAL' });
     assert.equal(sync(normal), 1, '构造参数也生效');
   });
+
+  it('upgrades bare self echo placeholder ([语音]/[动画表情]) when rich appendSelf lands on same mid', (t) => {
+    const { store } = fixture(t);
+    store.appendSelf('group:1', { mid: 'v-100', ts: 1000, text: '[语音]' });
+    store.appendSelf('group:1', { mid: 'v-100', ts: 1001, text: '[语音6秒:おはよう、今日もいい天気だね！]' });
+    store.appendSelf('group:1', { mid: 's-101', ts: 1002, text: '[动画表情]' });
+    store.appendSelf('group:1', { mid: 's-101', ts: 1003, text: '[表情包:02歪头眨眼]' });
+    const rows = store.recent('group:1', { limit: 10 });
+    assert.equal(rows.find((r) => r.mid === 'v-100')?.text, '[语音6秒:おはよう、今日もいい天気だね！]');
+    assert.equal(rows.find((r) => r.mid === 's-101')?.text, '[表情包:02歪头眨眼]');
+  });
 });

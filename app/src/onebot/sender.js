@@ -878,7 +878,7 @@ export class SendQueue {
       if (!targetUserId && kind === 'private') targetUserId = String(id);
       this.#afterSent(() => {
         this.store.appendSelf(chatKey, {
-        text: `[语音${seconds ? `${seconds}秒` : ''}:${String(label || '').slice(0, 40)}]`,
+        text: `[语音${seconds ? `${seconds}秒` : ''}:${String(label || '').slice(0, 120)}]`,
         ts,
         mid: data?.message_id ?? null,
         targetUserId,

@@ -1971,8 +1971,8 @@ export class Orchestrator {
     }
 
     const fallbackText = roundsExhausted
-      ? '这条我还没处理完，稍后再试。'
-      : '这条我暂时处理不了，稍后再试。';
+      ? '刚刚一下子没理完，你再跟我说一遍嘛'
+      : '刚刚走神了一下，你再跟我说一遍嘛';
     const sendTool = toolDefs.find((tool) => tool.name === 'send_message');
     // 预算：主循环是"已用 + 本次估算 > 上限"就停，所以这里也要把这次请求的体量算进去，
     // 否则会把主循环刚刚拒掉的那次调用原样再发一遍（2026-10-18 审查 P2）

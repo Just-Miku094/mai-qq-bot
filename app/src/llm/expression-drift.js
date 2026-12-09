@@ -243,6 +243,22 @@ function detectAnchorCrutches(units = []) {
   if (oilyClicheCount >= 2) {
     out.push(`最近冒出较多油滑套话或老油条口癖（${oilyClicheCount} 次，如「合着/拉满/看把你美得/像那么回事/客气啥」），请收起社会老油条腔，回到 02 清透鲜活、略带神秘与小傲气的少女口吻`);
   }
+  const queshiCount = tail6Parts.filter((p) => /(?:^|[，,\s])(?:那)?确实(?:[，,！!？?啦呀呢啊吧咯]|$)/u.test(p)).length;
+  if (queshiCount >= 2) {
+    out.push(`最近 ${queshiCount} 次用「确实」起手附和，可直接顺着具体画面或细节表态，少用万能附和词`);
+  }
+  const tingDeCount = tail6Parts.filter((p) => /挺[\u4e00-\u9fa5]{1,3}的(?:[，,！!？?啦呀呢吧啊咯]|$)/u.test(p)).length;
+  if (tingDeCount >= 3) {
+    out.push(`最近 ${tingDeCount} 次套用「挺…的」句式，可改用更鲜活具体的感官或直觉表达`);
+  }
+  const praiseEchoCount = tail6Parts.filter((p) => /(?:够帅的|挺帅|挺带劲|挺带感)/u.test(p)).length;
+  if (praiseEchoCount >= 3) {
+    out.push(`最近连续 ${praiseEchoCount} 次用「挺帅/够帅的/挺带劲」顺毛捧场，可抓一个具体细节或带着善意好奇心追问一个小问题`);
+  }
+  const goodEyeCount = tail6Parts.filter((p) => /算你(?:有眼光|识货|厉害)/u.test(p)).length;
+  if (goodEyeCount >= 2) {
+    out.push(`最近已回过 ${goodEyeCount} 次「算你有眼光/识货」，被夸时可换个大方弯眼笑纳或顺嘴回夸的说法`);
+  }
   return out;
 }
 

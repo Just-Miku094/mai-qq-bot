@@ -5,7 +5,7 @@ import { safeSlice } from '../core/util.js';
 
 const COMPACT_TOOL_DESC = Object.freeze({
   send_message: '发QQ文字消息（主力发言通道）。多气泡一次放进messages数组并传done:true一步结束，勿分轮连调。',
-  send_voice: '发QQ原生语音条（用不用由你自己看心情决定：文字聊到兴起想亲口说、撒娇逗趣、早晚安哄人，或对方想听你声音时都可发；默认用纯正日语开口、自称ボク，除非对方指定说中文。防风控硬上限≤80字：无论自己想说还是别人给的长文段都绝不长篇朗读，超长请浓缩成1~2句短话或用文字回绝。可传emotion或内嵌[chuckle]/<whisper>）。',
+  send_voice: '发QQ原生语音条（用不用由你自己看心情决定：聊到兴起、撒娇哄人或对方想听时都可发；默认纯正日语、自称ボク，除非对方指定中文；请紧扣当下话题与心境自然发挥并按情绪点缀[chuckle]/[sigh]/[soft]/[playful]/<whisper>，勿复读“今回だけだよ”固定套话。防风控硬上限≤80字，绝不念长段）。',
   finish: '无话可说或需交接时结束；发完消息直接用send_message(done:true)省一轮。',
   remind: '持久化定时提醒(add/list/cancel)；minutes或HH:MM二选一，A让提醒B填to/from，周期用repeat。',
   generate_image: '按张计费生图并自动发送，仅对方要求画图时用。',

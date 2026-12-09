@@ -283,6 +283,20 @@ export class ChatStore {
           row = { ...existing, event_kind: 'game-secret' };
           marked = true;
         }
+        // 发送回执与 message_sent 回显竞速时：若先落库的是裸占位符（[语音]/[动画表情]/[图片]），
+        // 而自发回执带着完整日语台词或表情备注，自动升级正文，避免下一轮“刚发完就失忆”。
+        const prevText = String(row.text ?? '').trim();
+        const nextText = String(m.text ?? '').trim();
+        if (
+          (m.self || row.self === 1)
+          && /^(?:\[(?:语音|动画表情|表情包|图片)\]\s*)+$/.test(prevText)
+          && nextText
+          && nextText !== prevText
+          && !/^(?:\[(?:语音|动画表情|表情包|图片)\]\s*)+$/.test(nextText)
+        ) {
+          this.db.prepare('UPDATE messages SET text=? WHERE chat_key=? AND mid=?').run(nextText, chatKey, mid);
+          row = { ...row, text: nextText };
+        }
         // 发送回执与 message_sent 回显竞速时，谁先落库谁说了算；后来的 media
         // （比如自发图片的 stickerId）合并进去，别因为 duplicate 丢掉看图兜底（Issue #99）。
         const added = Array.isArray(m.media) ? m.media.filter(Boolean) : [];

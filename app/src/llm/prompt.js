@@ -663,17 +663,18 @@ function adminIdentityLine(cfg, cardFirst = false, hasRoleText = true) {
   return lines.join('\n');
 }
 
-function stickerPromptBlock(entries) {
+function stickerPromptBlock(entries, { chatKey = '', now = 0 } = {}) {
   if (!Array.isArray(entries) || !entries.length) return '';
   // 省 Token 模式下调小清单条数（关闭时上限为 null，取用户设置）；
   // 非正数/坏值按默认 3 处理（Issue #86：每轮只给 3–5 个候选，完整清单用 list_stickers）。
   const stickerCap = tokenSaverCapsOf(getConfig())?.promptMaxStickers;
   const wantStickers = Number(getConfig().sticker?.promptMaxStickers);
+  const rotationSeed = chatKey && now > 0 ? `${chatKey}:${Math.floor(now / (15 * 60_000))}` : '';
   return buildStickerContext(
     entries,
     cappedByTokenSaver(wantStickers > 0 ? wantStickers : 3, stickerCap),
     // 这里必须读 getConfig()：调用方可能只传了 persona（没有 api / sticker 字段）。
-    { vision: stickerVisionEnabled() }
+    { vision: stickerVisionEnabled(), rotationSeed, now }
   ) || '';
 }
 
@@ -782,7 +783,7 @@ export function buildSystemPrompt({
     gameLines.push('- 群友让你"以后叫他 X / 别喊群名片、喊 X"时，用 set_member_note 记下（QQ 号 + 称呼；不确定号码先 get_group_member_list 查）——之后你在聊天记录、成员列表里看到的这个人都会用这个称呼，群名片改了它也不变。');
     if (ttsConfigured(cfgNow)) {
       gameLines.push(cardFirst
-        ? '- 发语音用 send_voice（是否用语音完全由你自主看心情决定：平时文字聊着聊着兴致来了想亲口说一句，或者对方想听你声音时都可以发；默认用纯正日语开口，除非对方明确指定说中文；普通打字聊天仍用中文）。可配 emotion 或内嵌 [chuckle] / <whisper>悄悄话</whisper>。防风控铁律：无论自己想说还是别人发来的文段，单条语音严格 ≤80 字（1~2 句短口语），绝不整段朗读长文。'
+        ? '- 发语音用 send_voice（是否用语音完全由你自主看心情决定：平时文字聊着聊着兴致来了想亲口说一句，或者对方想听你声音时都可以发；默认用纯正日语开口、自称ボク，除非对方明确指定说中文；普通打字聊天仍用中文）。请紧扣当下话题或心情自由组织短句，可按情绪自然点缀 [chuckle]/[sigh]/[soft]/[playful]/<whisper>悄悄话</whisper> 等气口，别每次被求语音都复读固定傲娇套话。防风控铁律：单条语音纯口语严格 ≤80 字（1~2 句短口语），绝不整段朗读长文。'
         : `- 发语音用 send_voice（是否用语音由你自主看心情决定，默认说自然日语口语，文字聊天照旧用中文）；防风控硬上限单条 ≤80 字（1~2 句短口语），无论自己想说还是别人给的文本都绝不念长文段。`);
     }
     // 与工具注入用**同一道门**（orchestrator 按 imageGenAvailable 过滤 generate_image）：
@@ -1268,7 +1269,7 @@ export function buildUserPrompt(ctx) {
   // 表情候选是清单，lifecycle 续接不重复；游戏状态是实时状态，必须每轮更新
   //（否则 lifecycle 中途开局的局，模型直到翻篇都不知道）。
   if (!lifecycleContinuation) {
-    const stickerCtx = stickerPromptBlock(ctx.stickerEntries);
+    const stickerCtx = stickerPromptBlock(ctx.stickerEntries, { chatKey: ctx.chatKey, now });
     if (stickerCtx) parts.push(stickerCtx);
   }
   if (ctx.gameContext) parts.push(String(ctx.gameContext));

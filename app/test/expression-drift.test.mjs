@@ -170,3 +170,23 @@ test('detects commentator openers and oily cliches from >=2 occurrences', () => 
   assert.match(hit, /场外解说员/);
   assert.match(hit, /油滑套话或老油条口癖/);
 });
+
+test('detects repeated queshi/ting-de/praise-echo/good-eye habits at threshold and stays silent below', () => {
+  const below = buildExpressionFeedback(collectUnits(makeRows([
+    { user: '看图', bot: ['确实，这光影很亮眼'] },
+    { user: '好看吗', bot: ['算你有眼光'] }
+  ])));
+  assert.equal(below, '');
+
+  const hit = buildExpressionFeedback(collectUnits(makeRows([
+    { user: '机甲1', bot: ['那确实，配色挺帅的'] },
+    { user: '机甲2', bot: ['确实，双形态挺带劲'] },
+    { user: '机甲3', bot: ['暴走形态够帅的，挺有意思的'] },
+    { user: '好看', bot: ['算你有眼光'] },
+    { user: '好听', bot: ['算你识货，今天挺开心的'] }
+  ])));
+  assert.match(hit, /用「确实」起手附和/);
+  assert.match(hit, /套用「挺…的」句式/);
+  assert.match(hit, /顺毛捧场/);
+  assert.match(hit, /算你有眼光\/识货/);
+});

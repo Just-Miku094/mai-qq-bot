@@ -140,7 +140,7 @@ test('纠正轮仍只回正文 → 发固定兜底句，恰好一条', async (t)
   await f.wake();
 
   assert.equal(f.bodies.length, 2);
-  assert.deepEqual(f.sent, ['这条我暂时处理不了，稍后再试。'], '兜底是固定文案，不含第一轮正文');
+  assert.deepEqual(f.sent, ['刚刚走神了一下，你再跟我说一遍嘛'], '兜底是固定文案，不含第一轮正文');
   assert.equal(f.lastSession()?.replyCorrection, 'fallback');
   assert.equal(f.lastSession()?.status, 'done');
 });
@@ -233,7 +233,7 @@ test('轮数耗尽且未发送：兜底文案用"还没处理完"', async (t) =>
   await f.wake();
 
   assert.equal(f.bodies.length, 2, '轮数用尽也要走纠正/兜底');
-  assert.deepEqual(f.sent, ['这条我还没处理完，稍后再试。']);
+  assert.deepEqual(f.sent, ['刚刚一下子没理完，你再跟我说一遍嘛']);
 });
 
 test('开关关闭：退回旧行为（只靠提示词）', async (t) => {
@@ -348,7 +348,7 @@ test('纠正轮发送明确失败（连接被拒）：仍发兜底说明（不�
   f.append('m1');
   await f.wake();
 
-  assert.deepEqual(f.sent, ['这条我暂时处理不了，稍后再试。'], '非禁言失败要继续走兜底');
+  assert.deepEqual(f.sent, ['刚刚走神了一下，你再跟我说一遍嘛'], '非禁言失败要继续走兜底');
   assert.equal(f.lastSession()?.status !== 'error', true);
 });
 

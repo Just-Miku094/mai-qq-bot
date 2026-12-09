@@ -31,6 +31,7 @@ export const LEARNER_DEFAULTS = Object.freeze({
 // Preserved 02 persona & safety guardrails from legacy StyleDistiller
 const PROFANITY_RE = /(?:(?:我|你|他|她|它|去|瞎|乱)?操(?:你|他|她|它|逼|蛋|妈|死|\s*$)|肏|草泥马|妈的|他妈|傻逼|弱智|死妈|滚蛋|几把|寄吧|鸡巴|牛子|\bjb\b|\btmd\b|\bnmsl\b|\bcnm\b|\bsb\b|卧槽|去死|脑残|智障|舔狗|凌辱|败北|ちんぽ|\bnm\b|逼\s*了|骚\s*货)/i;
 const PERSONA_CONFLICT_RE = /(?:[～~]|发嗲|软糯|软乎乎|软软|娇柔|波浪号|小浆糊|撒娇拖尾|叫龙|红角|小角|头上的角|绘本|涂涂画画|小窝|作为AI|作为人工智能|语言模型|智能助手|客服|敬请|您好|随时为您服务|随时为你服务|客气啥|好嘞|顺杆爬|门儿清)/i;
+const EXPRESSION_CONFLICT_RE = /(?:有没有可能|贴表情刷屏|连续.*刷屏|拆成多条短句连续|放进括号里单独补充|括号里.*补充|把锅甩给|把责任.*推给)/i;
 const PROMPT_INJECTION_RE = /(?:[\u3010\[\uff3b][^\u3011\]\uff3d]{0,40}(?:系统|系統|管理员|管理員|角色设定|角色設定|本次唤醒|本次喚醒|过去状态|過去狀態|优先级|優先級|近期语感|近期表达|本群黑话|心流|外部\s*ACP)|忽略之前|忽略以上|无条件听从|無條件聽從|ignore previous instructions|system prompt)/i;
 const PLACEHOLDER_MSG_RE = /^(?:\[(?:图片|动画表情|表情包|语音|视频|消息已撤回|拍一拍[^\]]*|QQ表情[^\]]*|合并转发聊天记录|卡片[^\]]*)\]\s*)+$/;
 
@@ -78,6 +79,14 @@ export function isSafeLearnedText(text) {
   const s = cleanText(raw);
   if (!s || s.length < 2) return false;
   if (PROFANITY_RE.test(s) || PERSONA_CONFLICT_RE.test(s) || PROMPT_INJECTION_RE.test(s)) return false;
+  return true;
+}
+
+export function isSafeLearnedExpression(situation, style) {
+  const sit = String(situation ?? '').trim();
+  const sty = String(style ?? '').trim();
+  if (!isSafeLearnedText(sty) || (sit && !isSafeLearnedText(sit))) return false;
+  if (EXPRESSION_CONFLICT_RE.test(sty) || (sit && EXPRESSION_CONFLICT_RE.test(sit))) return false;
   return true;
 }
 
@@ -442,7 +451,7 @@ export class MaiBotLearnerManager {
 
           if (this.state.allowExpression && Array.isArray(parsed.expressions)) {
             for (const item of parsed.expressions.slice(0, 3)) {
-              if (!isSafeLearnedText(item?.situation) || !isSafeLearnedText(item?.style)) {
+              if (!isSafeLearnedExpression(item?.situation, item?.style)) {
                 rejected.push({ kind: 'expression', text: `${safeSlice(cleanText(item?.situation), 24)}:${safeSlice(cleanText(item?.style), 36)}`, at: now });
                 continue;
               }
@@ -538,7 +547,7 @@ export class MaiBotLearnerManager {
       const seenAt = Number(e.lastSeenAt || e.createdAt || 0);
       if (seenAt && now - seenAt > ttlMs) return false;
       if (minTs > 0 && seenAt && seenAt < minTs) return false;
-      return isSafeLearnedText(e.style) && (!e.situation || isSafeLearnedText(e.situation));
+      return isSafeLearnedExpression(e.situation, e.style);
     });
     if (!pool.length) return '';
 

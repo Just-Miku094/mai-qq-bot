@@ -564,3 +564,39 @@ test('控制台预览失效的收藏表情：返回 404，不把 STICKER_LINK_DE
   assert.match(slice, /error\?\.code === 'STICKER_LINK_DEAD'\) return json\(res, 404/,
     '失效链只是预览失败，直接 404；抛出去会在异常面板留红项');
 });
+
+test('rotationSeed 打破未用表情固定排队死锁，并在同时间窗内保持幂等 + 刚发过的老图短时降权', () => {
+  const now = 1_800_000_000_000;
+  const entries = [
+    { id: 'fam-hot', desc: '高频刚用', url: 'https://example.com/h.png', useCount: 50, lastUsedAt: now - 60_000 },
+    { id: 'fam-2', desc: '常用2', url: 'https://example.com/2.png', useCount: 20, lastUsedAt: now - 3_600_000 },
+    { id: 'fam-3', desc: '常用3', url: 'https://example.com/3.png', useCount: 15, lastUsedAt: now - 3_600_000 },
+    { id: 'fam-4', desc: '常用4', url: 'https://example.com/4.png', useCount: 10, lastUsedAt: now - 3_600_000 },
+    { id: 'fam-5', desc: '常用5', url: 'https://example.com/5.png', useCount: 8, lastUsedAt: now - 3_600_000 },
+    { id: 'fam-6', desc: '常用6', url: 'https://example.com/6.png', useCount: 5, lastUsedAt: now - 3_600_000 }
+  ];
+  for (let i = 1; i <= 40; i += 1) {
+    entries.push({
+      id: `fresh-${String(i).padStart(2, '0')}`,
+      localNote: `新表情${i}`,
+      url: `https://example.com/f${i}.png`,
+      useCount: 0,
+      lastUsedAt: 0,
+      createdAt: new Date(1_700_000_000_000 + i).toISOString()
+    });
+  }
+  const ids = (text) => [...text.matchAll(/stickerId：([\w-]+)/g)].map((m) => m[1]);
+  const pA1 = buildStickerContext(entries, 10, { rotationSeed: 'group:1:100', now });
+  const pA2 = buildStickerContext(entries, 10, { rotationSeed: 'group:1:100', now });
+  assert.equal(pA1, pA2, '同一时间窗内必须完全幂等');
+  const shownA = ids(pA1);
+  assert.equal(shownA.slice(0, 5).includes('fam-hot'), false, '1 分钟前刚发过的老图在常用位应临时降权');
+
+  const unionFresh = new Set();
+  for (let bucket = 100; bucket < 115; bucket += 1) {
+    for (const id of ids(buildStickerContext(entries, 10, { rotationSeed: `group:1:${bucket}`, now }))) {
+      if (id.startsWith('fresh-')) unionFresh.add(id);
+    }
+  }
+  assert.ok(unionFresh.size >= 15, `跨时间窗应轮换出大量不同未用表情，实际仅 ${unionFresh.size} 张`);
+});
