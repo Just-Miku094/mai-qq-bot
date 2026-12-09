@@ -151,6 +151,24 @@
   },
   {
     "method": "GET",
+    "path": "/api/social-topology/status",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/social-topology/config",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/social-topology/refresh",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "GET",
     "path": "/api/group-game/status",
     "auth": true,
     "keyEndpoint": false
@@ -1034,6 +1052,18 @@
   {
     "method": "GET",
     "path": "/api/maibot/status",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/maibot/pro-turbo/refresh",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/maibot/pro-turbo/prune",
     "auth": true,
     "keyEndpoint": false
   },

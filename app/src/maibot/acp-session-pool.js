@@ -9,6 +9,7 @@ export const ACP_POOL_DEFAULTS = Object.freeze({
   sessionMaxTurns: 0,
   coldHeavyIdleMinutes: 6,
   coldHeavyTokens: 60_000,
+  hardMaxPromptTokens: 92_000,
   maxCachedSessions: 64,
   maxSeenMessageIds: 400,
   maxSeenImageHashes: 64
@@ -288,7 +289,8 @@ export class AcpSessionPool {
       totalSeeds: 0,
       totalResumes: 0,
       resumeFallbacks: 0,
-      coldHeavyRollovers: 0
+      coldHeavyRollovers: 0,
+      evictedHardHeavy: 0
     };
   }
 
@@ -298,8 +300,17 @@ export class AcpSessionPool {
       totalSeeds: this.stats.totalSeeds,
       totalResumes: this.stats.totalResumes,
       resumeFallbacks: this.stats.resumeFallbacks,
-      coldHeavyRollovers: this.stats.coldHeavyRollovers
+      coldHeavyRollovers: this.stats.coldHeavyRollovers,
+      evictedHardHeavy: this.stats.evictedHardHeavy
     };
+  }
+
+  activeSessionIds() {
+    const out = new Set();
+    for (const entry of this.entries.values()) {
+      if (entry?.sessionId) out.add(String(entry.sessionId));
+    }
+    return out;
   }
 
   getEntry(sessionKey) {
@@ -320,7 +331,7 @@ export class AcpSessionPool {
 
   reset() {
     this.entries.clear();
-    this.stats = { totalSeeds: 0, totalResumes: 0, resumeFallbacks: 0, coldHeavyRollovers: 0 };
+    this.stats = { totalSeeds: 0, totalResumes: 0, resumeFallbacks: 0, coldHeavyRollovers: 0, evictedHardHeavy: 0 };
   }
 
   prepareTurn({
@@ -332,6 +343,7 @@ export class AcpSessionPool {
     maxTurns = ACP_POOL_DEFAULTS.sessionMaxTurns,
     coldHeavyIdleMs = ACP_POOL_DEFAULTS.coldHeavyIdleMinutes * 60_000,
     coldHeavyTokens = ACP_POOL_DEFAULTS.coldHeavyTokens,
+    hardMaxTokens = ACP_POOL_DEFAULTS.hardMaxPromptTokens,
     now = Date.now(),
     buildSeedBlocks
   } = {}) {
@@ -364,12 +376,21 @@ export class AcpSessionPool {
       && idleElapsed > coldHeavyIdleMs
       && (Number(entry.lastPromptTokens) || 0) >= coldHeavyTokens
     );
+    const hardHeavy = Boolean(
+      entry
+      && !expired
+      && !coldHeavy
+      && !hasAssistantOrTool
+      && hardMaxTokens > 0
+      && (Number(entry.lastPromptTokens) || 0) >= hardMaxTokens
+    );
     const hashMismatch = Boolean(entry && entry.systemHash !== systemHash);
     const overTurns = Boolean(entry && !hasAssistantOrTool && turnCap > 0 && entry.turns >= turnCap);
     const retracted = Boolean(entry && hasRetractionInvalidation(lastUserText, entry.seenMessageIds));
 
-    if (!entry || expired || coldHeavy || hashMismatch || overTurns || retracted) {
+    if (!entry || expired || coldHeavy || hardHeavy || hashMismatch || overTurns || retracted) {
       if (coldHeavy) this.stats.coldHeavyRollovers += 1;
+      if (hardHeavy) this.stats.evictedHardHeavy += 1;
       const retireSessionId = entry?.sessionId || '';
       if (entry) this.entries.delete(key);
       return {

@@ -74,7 +74,7 @@ import { chatCompletion, chatCompletionWithRetry, cachedTokensOfUsage, llmRuntim
 import { MaiBotLearnerManager } from '../maibot/learners.js';
 import { MaiBotHeartFlow } from '../maibot/heartflow.js';
 import { syncExternalSelfEcho } from '../maibot/external-self-sync.js';
-import { registerMaibotRoutes } from '../maibot/console-routes.js';
+import { registerMaibotRoutes, bindProTurboRuntime, startProTurboRuntime, stopProTurboRuntime } from '../maibot/console-routes.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { imageGenKeyStale } from '../llm/image-gen.js';
 import { TTS_SERVICES, ttsKeyServices, ttsServiceOf } from '../llm/tts-presets.js';
@@ -857,6 +857,7 @@ function buildApp({
     dataDir: DATA_DIR,
     getConfig
   });
+  bindProTurboRuntime(heartFlow);
   const styleDistiller = new MaiBotLearnerManager({
     dataDir: DATA_DIR,
     store,
@@ -3565,6 +3566,7 @@ function buildApp({
     if (getConfig().groupDigest?.enabled) groupDigest.start();
     if (getConfig().adminBriefing?.enabled) adminBriefing.start();
     styleDistiller.start();
+    startProTurboRuntime(getConfig);
     groupGame.startLoop();   // 内部按配置判断是否推进；重启后从磁盘恢复进行中的局
     if (getConfig().proactive?.enabled) orchestrator.startProactiveLoop();
     orchestrator.startScheduledWakeTicker();
@@ -3651,6 +3653,7 @@ function buildApp({
     groupDigest.stop();
     adminBriefing.stop();
     styleDistiller.stop();
+    void stopProTurboRuntime();
     // Phase 2：并行收尾各 manager 的在途任务；8 秒总上限，单个卡死不能拖垮退出。
     const identityStop = identityPilot?.stop();
     identityPilot = null;

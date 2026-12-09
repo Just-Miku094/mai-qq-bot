@@ -766,6 +766,7 @@ export async function chatCompletion({
         messages: body.messages,
         tools: body.tools || null,
         thinking,
+        purpose,
         signal: controller.signal,
         sessionKey: sessionKey || cacheKey || ''
       });

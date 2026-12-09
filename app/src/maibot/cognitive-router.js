@@ -1,0 +1,178 @@
+// Google AI Pro 双油箱四阶心智分流路由器与跨家族零掉线护盾（2026-12-10）。
+// 核心原则：
+//   1. 02 的对话灵魂（chat）与每日说说（write）死守主旗舰 gemini-4-hydrogen 且保持 systemHash 稳定以守住 90%+ 会话缓存；
+//   2. 好友空间互动决策（qzone）走均衡型 gemini-4-carbon（low）；
+//   3. 后台纯 JSON 提炼/评分任务（judge：长期记忆、语感黑话、贴纸审图、记忆整理等）优先收割独立且常年闲置的
+//      Claude 5.5 副油箱（claude-sonnet-5-5 low），副油箱不足时回落极速 gemini-4-neon（low），0% 消耗 Hydrogen；
+//   4. 当 Gemini 主油箱触底（<4%）或上游突发 429/503 容量抖动时，单次无缝热切 Claude 5.5 副油箱兜底不掉话。
+
+const FAILOVER_ERR_RE = /\b(429|503)\b|quota|rate[\s_-]?limit|resource_exhausted|capacity|overloaded|too many requests/i;
+
+const routerStats = {
+  chatHydrogen: 0,
+  writeHydrogen: 0,
+  qzoneCarbon: 0,
+  judgeClaudeTank: 0,
+  judgeNeon: 0,
+  failoverClaude: 0,
+  directPassthrough: 0,
+  lastRoute: null
+};
+
+export function resetCognitiveRouterStats() {
+  routerStats.chatHydrogen = 0;
+  routerStats.writeHydrogen = 0;
+  routerStats.qzoneCarbon = 0;
+  routerStats.judgeClaudeTank = 0;
+  routerStats.judgeNeon = 0;
+  routerStats.failoverClaude = 0;
+  routerStats.directPassthrough = 0;
+  routerStats.lastRoute = null;
+}
+
+export function getCognitiveRouterStats() {
+  return { ...routerStats };
+}
+
+export function recordCognitiveFailover(fromModel = '', toModel = 'claude-sonnet-5-5') {
+  routerStats.failoverClaude += 1;
+  routerStats.lastRoute = { tier: 'failover-claude', fromModel, model: toModel, at: Date.now() };
+}
+
+function cloneApiWithModel(api, model, { freshSession = false } = {}) {
+  const base = api && typeof api === 'object' ? api : {};
+  const acp = base.acp && typeof base.acp === 'object' ? base.acp : {};
+  return {
+    ...base,
+    model,
+    acp: {
+      ...acp,
+      model,
+      ...(freshSession ? { freshSession: true } : {})
+    }
+  };
+}
+
+/**
+ * 为一次 ACP 调用选择最合适的 Google AI Pro 模型池与思考档位。
+ */
+export function routeAcpCognitiveCall({
+  api = {},
+  purpose = '',
+  hasTools = false,
+  quota = null,
+  record = true
+} = {}) {
+  const acp = api?.acp && typeof api.acp === 'object' ? api.acp : {};
+  const cfg = acp.cognitiveRouter && typeof acp.cognitiveRouter === 'object' ? acp.cognitiveRouter : {};
+  const primaryModel = String(acp.model || api?.model || 'gemini-4-hydrogen').trim() || 'gemini-4-hydrogen';
+  const normPurpose = String(purpose || '').trim().toLowerCase();
+
+  if (cfg.enabled === false) {
+    if (record) routerStats.directPassthrough += 1;
+    return { api, model: primaryModel, effortOverride: null, tier: 'direct' };
+  }
+
+  const geminiRem = quota?.gemini && Number.isFinite(quota.gemini.remainingFraction)
+    ? quota.gemini.remainingFraction
+    : null;
+  const claudeRem = quota?.claude && Number.isFinite(quota.claude.remainingFraction)
+    ? quota.claude.remainingFraction
+    : null;
+  const failoverModel = String(cfg.failoverModel || 'claude-sonnet-5-5').trim() || 'claude-sonnet-5-5';
+  const judgeClaudeModel = String(cfg.judgeClaudeModel || 'claude-sonnet-5-5').trim() || 'claude-sonnet-5-5';
+  const judgeNeonModel = String(cfg.judgeNeonModel || 'gemini-4-neon').trim() || 'gemini-4-neon';
+  const qzoneModel = String(cfg.qzoneModel || 'gemini-4-carbon').trim() || 'gemini-4-carbon';
+
+  // 1. 紧急跨油箱预分流：Gemini 主油箱实测 < 4% 且 Claude 副油箱 ≥ 10%
+  if (
+    cfg.failoverToClaude !== false
+    && geminiRem !== null && geminiRem < 0.04
+    && (claudeRem === null || claudeRem >= 0.10)
+    && primaryModel.startsWith('gemini-')
+  ) {
+    if (record) {
+      routerStats.failoverClaude += 1;
+      routerStats.lastRoute = { tier: 'failover-claude', purpose: normPurpose, model: failoverModel, at: Date.now() };
+    }
+    return {
+      api: cloneApiWithModel(api, failoverModel, { freshSession: true }),
+      model: failoverModel,
+      effortOverride: normPurpose === 'judge' ? 'low' : 'medium',
+      tier: 'failover-claude'
+    };
+  }
+
+  // 2. 后台纯内部 JSON 提炼/评估（purpose === 'judge'）：优先收割闲置的 Claude 5.5 副油箱，否则走极速 Neon
+  if (normPurpose === 'judge') {
+    const canUseClaudeTank = !hasTools
+      && cfg.dualTankJudge !== false
+      && claudeRem !== null && claudeRem >= 0.30;
+    const chosen = canUseClaudeTank ? judgeClaudeModel : judgeNeonModel;
+    const tier = canUseClaudeTank ? 'judge-claude-tank' : 'judge-neon';
+    if (record) {
+      if (canUseClaudeTank) routerStats.judgeClaudeTank += 1;
+      else routerStats.judgeNeon += 1;
+      routerStats.lastRoute = { tier, purpose: normPurpose, model: chosen, at: Date.now() };
+    }
+    return {
+      api: cloneApiWithModel(api, chosen, { freshSession: true }),
+      model: chosen,
+      effortOverride: 'low',
+      tier
+    };
+  }
+
+  // 3. QQ 空间好友动态/评论互动决策（purpose === 'qzone'）：走均衡型 Carbon (low)
+  if (normPurpose === 'qzone') {
+    if (record) {
+      routerStats.qzoneCarbon += 1;
+      routerStats.lastRoute = { tier: 'qzone-carbon', purpose: normPurpose, model: qzoneModel, at: Date.now() };
+    }
+    return {
+      api: cloneApiWithModel(api, qzoneModel, { freshSession: true }),
+      model: qzoneModel,
+      effortOverride: 'low',
+      tier: 'qzone-carbon'
+    };
+  }
+
+  // 4. 主对话与每日说说（chat / write / 默认）：原样坚守 Hydrogen 与稳定思考档位，护航人设与 90%+ 会话缓存
+  const tier = normPurpose === 'write' ? 'write-hydrogen' : 'chat-hydrogen';
+  if (record) {
+    if (normPurpose === 'write') routerStats.writeHydrogen += 1;
+    else routerStats.chatHydrogen += 1;
+    routerStats.lastRoute = { tier, purpose: normPurpose || 'chat', model: primaryModel, at: Date.now() };
+  }
+  return {
+    api,
+    model: primaryModel,
+    effortOverride: null,
+    tier
+  };
+}
+
+/**
+ * 当 Gemini 通道突发 429/503/限流/容量不足时，判断是否可立刻无缝热切至独立 Claude 5.5 副油箱补救一次。
+ */
+export function shouldFailoverAcpErrorToClaude(error, { api = {}, quota = null } = {}) {
+  const acp = api?.acp && typeof api.acp === 'object' ? api.acp : {};
+  const cfg = acp.cognitiveRouter && typeof acp.cognitiveRouter === 'object' ? acp.cognitiveRouter : {};
+  if (cfg.enabled === false || cfg.failoverToClaude === false) return false;
+  const curModel = String(acp.model || api?.model || '').toLowerCase();
+  if (!curModel.startsWith('gemini-')) return false;
+  const claudeRem = quota?.claude && Number.isFinite(quota.claude.remainingFraction)
+    ? quota.claude.remainingFraction
+    : null;
+  if (claudeRem !== null && claudeRem < 0.10) return false;
+  const status = Number(error?.status || error?.statusCode || 0);
+  if (status === 429 || status === 503) return true;
+  const msg = String(error?.message || error || '');
+  return FAILOVER_ERR_RE.test(msg);
+}
+
+export function buildClaudeFailoverApi(api = {}) {
+  const cfg = api?.acp?.cognitiveRouter || {};
+  const failoverModel = String(cfg.failoverModel || 'claude-sonnet-5-5').trim() || 'claude-sonnet-5-5';
+  return cloneApiWithModel(api, failoverModel, { freshSession: true });
+}

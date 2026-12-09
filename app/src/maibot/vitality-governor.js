@@ -98,14 +98,19 @@ export function analyzeGroupSignal(entries = [], { selfId = '' } = {}) {
 }
 
 export class VitalityGovernor {
-  constructor({ dataDir = '', now = () => Date.now() } = {}) {
+  constructor({ dataDir = '', now = () => Date.now(), upstreamQuotaProvider = null } = {}) {
     this.dataDir = String(dataDir || '').trim();
     this.stateFile = this.dataDir ? path.join(this.dataDir, 'maibot-vitality.json') : '';
     this.now = now;
+    this.upstreamQuotaProvider = typeof upstreamQuotaProvider === 'function' ? upstreamQuotaProvider : null;
     this.runs = [];
     this.droughtByChat = new Map();
     this.saveTimer = null;
     this.#load();
+  }
+
+  setUpstreamQuotaProvider(fn) {
+    this.upstreamQuotaProvider = typeof fn === 'function' ? fn : null;
   }
 
   #load() {
@@ -248,6 +253,37 @@ export class VitalityGovernor {
       outTokens5h += r.out;
     }
     const effectiveTokens5h = Math.round(freshTokens5h + cachedTokens5h * 0.12 + outTokens5h * 3);
+    const upstream = (() => { try { return this.upstreamQuotaProvider?.(now) || null; } catch { return null; } })();
+    if (
+      upstream && upstream.available && upstream.fetchedAt
+      && (now - Number(upstream.fetchedAt)) <= 30 * 60_000
+      && upstream.gemini && Number.isFinite(upstream.gemini.remainingFraction)
+      && upstream.pace
+    ) {
+      const paceMode = String(upstream.pace.mode || 'balanced');
+      const mode = (paceMode === 'sprint' || paceMode === 'abundant')
+        ? 'abundant'
+        : (paceMode === 'conserving' ? 'conserving' : 'balanced');
+      return {
+        mode,
+        paceMode,
+        paceLabel: String(upstream.pace.label || ''),
+        source: 'upstream-pro-quota',
+        quotaMult: Math.round(Number(upstream.pace.quotaMult || 1) * 100) / 100,
+        loadRatio: Math.round((1 - upstream.gemini.remainingFraction) * 1000) / 1000,
+        upstreamGeminiPct: upstream.gemini.remainingPct,
+        upstreamClaudePct: upstream.claude?.remainingPct ?? null,
+        upstreamResetAt: upstream.gemini.resetTime || null,
+        upstreamMinutesToReset: upstream.gemini.minutesToReset ?? null,
+        runs5h,
+        replied5h,
+        freshTokens5h,
+        cachedTokens5h,
+        outTokens5h,
+        effectiveTokens5h
+      };
+    }
+
     const loadRatio = Math.max(runs5h / 55, effectiveTokens5h / 2_000_000);
 
     let mode = 'abundant';
@@ -265,6 +301,7 @@ export class VitalityGovernor {
 
     return {
       mode,
+      source: 'local-estimate',
       quotaMult: Math.round(quotaMult * 100) / 100,
       loadRatio: Math.round(loadRatio * 1000) / 1000,
       runs5h,

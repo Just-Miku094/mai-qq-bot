@@ -1,0 +1,365 @@
+// Google AI Pro 真实双油箱配额雷达 + 临重置冲刺调速 + ACP 磁盘卫生自净引擎（2026-12-10）。
+// 安全红线：OAuth 令牌仅在内存内用于官方 Cloud Code PA 只读配额查询，绝不写入日志、状态文件或接口响应。
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const CLOUD_CODE_BASE = 'https://daily-cloudcode-pa.googleapis.com/v1internal';
+const USER_AGENT = 'antigravity/1.5.26';
+const QUOTA_TTL_MS = 5 * 60_000;
+const TIER_TTL_MS = 30 * 60_000;
+const HYGIENE_INTERVAL_MS = 6 * 3600_000;
+const SAFE_EPHEMERAL_DIRS = Object.freeze(['conversations', 'brain', 'annotations', 'log']);
+
+function clamp01(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.min(1, n));
+}
+
+function parseResetMinutes(resetTime, now) {
+  if (!resetTime || typeof resetTime !== 'string') return null;
+  const ms = Date.parse(resetTime);
+  if (!Number.isFinite(ms)) return null;
+  return Math.max(0, Math.round((ms - now) / 60_000));
+}
+
+function extractTank(models, matcher, preferredKeys = [], now = Date.now()) {
+  if (!models || typeof models !== 'object') return null;
+  let picked = null;
+  for (const key of preferredKeys) {
+    const info = models[key];
+    if (info?.quotaInfo && clamp01(info.quotaInfo.remainingFraction) !== null) {
+      picked = { key, qi: info.quotaInfo };
+      break;
+    }
+  }
+  if (!picked) {
+    for (const [key, info] of Object.entries(models)) {
+      if (!matcher(key)) continue;
+      if (info?.quotaInfo && clamp01(info.quotaInfo.remainingFraction) !== null) {
+        picked = { key, qi: info.quotaInfo };
+        break;
+      }
+    }
+  }
+  if (!picked) return null;
+  const rem = clamp01(picked.qi.remainingFraction);
+  const resetTime = typeof picked.qi.resetTime === 'string' ? picked.qi.resetTime : '';
+  return {
+    sampleModel: picked.key,
+    remainingFraction: Number(rem.toFixed(4)),
+    remainingPct: Math.round(rem * 1000) / 10,
+    resetTime: resetTime || null,
+    minutesToReset: parseResetMinutes(resetTime, now)
+  };
+}
+
+/**
+ * 结合 Gemini 主油箱余量、Claude 副油箱余量与距离 5h 重置剩余分钟数，计算自适应活力调速档位。
+ */
+export function computeQuotaPace(gemini, claude = null) {
+  if (!gemini || !Number.isFinite(gemini.remainingFraction)) return null;
+  const rem = gemini.remainingFraction;
+  const claudeRem = claude && Number.isFinite(claude.remainingFraction) ? claude.remainingFraction : null;
+  const mins = Number.isFinite(gemini.minutesToReset) ? gemini.minutesToReset : null;
+
+  if (rem < 0.05) {
+    if (claudeRem !== null && claudeRem >= 0.12) {
+      return { mode: 'failover', label: '副油箱护航', quotaMult: 0.88 };
+    }
+    return { mode: 'conserving', label: '极低余量护航', quotaMult: 0.62 };
+  }
+  if (mins !== null && mins > 0 && ((rem >= 0.45 && mins <= 45) || (rem >= 0.70 && mins <= 90))) {
+    return { mode: 'sprint', label: '临重置冲刺', quotaMult: 1.38 };
+  }
+  if (rem >= 0.50) {
+    const mult = 1.22 + (rem - 0.50) * 0.28;
+    return { mode: 'abundant', label: '余量充沛', quotaMult: Math.round(mult * 100) / 100 };
+  }
+  if (rem >= 0.22) {
+    const mult = 0.94 + ((rem - 0.22) / 0.28) * 0.28;
+    return { mode: 'balanced', label: '均衡巡航', quotaMult: Math.round(mult * 100) / 100 };
+  }
+  const mult = 0.64 + (rem / 0.22) * 0.28;
+  return { mode: 'conserving', label: '省流护航', quotaMult: Math.round(mult * 100) / 100 };
+}
+
+function readAccessToken(homeDir) {
+  try {
+    const file = path.join(homeDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+    if (!fs.existsSync(file)) return '';
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const tok = parsed?.token?.access_token || parsed?.access_token || parsed?.accessToken || '';
+    return typeof tok === 'string' ? tok.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function dirSizeBytes(targetPath) {
+  let total = 0;
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink()) return 0;
+    if (st.isFile()) return st.size;
+    if (!st.isDirectory()) return 0;
+    for (const entry of fs.readdirSync(targetPath, { withFileTypes: true })) {
+      const full = path.join(targetPath, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isFile()) {
+        try { total += fs.statSync(full).size; } catch { /* ignore transient file */ }
+      } else if (entry.isDirectory()) {
+        total += dirSizeBytes(full);
+      }
+    }
+  } catch { /* ignore unreadable path */ }
+  return total;
+}
+
+const diskCacheByHome = new Map();
+const DISK_CACHE_TTL_MS = 60_000;
+
+export function inspectAgyDiskUsage({ homeDir = os.homedir(), force = false } = {}) {
+  const key = String(homeDir || '');
+  const now = Date.now();
+  const cached = diskCacheByHome.get(key);
+  if (!force && cached && now - cached.at < DISK_CACHE_TTL_MS) {
+    return cached.value;
+  }
+  const cliRoot = path.join(homeDir, '.gemini', 'antigravity-cli');
+  const breakdown = {};
+  let totalBytes = 0;
+  for (const name of SAFE_EPHEMERAL_DIRS) {
+    const bytes = fs.existsSync(path.join(cliRoot, name)) ? dirSizeBytes(path.join(cliRoot, name)) : 0;
+    breakdown[name] = { bytes, mib: Math.round((bytes / (1024 * 1024)) * 10) / 10 };
+    totalBytes += bytes;
+  }
+  const value = {
+    exists: fs.existsSync(cliRoot),
+    ephemeralBytes: totalBytes,
+    ephemeralMiB: Math.round((totalBytes / (1024 * 1024)) * 10) / 10,
+    breakdown
+  };
+  diskCacheByHome.set(key, { at: now, value });
+  return value;
+}
+
+function normalizedSessionStem(name) {
+  return String(name || '').replace(/\.(pb|json|log|txt|jsonl)$/i, '').trim();
+}
+
+/**
+ * 仅清理 ~/.gemini/antigravity-cli 下 4 个可再生临时目录（conversations/brain/annotations/log）中
+ * 超过 maxAgeHours 且不在活跃会话池中的陈旧产物；绝对不碰 OAuth 令牌与核心配置数据库。
+ */
+export function pruneStaleAgyArtifacts({
+  homeDir = os.homedir(),
+  activeSessionIds = new Set(),
+  maxAgeHours = 24,
+  now = Date.now()
+} = {}) {
+  const cliRoot = path.join(homeDir, '.gemini', 'antigravity-cli');
+  const protectedIds = activeSessionIds instanceof Set
+    ? activeSessionIds
+    : new Set(Array.isArray(activeSessionIds) ? activeSessionIds.map(String) : []);
+  const cutoffMs = now - Math.max(1, Number(maxAgeHours) || 24) * 3600_000;
+
+  let removedCount = 0;
+  let freedBytes = 0;
+  let skippedActive = 0;
+
+  for (const sub of SAFE_EPHEMERAL_DIRS) {
+    const dir = path.join(cliRoot, sub);
+    if (!fs.existsSync(dir)) continue;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const stem = normalizedSessionStem(entry.name);
+      if (protectedIds.has(entry.name) || (stem && protectedIds.has(stem))) {
+        skippedActive += 1;
+        continue;
+      }
+      const full = path.join(dir, entry.name);
+      try {
+        const st = fs.statSync(full);
+        if (st.mtimeMs >= cutoffMs) continue;
+        const size = entry.isDirectory() ? dirSizeBytes(full) : st.size;
+        fs.rmSync(full, { recursive: true, force: true });
+        removedCount += 1;
+        freedBytes += size;
+      } catch {
+        /* 单个被占用文件跳过，不影响其余清理 */
+      }
+    }
+  }
+
+  const after = inspectAgyDiskUsage({ homeDir, force: true });
+  return {
+    ok: true,
+    removedCount,
+    skippedActive,
+    freedBytes,
+    freedMiB: Math.round((freedBytes / (1024 * 1024)) * 10) / 10,
+    remainingBytes: after.ephemeralBytes,
+    remainingMiB: after.ephemeralMiB
+  };
+}
+
+export class ProQuotaRadar {
+  constructor({ homeDir = os.homedir(), fetchImpl = fetch, now = () => Date.now(), log = console.log } = {}) {
+    this.homeDir = homeDir;
+    this.fetch = fetchImpl;
+    this.now = now;
+    this.log = log;
+    this.cached = null;
+    this.tierCache = { at: 0, tierId: '', tierName: '' };
+    this.inFlight = null;
+    this.quotaTimer = null;
+    this.hygieneTimer = null;
+    this.startupHygieneTimer = null;
+    this.lastHygiene = null;
+  }
+
+  getCached() {
+    return this.cached ? { ...this.cached } : null;
+  }
+
+  async #postCloudCode(endpoint, body, accessToken) {
+    const res = await this.fetch(`${CLOUD_CODE_BASE}:${endpoint}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        'User-Agent': USER_AGENT
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!res.ok) throw new Error(`CloudCode ${endpoint} HTTP ${res.status}`);
+    return await res.json();
+  }
+
+  async fetchQuotaSnapshot({ force = false } = {}) {
+    const now = this.now();
+    if (!force && this.cached && this.cached.available && now - this.cached.fetchedAt < QUOTA_TTL_MS) {
+      return this.getCached();
+    }
+    if (this.inFlight) return await this.inFlight;
+
+    const accessToken = readAccessToken(this.homeDir);
+    if (!accessToken) {
+      return {
+        available: false,
+        reason: 'no_oauth_token',
+        fetchedAt: 0,
+        tierId: '',
+        tierName: '',
+        gemini: null,
+        claude: null,
+        pace: null
+      };
+    }
+
+    this.inFlight = (async () => {
+      try {
+        if (force || !this.tierCache.tierName || now - this.tierCache.at >= TIER_TTL_MS) {
+          try {
+            const lc = await this.#postCloudCode('loadCodeAssist', { metadata: { ideType: 'ANTIGRAVITY' } }, accessToken);
+            const tier = lc?.paidTier || lc?.currentTier || {};
+            this.tierCache = {
+              at: now,
+              tierId: String(tier.id || ''),
+              tierName: String(tier.name || tier.id || '')
+            };
+          } catch {
+            /* tier 识别失败不影响模型池余量查询 */
+          }
+        }
+
+        const data = await this.#postCloudCode('fetchAvailableModels', {}, accessToken);
+        const models = data?.models || {};
+        const gemini = extractTank(
+          models,
+          (k) => k.startsWith('gemini-') && !k.includes('tab_'),
+          ['gemini-4-hydrogen-sonar', 'gemini-4-hydrogen-medium', 'gemini-3.8-flash-tiered', 'gemini-3-flash', 'gemini-2.5-flash'],
+          now
+        );
+        const claude = extractTank(
+          models,
+          (k) => k.startsWith('claude-'),
+          ['claude-sonnet-5-5-medium', 'claude-sonnet-5-5-low', 'claude-opus-5-5-medium'],
+          now
+        );
+        const pace = computeQuotaPace(gemini, claude);
+        this.cached = {
+          available: Boolean(gemini || claude),
+          reason: gemini || claude ? 'ok' : 'no_quota_info',
+          fetchedAt: now,
+          tierId: this.tierCache.tierId,
+          tierName: this.tierCache.tierName || 'Antigravity',
+          modelCount: Object.keys(models).length,
+          gemini,
+          claude,
+          pace
+        };
+        return this.getCached();
+      } catch (error) {
+        if (this.cached && now - this.cached.fetchedAt < 30 * 60_000) {
+          return { ...this.cached, stale: true, lastError: String(error?.message || error).slice(0, 120) };
+        }
+        return {
+          available: false,
+          reason: String(error?.message || error).slice(0, 120),
+          fetchedAt: 0,
+          tierId: this.tierCache.tierId,
+          tierName: this.tierCache.tierName,
+          gemini: null,
+          claude: null,
+          pace: null
+        };
+      } finally {
+        this.inFlight = null;
+      }
+    })();
+
+    return await this.inFlight;
+  }
+
+  startBackgroundLoop({ getActiveSessionIds = null } = {}) {
+    this.stopBackgroundLoop();
+    void this.fetchQuotaSnapshot({ force: true }).catch(() => {});
+    this.quotaTimer = setInterval(() => {
+      void this.fetchQuotaSnapshot({ force: true }).catch(() => {});
+    }, QUOTA_TTL_MS);
+    this.quotaTimer.unref?.();
+
+    const runHygiene = () => {
+      try {
+        const activeIds = typeof getActiveSessionIds === 'function' ? getActiveSessionIds() : new Set();
+        const res = pruneStaleAgyArtifacts({ homeDir: this.homeDir, activeSessionIds: activeIds, maxAgeHours: 24, now: this.now() });
+        this.lastHygiene = { ...res, at: this.now() };
+        if (res.removedCount > 0) {
+          this.log(`[pro-turbo] 自动清理 ${res.removedCount} 项过期 ACP 产物，释放 ${res.freedMiB} MiB（剩余 ${res.remainingMiB} MiB）`);
+        }
+      } catch { /* 非关键清理绝不干扰主进程 */ }
+    };
+
+    this.startupHygieneTimer = setTimeout(runHygiene, 30_000);
+    this.startupHygieneTimer.unref?.();
+    this.hygieneTimer = setInterval(runHygiene, HYGIENE_INTERVAL_MS);
+    this.hygieneTimer.unref?.();
+  }
+
+  stopBackgroundLoop() {
+    clearInterval(this.quotaTimer);
+    clearInterval(this.hygieneTimer);
+    clearTimeout(this.startupHygieneTimer);
+    this.quotaTimer = null;
+    this.hygieneTimer = null;
+    this.startupHygieneTimer = null;
+  }
+}
+
+export const defaultProQuotaRadar = new ProQuotaRadar();

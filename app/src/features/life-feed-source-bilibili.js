@@ -4,10 +4,38 @@ import { safeFetch } from '../llm/safe-fetch.js';
 
 const POPULAR_URL = 'https://api.bilibili.com/x/web-interface/popular';
 const SEARCH_URL = 'https://api.bilibili.com/x/web-interface/search/type';
+const SPI_URL = 'https://api.bilibili.com/x/frontend/finger/spi';
+const BUVID_TTL_MS = 12 * 3600_000;
 const HEADERS = {
   Referer: 'https://www.bilibili.com/',
-  'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122 Safari/537.36'
+  'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'
 };
+let cachedBuvid = { cookie: '', expiresAt: 0 };
+
+export function resetBuvidCacheForTest() {
+  cachedBuvid = { cookie: '', expiresAt: 0 };
+}
+
+async function ensureBuvidCookie(fetchImpl, { force = false } = {}) {
+  const now = Date.now();
+  if (!force && cachedBuvid.cookie && now < cachedBuvid.expiresAt) {
+    return cachedBuvid.cookie;
+  }
+  try {
+    const res = await fetchImpl(SPI_URL, { maxBytes: 16 * 1024, headers: HEADERS });
+    if (res?.statusCode === 200) {
+      const payload = JSON.parse(res.body || '{}');
+      const b3 = String(payload?.data?.b_3 || '').trim();
+      const b4 = String(payload?.data?.b_4 || '').trim();
+      if (b3) {
+        const cookie = b4 ? `buvid3=${b3}; buvid4=${b4}` : `buvid3=${b3}`;
+        cachedBuvid = { cookie, expiresAt: now + BUVID_TTL_MS };
+        return cookie;
+      }
+    }
+  } catch { /* 匿名指纹接口失败时继续无 Cookie 降级 */ }
+  return cachedBuvid.cookie || '';
+}
 
 function stripTags(value) {
   return String(value || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
@@ -55,7 +83,18 @@ function normalizeVideo(raw, source) {
 }
 
 async function readJson(fetchImpl, url, maxBytes) {
-  const response = await fetchImpl(url, { maxBytes, headers: HEADERS });
+  let cookie = (cachedBuvid.cookie && Date.now() < cachedBuvid.expiresAt) ? cachedBuvid.cookie : '';
+  if (!cookie && fetchImpl === safeFetch && url.includes('/search/')) {
+    cookie = await ensureBuvidCookie(fetchImpl);
+  }
+  const reqHeaders = cookie ? { ...HEADERS, Cookie: cookie } : HEADERS;
+  let response = await fetchImpl(url, { maxBytes, headers: reqHeaders });
+  if (response?.statusCode === 412) {
+    const freshCookie = await ensureBuvidCookie(fetchImpl, { force: true });
+    if (freshCookie) {
+      response = await fetchImpl(url, { maxBytes, headers: { ...HEADERS, Cookie: freshCookie } });
+    }
+  }
   if (response?.statusCode !== 200) throw new Error(`B 站返回 HTTP ${response?.statusCode || '?'}`);
   const data = JSON.parse(response.body || '{}');
   if (data?.code !== 0) throw new Error(`B 站返回 code=${data?.code}`);

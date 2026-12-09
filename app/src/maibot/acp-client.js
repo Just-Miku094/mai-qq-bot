@@ -20,6 +20,14 @@ import {
   computeAcpSystemHash,
   defaultAcpSessionPool
 } from './acp-session-pool.js';
+import { defaultAcpWarmPool, isWarmPoolEnabled } from './acp-warm-pool.js';
+import { defaultProQuotaRadar } from './pro-quota-radar.js';
+import {
+  buildClaudeFailoverApi,
+  recordCognitiveFailover,
+  routeAcpCognitiveCall,
+  shouldFailoverAcpErrorToClaude
+} from './cognitive-router.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const STDIO_SHIM_PATH = path.join(__dirname, 'acp-mcp-stdio-shim.mjs');
@@ -37,6 +45,7 @@ export const ACP_DEFAULTS = Object.freeze({
   sessionMaxTurns: ACP_POOL_DEFAULTS.sessionMaxTurns,
   coldHeavyIdleMinutes: ACP_POOL_DEFAULTS.coldHeavyIdleMinutes,
   coldHeavyTokens: ACP_POOL_DEFAULTS.coldHeavyTokens,
+  hardMaxPromptTokens: ACP_POOL_DEFAULTS.hardMaxPromptTokens,
   timeoutMs: 90000,
   env: {}
 });
@@ -74,9 +83,14 @@ export function normalizeAcpConfig(api = {}) {
   const coldHeavyTokens = (rawColdTokens === 0 || rawColdTokens === '0')
     ? 0
     : Math.min(1_000_000, Math.max(1000, Math.round(Number(rawColdTokens) || ACP_DEFAULTS.coldHeavyTokens)));
+  const rawHardMax = raw.hardMaxPromptTokens;
+  const hardMaxPromptTokens = (rawHardMax === 0 || rawHardMax === '0')
+    ? 0
+    : Math.min(1_000_000, Math.max(20_000, Math.round(Number(rawHardMax) || ACP_DEFAULTS.hardMaxPromptTokens)));
+  const warmPool = raw.warmPool;
   const timeoutMs = Math.max(5000, Number(raw.timeoutMs || api?.timeoutMs) || ACP_DEFAULTS.timeoutMs);
   const env = (raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) ? { ...raw.env } : {};
-  return { command, args, cwd, remoteCwd, mcpPort, model, freshSession, sessionIdleMinutes, sessionMaxTurns, coldHeavyIdleMinutes, coldHeavyTokens, timeoutMs, env };
+  return { command, args, cwd, remoteCwd, mcpPort, model, freshSession, sessionIdleMinutes, sessionMaxTurns, coldHeavyIdleMinutes, coldHeavyTokens, hardMaxPromptTokens, warmPool, timeoutMs, env };
 }
 
 /**
@@ -184,6 +198,11 @@ class AcpStdioConnection {
     this.pending = new Map();
     this.stderrLines = [];
     this.closed = false;
+  }
+
+  setHandlers(onNotification, onServerRequest = null) {
+    this.onNotification = onNotification || null;
+    this.onServerRequest = onServerRequest || null;
   }
 
   start(command, args, cwd, env = {}) {
@@ -475,16 +494,46 @@ function sleepWithSignal(ms, signal) {
  * Automatically evicts wedged pooled sessions and retries up to 2 times with backoff
  * when upstream emits a transient 403 "⚠ Verification Required" challenge.
  */
+export function prewarmAcpFromConfig(api = {}) {
+  if (!isAcpApi(api)) return null;
+  const cfg = normalizeAcpConfig(api);
+  if (!isWarmPoolEnabled(cfg)) return null;
+  return defaultAcpWarmPool.prewarm({
+    command: cfg.command,
+    args: cfg.args,
+    cwd: cfg.cwd,
+    env: cfg.env,
+    timeoutMs: Math.min(25_000, cfg.timeoutMs),
+    createConn: () => new AcpStdioConnection(null, null)
+  });
+}
+
 export async function acpChatCompletion(opts = {}) {
+  const quota = defaultProQuotaRadar.getCached();
+  const hasTools = Array.isArray(opts.tools) && opts.tools.length > 0;
+  const routed = routeAcpCognitiveCall({
+    api: opts.api || {},
+    purpose: opts.purpose || '',
+    hasTools,
+    quota
+  });
+  const baseOpts = {
+    ...opts,
+    api: routed.api,
+    ...(routed.effortOverride ? { thinking: { ...(opts.thinking || {}), mode: routed.effortOverride } } : {})
+  };
+
   const maxRetries = 2;
+  let claudeFailoverTried = false;
+  let activeBase = baseOpts;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     const attemptOpts = attempt === 0
-      ? opts
+      ? activeBase
       : {
-          ...opts,
+          ...activeBase,
           api: {
-            ...(opts.api || {}),
-            acp: { ...(opts.api?.acp || {}), freshSession: true }
+            ...(activeBase.api || {}),
+            acp: { ...(activeBase.api?.acp || {}), freshSession: true }
           }
         };
     try {
@@ -498,6 +547,14 @@ export async function acpChatCompletion(opts = {}) {
         console.warn(`[acp] 检测到上游 ⚠ Verification Required 临时校验拦截，${delayMs}ms 后启用新会话重试（${attempt + 1}/${maxRetries}）`);
         await sleepWithSignal(delayMs, opts.signal);
         continue;
+      }
+      if (!claudeFailoverTried && !opts.signal?.aborted && shouldFailoverAcpErrorToClaude(err, { api: activeBase.api, quota })) {
+        claudeFailoverTried = true;
+        const failoverApi = buildClaudeFailoverApi(activeBase.api);
+        recordCognitiveFailover(routed.model, failoverApi.model);
+        console.warn(`[acp] Gemini 通道遇限流/容量抖动，自动热切独立 Claude 副油箱（${failoverApi.model}）补救一次`);
+        activeBase = { ...activeBase, api: failoverApi };
+        return await acpChatCompletionOnce(activeBase);
       }
       throw err;
     }
@@ -560,7 +617,7 @@ async function acpChatCompletionOnce({
     return { outcome: { outcome: 'selected', optionId: chosen.optionId } };
   };
 
-  conn = new AcpStdioConnection((msg) => {
+  const handleNotification = (msg) => {
     if (msg.method !== 'session/update') return;
     const params = msg.params || {};
     if (activeSessionId && params.sessionId && params.sessionId !== activeSessionId) return;
@@ -572,25 +629,26 @@ async function acpChatCompletionOnce({
     } else if (kind === 'agent_thought_chunk' && content?.type === 'text' && typeof content.text === 'string') {
       thoughtChunks.push(content.text);
     }
-  }, handleServerRequest);
+  };
 
+  let workerLease = null;
+  let workerTainted = false;
   try {
     if (mcpServer) mcpInfo = await mcpServer.start();
     const resolvedArgs = cfg.args.map((arg) => (mcpInfo ? arg.replaceAll('{mcp_port}', String(mcpInfo.port)) : arg));
-    conn.start(cfg.command, resolvedArgs, cfg.cwd, cfg.env);
-
-    const init = await conn.request('initialize', {
-      protocolVersion: 1,
-      clientInfo: { name: 'qq-agent-acp', version: '1.0.0' },
-      clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
-        terminal: false
-      }
-    }, Math.min(30000, cfg.timeoutMs), signal);
-
-    if (init?.protocolVersion !== 1) {
-      throw new Error(`Unsupported ACP protocolVersion: ${init?.protocolVersion}`);
-    }
+    workerLease = await defaultAcpWarmPool.acquire({
+      command: cfg.command,
+      args: resolvedArgs,
+      cwd: cfg.cwd,
+      env: cfg.env,
+      timeoutMs: Math.min(30000, cfg.timeoutMs),
+      signal,
+      warmEnabled: isWarmPoolEnabled(cfg),
+      createConn: () => new AcpStdioConnection(null, null)
+    });
+    conn = workerLease.conn;
+    conn.setHandlers(handleNotification, handleServerRequest);
+    const init = workerLease.initResult;
     const caps = init?.agentCapabilities || {};
     const httpMcpSupported = Boolean(caps?.mcpCapabilities?.http);
     const imagesSupported = caps?.promptCapabilities?.image !== false;
@@ -625,6 +683,7 @@ async function acpChatCompletionOnce({
         maxTurns: cfg.sessionMaxTurns,
         coldHeavyIdleMs: cfg.coldHeavyIdleMinutes * 60_000,
         coldHeavyTokens: cfg.coldHeavyTokens,
+        hardMaxTokens: cfg.hardMaxPromptTokens,
         buildSeedBlocks
       })
       : { mode: 'stateless', promptBlocks: buildSeedBlocks(), snapshot: null, closeAfterPrompt: true };
@@ -749,10 +808,17 @@ async function acpChatCompletionOnce({
       usage,
       model: cfg.model || 'acp'
     };
+  } catch (err) {
+    workerTainted = true;
+    throw err;
   } finally {
     if (markedInFlight) defaultAcpSessionPool.markInFlight(sessionKey, false);
     clearTimeout(cancelAfterCaptureTimer);
-    await conn?.close().catch(() => { /* ignore conn close error */ });
+    if (workerLease) {
+      await workerLease.release({ tainted: workerTainted || Boolean(signal?.aborted) }).catch(() => { /* ignore release error */ });
+    } else {
+      await conn?.close().catch(() => { /* ignore conn close error */ });
+    }
     await mcpServer?.close().catch(() => { /* ignore mcp close error */ });
   }
 }

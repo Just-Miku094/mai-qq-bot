@@ -48,14 +48,61 @@ import { esc } from './core/dom.js';
 
   // ─────────────── ACP 通道卡片（模型 API 分区） ───────────────
 
+  function proTurboBoxHtml(status) {
+    const pt = status?.proTurbo || {};
+    const q = pt.quota || {};
+    const r = pt.router || {};
+    const wp = pt.warmPool || {};
+    const disk = pt.disk || {};
+    const sp = status?.acp?.sessionPool || {};
+    const tierBadge = q.tierName ? esc(q.tierName) : 'Google AI Pro';
+    const paceLabel = q.pace?.label ? `${esc(q.pace.label)}（${Number(q.pace.quotaMult) || 1}×）` : '等待配额遥测';
+    const bar = (name, tank, color) => {
+      if (!tank || tank.remainingPct == null) {
+        return `<div style="flex:1;min-width:190px;padding:8px 10px;border:1px solid var(--line);border-radius:10px"><div class="hint">${esc(name)}：暂未获取</div></div>`;
+      }
+      const pct = Math.max(0, Math.min(100, Number(tank.remainingPct) || 0));
+      const resetNote = Number.isFinite(tank.minutesToReset) ? `${tank.minutesToReset} 分钟后重置` : '重置时间未知';
+      return `<div style="flex:1;min-width:190px;padding:8px 10px;border:1px solid var(--line);border-radius:10px">
+        <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px"><span>${esc(name)}</span><b>${pct.toFixed(1)}%</b></div>
+        <div style="height:6px;border-radius:999px;background:rgba(148,163,184,0.22);overflow:hidden"><div style="height:100%;width:${pct}%;background:${color};border-radius:999px"></div></div>
+        <div class="hint" style="margin-top:4px">${esc(resetNote)}</div>
+      </div>`;
+    };
+    const mib = Number.isFinite(Number(disk.ephemeralMiB)) ? `${Number(disk.ephemeralMiB).toFixed(1)} MiB` : '—';
+    return `
+      <div id="maibot-pro-turbo-box" style="margin-top:10px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2,rgba(148,163,184,0.06))">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+          <strong style="font-size:13px">双擎星涡 · ${tierBadge} 算力调度舱</strong>
+          <span class="hint">活力档位：${paceLabel}</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+          ${bar('Gemini 4 主油箱（对话灵魂）', q.gemini, '#38bdf8')}
+          ${bar('Claude 5.5 副油箱（后台收割/兜底）', q.claude, '#c084fc')}
+        </div>
+        <div class="hint" style="line-height:1.6">
+          温驻进程池：${wp.activeSlot ? '热机待命中' : '休眠 0MB'}（命中 ${Number(wp.warmHits) || 0} / 冷启 ${Number(wp.coldSpawns) || 0}） ·
+          四阶分流：主对话 H ${Number(r.chatHydrogen) || 0} / 空间 C ${Number(r.qzoneCarbon) || 0} / 副油箱后台 ${Number(r.judgeClaudeTank) || 0} / Neon ${Number(r.judgeNeon) || 0}${Number(r.failoverClaude) ? ` / 兜底切源 ${Number(r.failoverClaude)}` : ''} ·
+          92k 防膨胀换窗 ${Number(sp.evictedHardHeavy) || 0} 次 ·
+          ACP 缓存占用 ${esc(mib)}
+        </div>
+        <div class="settings-actions" style="margin-top:8px">
+          <button type="button" class="btn btn-small" id="maibot-pro-refresh">刷新真实配额</button>
+          <button type="button" class="btn btn-small" id="maibot-pro-prune">清理过期 ACP 缓存</button>
+          <span class="muted" id="maibot-pro-note"></span>
+        </div>
+      </div>`;
+  }
+
   function acpHtml(status) {
     const s = status?.acp || {};
     const channel = s.active ? 'ACP（官方 agy 直连）' : 'HTTP（OpenAI / Anthropic 兼容）';
     const login = s.loggedIn ? `已登录${s.account ? `：${esc(s.account)}` : ''}` : '未检测到 agy 登录';
     return `
       <div class="field" style="margin-top:14px">
-        <label>MaiBot ACP 通道（官方 agy acp，每轮新开会话）</label>
+        <label>MaiBot ACP 通道（官方 agy acp · 双擎星涡调度）</label>
         <div class="hint" id="maibot-acp-state">当前通道：${esc(channel)} · ${login} · agy ${s.commandExists ? '存在' : '未找到'}${!s.freshSession && s.sessionPool ? ` · 活跃专属会话 ${Number(s.sessionPool.activeSessions) || 0} 个（续聊 ${Number(s.sessionPool.totalResumes) || 0} 次${Number(s.sessionPool.coldHeavyRollovers) ? `，冷场减负 ${Number(s.sessionPool.coldHeavyRollovers)} 次` : ''}）` : ''}</div>
+        ${proTurboBoxHtml(status)}
         <div class="field-row" style="margin-top:8px">
           <label class="field"><span>agy 路径</span><input id="cfg-acp-command" type="text" value="${esc(s.command || '')}" /></label>
           <label class="field"><span>模型</span><input id="cfg-acp-model" type="text" list="cfg-acp-model-list" value="${esc(s.model || 'gemini-4-hydrogen')}" />
@@ -96,6 +143,32 @@ import { esc } from './core/dom.js';
     heading.insertAdjacentElement('afterend', card);
     const result = card.querySelector('#maibot-acp-result');
     const say = (text) => { if (result) result.textContent = text; };
+
+    const bindProTurboButtons = () => {
+      const note = card.querySelector('#maibot-pro-note');
+      const setNote = (t) => { if (note) note.textContent = t; };
+      card.querySelector('#maibot-pro-refresh')?.addEventListener('click', async () => {
+        setNote('查询 Google AI Pro 真实配额中…');
+        try {
+          const r = await api('/api/maibot/pro-turbo/refresh', { method: 'POST', body: '{}' });
+          const box = card.querySelector('#maibot-pro-turbo-box');
+          if (box && r?.proTurbo) {
+            box.outerHTML = proTurboBoxHtml({ acp: status?.acp, proTurbo: r.proTurbo });
+            bindProTurboButtons();
+            const n2 = card.querySelector('#maibot-pro-note');
+            if (n2) n2.textContent = r.proTurbo.quota?.available ? '已刷新实时配额' : `未连线：${r.proTurbo.quota?.reason || '离线'}`;
+          }
+        } catch (error) { setNote(`刷新失败：${error?.message || error}`); }
+      });
+      card.querySelector('#maibot-pro-prune')?.addEventListener('click', async () => {
+        setNote('清理 24 小时前过期 ACP 产物中…');
+        try {
+          const r = await api('/api/maibot/pro-turbo/prune', { method: 'POST', body: JSON.stringify({ maxAgeHours: 24 }) });
+          setNote(`已清理 ${Number(r?.result?.removedCount) || 0} 项，释放 ${Number(r?.result?.freedMiB) || 0} MiB（剩余 ${Number(r?.disk?.ephemeralMiB) || 0} MiB）`);
+        } catch (error) { setNote(`清理失败：${error?.message || error}`); }
+      });
+    };
+    bindProTurboButtons();
 
     card.querySelector('#maibot-acp-test')?.addEventListener('click', async () => {
       const d = acpDraft(card);

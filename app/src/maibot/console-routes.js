@@ -4,8 +4,37 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { acpChatCompletion, normalizeAcpConfig } from './acp-client.js';
-import { getAcpSessionPoolStats } from './acp-session-pool.js';
+import { acpChatCompletion, normalizeAcpConfig, prewarmAcpFromConfig } from './acp-client.js';
+import { defaultAcpSessionPool, getAcpSessionPoolStats } from './acp-session-pool.js';
+import { closeWarmAcpPool, getWarmAcpPoolStats } from './acp-warm-pool.js';
+import { getCognitiveRouterStats } from './cognitive-router.js';
+import {
+  defaultProQuotaRadar,
+  inspectAgyDiskUsage,
+  pruneStaleAgyArtifacts
+} from './pro-quota-radar.js';
+
+export function bindProTurboRuntime(heartFlow) {
+  heartFlow?.vitality?.setUpstreamQuotaProvider?.(() => defaultProQuotaRadar.getCached());
+}
+
+export function startProTurboRuntime(getConfigFn) {
+  defaultProQuotaRadar.startBackgroundLoop({
+    getActiveSessionIds: () => defaultAcpSessionPool.activeSessionIds()
+  });
+  try {
+    const api = getConfigFn?.()?.api;
+    if (api?.apiFormat === 'acp') {
+      const t = setTimeout(() => { void prewarmAcpFromConfig(api); }, 1500);
+      t.unref?.();
+    }
+  } catch { /* ignore prewarm error */ }
+}
+
+export async function stopProTurboRuntime() {
+  defaultProQuotaRadar.stopBackgroundLoop();
+  await closeWarmAcpPool();
+}
 
 const ACP_ALLOWED_BASENAMES = new Set(['agy', 'agy.exe', 'dsh', 'ssh']);
 const UNTRUSTED = { error: '请求来源不被信任，已拒绝。' };
@@ -114,6 +143,20 @@ export function registerMaibotRoutes(router, deps) {
     return json(res, 200, { ok: true, status });
   });
 
+  const buildProTurboStatus = async ({ forceQuota = false } = {}) => {
+    const useLiveHome = testHome === os.homedir();
+    const quota = useLiveHome
+      ? await defaultProQuotaRadar.fetchQuotaSnapshot({ force: forceQuota }).catch(() => defaultProQuotaRadar.getCached())
+      : { available: false, reason: 'isolated_test_home', fetchedAt: 0, tierId: '', tierName: '', gemini: null, claude: null, pace: null };
+    return {
+      quota,
+      router: getCognitiveRouterStats(),
+      warmPool: getWarmAcpPoolStats(),
+      disk: inspectAgyDiskUsage({ homeDir: testHome }),
+      lastHygiene: defaultProQuotaRadar.lastHygiene || null
+    };
+  };
+
   router.add('GET', '/api/maibot/status', async (_req, res) => {
     const cfgNow = getConfig();
     return json(res, 200, {
@@ -122,8 +165,27 @@ export function registerMaibotRoutes(router, deps) {
       heartflow: heartFlow.status(),
       learners: styleDistiller.status(),
       factVerifier: { enabled: cfgNow?.maibot?.factVerifier?.enabled !== false },
-      acp: acpStatusOf(cfgNow, testHome)
+      acp: acpStatusOf(cfgNow, testHome),
+      proTurbo: await buildProTurboStatus({ forceQuota: false })
     });
+  });
+
+  router.add('POST', '/api/maibot/pro-turbo/refresh', async (req, res) => {
+    if (!keyEndpointAllowed(req)) return json(res, 403, UNTRUSTED);
+    return json(res, 200, { ok: true, proTurbo: await buildProTurboStatus({ forceQuota: true }) });
+  });
+
+  router.add('POST', '/api/maibot/pro-turbo/prune', async (req, res) => {
+    if (!keyEndpointAllowed(req)) return json(res, 403, UNTRUSTED);
+    const body = await readBody(req).catch(() => ({}));
+    const maxAgeHours = Math.min(720, Math.max(1, Math.round(Number(body?.maxAgeHours) || 24)));
+    const result = pruneStaleAgyArtifacts({
+      homeDir: testHome,
+      activeSessionIds: defaultAcpSessionPool.activeSessionIds(),
+      maxAgeHours
+    });
+    defaultProQuotaRadar.lastHygiene = { ...result, at: Date.now() };
+    return json(res, 200, { ok: true, result, disk: inspectAgyDiskUsage({ homeDir: testHome }) });
   });
 
   router.add('POST', '/api/maibot/acp/test', async (req, res) => {
