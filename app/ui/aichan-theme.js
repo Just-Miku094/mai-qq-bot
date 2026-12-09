@@ -239,6 +239,9 @@ function applyAiChanTheme(id, ev = null, { applyPalette = true } = {}) {
   syncMascotDock(`${persona.name} 报到！已切好专属星光主题 ✦`, true);
   syncOverviewHero();
   syncAppearanceShowcase();
+  document.dispatchEvent(new CustomEvent('qqa:aichan', {
+    detail: { id: persona.id, name: persona.name, shortName: persona.shortName, avatar: persona.avatar, swatch: persona.swatch }
+  }));
 }
 
 function triggerWink(message) {
@@ -283,7 +286,20 @@ function syncTopbarControls() {
   if (label) label.textContent = persona.shortName;
 }
 
+function ensurePopoverBackdrop() {
+  let bd = $('#aichan-popover-backdrop');
+  if (bd) return bd;
+  bd = document.createElement('div');
+  bd.id = 'aichan-popover-backdrop';
+  bd.className = 'aichan-sheet-backdrop hidden';
+  bd.setAttribute('aria-hidden', 'true');
+  bd.addEventListener('click', () => closePopover());
+  document.body.appendChild(bd);
+  return bd;
+}
+
 function ensurePopover() {
+  ensurePopoverBackdrop();
   let pop = $('#aichan-popover');
   if (pop) return pop;
   pop = document.createElement('div');
@@ -327,6 +343,7 @@ function renderPopover() {
       </button>`;
   }).join('');
   pop.innerHTML = `
+    <div class="aichan-sheet-grabber" aria-hidden="true"><span></span></div>
     <div class="aichan-pop-head">
       <div>
         <strong>AI 娘主题工坊</strong>
@@ -349,7 +366,9 @@ function togglePopover() {
 function openPopover() {
   renderPopover();
   const pop = ensurePopover();
+  const bd = ensurePopoverBackdrop();
   pop.classList.remove('hidden');
+  bd.classList.remove('hidden');
   popoverOpen = true;
   $('#aichan-switcher-btn')?.setAttribute('aria-expanded', 'true');
 }
@@ -357,6 +376,8 @@ function openPopover() {
 function closePopover() {
   const pop = $('#aichan-popover');
   if (pop) pop.classList.add('hidden');
+  const bd = $('#aichan-popover-backdrop');
+  if (bd) bd.classList.add('hidden');
   popoverOpen = false;
   $('#aichan-switcher-btn')?.setAttribute('aria-expanded', 'false');
 }
@@ -463,6 +484,13 @@ function syncOverviewHero() {
       if (target?.closest('[data-hero-switch-theme]')) {
         ev.stopPropagation();
         openPopover();
+        return;
+      }
+      if (target?.closest('[data-hero-poke]')) {
+        const cur = getPersona();
+        quoteIndex = (quoteIndex + 1) % Math.max(1, (cur.quotes || []).length);
+        triggerWink(defaultDockMessage(cur));
+        syncOverviewHero();
       }
     });
   }
@@ -480,15 +508,15 @@ function syncOverviewHero() {
       </div>
       <div class="btn-cluster aichan-hero-actions">
         <button type="button" class="btn btn-small btn-primary" data-hero-tab="sessions">查看会话</button>
-        <button type="button" class="btn btn-small btn-soft" data-open-settings="persona">调教人设</button>
-        <button type="button" class="btn btn-small" data-open-settings="messageTypes">语音试音</button>
+        <button type="button" class="btn btn-small btn-soft" data-hero-tab="people-memory">人物记忆</button>
+        <button type="button" class="btn btn-small" data-open-settings="persona">调教人设</button>
         <button type="button" class="btn btn-small btn-quiet" data-hero-switch-theme="1">换 AI 娘主题</button>
       </div>
     </div>
-    <div class="aichan-hero-art" aria-hidden="true">
+    <button type="button" class="aichan-hero-art" data-hero-poke="1" title="点点和${esc(persona.shortName)}互动" aria-label="和${esc(persona.name)}互动">
       <div class="aichan-hero-aura" style="--ac-swatch:${esc(persona.swatch)}"></div>
       <img class="aichan-hero-portrait" src="${esc(resolveMoodImage(persona))}" alt="" />
-    </div>`;
+    </button>`;
 }
 
 function syncAppearanceShowcase() {
@@ -766,10 +794,15 @@ function initAiChanTheme() {
   syncAppearanceShowcase();
   observeConsoleDom();
 
+  const cur = getPersona(activeId);
+  document.dispatchEvent(new CustomEvent('qqa:aichan', {
+    detail: { id: cur.id, name: cur.name, shortName: cur.shortName, avatar: cur.avatar, swatch: cur.swatch }
+  }));
+
   if (typeof currentAppearance === 'function') currentAppearance();
 }
 
 if (document.readyState === 'complete') initAiChanTheme();
 else document.addEventListener('DOMContentLoaded', initAiChanTheme, { once: true });
 
-export { AICHAN_ROSTER, applyAiChanTheme, initAiChanTheme, matchModelAiChan };
+export { AICHAN_ROSTER, applyAiChanTheme, getPersona, initAiChanTheme, matchModelAiChan };
