@@ -453,10 +453,14 @@ function renderPersonaLibrary(c) {
       <div class="persona-lib-head">
         <span class="pl-title">人设卡库</span>
         <span class="spacer"></span>
-        <button class="btn btn-small" id="persona-expand-btn">全部收起</button>
-        <button class="btn btn-small" id="new-persona-btn">＋ 新建自定义卡</button>
-        <button class="btn btn-small btn-danger hidden" id="del-persona-btn">删除当前自定义卡</button>
-        <button class="btn btn-small" id="persona-reset-handoff-btn" title="换完人设后点一下：清掉所有群的会话交接与线程状态，避免它继续沿用上一张卡的口癖/自称">换人设后清空交接</button>
+        <div class="btn-cluster">
+          <button class="btn btn-small btn-quiet" id="persona-expand-btn">全部收起</button>
+          <button class="btn btn-small" id="persona-reset-handoff-btn" title="换完人设后点一下：清掉所有群的会话交接与线程状态，避免它继续沿用上一张卡的口癖/自称">换人设后清空交接</button>
+        </div>
+        <div class="btn-cluster">
+          <button class="btn btn-small btn-danger hidden" id="del-persona-btn">删除当前自定义卡</button>
+          <button class="btn btn-small btn-primary" id="new-persona-btn">＋ 新建自定义卡</button>
+        </div>
       </div>
       <div class="hint" style="margin:2px 0 8px" id="persona-reset-handoff-hint">
         换了角色卡之后，它历史里还留着自己上一张卡的发言和"交接"，容易继续用旧口癖（我们实测换卡一天后仍在喵）。
@@ -483,8 +487,10 @@ function renderPersonaSection(c) {
         <span class="chip" id="persona-view-profile"></span>
         <span class="chip" id="persona-view-binding"></span>
         <span class="spacer"></span>
-        <button class="btn btn-small hidden" id="restore-persona-btn">恢复整张卡</button>
-        <button class="btn btn-small" id="toggle-persona-edit">编辑全文</button>
+        <div class="btn-cluster">
+          <button class="btn btn-small btn-quiet hidden" id="restore-persona-btn">恢复整张卡</button>
+          <button class="btn btn-small btn-soft" id="toggle-persona-edit">编辑全文</button>
+        </div>
       </div>
       <div class="pd-body" id="persona-card-view">${renderPersonaCardBody(roleText)}</div>
     </div>

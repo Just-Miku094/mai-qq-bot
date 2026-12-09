@@ -1086,17 +1086,25 @@ function renderChatMessages() {
       </details>
     </div>
     <div class="chat-toolbar">
-      <button class="btn btn-small" id="chat-wake-btn">主动唤醒</button>
-      ${key.startsWith('group:') && state.config?.incidentPilot?.enabled === true
-        ? `<button type="button" class="icon-btn" id="chat-runtime-control" title="更改会话运行模式" aria-label="更改会话运行模式">${chatControlIcon(meta).icon}</button>`
-        : ''}
-      <span class="muted chat-action-result" id="chat-wake-result" role="status"></span>
-      <button class="btn btn-small" id="chat-read-btn">全部标为已读</button>
-      <button class="btn btn-small" id="chat-retry-btn">重试失败批次</button>
-      <button class="btn btn-small" id="chat-resolve-btn">核对未知写入</button>
-      <button class="btn btn-small" id="chat-thread-close-btn" ${meta.thread ? '' : 'disabled'}>结束对话线程</button>
-      <input type="text" id="test-send-text" placeholder="手动发一条测试消息" style="flex:1" />
-      <button class="btn btn-small" id="chat-testsend-btn">发送</button>
+      <div class="chat-toolbar-row">
+        <div class="btn-cluster chat-toolbar-primary">
+          <button class="btn btn-small btn-primary" id="chat-wake-btn">主动唤醒</button>
+          ${key.startsWith('group:') && state.config?.incidentPilot?.enabled === true
+            ? `<button type="button" class="icon-btn" id="chat-runtime-control" title="更改会话运行模式" aria-label="更改会话运行模式">${chatControlIcon(meta).icon}</button>`
+            : ''}
+          <span class="muted chat-action-result" id="chat-wake-result" role="status"></span>
+        </div>
+        <div class="btn-cluster chat-toolbar-ops" role="group" aria-label="会话维护动作">
+          <button class="btn btn-small" id="chat-read-btn">全部标为已读</button>
+          <button class="btn btn-small" id="chat-retry-btn">重试失败批次</button>
+          <button class="btn btn-small" id="chat-resolve-btn">核对未知写入</button>
+          <button class="btn btn-small" id="chat-thread-close-btn" ${meta.thread ? '' : 'disabled'}>结束对话线程</button>
+        </div>
+      </div>
+      <div class="chat-compose-bar">
+        <input type="text" id="test-send-text" placeholder="手动发一条测试消息…" />
+        <button class="btn btn-small btn-primary" id="chat-testsend-btn">发送</button>
+      </div>
     </div>
     <table class="archive-table"><tbody id="chat-msg-body"></tbody></table>
     <div class="list-more muted" id="chat-msg-more"></div>`;

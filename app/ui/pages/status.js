@@ -281,6 +281,7 @@ async function refreshStatusImpl() {
     setStatusLabel('#search-count-label', `搜索：${s.webSearchCount ?? u.webSearchCount ?? 0} 次`);
     state.paused = s.paused;
     $('#pause-btn').textContent = state.paused ? '恢复' : '暂停';
+    $('#pause-btn').classList.toggle('is-paused', Boolean(state.paused));
     // 首次状态到达后放开运行模式下拉（此前禁用，避免把"还没加载"看成"观察模式"）
     const runtimeMode = $('#runtime-mode');
     if (runtimeMode && runtimeMode.disabled) runtimeMode.disabled = false;

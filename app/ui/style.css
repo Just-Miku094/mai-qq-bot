@@ -7069,3 +7069,816 @@ html[data-side-rail='1'] .tab .pending-badge { top: 3px; right: 4px; min-width: 
 .skills-market-refresh { margin-left: 2px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-2); }
 .skills-market-refresh:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 32%, var(--border)); color: var(--text); }
 .skills-market-refresh.is-loading svg { animation: spin 1s linear infinite; }
+
+/* ══════════════════════════════════════════════════════════════════════════════
+   外观 v5 · AI 娘星喵领航台（2026-12-09）
+   ──────────────────────────────────────────────────────────────────────────────
+   设计目标：
+     1) 触感按钮体系：高光顶沿 + 语义化主次层次 + 按钮组（.btn-cluster）+ 精细指针微抬；
+     2) 统一底栏与顶栏：侧栏底栏四控件统一 34px 轴线，顶栏集成「Ctrl+K 跳转」与「AI 娘切换器」；
+     3) 工具栏重排：存档详情页两行化（主操作 + 维护簇 + 胶囊发信条），人设页主次分明；
+     4) AI 娘领航横幅、外观主题工坊、右下角情绪看板娘与全站 GPU 微动效（全遵守 data-motion）。
+   ══════════════════════════════════════════════════════════════════════════════ */
+
+/* ── 1. 触感多层次按钮与按钮簇 ── */
+#shell .btn,
+.aichan-popover .btn,
+.aichan-cmdk-panel .btn {
+  font-weight: 550;
+  letter-spacing: 0.01em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12), 0 1px 2px rgba(15, 23, 42, .08);
+}
+[data-theme='light'] #shell .btn,
+[data-theme='light'] .aichan-popover .btn {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .82), 0 1px 2px rgba(15, 23, 42, .06);
+}
+#shell .btn:not(.btn-primary):not(.btn-danger):hover:not(:disabled),
+.aichan-popover .btn:not(.btn-primary):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-3));
+  border-color: var(--accent-border);
+}
+#shell .btn-primary,
+.aichan-popover .btn-primary {
+  background: linear-gradient(180deg, color-mix(in srgb, #ffffff 14%, var(--accent)) 0%, var(--accent) 100%);
+  border-color: color-mix(in srgb, #000000 10%, var(--accent));
+  color: var(--accent-fg);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 4px 12px -3px color-mix(in srgb, var(--accent) 44%, transparent);
+}
+#shell .btn-primary:hover:not(:disabled),
+.aichan-popover .btn-primary:hover:not(:disabled) {
+  opacity: 1;
+  filter: brightness(1.05);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .34), 0 6px 16px -3px color-mix(in srgb, var(--accent) 52%, transparent);
+}
+.btn-soft {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+.btn-soft:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.btn-quiet {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--border) 70%, transparent);
+  color: var(--muted);
+  box-shadow: none;
+}
+.btn-quiet:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--ctl-line);
+  color: var(--text);
+}
+.btn-cluster {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.btn:active:not(:disabled) {
+  transform: translateY(.5px) scale(.97);
+}
+#overview-refresh .ico-svg,
+#control-refresh .ico-svg,
+[id$='-refresh'] .ico-svg {
+  transition: transform 360ms var(--ease-side-spring);
+}
+@media (hover: hover) and (pointer: fine) {
+  #shell .btn:not(:disabled):hover,
+  .aichan-popover .btn:not(:disabled):hover {
+    transform: translateY(-1px);
+  }
+  #overview-refresh:hover .ico-svg,
+  #control-refresh:hover .ico-svg,
+  [id$='-refresh']:hover .ico-svg {
+    transform: rotate(180deg);
+  }
+  #theme-btn:hover .ico-svg {
+    transform: rotate(15deg) scale(1.06);
+  }
+}
+
+/* ── 2. 侧栏星喵徽章与统一 34px 底栏控件轴 ── */
+.side-head .brand-mark {
+  box-shadow: 0 3px 10px -2px color-mix(in srgb, var(--accent-side) 36%, transparent);
+  transition: transform 280ms var(--ease-side-spring), box-shadow var(--dur-base) var(--ease-in-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .side-head:hover .brand-mark {
+    transform: scale(1.06) rotate(-4deg);
+  }
+}
+.side-foot #runtime-mode {
+  height: 34px;
+  padding: 0 26px 0 10px;
+  font-size: var(--fs-sm);
+  border-radius: var(--r-pill);
+}
+.side-foot #pause-btn {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+}
+#pause-btn.is-paused {
+  background: linear-gradient(180deg, rgba(245, 158, 11, .22), rgba(245, 158, 11, .14));
+  border-color: rgba(245, 158, 11, .52);
+  color: var(--orange);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, .12);
+}
+.side-foot .icon-btn {
+  border-radius: var(--r-pill);
+  border: 1px solid transparent;
+}
+.side-foot .icon-btn:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-side);
+}
+
+/* ── 3. 顶栏遥测胶囊与 AI 娘快速操作条 ── */
+.top-status > .muted {
+  font-variant-numeric: tabular-nums;
+  transition: border-color var(--dur-interaction) var(--ease-in-out), background-color var(--dur-interaction) var(--ease-in-out);
+}
+.dot.dot-on {
+  box-shadow: 0 0 0 3px rgba(47, 208, 122, .20);
+}
+.aichan-topbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.aichan-cmdk-btn {
+  height: 30px;
+  padding: 0 9px 0 10px;
+  border-radius: var(--r-pill);
+  gap: 6px;
+}
+.aichan-cmdk-btn kbd {
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-2) 82%, transparent);
+  color: var(--muted);
+}
+.aichan-star-glyph {
+  color: var(--accent);
+  font-size: 13px;
+  line-height: 1;
+}
+.aichan-switcher-btn {
+  height: 30px;
+  padding: 2px 10px 2px 4px;
+  border-radius: var(--r-pill);
+  gap: 6px;
+}
+.aichan-chip-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  object-position: top center;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+}
+
+/* ── 4. 存档工具栏两行化与发信胶囊 + 设置保存条强调 ── */
+.chat-toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: var(--r-card);
+  background: color-mix(in srgb, var(--bg-2) 72%, transparent);
+  border: 1px solid var(--border);
+}
+.chat-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.chat-toolbar-ops {
+  padding: 3px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--bg-3) 65%, transparent);
+  border: 1px solid var(--border);
+  gap: 4px;
+}
+.chat-toolbar-ops .btn {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+.chat-toolbar-ops .btn:hover:not(:disabled) {
+  background: var(--bg-2);
+  border-color: var(--accent-border);
+}
+.chat-compose-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--ctl-line);
+  background: var(--bg-2);
+  transition: border-color var(--dur-interaction) var(--ease-in-out), box-shadow var(--dur-interaction) var(--ease-in-out);
+}
+.chat-compose-bar:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+.chat-compose-bar input[type='text'] {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.chat-compose-bar input[type='text']:focus {
+  outline: none;
+  box-shadow: none;
+}
+.chat-compose-bar .btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--r-pill);
+}
+#cfg-dirty-note:not(:empty) {
+  padding: 3px 10px;
+  border-radius: var(--r-pill);
+  background: rgba(245, 158, 11, .14);
+  border: 1px solid rgba(245, 158, 11, .38);
+  color: var(--orange);
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  pointer-events: auto;
+}
+
+/* ── 5. 总览页 AI 娘领航横幅、KPI 徽标与柱图入场 ── */
+.aichan-hero {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 172px;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 20px;
+  margin-bottom: 14px;
+  border-radius: var(--r-card);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  background:
+    radial-gradient(360px 180px at 92% 40%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 72%),
+    color-mix(in srgb, var(--bg-2) 86%, transparent);
+  overflow: hidden;
+  box-shadow: var(--shadow-card);
+}
+.aichan-hero-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.aichan-hero-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--accent);
+}
+.aichan-star-img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+.aichan-hero-title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--text);
+}
+.aichan-hero-model {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.aichan-hero-model b {
+  color: var(--text);
+  font-family: var(--mono);
+  font-weight: 600;
+}
+.aichan-hero-model em {
+  font-style: normal;
+  color: var(--accent);
+  font-size: var(--fs-xs);
+}
+.aichan-model-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  object-position: top center;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+}
+.aichan-hero-actions {
+  margin-top: 2px;
+}
+.aichan-hero-art {
+  position: relative;
+  height: 132px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: none;
+}
+.aichan-hero-aura {
+  position: absolute;
+  inset: 8px 14px 2px;
+  border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--ac-swatch, var(--accent)) 32%, transparent) 0%, transparent 70%);
+  filter: blur(8px);
+}
+.aichan-hero-portrait {
+  position: relative;
+  height: 146px;
+  width: auto;
+  object-fit: contain;
+  transform: translateY(10px);
+  filter: drop-shadow(0 8px 16px rgba(15, 23, 42, .18));
+  animation: aichanFloat 4.6s ease-in-out infinite;
+}
+.kpi-ico {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: calc(8px * var(--r-scale));
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+#kpi-bot .kpi-ico {
+  background: color-mix(in srgb, var(--voice) 16%, transparent);
+  color: var(--voice);
+}
+@keyframes barGrow {
+  from { transform: scaleY(0); }
+  to { transform: scaleY(1); }
+}
+.bars-bar {
+  transform-origin: bottom;
+  animation: barGrow 460ms var(--ease-out-expo) both;
+}
+.bars-col:nth-child(2) .bars-bar { animation-delay: 35ms; }
+.bars-col:nth-child(3) .bars-bar { animation-delay: 70ms; }
+.bars-col:nth-child(4) .bars-bar { animation-delay: 105ms; }
+.bars-col:nth-child(5) .bars-bar { animation-delay: 140ms; }
+.bars-col:nth-child(6) .bars-bar { animation-delay: 175ms; }
+.bars-col:nth-child(7) .bars-bar { animation-delay: 210ms; }
+.bars-bar.on {
+  background: linear-gradient(180deg, color-mix(in srgb, #ffffff 18%, var(--accent)) 0%, var(--accent) 100%);
+  box-shadow: 0 2px 10px -2px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.meter-fill {
+  transition: width 520ms var(--ease-out-expo);
+}
+.control-service,
+.feed-card,
+.per-chat-row {
+  transition:
+    transform var(--dur-interaction) var(--ease-out-quart),
+    border-color var(--dur-interaction) var(--ease-in-out),
+    background-color var(--dur-interaction) var(--ease-in-out),
+    box-shadow var(--dur-interaction) var(--ease-in-out);
+}
+@media (hover: hover) and (pointer: fine) {
+  .control-service:hover,
+  .feed-card:hover,
+  .per-chat-row:hover {
+    transform: translateY(-1.5px);
+    box-shadow: var(--shadow-sm);
+  }
+}
+
+/* ── 6. AI 娘主题工坊弹窗 & 设置页外观陈列卡 ── */
+.aichan-popover {
+  position: fixed;
+  top: 66px;
+  right: 16px;
+  width: min(440px, calc(100vw - 24px));
+  z-index: 95;
+  padding: 14px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--card-line, var(--border));
+  background: var(--glass-modal-fill, var(--bg-2));
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  box-shadow: var(--shadow-lg);
+  animation: dialogIn var(--dur-overlay) var(--ease-out-expo);
+}
+.aichan-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.aichan-pop-head strong { display: block; font-size: var(--fs-md); }
+.aichan-pop-head span { font-size: var(--fs-xs); color: var(--muted); }
+.aichan-pop-dot { color: var(--accent); font-size: 16px; }
+.aichan-pick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.aichan-pick-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: calc(12px * var(--r-scale));
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-3) 60%, transparent);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform var(--dur-interaction) var(--ease-out-quart), border-color var(--dur-interaction) var(--ease-in-out), box-shadow var(--dur-interaction) var(--ease-in-out);
+}
+.aichan-pick-card.is-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+.aichan-pick-portrait {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 70%, color-mix(in srgb, var(--ac-swatch, var(--accent)) 28%, transparent), color-mix(in srgb, var(--bg-2) 85%, transparent));
+  border: 1px solid color-mix(in srgb, var(--ac-swatch, var(--accent)) 36%, transparent);
+}
+.aichan-pick-portrait img { width: 42px; height: 42px; object-fit: cover; object-position: top center; }
+.aichan-pick-meta { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.aichan-pick-meta strong { font-size: var(--fs-sm); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aichan-pick-meta small { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aichan-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.aichan-stage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+  gap: 10px;
+  margin: 10px 0 6px;
+}
+.aichan-stage-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 6px 10px;
+  border-radius: var(--r-card);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-3) 55%, transparent);
+  color: var(--text);
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform var(--dur-interaction) var(--ease-out-quart), border-color var(--dur-interaction) var(--ease-in-out), box-shadow var(--dur-interaction) var(--ease-in-out);
+}
+.aichan-stage-tile.is-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+.aichan-stage-img {
+  width: 100%;
+  height: 82px;
+  border-radius: calc(10px * var(--r-scale));
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 80%, color-mix(in srgb, var(--ac-swatch, var(--accent)) 28%, transparent), transparent 75%);
+}
+.aichan-stage-img img { height: 78px; width: auto; object-fit: contain; }
+.aichan-stage-name { font-size: var(--fs-sm); font-weight: 600; }
+.aichan-stage-role { font-size: 11px; color: var(--muted); }
+
+@media (hover: hover) and (pointer: fine) {
+  .aichan-pick-card:hover,
+  .aichan-stage-tile:hover {
+    transform: translateY(-2px);
+    border-color: var(--accent-border);
+  }
+}
+
+/* ── 7. 右下角实时情绪看板娘（#aichan-dock） ── */
+@keyframes aichanFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes aichanPop {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.07) translateY(-5px); }
+  70% { transform: scale(.98); }
+  100% { transform: scale(1); }
+}
+.aichan-dock {
+  position: fixed;
+  right: 18px;
+  bottom: 16px;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  transition: bottom 240ms var(--ease-out-expo);
+}
+.aichan-dock.above-savebar {
+  bottom: 78px;
+}
+.aichan-bubble {
+  max-width: 230px;
+  padding: 7px 11px;
+  border-radius: 14px 14px 4px 14px;
+  border: 1px solid var(--card-line, var(--border));
+  background: var(--glass-modal-fill, var(--bg-2));
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  line-height: 1.45;
+  box-shadow: var(--shadow-md);
+  opacity: 0;
+  transform: translateY(4px) scale(.96);
+  transition: opacity var(--dur-base) var(--ease-out-quart), transform var(--dur-base) var(--ease-out-quart);
+  pointer-events: auto;
+}
+.aichan-dock:hover .aichan-bubble,
+.aichan-bubble.is-shown {
+  opacity: 1;
+  transform: none;
+}
+.aichan-figure-wrap {
+  position: relative;
+  pointer-events: auto;
+}
+.aichan-figure-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 6px 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-family: inherit;
+}
+.aichan-figure-btn img {
+  height: 126px;
+  width: auto;
+  display: block;
+  object-fit: contain;
+  filter: drop-shadow(0 8px 18px rgba(15, 23, 42, .22));
+  animation: aichanFloat 4.2s ease-in-out infinite;
+  transition: transform var(--dur-interaction) var(--ease-side-spring);
+}
+.aichan-dock.is-bouncing .aichan-figure-btn img {
+  animation: aichanPop 480ms var(--ease-side-spring);
+}
+.aichan-figure-tag {
+  margin-top: -8px;
+  padding: 2px 9px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--accent-border);
+  background: var(--glass-modal-fill, var(--bg-2));
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.aichan-dock-close {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 2;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--glass-modal-fill, var(--bg-2));
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out), border-color var(--dur-fast) var(--ease-in-out);
+}
+.aichan-dock:hover .aichan-dock-close,
+.aichan-dock.is-minimized .aichan-dock-close {
+  opacity: 1;
+}
+.aichan-dock-close:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.aichan-dock.is-minimized .aichan-bubble,
+.aichan-dock.is-minimized .aichan-figure-tag {
+  display: none;
+}
+.aichan-dock.is-minimized .aichan-figure-btn {
+  width: 44px;
+  height: 44px;
+  padding: 2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent-border);
+  background: var(--glass-modal-fill, var(--bg-2));
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+}
+.aichan-dock.is-minimized .aichan-figure-btn img {
+  height: 40px;
+  width: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  object-position: top center;
+  animation: none;
+  filter: none;
+}
+
+/* ── 8. Ctrl+K 快速跳转指令台（Command Spotlight） ── */
+.aichan-cmdk-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(14vh, 110px) 16px 24px;
+  background: var(--overlay);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.aichan-cmdk-panel {
+  width: min(560px, 100%);
+  border-radius: calc(16px * var(--r-scale));
+  border: 1px solid var(--card-line, var(--border));
+  background: var(--glass-modal-fill, var(--bg-2));
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  animation: dialogIn var(--dur-overlay) var(--ease-out-expo);
+}
+.aichan-cmdk-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.aichan-cmdk-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  object-position: top center;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+}
+.aichan-cmdk-head input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: var(--fs-md);
+  color: var(--text);
+  box-shadow: none;
+}
+.aichan-cmdk-head input:focus { outline: none; box-shadow: none; }
+.aichan-cmdk-head kbd {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+.aichan-cmdk-list {
+  max-height: min(52vh, 380px);
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.aichan-cmdk-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: calc(10px * var(--r-scale));
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color var(--dur-fast) var(--ease-in-out);
+}
+.aichan-cmdk-item:hover,
+.aichan-cmdk-item.is-active {
+  background: var(--accent-soft);
+}
+.aichan-cmdk-kind {
+  flex: 0 0 auto;
+  min-width: 44px;
+  text-align: center;
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bg-3);
+  color: var(--accent);
+}
+.aichan-cmdk-copy { display: flex; flex-direction: column; min-width: 0; }
+.aichan-cmdk-copy strong { font-size: var(--fs-sm); font-weight: 600; }
+.aichan-cmdk-copy small { font-size: 11px; color: var(--muted); }
+.aichan-cmdk-empty { padding: 22px 14px; text-align: center; color: var(--muted); font-size: var(--fs-sm); }
+.aichan-cmdk-foot {
+  display: flex;
+  gap: 14px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* ── 9. 响应式收敛与动效降级 ── */
+@media (max-width: 900px) {
+  .aichan-cmdk-btn kbd,
+  .aichan-cmdk-label { display: none; }
+  .aichan-dock:not(.is-minimized) { display: none; }
+}
+@media (max-width: 720px) {
+  .aichan-hero { grid-template-columns: minmax(0, 1fr); }
+  .aichan-hero-art { display: none; }
+}
+html[data-motion='reduced'] .bars-bar,
+html[data-motion='off'] .bars-bar,
+html[data-motion='reduced'] .aichan-hero-portrait,
+html[data-motion='off'] .aichan-hero-portrait,
+html[data-motion='reduced'] .aichan-figure-btn img,
+html[data-motion='off'] .aichan-figure-btn img,
+html[data-motion='reduced'] .aichan-popover,
+html[data-motion='off'] .aichan-popover,
+html[data-motion='reduced'] .aichan-cmdk-panel,
+html[data-motion='off'] .aichan-cmdk-panel {
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .bars-bar,
+  .aichan-hero-portrait,
+  .aichan-figure-btn img,
+  .aichan-popover,
+  .aichan-cmdk-panel { animation: none !important; }
+  #shell .btn:hover,
+  .control-service:hover,
+  .feed-card:hover,
+  .per-chat-row:hover,
+  .aichan-pick-card:hover,
+  .aichan-stage-tile:hover { transform: none !important; }
+}

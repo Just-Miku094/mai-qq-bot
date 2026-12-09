@@ -378,7 +378,7 @@ function renderControlHub(data = {}) {
   const __html = `
     <div class="control-head">
       <div><h2>服务与访问控制</h2><span class="muted">统一入口</span></div>
-      <button type="button" class="icon-btn" id="control-refresh" title="刷新服务状态" aria-label="刷新服务状态">↻</button>
+      <button type="button" class="btn btn-small" id="control-refresh" title="刷新服务状态" aria-label="刷新服务状态">${iconSvg('refresh', { size: 15 })}<span>刷新</span></button>
     </div>
     <div class="control-service-grid">
       ${CORE_SERVICE_LINKS.map((service) => {

@@ -1,31 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-label="QQ Agent Plus">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="96" height="96" role="img" aria-label="QQ Agent Plus · AI-Chan Console">
   <defs>
-    <linearGradient id="sea" x1="0.15" y1="0" x2="0.85" y2="1">
-      <stop offset="0" stop-color="#38a2ff"/>
-      <stop offset="0.55" stop-color="#1478d4"/>
-      <stop offset="1" stop-color="#0a5aa8"/>
+    <linearGradient id="neko-bg" x1="0.1" y1="0.05" x2="0.92" y2="0.95">
+      <stop offset="0" stop-color="#5b6ef7"/>
+      <stop offset="0.55" stop-color="#7c5bf2"/>
+      <stop offset="1" stop-color="#d96ba8"/>
     </linearGradient>
-    <linearGradient id="belly" x1="0" y1="0" x2="0" y2="1">
+    <radialGradient id="neko-glow" cx="0.28" cy="0.2" r="0.72">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="star-fill" x1="0.15" y1="0.1" x2="0.85" y2="0.9">
       <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#dff1ff"/>
+      <stop offset="0.65" stop-color="#f2f6ff"/>
+      <stop offset="1" stop-color="#dce8ff"/>
     </linearGradient>
   </defs>
 
-  <circle cx="48" cy="48" r="46" fill="url(#sea)"/>
-  <circle cx="48" cy="48" r="46" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="2"/>
+  <rect x="3" y="3" width="90" height="90" rx="26" fill="url(#neko-bg)"/>
+  <rect x="3" y="3" width="90" height="90" rx="26" fill="url(#neko-glow)"/>
+  <rect x="3" y="3" width="90" height="90" rx="26" fill="none" stroke="#ffffff" stroke-opacity="0.26" stroke-width="2"/>
 
-  <!-- 鲸鱼：身体 + 尾鳍 -->
-  <path d="M19 58c0-11 9-19 22-19 8 0 15 3 21 8 2 2 4 3 7 3 3 0 6-1 8-3-1 6-5 10-10 12 1 5-3 9-9 10-4 3-10 5-17 5-13 0-22-6-22-16z"
-        fill="url(#belly)"/>
-  <path d="M75 50c4-3 6-7 6-12 3 6 2 13-3 18-1-2-2-4-3-6z" fill="#ffffff" opacity="0.95"/>
-  <path d="M70 62c5 1 9 0 12-3-2 7-8 11-15 10 1-2 2-5 3-7z" fill="#ffffff" opacity="0.95"/>
+  <!-- 猫耳头冠剪影 -->
+  <path d="M24 44 L22 23 C22 20 25 18 28 20 L40 30 C45 28.5 51 28.5 56 30 L68 20 C71 18 74 20 74 23 L72 44 C74 51 74 58 70 65 C65 73 57 77 48 77 C39 77 31 73 26 65 C22 58 22 51 24 44 Z"
+        fill="#ffffff" fill-opacity="0.16" stroke="#ffffff" stroke-opacity="0.78" stroke-width="2.4" stroke-linejoin="round"/>
+  <!-- 耳内星光点缀（异色瞳呼应：冰蓝 + 琥珀金） -->
+  <path d="M27.5 36 L26.5 26 L34.5 32 Z" fill="#38bdf8" fill-opacity="0.85"/>
+  <path d="M68.5 36 L69.5 26 L61.5 32 Z" fill="#fbbf24" fill-opacity="0.88"/>
 
-  <!-- 眼睛与嘴线 -->
-  <circle cx="34" cy="55" r="2.9" fill="#0b2a47"/>
-  <path d="M41 63c3 2 7 2 10-1" stroke="#9fd0f2" stroke-width="2.6" stroke-linecap="round" fill="none"/>
-
-  <!-- 喷水 -->
-  <path d="M40 38c0-5 3-9 8-11-2 4-2 7-1 10" fill="#ffffff" opacity="0.9"/>
-  <circle cx="58" cy="26" r="3.2" fill="#ffffff" opacity="0.9"/>
-  <circle cx="68" cy="21" r="2" fill="#ffffff" opacity="0.65"/>
+  <!-- 中心四芒星（Gemini 星标） -->
+  <path d="M48 33 C49.6 44 52 46.4 63 48 C52 49.6 49.6 52 48 63 C46.4 52 44 49.6 33 48 C44 46.4 46.4 44 48 33 Z"
+        fill="url(#star-fill)"/>
+  <circle cx="48" cy="48" r="2.6" fill="#6366f1" fill-opacity="0.55"/>
+  <!-- 右上星尘小闪光 -->
+  <path d="M74 17 C74.7 20.6 75.4 21.3 79 22 C75.4 22.7 74.7 23.4 74 27 C73.3 23.4 72.6 22.7 69 22 C72.6 21.3 73.3 20.6 74 17 Z"
+        fill="#ffffff" fill-opacity="0.92"/>
 </svg>
