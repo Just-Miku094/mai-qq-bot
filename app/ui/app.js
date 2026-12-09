@@ -50,6 +50,7 @@ import { loadPluginsPage } from './pages/plugins.js';
 import { stopQrPoll } from './pages/plugin-settings.js';
 import { refreshPendingBadge } from './pages/plugin-pending.js';
 import { loadSkillsPage } from './pages/skills.js';
+import { loadSocialTopologyPage } from './pages/social-topology.js';
 import { renderExperimentalSettingsSectionImpl } from './pages/moments.js';
 import { loadSessionDetail, loadSessions } from './pages/sessions.js';
 import {
@@ -302,6 +303,7 @@ function switchTab(name) {
   if (name === 'living-memory') loadLivingMemoryPage({ force: true });
   if (name === 'identity') loadIdentityFeaturePage();
   if (name === 'friends') loadFriendFeaturePage();
+  if (name === 'social') loadSocialTopologyPage();
   if (name === 'slang') loadSlangFeaturePage();
   if (name === 'incidents') loadIncidentFeaturePage();
   if (name === 'assets') loadAssetObservatory();

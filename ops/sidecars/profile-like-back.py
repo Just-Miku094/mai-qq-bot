@@ -20,6 +20,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 CFG = '/mnt/data/qq-agent/data/config.json'
+RECEIPT_FILE = '/mnt/data/qq-agent/data/profile-likes-recent.json'
 LIKE_PER_DAY = 10          # QQ 每天对同一人最多 10 次
 MAX_PEOPLE_PER_RUN = 20    # 单次最多回赞多少人，防失控
 ACTIVE_START_MIN = 9 * 60 + 30   # 09:30 CST
@@ -68,6 +69,47 @@ def time_control_active(cfg, now_dt):
         if s is not None and e is not None and in_window(now_min, s, e):
             return True
     return False
+
+
+
+def record_likes_receipt(infos, me, since, liked_back_uins, now_dt):
+    """原子落盘今日名片点赞足迹，供 SocialTopologyEngine 感知（绝不干扰主回赞）。"""
+    try:
+        import os
+        day_key = now_dt.strftime('%Y-%m-%d')
+        try:
+            existing = json.load(open(RECEIPT_FILE, encoding='utf-8')).get('items') or []
+        except Exception:
+            existing = []
+        by_key = {f"{it.get('dayKey')}:{it.get('uin')}": it for it in existing if it.get('uin')}
+        now_ms = int(now_dt.timestamp() * 1000)
+        for u in infos or []:
+            uin = str(u.get('uin') or '').strip()
+            if not uin or uin == str(me):
+                continue
+            latest = int(u.get('latestTime') or 0)
+            if latest < since:
+                continue
+            k = f'{day_key}:{uin}'
+            prev = by_key.get(k) or {}
+            cnt = max(int(prev.get('count') or 0), int(u.get('count') or u.get('customId') or 1))
+            already = int(u.get('bTodayVotedCnt') or 0) > 0
+            by_key[k] = {
+                'dayKey': day_key,
+                'uin': uin,
+                'nick': str(u.get('nick') or u.get('nickname') or prev.get('nick') or '')[:60],
+                'count': cnt,
+                'likedBack': bool(prev.get('likedBack')) or already or (uin in liked_back_uins),
+                'ts': max(int(prev.get('ts') or 0), latest * 1000 if latest > 0 else now_ms)
+            }
+        items = sorted(by_key.values(), key=lambda x: int(x.get('ts') or 0), reverse=True)[:60]
+        tmp = f'{RECEIPT_FILE}.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'version': 1, 'updatedAt': now_ms, 'items': items}, f, ensure_ascii=False, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, RECEIPT_FILE)
+    except Exception:
+        pass
 
 
 def load_config():
@@ -143,6 +185,7 @@ def main():
 
     random.shuffle(todo)
     todo = todo[:MAX_PEOPLE_PER_RUN]
+    liked_back_uins = set()
     print(f'[回赞] 自己={me} 今日点赞者候选={len(todo)} 人  {"（DRY）" if DRY else ""}')
     for idx, t in enumerate(todo):
         if DRY:
@@ -150,11 +193,14 @@ def main():
             continue
         try:
             api(url, token, 'send_like', {'user_id': t['uin'], 'times': t['times']})
+            liked_back_uins.add(str(t['uin']))
             print(f'  已回赞 {t["uin"]} {t["times"]} 次')
         except Exception as exc:
             print(f'  回赞 {t["uin"]} 失败：{exc}')
         if idx + 1 < len(todo):
             time.sleep(random.uniform(DELAY_MIN_SEC, DELAY_MAX_SEC))
+    if not DRY:
+        record_likes_receipt(infos, me, since, liked_back_uins, now_dt)
     return 0
 
 

@@ -56,7 +56,11 @@ const COMPACT_TOOL_DESC = Object.freeze({
   diary__dorm_shift: '切虚拟小窝动作（仅对方明确问起时用）。',
   diary__diary_recent: '看近期日记。',
   diary__diary_write: '写简短日记。',
-  'hot-trends__hot_brief': '看当前热搜简报。'
+  'hot-trends__hot_brief': '看当前热搜简报。',
+  qzone_peek: '实时看好友空间说说、自己说说评论或好友动态流(scope=user/self/feed)。',
+  qzone_react: '当场给空间说说点赞/短评(action=like/comment/like_comment，每小时≤4次)。',
+  qzone_post_moment: '灵感直发或应管理员要求发一条空间说说(可选stickerId/memoryImageId，6h冷却)。',
+  social_footprint: '查今日QQ名片点赞榜、近期空间足迹与某人多维社交轨迹。'
 });
 
 // 只保留模型必须知道语义的关键字段说明；自解释字段（query/url/id/userId/messageId/text/limit 等）省掉 description。

@@ -16,14 +16,14 @@ const AC6_ZEN_KEY = 'qqa-ac6-zen';
 const AC6_DOCK_TABS = [
   { id: 'overview', label: '总览', icon: 'gauge', match: ['overview'] },
   { id: 'sessions', label: '对话', icon: 'chat', match: ['sessions', 'chats'] },
-  { id: 'people-memory', label: '记忆', icon: 'users', match: ['people-memory', 'memory', 'living-memory', 'identity'] },
+  { id: 'people-memory', label: '记忆', icon: 'users', match: ['people-memory', 'memory', 'living-memory', 'identity', 'social'] },
   { id: 'settings', label: '设置', icon: 'gear', match: ['settings', 'control'] },
   { id: '__more__', label: '星喵舱', icon: 'sparkles', match: [] }
 ];
 
 const AC6_NAV_GROUPS = [
   { title: '核心值守', tabs: ['overview', 'sessions', 'chats', 'control'] },
-  { title: '记忆与关系', tabs: ['people-memory', 'memory', 'living-memory', 'identity', 'friends'] },
+  { title: '记忆与关系', tabs: ['people-memory', 'memory', 'living-memory', 'identity', 'friends', 'social'] },
   { title: '观测与诊断', tabs: ['assets', 'usage', 'incidents'] },
   { title: '扩展与配置', tabs: ['skills', 'plugins', 'settings'] }
 ];

@@ -36,6 +36,9 @@ import { Orchestrator } from '../core/orchestrator.js';
 import { DailyMomentsManager } from '../features/daily-moments.js';
 import { LifeFeedManager } from '../features/life-feed.js';
 import { QzoneInteractionManager } from '../features/qzone-interactions.js';
+import { SocialTopologyEngine, setActiveSocialTopology } from '../social/social-topology.js';
+import { setActiveQzoneManager } from '../social/social-tools.js';
+import { registerSocialTopologyRoutes } from '../social/console-routes.js';
 import { GroupDigestManager } from '../features/group-digest.js';
 import { AdminBriefingManager } from '../features/admin-briefing.js';
 import { createAdminServices } from '../admin/bootstrap.js';
@@ -862,6 +865,8 @@ function buildApp({
     chatCompletion: chatCompletionWithRetry,
     log: moduleLog('maibot-learners')
   });
+  const socialTopology = new SocialTopologyEngine({ dataDir: DATA_DIR, memory, onebot, scheduleWake: (ck, d, n, o) => orchestrator.scheduleInitiativeWake(ck, d, n, o), log: moduleLog('social-topology') });
+  setActiveSocialTopology(socialTopology);
   const dailyMoments = new DailyMomentsManager({
     store,
     memory,
@@ -872,17 +877,19 @@ function buildApp({
     getLifeFeed: () => lifeFeed,
     setProactiveSuppressed: (suppressed) =>
       orchestrator.setProactiveSuppressed('daily-moments', suppressed),
-    emit,
+    emit: (ev, payload) => { emit(ev, payload); if (ev === 'daily-moments-update') { socialTopology.fetchCabinAtmosphere().catch(() => {}); socialTopology.onDailyMomentsUpdate({ onebot }).catch(() => {}); } },
     log: moduleLog('daily-moments')
   });
   const qzoneInteractions = new QzoneInteractionManager({
     onebot,
     sessions,
+    memory, socialTopology, scheduleWake: (ck, d, n, o) => orchestrator.scheduleInitiativeWake(ck, d, n, o),
     setProactiveSuppressed: (suppressed) =>
       orchestrator.setProactiveSuppressed('qzone-interactions', suppressed),
     emit,
     log: moduleLog('qzone-interactions')
   });
+  setActiveQzoneManager(qzoneInteractions);
   // 群游戏：状态机主持（实验性、默认关、白名单制）；私聊发词受 allowPrivateInvite 门控
   const groupGame = new GroupGameManager({
     store,
@@ -2833,6 +2840,7 @@ function buildApp({
   router.add('GET', '/api/vision/results', async (req, res) => json(res, 200, { results: { ...builtinVisionResults(currentProviders()), ...visionResults() }, scanning: visionScan.running }));
   router.add('GET', '/api/daily-moments/status', async (req, res) => json(res, 200, dailyMoments.status()));
   router.add('GET', '/api/qzone-interactions/status', async (req, res) => json(res, 200, qzoneInteractions.status()));
+  registerSocialTopologyRoutes(router, { json, readBody, socialTopology, memory, onebot, auditWrite, emit });
   router.add('GET', '/api/group-game/status', async (req, res) => json(res, 200, groupGame.status()));
   router.add('GET', '/api/group-digest/status', async (req, res) => json(res, 200, groupDigest.status()));
   router.add('GET', '/api/admin-briefing/status', async (req, res) => json(res, 200, adminBriefing.status()));
@@ -3553,6 +3561,7 @@ function buildApp({
     if (getConfig().dailyMoments?.enabled) dailyMoments.start();
     if (getConfig().lifeFeed?.enabled) lifeFeed.start();
     if (getConfig().qzoneInteractions?.enabled) qzoneInteractions.start();
+    socialTopology.fetchCabinAtmosphere().catch(() => {});
     if (getConfig().groupDigest?.enabled) groupDigest.start();
     if (getConfig().adminBriefing?.enabled) adminBriefing.start();
     styleDistiller.start();
@@ -3635,6 +3644,7 @@ function buildApp({
     dailyMoments.stop();
     lifeFeed.stop();
     qzoneInteractions.stop();
+    setActiveSocialTopology(null); setActiveQzoneManager(null);
     // 群游戏/群日报的定时器也要停：store.close() 之后它们还在 tick 会撞已关闭的 sqlite，
     // 且群游戏 tick 会把 games.json 再写一遍（2026-10-07 复审 P3）。
     groupGame.stopLoop();
@@ -3711,6 +3721,7 @@ function buildApp({
     dailyMoments,
     lifeFeed,
     qzoneInteractions,
+    socialTopology,
     assetObserver,
     autoUpdate,
     // 用 getter/setter（而不是普通属性）：测试与运维可以整体替换更新器，

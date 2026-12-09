@@ -32,6 +32,7 @@ import { resolveDirectDelayWithImageGrace, createMidRunGuard } from '../llm/midr
 import { buildDecisionSnapshot, createDecisionLog } from './decision-explanation.js';
 import { redactText } from './redact.js';
 import { recentContextFor } from '../living-memory/util.js';
+import { getActiveSocialTopology } from '../social/social-topology.js';
 // ── 主动开话题的时间段：窗口外不主动开口（聊天回复不受影响）──
 
 // 主动开话题的"上次判定时间"要落盘，否则重启后 15 秒就能再开一次，与“约 5 小时一次”不符。
@@ -2435,6 +2436,7 @@ export class Orchestrator {
           + proactiveVariety
           + (lifeFeedUsable
             ? '想分享点具体的见闻，可以调用 life_feed_next 看看队列里有什么。' : '')
+          + (() => { try { const h = getActiveSocialTopology()?.proactiveTopicHintForChat(chatKey); return h ? ` ${h}` : ''; } catch { return ''; } })()
         : '你可以主动抛一个自然的话题（像随口说的，不要像播报），也可以判断没必要说话就安静结束。'
           + proactiveVariety
           + (lifeFeedUsable

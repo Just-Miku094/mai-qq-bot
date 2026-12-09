@@ -354,6 +354,9 @@ export class QzoneInteractionManager {
     emit = null,
     complete = chatCompletionWithRetry,
     qzoneWeb = null,
+    memory = null,
+    socialTopology = null,
+    scheduleWake = null,
     setProactiveSuppressed = () => {},
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now = () => Date.now(),
@@ -366,6 +369,9 @@ export class QzoneInteractionManager {
     this.emit = typeof emit === 'function' ? emit : () => {};
     this.complete = complete;
     this.qzoneWeb = qzoneWeb || new QzoneWebClient(onebot);
+    this.memory = memory;
+    this.socialTopology = socialTopology;
+    this.scheduleWake = typeof scheduleWake === 'function' ? scheduleWake : null;
     this.setProactiveSuppressed = setProactiveSuppressed;
     this.sleep = sleep;
     this.now = now;
@@ -961,9 +967,18 @@ export class QzoneInteractionManager {
     const systemPrompt = buildQzoneInteractionPrompt(root.persona, { accountNickname: this.onebot?.selfNickname || '' });
     const defs = [this.#submitToolDef(batch.feeds, batch.replies, cfg)];
     const tools = openAiTools(defs);
+    const authorUins = [
+      ...batch.feeds.map((item) => item?.state?.post?.uin),
+      ...batch.replies.map((item) => item?.state?.comment?.uin)
+    ].filter(Boolean);
+    const acquaintanceBrief = this.socialTopology?.buildQzoneAcquaintanceBrief({
+      uins: authorUins,
+      memory: this.memory
+    }) || '';
     const userPrompt = [
       '以下条目是本轮能够放入上下文的全部未阅览项目，已按优先级和时间从新到旧排列。',
       `本轮最多点赞 ${cfg.maxLikesPerRun} 条、评论 ${cfg.maxCommentsPerRun} 条、回复 ${cfg.maxRepliesPerRun} 条。`,
+      ...(acquaintanceBrief ? [acquaintanceBrief] : []),
       '【好友动态】',
       JSON.stringify(batch.feeds.map((item) => ({ id: item.id, ...item.data }))),
       '【待回复评论】',
@@ -1292,6 +1307,49 @@ export class QzoneInteractionManager {
       item.updatedAt = this.now();
       this.#save();
     }
+    try {
+      this.socialTopology?.ingestQzoneRun({
+        feeds: batch.feeds,
+        replies: batch.replies,
+        feedActions: plan.feedActions,
+        replyActions: plan.replyActions,
+        memory: this.memory,
+        scheduleWake: this.scheduleWake,
+        now: this.now()
+      });
+    } catch { /* 社交拓扑归档失败不影响空间主流程 */ }
+  }
+
+  /** 聊天内 qzone_react 实时执行完后调用，避免后台轮询重复点赞/评论同一条说说。 */
+  markExternalActed({ uin, tid, action = 'like', commentContent = '', commentId = '' } = {}) {
+    const key = `${String(uin || '')}:${String(tid || '')}`;
+    if (!uin || !tid) return false;
+    const now = this.now();
+    let item = this.state.feeds.find((f) => f.key === key);
+    if (!item) {
+      item = { key, status: 'reviewed', discoveredAt: now, updatedAt: now, post: { uin: String(uin), tid: String(tid), appid: 311, time: Math.floor(now / 1000), content: '', images: [], comments: [] } };
+      this.state.feeds.unshift(item);
+    }
+    item.status = 'reviewed';
+    item.decision = action;
+    item.updatedAt = now;
+    if (action === 'like' || action === 'like_comment') item.likeStatus = 'done';
+    if (action === 'comment' || action === 'like_comment') {
+      item.commentStatus = 'done';
+      item.commentContent = cleanText(commentContent, 100);
+      if (commentId) item.commentId = String(commentId);
+      this.#watchPost(item.post, { conversationActive: true });
+    }
+    this.#save();
+    return true;
+  }
+
+  /** 聊天内 qzone_post_moment 发完说说后纳入评论追踪，好友留言时自动回复。 */
+  watchExternalPost({ uin, tid, content = '', time = Math.floor(this.now() / 1000) } = {}) {
+    if (!uin || !tid) return false;
+    this.#watchPost({ uin: String(uin), tid: String(tid), content: cleanText(content, 1200), time: Number(time) || Math.floor(this.now() / 1000), commentCount: 0 }, { own: true, conversationActive: true });
+    this.#save();
+    return true;
   }
 
   #finishSession(session, run, error = null) {

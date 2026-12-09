@@ -34,6 +34,7 @@ import { getSkillRegistry } from '../skills/registry.js';
 import { preparePrivateTextFile, privateTextFileError } from '../onebot/private-text-file.js';
 import { adminToolDefs } from '../admin/tools.js';
 import { muteToolDefs } from './mute.js';
+import { buildSocialToolDefs } from '../social/social-tools.js';
 
 // 生图闸门（按张计费，全局；#9 那套双闸在这里只用全局侧 —— 一张图的钱与"哪个群要的"无关，
 // 但额度按会话记账便于排查，且 perChat 不设限）
@@ -484,6 +485,7 @@ export function buildToolDefs({ kind = '', chatId = '', cfg = getConfig() } = {}
   const defs = [
     ...adminToolDefs({ kind, chatId, cfg }),
     ...muteToolDefs({ cfg, kind, trackDirectWrite }),
+    ...buildSocialToolDefs(),
     {
       name: 'send_message',
       description: '发送消息到当前聊天（本工具只能发到本次会话对应的群/私聊）。messages 传字符串=发一条；传字符串数组=分多条发送（推荐）。要明确"我回的是哪条"时传 replyToMessageId（#数字）；点名传 atUserId。若发完消息即可结束本轮处理，直接传 done: true（可选 summary），一步收尾不必再多跑一轮调 finish。',

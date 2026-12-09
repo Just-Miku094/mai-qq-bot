@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { resolveSelfName } from '../core/util.js';
+import { getActiveSocialTopology } from '../social/social-topology.js';
 
 export const MOMENT_PROMPT_VERSION = 'persona-moment-v5';
 
@@ -14,6 +15,7 @@ export function buildMomentSystemPrompt(persona = {}, { accountNickname = '' } =
   const name = resolveSelfName(persona, accountNickname);
   const roleText = String(persona.roleText || '').trim();
   const customRules = String(persona.customRules || '').trim();
+  const cabinHint = (() => { try { return getActiveSocialTopology()?.getCachedCabinHint() || ''; } catch { return ''; } })();
   return [
     `你正在以「${name}」的身份写一条自己的 QQ 空间动态，不是在替管理员写总结或回复群友。`,
     '【当前人设：唯一人物依据】',
@@ -47,6 +49,7 @@ export function buildMomentSystemPrompt(persona = {}, { accountNickname = '' } =
     '贴合你自身的生活状态与感官直觉：你不用打卡上班或早八赶课，少套用“社畜加班/周末不够休/凑满减算账”等通用打工人学生党段子，多从你真正在意的光影天气、嘴馋的甜咸味道、听到的旋律、看大家聊天时的促狭小念头或新鲜好奇写起。',
     '可以省略背景、留白、不提问、不升华、不拔高哲理，一句话说透立刻结束，不为凑字数强行展开。',
     '与最近已发动态摘要避免重复选题、开头和落点，绝对不要模仿旧动态的排版节奏。',
+    cabinHint,
     '',
     '【真实与研究】',
     '明确区分我做过、别人说过、我猜测。材料没有证据，不能把别人的经历写成“我折腾了三小时”。',

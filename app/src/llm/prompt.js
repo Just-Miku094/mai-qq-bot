@@ -20,6 +20,7 @@ import { groupMessageBursts, hasBurst } from '../core/message-burst.js';
 import { ttsConfigured } from './tts-openai.js';
 import { getSkillRegistry } from '../skills/registry.js';
 import { collectUnits, buildExpressionFeedback } from './expression-drift.js';
+import { getActiveSocialTopology } from '../social/social-topology.js';
 import { cappedByTokenSaver, tokenSaverCapsOf } from '../core/token-saver.js';
 // 滑条换算放在独立模块（零依赖），避免 config.js ↔ prompt.js 循环依赖。
 // 这里 re-export 是为了让已经从 prompt.js 引用的代码不受影响。
@@ -1251,7 +1252,11 @@ export function buildUserPrompt(ctx) {
     if (m.senderId && !m.self) relevantUserIds.add(String(m.senderId));
   }
   const memText = ctx.memory.formatForPrompt(ctx.chatKey, { userIds: [...relevantUserIds] });
-  if (memText) parts.push(`【记忆】\n${memText}`);
+  const socialDigest = (() => {
+    try { return getActiveSocialTopology()?.buildChatSocialDigest({ chatKey: ctx.chatKey, userIds: [...relevantUserIds] }) || ''; } catch { return ''; }
+  })();
+  const fullMemText = [memText, socialDigest].filter(Boolean).join('\n\n');
+  if (fullMemText) parts.push(`【记忆】\n${fullMemText}`);
 
   // 近期表达反馈：只在"最近几次回复里某种表达明显重复"时注入一句；没有重复不占 token。
   // 纯确定性统计（不调模型、不改正文、不判断对方动机），窗口 = 最近 8 个回应单元 / 6 小时内。
