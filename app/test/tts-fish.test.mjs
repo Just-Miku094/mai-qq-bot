@@ -143,3 +143,94 @@ test('synthesizeFish enforces 80-char spoken anti-risk limit while excluding S3-
   });
   assert.equal(sentBody.normalize, false);
 });
+
+test('synthesizeFish falls back to s2.1-pro-free on s3-pro-free timeout/upstream error, and still tries s3-pro-free first on the next call', async () => {
+  const { synthesizeFish, FISH_DEFAULT_MODEL, FISH_FALLBACK_FREE_MODEL } = await import('../src/llm/tts-fish.js');
+  const fakeMp3 = Buffer.from([0xff, 0xfb, 0x90, 0xc4, 0x05, 0x06]);
+
+  // Call 1: s3-pro-free hangs until primaryTimeoutMs aborts -> automatic per-call fallback to s2.1-pro-free
+  const call1Models = [];
+  const timeoutThenOkFetch = async (_url, init) => {
+    call1Models.push(init.headers.model);
+    if (init.headers.model === FISH_DEFAULT_MODEL) {
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason || new Error('aborted')), { once: true });
+      });
+    }
+    return new Response(fakeMp3, { status: 200 });
+  };
+  const r1 = await synthesizeFish({
+    cfg: { apiKey: 'sk-test-fish-dummy', model: FISH_DEFAULT_MODEL, primaryTimeoutMs: 40, timeoutMs: 5000 },
+    text: 'おはよう',
+    fetchFn: timeoutThenOkFetch
+  });
+  assert.deepEqual(call1Models, [FISH_DEFAULT_MODEL, FISH_FALLBACK_FREE_MODEL]);
+  assert.equal(r1.modelUsed, FISH_FALLBACK_FREE_MODEL);
+  assert.deepEqual(r1.buffer, fakeMp3);
+
+  // Call 2 immediately after: MUST still try s3-pro-free first (no sticky switch to s2.1-pro-free)
+  const call2Models = [];
+  const primaryOkFetch = async (_url, init) => {
+    call2Models.push(init.headers.model);
+    return new Response(fakeMp3, { status: 200 });
+  };
+  const r2 = await synthesizeFish({
+    cfg: { apiKey: 'sk-test-fish-dummy', model: FISH_DEFAULT_MODEL },
+    text: 'おはよう',
+    fetchFn: primaryOkFetch
+  });
+  assert.deepEqual(call2Models, [FISH_DEFAULT_MODEL]);
+  assert.equal(r2.modelUsed, FISH_DEFAULT_MODEL);
+
+  // Call 3: upstream 503 on s3-pro-free -> falls back to s2.1-pro-free
+  const call3Models = [];
+  const err503ThenOkFetch = async (_url, init) => {
+    call3Models.push(init.headers.model);
+    if (init.headers.model === FISH_DEFAULT_MODEL) {
+      return new Response('service unavailable', { status: 503 });
+    }
+    return new Response(fakeMp3, { status: 200 });
+  };
+  const r3 = await synthesizeFish({
+    cfg: { apiKey: 'sk-test-fish-dummy', model: FISH_DEFAULT_MODEL },
+    text: 'おはよう',
+    fetchFn: err503ThenOkFetch
+  });
+  assert.deepEqual(call3Models, [FISH_DEFAULT_MODEL, FISH_FALLBACK_FREE_MODEL]);
+  assert.equal(r3.modelUsed, FISH_FALLBACK_FREE_MODEL);
+});
+
+test('synthesizeFish does NOT fall back to s2.1-pro-free on 401 auth error or external signal abort', async () => {
+  const { synthesizeFish, FISH_DEFAULT_MODEL } = await import('../src/llm/tts-fish.js');
+
+  const models401 = [];
+  await assert.rejects(
+    () => synthesizeFish({
+      cfg: { apiKey: 'sk-test-fish-bad', model: FISH_DEFAULT_MODEL },
+      text: 'おはよう',
+      fetchFn: async (_url, init) => {
+        models401.push(init.headers.model);
+        return new Response('unauthorized', { status: 401 });
+      }
+    }),
+    /HTTP 401/
+  );
+  assert.deepEqual(models401, [FISH_DEFAULT_MODEL]);
+
+  const ac = new AbortController();
+  ac.abort(new Error('caller cancelled'));
+  const modelsAborted = [];
+  await assert.rejects(
+    () => synthesizeFish({
+      cfg: { apiKey: 'sk-test-fish-dummy', model: FISH_DEFAULT_MODEL },
+      text: 'おはよう',
+      signal: ac.signal,
+      fetchFn: async (_url, init) => {
+        modelsAborted.push(init.headers.model);
+        throw init.signal.reason || new Error('aborted');
+      }
+    }),
+    /caller cancelled/
+  );
+  assert.deepEqual(modelsAborted, [FISH_DEFAULT_MODEL]);
+});

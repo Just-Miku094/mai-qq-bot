@@ -85,3 +85,30 @@ test('send_voice：超过 80 字直接拦截防风控（不触发合成也不回
   assert.equal(taggedFallback.isError, undefined);
   assert.deepEqual(sent[0].messages, ['今天有点累……']);
 });
+
+test('send_voice：日语假名语音合成失败时不把日语原文硬当文字发出，交还模型用中文回复', async () => {
+  const sent = [];
+  let voiceCalled = false;
+  const ctx = {
+    chatKey: 'private:1000099',
+    signal: new AbortController().signal,
+    session: {},
+    sender: {
+      voice: async () => { voiceCalled = true; },
+      sendTextBatch: async (chatKey, messages) => {
+        sent.push({ chatKey, messages });
+        return { sent: [{ text: messages[0], messageId: 3 }], failed: [] };
+      }
+    }
+  };
+  const result = await executeTool(defs, ctx, 'send_voice', JSON.stringify({
+    text: 'おはよう。ほら、ボクの声だよ。',
+    emotion: 'playful'
+  }));
+  assert.equal(result.isError, true);
+  assert.match(result.content, /语音合成失败/);
+  assert.match(result.content, /send_message/);
+  assert.equal(voiceCalled, false);
+  assert.equal(sent.length, 0);
+  assert.equal(Boolean(ctx.session.visibleReply), false);
+});

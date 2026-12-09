@@ -88,25 +88,39 @@ async function synthesizeCabinVoice(subActivity) {
   const body = { text: item.tts, format: 'mp3', mp3_bitrate: 128, normalize: false, latency: 'normal' };
   if (voice && voice !== 'default') body.reference_id = voice;
 
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(new Error('语音合成超时')), 20000);
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}`, model },
-      body: JSON.stringify(body),
-      signal: ac.signal
-    });
-    if (!res.ok) throw new Error(`语音合成服务返回 HTTP ${res.status}`);
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (!buf.length || buf.length > 2 * 1024 * 1024) throw new Error('语音数据异常');
-    const entry = { line: item.display, format: 'mp3', audio: buf.toString('base64') };
-    voiceCache.set(cacheKey, entry);
-    while (voiceCache.size > VOICE_CACHE_MAX) voiceCache.delete(voiceCache.keys().next().value);
-    return { ...entry, cached: false };
-  } finally {
-    clearTimeout(timer);
+  const models = model === 's3-pro-free' ? ['s3-pro-free', 's2.1-pro-free'] : [model];
+  let lastErr = null;
+  for (let i = 0; i < models.length; i += 1) {
+    const targetModel = models[i];
+    const attemptMs = models.length > 1 ? (i === 0 ? 10000 : 15000) : 20000;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(new Error(`语音合成超时（${targetModel}）`)), attemptMs);
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}`, model: targetModel },
+        body: JSON.stringify(body),
+        signal: ac.signal
+      });
+      if (!res.ok) {
+        const err = new Error(`语音合成服务返回 HTTP ${res.status}`);
+        err.status = res.status;
+        throw err;
+      }
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!buf.length || buf.length > 2 * 1024 * 1024) throw new Error('语音数据异常');
+      const entry = { line: item.display, format: 'mp3', audio: buf.toString('base64') };
+      voiceCache.set(cacheKey, entry);
+      while (voiceCache.size > VOICE_CACHE_MAX) voiceCache.delete(voiceCache.keys().next().value);
+      return { ...entry, cached: false };
+    } catch (err) {
+      lastErr = err;
+      if (err?.status === 401 || err?.status === 403) break;
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  throw lastErr || new Error('语音合成失败');
 }
 fs.mkdirSync(data, { recursive: true, mode: 0o700 });
 

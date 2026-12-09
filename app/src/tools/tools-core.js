@@ -2702,6 +2702,9 @@ export function buildToolDefs({ kind = '', chatId = '', cfg = getConfig() } = {}
           // TTS 是外挂能力：上游挂了/Key 失效/协议端不支持时，不能把这轮回复也一起吞掉。
           // 改成发同一段文字，模型与用户都还能收到内容；错误只回给模型，避免群里出现报错。
           const why = String(error?.message ?? error).slice(0, 120);
+          if (/[\u3040-\u30ff]/.test(spokenText)) {
+            return err(`语音合成失败（${why}），未将日语语音台词直接当文字发出；请改用 send_message 用中文自然回复对方。`, { reportIncident: false });
+          }
           try {
             await ctx.sender.sendTextBatch(ctx.chatKey, [spokenText], {
               runId: ctx.session?.leaseId,

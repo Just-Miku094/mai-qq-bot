@@ -565,7 +565,7 @@ async function bindTtsControls() {
       keyLabel.textContent = 'API Key（Fish Audio；按供应商分别保存，留空/掩码 = 保持不变）';
     }
     if (keyHint && prov === 'fish') {
-      keyHint.textContent = '填 fish.audio 后台的 sk-fish-... 密钥；模型选 s3-pro-free 即走官方免费档，音色填 32 位 reference_id。';
+      keyHint.textContent = '填 fish.audio 后台的 sk-fish-... 密钥；模型选 s3-pro-free 即走官方免费档（单次超时自动切 s2.1-pro-free 备用，下次仍优先 s3-pro-free），音色填 32 位 reference_id。';
       keyHint.style.display = '';
     }
     // 模型栏：这一家不要模型名就整栏藏掉（火山 v1 / 豆包）；「自定义/自建」虽然 models 为空
