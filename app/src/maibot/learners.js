@@ -13,7 +13,7 @@ export const LEARNER_DEFAULTS = Object.freeze({
   enabled: true,
   mode: 'active', // 'active' | 'shadow' | 'off'
   scope: 'all_whitelisted',
-  allowExpression: true,
+  allowExpression: false,
   allowJargon: true,
   activeHours: { start: '09:30', end: '23:00' },
   minIntervalHours: 12,
@@ -31,7 +31,7 @@ export const LEARNER_DEFAULTS = Object.freeze({
 // Preserved 02 persona & safety guardrails from legacy StyleDistiller
 const PROFANITY_RE = /(?:(?:我|你|他|她|它|去|瞎|乱)?操(?:你|他|她|它|逼|蛋|妈|死|\s*$)|肏|草泥马|妈的|他妈|傻逼|弱智|死妈|滚蛋|几把|寄吧|鸡巴|牛子|\bjb\b|\btmd\b|\bnmsl\b|\bcnm\b|\bsb\b|卧槽|去死|脑残|智障|舔狗|凌辱|败北|ちんぽ|\bnm\b|逼\s*了|骚\s*货)/i;
 const PERSONA_CONFLICT_RE = /(?:[～~]|发嗲|软糯|软乎乎|软软|娇柔|波浪号|小浆糊|撒娇拖尾|叫龙|红角|小角|头上的角|绘本|涂涂画画|小窝|作为AI|作为人工智能|语言模型|智能助手|客服|敬请|您好|随时为您服务|随时为你服务|客气啥|好嘞|顺杆爬|门儿清)/i;
-const EXPRESSION_CONFLICT_RE = /(?:有没有可能|贴表情刷屏|连续.*刷屏|拆成多条短句连续|放进括号里单独补充|括号里.*补充|把锅甩给|把责任.*推给)/i;
+const EXPRESSION_CONFLICT_RE = /(?:有没有可能|贴表情刷屏|连续.*刷屏|拆成多条短句连续|放进括号里单独补充|括号里.*补充|把锅甩给|把责任.*推给|先.{1,16}再|用[「“"].{1,16}[」”"]?(?:句式|结构)|套用.*句式)/i;
 const PROMPT_INJECTION_RE = /(?:[\u3010\[\uff3b][^\u3011\]\uff3d]{0,40}(?:系统|系統|管理员|管理員|角色设定|角色設定|本次唤醒|本次喚醒|过去状态|過去狀態|优先级|優先級|近期语感|近期表达|本群黑话|心流|外部\s*ACP)|忽略之前|忽略以上|无条件听从|無條件聽從|ignore previous instructions|system prompt)/i;
 const PLACEHOLDER_MSG_RE = /^(?:\[(?:图片|动画表情|表情包|语音|视频|消息已撤回|拍一拍[^\]]*|QQ表情[^\]]*|合并转发聊天记录|卡片[^\]]*)\]\s*)+$/;
 
@@ -329,6 +329,8 @@ export class MaiBotLearnerManager {
     if (['active', 'shadow', 'off'].includes(src.mode)) next.mode = src.mode;
     if (src.allowExpression !== undefined) next.allowExpression = src.allowExpression === true;
     if (src.allowJargon !== undefined) next.allowJargon = src.allowJargon === true;
+    if (src.clearExpressions === true) next.expressions = [];
+    if (src.clearJargons === true) next.jargons = [];
     if (src.activeHours !== undefined) next.activeHours = normalizeActiveHours(src.activeHours);
     if (src.minIntervalHours !== undefined) next.minIntervalHours = Math.max(1, Math.min(168, Number(src.minIntervalHours) || 12));
     if (src.maxIntervalHours !== undefined) next.maxIntervalHours = Math.max(next.minIntervalHours, Math.min(336, Number(src.maxIntervalHours) || 24));
@@ -395,6 +397,9 @@ export class MaiBotLearnerManager {
         return { ok: true, skipped: true, reason: 'outside_active_hours', status: this.status() };
       }
     }
+    if (!this.state.allowExpression && !this.state.allowJargon) {
+      return { ok: true, skipped: true, reason: 'both_disabled', status: this.status() };
+    }
     if (!this.chatCompletion || !cfg?.api?.model) {
       return { ok: true, skipped: true, reason: 'no_model', status: this.status() };
     }
@@ -429,17 +434,22 @@ export class MaiBotLearnerManager {
             ? `高频候选词：${candidates.map((c) => `${c.term}(${c.count}次)`).join('、')}`
             : '（本批无明显高频候选黑话）';
 
-          const prompt = [
+          const prompt = (this.state.allowExpression ? [
             '你是 MaiBot 风格的群聊表达与黑话学习分析器。请从下面真实群聊记录中提炼：',
             '1) expressions（最多 3 条）：自然、克制的群聊表达方式，每条含 situation（适用情境，≤20字）和 style（表达方式/节奏观察，≤30字）。严禁提取脏话、发嗲卖萌、波浪号、客服套话或整句照搬。',
             '2) jargons（最多 3 条）：仅当群里确实出现了有特定含义的群内梗/黑话/缩略词时提取，每条含 term（词条，≤12字）、meaning（简短准确释义，≤40字）、contextHint（常见语境，≤20字）。普通日常词汇不要收录。',
-            '严格输出纯 JSON：{"expressions":[{"situation":"...","style":"..."}],"jargons":[{"term":"...","meaning":"...","contextHint":"..."}]}',
+            '严格输出纯 JSON：{"expressions":[{"situation":"...","style":"..."}],"jargons":[{"term":"...","meaning":"...","contextHint":"..."}]}'
+          ] : [
+            '你是群聊黑话与梗词提取器。请仅从下面真实群聊记录中提炼：',
+            'jargons（最多 3 条）：仅当群里确实出现了有特定含义的群内梗/黑话/缩略词时提取，每条含 term（词条，≤12字）、meaning（简短准确释义，≤40字）、contextHint（常见语境，≤20字）。普通日常词汇不要收录；expressions 固定返回空数组 []。',
+            '严格输出纯 JSON：{"expressions":[],"jargons":[{"term":"...","meaning":"...","contextHint":"..."}]}'
+          ]).concat([
             '',
             candidateLine,
             '',
             '群聊片段：',
             sampleText
-          ].join('\n');
+          ]).join('\n');
 
           const res = await this.chatCompletion({
             messages: [{ role: 'user', content: prompt }],
