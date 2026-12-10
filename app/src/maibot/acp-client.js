@@ -368,6 +368,7 @@ function resolveRequestedEffort(model = '', thinking = null) {
 
 async function applySessionConfigOptions(conn, session, sessionId, cfg, thinking, signal) {
   if (!cfg.model || !Array.isArray(session?.configOptions)) return;
+  const requestedEffort = resolveRequestedEffort(cfg.model, thinking);
   const modelOpt = session.configOptions.find((o) => o?.id === 'model');
   if (modelOpt) {
     const opts = Array.isArray(modelOpt.options) ? modelOpt.options.map((x) => String(x?.value || '')) : [];
@@ -375,7 +376,11 @@ async function applySessionConfigOptions(conn, session, sessionId, cfg, thinking
     const resolvedModel = !opts.length || opts.includes(cfg.model)
       ? cfg.model
       : (opts.includes(baseSlug) ? baseSlug : '');
-    if (resolvedModel) {
+    const currentModel = String(modelOpt.currentValue ?? '').trim().toLowerCase();
+    const wantFull = (requestedEffort ? `${baseSlug}-${requestedEffort}` : resolvedModel).toLowerCase();
+    const alreadyOnModel = Boolean(currentModel && currentModel !== 'default'
+      && (currentModel === resolvedModel.toLowerCase() || currentModel === wantFull));
+    if (resolvedModel && !alreadyOnModel) {
       await conn.request('session/set_config_option', {
         sessionId,
         configId: 'model',
@@ -386,10 +391,10 @@ async function applySessionConfigOptions(conn, session, sessionId, cfg, thinking
   const effortOpt = session.configOptions.find(
     (o) => o?.id === 'thought_level' || o?.category === 'thought_level' || o?.id === 'effort' || o?.id === 'reasoning_effort'
   );
-  const requestedEffort = resolveRequestedEffort(cfg.model, thinking);
   if (requestedEffort && effortOpt) {
     const effOpts = Array.isArray(effortOpt.options) ? effortOpt.options.map((x) => String(x?.value || '').toLowerCase()) : [];
-    if (!effOpts.length || effOpts.includes(requestedEffort)) {
+    const currentEffort = String(effortOpt.currentValue ?? '').trim().toLowerCase();
+    if ((!effOpts.length || effOpts.includes(requestedEffort)) && currentEffort !== requestedEffort) {
       await conn.request('session/set_config_option', {
         sessionId,
         configId: effortOpt.id,

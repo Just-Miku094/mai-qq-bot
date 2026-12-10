@@ -217,6 +217,7 @@ import { esc } from './core/dom.js';
       });
       clearInterval(refreshTimer);
       refreshTimer = setInterval(() => {
+        if (document.hidden || !document.getElementById('view-settings')?.classList.contains('active')) return;
         if (document.body.contains(row)) readState(row).catch(() => {});
       }, 15000);
     } catch {
@@ -227,6 +228,7 @@ import { esc } from './core/dom.js';
   }
 
   function scheduleEnsure() {
+    if (document.hidden) return;
     clearTimeout(timer);
     timer = setTimeout(() => ensureRow().catch(() => {}), 20);
   }

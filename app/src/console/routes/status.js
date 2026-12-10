@@ -8,6 +8,7 @@ import { budgetStatus } from '../../core/budget.js';
 import { lastTraceId } from '../../core/logger.js';
 import { timeControlState } from '../../core/time-control.js';
 import { vendorOfConfig, resolveModelPrice, priceAt, costModeOf } from '../../pricing/model-prices.js';
+import { getFastProTurboSummary } from '../../maibot/console-routes.js';
 
 export function registerStatusRoutes(router, deps = {}) {
   const json = deps.json;
@@ -147,7 +148,9 @@ export function registerStatusRoutes(router, deps = {}) {
       // 避免用户收到磁盘告警才知道 data/sessions 在涨。模块内 30 秒缓存。
       storage: sessions.storageStats(),
       // 出站副作用账本：unknown > 0 说明有"不知道发没发出去"的动作，需要人工核对
-      effects: effects.stats()
+      effects: effects.stats(),
+      // 双引擎双周期（5h × 7d）算力遥测：0ms 内存快照，不阻塞轮询
+      proTurbo: getFastProTurboSummary(cfgNow)
     });
   });
   router.add('GET', '/api/usage/stats', async (req, res, params, url) => {

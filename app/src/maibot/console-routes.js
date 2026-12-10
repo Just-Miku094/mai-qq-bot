@@ -36,6 +36,30 @@ export async function stopProTurboRuntime() {
   await closeWarmAcpPool();
 }
 
+function voiceSummaryOf(cfg = {}) {
+  const tts = cfg?.tts && typeof cfg.tts === 'object' ? cfg.tts : {};
+  return {
+    enabled: Boolean(tts.enabled && tts.baseUrl),
+    provider: String(tts.provider || 'fish'),
+    model: String(tts.model || 's3-pro-free'),
+    maxPerHour: Number(tts.maxPerHour) || 80,
+    maxPerHourPerChat: Number(tts.maxPerHourPerChat) || 24
+  };
+}
+
+/** 0ms 同步投影：供 /api/status 高频轮询携带双周期配额、温驻池、路由与语音限额，不阻塞请求。 */
+export function getFastProTurboSummary(cfg = {}) {
+  const isAcp = String(cfg?.api?.apiFormat || '') === 'acp';
+  const quota = defaultProQuotaRadar.getCached();
+  return {
+    isAcp,
+    quota,
+    router: getCognitiveRouterStats(),
+    warmPool: getWarmAcpPoolStats(),
+    voice: voiceSummaryOf(cfg)
+  };
+}
+
 const ACP_ALLOWED_BASENAMES = new Set(['agy', 'agy.exe', 'dsh', 'ssh']);
 const UNTRUSTED = { error: '请求来源不被信任，已拒绝。' };
 
@@ -149,9 +173,11 @@ export function registerMaibotRoutes(router, deps) {
       ? await defaultProQuotaRadar.fetchQuotaSnapshot({ force: forceQuota }).catch(() => defaultProQuotaRadar.getCached())
       : { available: false, reason: 'isolated_test_home', fetchedAt: 0, tierId: '', tierName: '', gemini: null, claude: null, pace: null };
     return {
+      isAcp: String(getConfig()?.api?.apiFormat || '') === 'acp',
       quota,
       router: getCognitiveRouterStats(),
       warmPool: getWarmAcpPoolStats(),
+      voice: voiceSummaryOf(getConfig()),
       disk: inspectAgyDiskUsage({ homeDir: testHome }),
       lastHygiene: defaultProQuotaRadar.lastHygiene || null
     };

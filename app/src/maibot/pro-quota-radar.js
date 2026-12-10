@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { ProWeeklyLedger, formatDurationZh } from './pro-weekly-ledger.js';
 
 const CLOUD_CODE_BASE = 'https://daily-cloudcode-pa.googleapis.com/v1internal';
 const USER_AGENT = 'antigravity/1.5.26';
@@ -46,12 +47,14 @@ function extractTank(models, matcher, preferredKeys = [], now = Date.now()) {
   if (!picked) return null;
   const rem = clamp01(picked.qi.remainingFraction);
   const resetTime = typeof picked.qi.resetTime === 'string' ? picked.qi.resetTime : '';
+  const minutesToReset = parseResetMinutes(resetTime, now);
   return {
     sampleModel: picked.key,
     remainingFraction: Number(rem.toFixed(4)),
     remainingPct: Math.round(rem * 1000) / 10,
     resetTime: resetTime || null,
-    minutesToReset: parseResetMinutes(resetTime, now)
+    minutesToReset,
+    resetCountdown: formatDurationZh(minutesToReset)
   };
 }
 
@@ -229,13 +232,14 @@ export function pruneStaleAgyArtifacts({
 }
 
 export class ProQuotaRadar {
-  constructor({ homeDir = os.homedir(), fetchImpl = fetch, now = () => Date.now(), log = console.log } = {}) {
+  constructor({ homeDir = os.homedir(), fetchImpl = fetch, now = () => Date.now(), log = console.log, ledgerPath = '' } = {}) {
     this.homeDir = homeDir;
     this.fetch = fetchImpl;
     this.now = now;
     this.log = log;
     this.cached = null;
-    this.tierCache = { at: 0, tierId: '', tierName: '' };
+    this.tierCache = { at: 0, tierId: '', tierName: '', project: '' };
+    this.weeklyLedger = new ProWeeklyLedger({ filePath: ledgerPath });
     this.inFlight = null;
     this.quotaTimer = null;
     this.hygieneTimer = null;
@@ -279,6 +283,7 @@ export class ProQuotaRadar {
         tierName: '',
         gemini: null,
         claude: null,
+        weekly: null,
         pace: null
       };
     }
@@ -292,14 +297,19 @@ export class ProQuotaRadar {
             this.tierCache = {
               at: now,
               tierId: String(tier.id || ''),
-              tierName: String(tier.name || tier.id || '')
+              tierName: String(tier.name || tier.id || ''),
+              project: typeof lc?.cloudaicompanionProject === 'string' ? lc.cloudaicompanionProject : ''
             };
           } catch {
             /* tier 识别失败不影响模型池余量查询 */
           }
         }
 
-        const data = await this.#postCloudCode('fetchAvailableModels', {}, accessToken);
+        const summaryBody = this.tierCache.project ? { project: this.tierCache.project } : {};
+        const [data, officialSummary] = await Promise.all([
+          this.#postCloudCode('fetchAvailableModels', {}, accessToken),
+          this.#postCloudCode('retrieveUserQuotaSummary', summaryBody, accessToken).catch(() => null)
+        ]);
         const models = data?.models || {};
         const gemini = extractTank(
           models,
@@ -307,12 +317,28 @@ export class ProQuotaRadar {
           ['gemini-4-hydrogen-sonar', 'gemini-4-hydrogen-medium', 'gemini-3.8-flash-tiered', 'gemini-3-flash', 'gemini-2.5-flash'],
           now
         );
-        const claude = extractTank(
+        let claude = extractTank(
           models,
           (k) => k.startsWith('claude-'),
           ['claude-sonnet-5-5-medium', 'claude-sonnet-5-5-low', 'claude-opus-5-5-medium'],
           now
         );
+        const { refinedClaude5h, weekly } = this.weeklyLedger.recordAndSummarize({
+          gemini5h: gemini,
+          claude5h: claude,
+          officialSummary,
+          now
+        });
+        if (refinedClaude5h) {
+          claude = {
+            sampleModel: claude?.sampleModel || 'claude-sonnet-5-5',
+            remainingFraction: refinedClaude5h.remainingFraction,
+            remainingPct: refinedClaude5h.remainingPct,
+            resetTime: refinedClaude5h.resetTime || claude?.resetTime || null,
+            minutesToReset: refinedClaude5h.minutesToReset ?? claude?.minutesToReset ?? null,
+            resetCountdown: refinedClaude5h.resetCountdown || claude?.resetCountdown || '未知'
+          };
+        }
         const pace = computeQuotaPace(gemini, claude);
         this.cached = {
           available: Boolean(gemini || claude),
@@ -323,6 +349,7 @@ export class ProQuotaRadar {
           modelCount: Object.keys(models).length,
           gemini,
           claude,
+          weekly,
           pace
         };
         return this.getCached();
@@ -338,6 +365,7 @@ export class ProQuotaRadar {
           tierName: this.tierCache.tierName,
           gemini: null,
           claude: null,
+          weekly: null,
           pace: null
         };
       } finally {

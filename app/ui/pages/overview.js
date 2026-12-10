@@ -90,7 +90,7 @@ function miniBars(rows) {
     const calls = Number(r.calls) || 0;
     const h = Math.round((calls / max) * 100);
     const isToday = i === rows.length - 1;
-    return `<div class="bars-col" title="${esc(r.day)}　${calls} 次调用　¥${(Number(r.cost) || 0).toFixed(3)}">
+    return `<div class="bars-col" title="${esc(r.day)}　${calls} 次调用${r.hideCost ? '' : `　¥${(Number(r.cost) || 0).toFixed(3)}`}">
       <div class="bars-bar${isToday ? ' on' : ''}" style="height:${Math.max(calls ? 4 : 0, h)}%"></div>
       <div class="bars-x">${esc(String(r.day).slice(5))}</div>
     </div>`;
@@ -236,10 +236,12 @@ async function loadOverview() {
           : { text: '已是最新', cls: 'ok' };
 
   // 按天的行在 stats.days 里（不是 rows）；每天的次数用 exactCalls，runs 是另一维
+  const isAcpPro = String(config?.api?.apiFormat || '') === 'acp' || Boolean(status?.proTurbo?.isAcp);
+  const proQ = status?.proTurbo?.quota || null;
   const statDays = Array.isArray(usage?.days) ? usage.days : [];
   const dayRows = days(7).map((day) => {
     const hit = statDays.find((r) => String(r.day) === day) || {};
-    return { day, calls: Number(hit.exactCalls) || Number(hit.runs) || 0, cost: Number(hit.cost) || 0 };
+    return { day, calls: Number(hit.exactCalls) || Number(hit.runs) || 0, cost: Number(hit.cost) || 0, hideCost: isAcpPro };
   });
   const calls7d = Number(usage?.totals?.exactCalls) || Number(usage?.totals?.runs) || 0;
 
@@ -307,7 +309,14 @@ async function loadOverview() {
         value: `${fmtNum(usageToday.runs)} <span class="kpi-unit">次</span>`,
         sub: `近 7 天 ${fmtNum(calls7d)} 次调用 · 联网 ${fmtNum(status?.webSearchCount)} 次`
       })}
-      ${kpi({
+      ${isAcpPro ? kpi({
+        icon: 'sparkles', label: '缓存与算力效率',
+        value: `${cacheHit.toFixed(1)} <span class="kpi-unit">%</span>`,
+        sub: `${esc(proQ?.tierName || 'Google AI Pro')} 订阅免单价 · ${fmtNum(usageToday.totalTokens)} tok`
+          + (proQ?.gemini?.remainingPct != null ? ` · 主池 ${proQ.gemini.remainingPct}%` : '')
+          + (proQ?.weekly?.claude?.remainingPct != null ? ` · 周副池 ${proQ.weekly.claude.remainingPct}%` : ''),
+        chip: { text: proQ?.pace?.label || 'Pro 订阅', cls: 'ok' }
+      }) : kpi({
         icon: 'coins', label: '今日花费（估算）',
         value: `¥${todayCost.toFixed(3)}`,
         sub: `缓存命中 ${cacheHit.toFixed(1)}% · ${fmtNum(usageToday.totalTokens)} tok`

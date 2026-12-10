@@ -9602,3 +9602,319 @@ html[data-motion='off'] .st6-core-pulse {
     animation: none !important;
   }
 }
+
+/* === Console v7 Pro Cockpit (5h × 7d Dual-Horizon Deck + Streamlined Nav/Settings) === */
+.pc7-deck {
+  margin: 12px 0 16px;
+  padding: 16px 18px;
+  border-radius: var(--radius-lg, 18px);
+  border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 24%, var(--line));
+  background:
+    radial-gradient(circle at 8% 0%, color-mix(in srgb, var(--accent, #6366f1) 12%, transparent), transparent 48%),
+    radial-gradient(circle at 96% 100%, rgba(168, 85, 247, 0.10), transparent 44%),
+    var(--panel-bg, var(--surface-2, rgba(255, 255, 255, 0.65)));
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: 0 10px 28px -18px rgba(15, 23, 42, 0.25);
+}
+.pc7-deck-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.pc7-deck-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.pc7-deck-ico {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent, #6366f1);
+  background: color-mix(in srgb, var(--accent, #6366f1) 14%, transparent);
+  flex: none;
+}
+.pc7-deck-title h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.pc7-deck-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.pc7-deck-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pc7-pill {
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, rgba(148, 163, 184, 0.12));
+}
+.pc7-pill.is-ok {
+  color: #10b981;
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.1);
+}
+.pc7-gauge-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.pc7-gauge-card {
+  padding: 11px 13px;
+  border-radius: 13px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg, #fff) 66%, transparent);
+  transition: transform 0.2s ease, border-color 0.2s ease;
+}
+.pc7-gauge-card:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 40%, var(--line));
+}
+.pc7-gauge-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 7px;
+}
+.pc7-gauge-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.pc7-gauge-name small {
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--muted);
+  margin-left: 4px;
+}
+.pc7-gauge-val {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.pc7-bar {
+  position: relative;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+.pc7-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pc7-bar-fill.is-gemini { background: linear-gradient(90deg, #38bdf8, #6366f1); }
+.pc7-bar-fill.is-cyan { background: linear-gradient(90deg, #06b6d4, #38bdf8); }
+.pc7-bar-fill.is-claude { background: linear-gradient(90deg, #c084fc, #ec4899); }
+.pc7-bar-fill.is-violet { background: linear-gradient(90deg, #a855f7, #6366f1); }
+.pc7-bar-shield {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: rgba(245, 158, 11, 0.92);
+}
+.pc7-bar-time {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 0 4px rgba(15, 23, 42, 0.6);
+}
+.pc7-gauge-foot {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.pc7-deck-bottom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+.pc7-spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  height: 40px;
+}
+.pc7-spark-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 26px;
+}
+.pc7-spark-stack {
+  width: 12px;
+  height: 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 1px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.14);
+}
+.pc7-spark-g { display: block; width: 100%; background: #38bdf8; }
+.pc7-spark-c { display: block; width: 100%; background: #c084fc; }
+.pc7-spark-idle { display: block; width: 100%; height: 2px; background: rgba(148, 163, 184, 0.35); }
+.pc7-spark-day { font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pc7-synergy-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.pc7-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg, #fff) 70%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.18s ease, transform 0.18s ease;
+}
+.pc7-pill-btn:hover {
+  border-color: var(--accent, #6366f1);
+  transform: translateY(-1px);
+}
+.pc7-pill-btn b { font-weight: 600; color: var(--accent, #6366f1); }
+
+.pc7-legacy-fold {
+  margin-top: 16px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px dashed var(--line);
+  background: color-mix(in srgb, var(--surface-2, rgba(148, 163, 184, 0.08)) 65%, transparent);
+}
+.pc7-legacy-fold > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  user-select: none;
+  padding: 2px 0;
+}
+.pc7-legacy-fold[open] > summary { margin-bottom: 12px; }
+
+.pc7-memory-hub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-2, rgba(148, 163, 184, 0.08)) 80%, transparent);
+}
+.pc7-hub-btn {
+  padding: 5px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.pc7-hub-btn.is-on {
+  background: color-mix(in srgb, var(--accent, #6366f1) 16%, transparent);
+  border-color: color-mix(in srgb, var(--accent, #6366f1) 34%, transparent);
+  color: var(--accent, #6366f1);
+}
+
+#tabs > .tab.pc7-tab-folded { display: none !important; }
+.pc7-nav-fold-btn {
+  margin: 4px 10px 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+.pc7-nav-fold-btn:hover {
+  color: var(--fg);
+  border-color: var(--accent, #6366f1);
+  background: color-mix(in srgb, var(--accent, #6366f1) 8%, transparent);
+}
+html[data-side-rail="1"] #sidebar:not(:hover):not(:focus-within) .pc7-nav-fold-btn {
+  justify-content: center;
+  padding: 6px 4px;
+}
+html[data-side-rail="1"] #sidebar:not(:hover):not(:focus-within) .pc7-nav-fold-btn span {
+  display: none;
+}
+
+.pc7-settings-filter {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin: 0 0 10px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-2, rgba(148, 163, 184, 0.08)) 85%, transparent);
+}
+.pc7-sf-btn {
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pc7-sf-btn.is-on {
+  background: var(--bg, #fff);
+  color: var(--accent, #6366f1);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
+}
+.pc7-adv-hidden { display: none !important; }
+
+@media (max-width: 760px) {
+  .pc7-deck { padding: 13px 13px; margin: 10px 0 14px; }
+  .pc7-gauge-grid { grid-template-columns: 1fr; gap: 8px; }
+  .pc7-deck-bottom { flex-direction: column; align-items: stretch; }
+  .pc7-spark { justify-content: space-between; }
+}
+html[data-motion="off"] .pc7-gauge-card,
+html[data-motion="off"] .pc7-bar-fill,
+html[data-motion="off"] .pc7-pill-btn {
+  transition: none !important;
+  transform: none !important;
+}

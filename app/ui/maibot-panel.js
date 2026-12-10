@@ -57,28 +57,42 @@ import { esc } from './core/dom.js';
     const sp = status?.acp?.sessionPool || {};
     const tierBadge = q.tierName ? esc(q.tierName) : 'Google AI Pro';
     const paceLabel = q.pace?.label ? `${esc(q.pace.label)}（${Number(q.pace.quotaMult) || 1}×）` : '等待配额遥测';
-    const bar = (name, tank, color) => {
+    const wk = q.weekly || {};
+    const bar = (name, tank, color, customNote = '', shieldMark = false) => {
       if (!tank || tank.remainingPct == null) {
         return `<div style="flex:1;min-width:190px;padding:8px 10px;border:1px solid var(--line);border-radius:10px"><div class="hint">${esc(name)}：暂未获取</div></div>`;
       }
       const pct = Math.max(0, Math.min(100, Number(tank.remainingPct) || 0));
-      const resetNote = Number.isFinite(tank.minutesToReset) ? `${tank.minutesToReset} 分钟后重置` : '重置时间未知';
+      const resetNote = customNote || (tank.resetCountdown ? `${tank.resetCountdown}后重置` : (Number.isFinite(tank.minutesToReset) ? `${tank.minutesToReset} 分钟后重置` : '重置时间未知'));
       return `<div style="flex:1;min-width:190px;padding:8px 10px;border:1px solid var(--line);border-radius:10px">
         <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px"><span>${esc(name)}</span><b>${pct.toFixed(1)}%</b></div>
-        <div style="height:6px;border-radius:999px;background:rgba(148,163,184,0.22);overflow:hidden"><div style="height:100%;width:${pct}%;background:${color};border-radius:999px"></div></div>
+        <div style="position:relative;height:6px;border-radius:999px;background:rgba(148,163,184,0.22);overflow:hidden">
+          <div style="height:100%;width:${pct}%;background:${color};border-radius:999px"></div>
+          ${shieldMark ? '<div title="22% 周应急护盾线" style="position:absolute;left:22%;top:0;bottom:0;width:2px;background:rgba(245,158,11,0.85)"></div>' : ''}
+        </div>
         <div class="hint" style="margin-top:4px">${esc(resetNote)}</div>
       </div>`;
     };
+    const gWkNote = wk.gemini
+      ? (wk.gemini.source === 'google_official'
+        ? `${wk.gemini.resetCountdown || '7d'}后重置 · ${wk.gemini.paceLabel || '官方周限额'}`
+        : `近 7 天累计燃耗 ${Number(wk.gemini.burned7dTanks || 0).toFixed(2)} 罐（${Number(wk.gemini.burned7dPct || 0).toFixed(1)}%）· ${wk.gemini.policyLabel || '5h滚动'}`)
+      : '';
+    const cWkNote = wk.claude
+      ? `${wk.claude.resetCountdown || '7d'}后重置 · 周进度 ${Number(wk.claude.weekElapsedPct || 0).toFixed(1)}% vs 已用 ${Number(wk.claude.usedPct || 0).toFixed(1)}% · ${wk.claude.paceLabel || '周余量充沛'}`
+      : '';
     const mib = Number.isFinite(Number(disk.ephemeralMiB)) ? `${Number(disk.ephemeralMiB).toFixed(1)} MiB` : '—';
     return `
       <div id="maibot-pro-turbo-box" style="margin-top:10px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2,rgba(148,163,184,0.06))">
         <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-          <strong style="font-size:13px">双擎星涡 · ${tierBadge} 算力调度舱</strong>
+          <strong style="font-size:13px">双擎星涡 · ${tierBadge} 双周期算力调度舱（5h × 7d）</strong>
           <span class="hint">活力档位：${paceLabel}</span>
         </div>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-          ${bar('Gemini 4 主油箱（对话灵魂）', q.gemini, '#38bdf8')}
-          ${bar('Claude 5.5 副油箱（后台收割/兜底）', q.claude, '#c084fc')}
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin-bottom:8px">
+          ${bar('Gemini 4 主油箱 · 5h 实时', q.gemini, 'linear-gradient(90deg,#38bdf8,#6366f1)')}
+          ${bar('Gemini 4 周视界 · 7d 燃耗', wk.gemini, 'linear-gradient(90deg,#22d3ee,#38bdf8)', gWkNote)}
+          ${bar('Claude 5.5 副油箱 · 5h 实时', q.claude, 'linear-gradient(90deg,#c084fc,#ec4899)')}
+          ${bar('Claude & GPT · 官方总周限额', wk.claude, 'linear-gradient(90deg,#a855f7,#6366f1)', cWkNote, true)}
         </div>
         <div class="hint" style="line-height:1.6">
           温驻进程池：${wp.activeSlot ? '热机待命中' : '休眠 0MB'}（命中 ${Number(wp.warmHits) || 0} / 冷启 ${Number(wp.coldSpawns) || 0}） ·
@@ -513,6 +527,7 @@ import { esc } from './core/dom.js';
 
     clearInterval(refreshTimer);
     refreshTimer = setInterval(() => {
+      if (document.hidden || !document.getElementById('view-settings')?.classList.contains('active')) return;
       for (const [id, fill] of [
         ['experiment-maibot-heartflow-row', fillHeartflow],
         ['experiment-maibot-learners-row', fillLearners],
@@ -538,6 +553,7 @@ import { esc } from './core/dom.js';
   }
 
   function scheduleEnsure() {
+    if (document.hidden) return;
     clearTimeout(timer);
     timer = setTimeout(() => ensureAll().catch(() => {}), 30);
   }

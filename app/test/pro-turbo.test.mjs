@@ -328,3 +328,180 @@ test('fetchBilibiliSearch recovers automatically from HTTP 412 via anonymous fin
   assert.equal(items.length, 1);
   assert.equal(items[0].id, 'BV1Test412Fix');
 });
+
+test('ProWeeklyLedger & ProQuotaRadar parse retrieveUserQuotaSummary (3p-weekly + 3p-5h), track 7d burn without double-counting, and leak zero secrets', async () => {
+  const { ProWeeklyLedger, parseOfficialQuotaSummary } = await import('../src/maibot/pro-weekly-ledger.js');
+  const { ProQuotaRadar } = await import('../src/maibot/pro-quota-radar.js');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-agent-weekly-'));
+  const fakeHome = path.join(tmpDir, 'home');
+  const cliDir = path.join(fakeHome, '.gemini', 'antigravity-cli');
+  fs.mkdirSync(cliDir, { recursive: true });
+  const secretToken = 'ya29.super-secret-oauth-token-do-not-leak';
+  const secretProject = 'projects/secret-companion-proj-999';
+  fs.writeFileSync(path.join(cliDir, 'antigravity-oauth-token'), JSON.stringify({ access_token: secretToken }), 'utf8');
+
+  try {
+    const now = Date.parse('2026-12-10T03:00:00Z');
+    const summaryPayload = {
+      groups: [{
+        displayName: 'Claude and GPT models',
+        buckets: [
+          { bucketId: '3p-weekly', window: 'weekly', resetTime: '2026-12-17T01:00:00Z', remainingFraction: 0.9841 },
+          { bucketId: '3p-5h', window: '5h', resetTime: '2026-12-10T06:00:00Z', remainingFraction: 0.9682 }
+        ]
+      }],
+      bankedResets: [{ id: 'r1' }]
+    };
+
+    const parsed = parseOfficialQuotaSummary(summaryPayload, now);
+    assert.equal(parsed.claudeWeekly.remainingPct, 98.4);
+    assert.equal(parsed.claudeWeekly.usedPct, 1.6);
+    assert.equal(parsed.claude5h.remainingPct, 96.8);
+    assert.equal(parsed.bankedResetsCount, 1);
+
+    // ProWeeklyLedger single-seed + delta accumulation
+    const ledgerFile = path.join(tmpDir, 'ledger.json');
+    const ledger = new ProWeeklyLedger({ filePath: ledgerFile });
+    const s1 = ledger.recordAndSummarize({
+      gemini5h: { remainingFraction: 0.96, resetTime: '2026-12-10T06:00:00Z', minutesToReset: 180 },
+      claude5h: { remainingFraction: 1, resetTime: '2026-12-10T07:00:00Z', minutesToReset: 240 },
+      officialSummary: summaryPayload,
+      now
+    });
+    assert.equal(s1.weekly.gemini.burned7dPct, 4);
+    assert.equal(s1.weekly.dailySeries.length, 7);
+
+    // Repeating same snapshot does NOT double-count
+    const s2 = ledger.recordAndSummarize({
+      gemini5h: { remainingFraction: 0.96, resetTime: '2026-12-10T06:00:00Z', minutesToReset: 175 },
+      claude5h: { remainingFraction: 1, resetTime: '2026-12-10T07:00:00Z', minutesToReset: 235 },
+      officialSummary: summaryPayload,
+      now: now + 5 * 60_000
+    });
+    assert.equal(s2.weekly.gemini.burned7dPct, 4);
+
+    // Further drop within same window adds exact delta (+3%) -> 7%
+    const s3 = ledger.recordAndSummarize({
+      gemini5h: { remainingFraction: 0.93, resetTime: '2026-12-10T06:00:00Z', minutesToReset: 170 },
+      claude5h: { remainingFraction: 1, resetTime: '2026-12-10T07:00:00Z', minutesToReset: 230 },
+      officialSummary: summaryPayload,
+      now: now + 10 * 60_000
+    });
+    assert.equal(s3.weekly.gemini.burned7dPct, 7);
+
+    // ProQuotaRadar end-to-end with mocked Cloud Code PA endpoints
+    const radar = new ProQuotaRadar({
+      homeDir: fakeHome,
+      ledgerPath: path.join(tmpDir, 'radar-ledger.json'),
+      now: () => now,
+      fetchImpl: async (url) => {
+        if (String(url).includes('loadCodeAssist')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              paidTier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+              cloudaicompanionProject: secretProject
+            })
+          };
+        }
+        if (String(url).includes('retrieveUserQuotaSummary')) {
+          return { ok: true, status: 200, json: async () => summaryPayload };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            models: {
+              'gemini-4-hydrogen-sonar': { quotaInfo: { remainingFraction: 0.964, resetTime: '2026-12-10T06:00:00Z' } },
+              'claude-sonnet-5-5-low': { quotaInfo: { remainingFraction: 1, resetTime: '2026-12-10T07:00:00Z' } }
+            }
+          })
+        };
+      }
+    });
+
+    const snap = await radar.fetchQuotaSnapshot({ force: true });
+    assert.equal(snap.available, true);
+    assert.equal(snap.claude.remainingPct, 96.8);
+    assert.equal(snap.weekly.claude.remainingPct, 98.4);
+    assert.equal(snap.weekly.gemini.burned7dPct, 3.6);
+    const serialized = JSON.stringify(snap);
+    assert.equal(serialized.includes(secretToken), false);
+    assert.equal(serialized.includes(secretProject), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('CognitiveRouter enforces 22% 3p-weekly emergency shield and unlocks final-24h harvest window', async () => {
+  const { routeAcpCognitiveCall } = await import('../src/maibot/cognitive-router.js');
+  const api = { apiFormat: 'acp', model: 'gemini-4-hydrogen', acp: { model: 'gemini-4-hydrogen' } };
+
+  // Normal week day with 3p-weekly at 18% (< 22% shield): background judge falls back to Neon
+  const shielded = routeAcpCognitiveCall({
+    api,
+    purpose: 'judge',
+    quota: {
+      gemini: { remainingFraction: 0.9 },
+      claude: { remainingFraction: 0.9 },
+      weekly: { claude: { remainingFraction: 0.18, minutesToReset: 5 * 1440, paceRatio: 1.4 } }
+    },
+    record: false
+  });
+  assert.equal(shielded.tier, 'judge-neon');
+
+  // Over weekly pace (paceRatio 2.1 & 55% remaining mid-week): throttle background Claude harvest
+  const paced = routeAcpCognitiveCall({
+    api,
+    purpose: 'judge',
+    quota: {
+      gemini: { remainingFraction: 0.9 },
+      claude: { remainingFraction: 0.9 },
+      weekly: { claude: { remainingFraction: 0.55, minutesToReset: 4 * 1440, paceRatio: 2.1 } }
+    },
+    record: false
+  });
+  assert.equal(paced.tier, 'judge-neon');
+
+  // Final 24h before weekly reset (minutesToReset = 720, remaining = 15% >= 8%): harvest idle weekly Claude!
+  const harvest = routeAcpCognitiveCall({
+    api,
+    purpose: 'judge',
+    quota: {
+      gemini: { remainingFraction: 0.9 },
+      claude: { remainingFraction: 0.25 },
+      weekly: { claude: { remainingFraction: 0.15, minutesToReset: 720, paceRatio: 1.0 } }
+    },
+    record: false
+  });
+  assert.equal(harvest.tier, 'judge-claude-tank');
+});
+
+test('extractMemoizedSessionUsage caches unchanged (mtimeMs, size) and invalidates immediately on change', async () => {
+  const { extractMemoizedSessionUsage, clearSessionUsageMemo } = await import('../src/console/usage-file-memo.js');
+  clearSessionUsageMemo();
+  let reads = 0;
+  const readSessionFile = () => {
+    reads += 1;
+    return {
+      startedAt: 1000,
+      webSearchCount: 2,
+      messages: [{ toolCall: { name: 'send_message' } }, { toolCall: { name: 'send_voice' } }]
+    };
+  };
+  const usageRowsForSession = () => [{ at: 1000, promptTokens: 500, completionTokens: 50 }];
+
+  const r1 = extractMemoizedSessionUsage('/tmp/fake-s1.json', { mtimeMs: 100, size: 512 }, { readSessionFile, usageRowsForSession });
+  const r2 = extractMemoizedSessionUsage('/tmp/fake-s1.json', { mtimeMs: 100, size: 512 }, { readSessionFile, usageRowsForSession });
+  assert.equal(reads, 1);
+  assert.equal(r1, r2);
+  assert.equal(r1.webSearchCount, 2);
+  assert.equal(r1.toolCounts.send_voice, 1);
+
+  const r3 = extractMemoizedSessionUsage('/tmp/fake-s1.json', { mtimeMs: 200, size: 600 }, { readSessionFile, usageRowsForSession });
+  assert.equal(reads, 2);
+  assert.equal(r3.mtimeMs, 200);
+  clearSessionUsageMemo();
+});

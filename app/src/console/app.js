@@ -12,6 +12,7 @@ import { registerStorageRoutes } from './storage.js';
 import { createSseSender } from './sse.js';
 import { createNoticeDedup, emojiNoticeKey, pokeNoticeKey } from './notice-dedup.js';
 import { handleRecallNotice } from './recall-sync.js';
+import { extractMemoizedSessionUsage } from './usage-file-memo.js';
 
 import { asrApiKey, asrAvailable, asrConfigured, asrKeyHost, asrKeySlots, asrKeySource, asrLocalBin, asrLocalModel, asrSecretId, asrSecretKey, conversationConfigForChat, findWhisperBinSync, getConfig, getConfigConflict, identityPilotEnabled, imageGenAvailable, imageGenKeyHosts, incidentPilotEnabled, slangPilotEnabled, storeConfigForChat, updateConfig, onTimeControlChange, DATA_DIR, ROOT } from '../core/config.js';
 import { redactText } from '../core/redact.js';
@@ -4075,26 +4076,21 @@ function collectUsageRows({ range }) {
 
   for (const entry of files) {
     const filePath = entry.file;
-    if (mtimeFloor > 0) {
-      try { if (fs.statSync(filePath).mtimeMs < mtimeFloor) continue; } catch { continue; }
-    }
-    const s = readSessionFile(filePath);
-    if (!s) continue;
-    const started = Number(s.startedAt) || 0;
-    if (!started) continue;
+    let st;
+    try { st = fs.statSync(filePath); } catch { continue; }
+    if (mtimeFloor > 0 && st.mtimeMs < mtimeFloor) continue;
+    const memo = extractMemoizedSessionUsage(filePath, st, { readSessionFile, usageRowsForSession });
+    if (!memo) continue;
 
-    // 这个会话是否落在时间窗口内（工具/搜索计数按会话归属，没有独立时间戳）
-    if (started >= win.start && started <= win.end) {
-      searchCount += Number(s.webSearchCount) || 0;
-      for (const m of (s.messages || [])) {
-        const name = m && m.toolCall && m.toolCall.name;
-        if (name) toolCounts[String(name)] = (toolCounts[String(name)] || 0) + 1;
+    if (memo.started >= win.start && memo.started <= win.end) {
+      searchCount += memo.webSearchCount;
+      for (const [name, cnt] of Object.entries(memo.toolCounts)) {
+        toolCounts[name] = (toolCounts[name] || 0) + cnt;
       }
     }
-
-    for (const row of usageRowsForSession(s)) {
+    for (const row of memo.usageRows) {
       if (row.at < win.start || row.at > win.end) continue;
-      rows.push(row);
+      rows.push({ ...row });
     }
   }
   // 写缓存：存的是"清洗完的 rows"，取用时给副本避免调用方污染

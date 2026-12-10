@@ -79,16 +79,23 @@ export function routeAcpCognitiveCall({
   const claudeRem = quota?.claude && Number.isFinite(quota.claude.remainingFraction)
     ? quota.claude.remainingFraction
     : null;
+  const claudeWeekly = quota?.weekly?.claude && typeof quota.weekly.claude === 'object'
+    ? quota.weekly.claude
+    : null;
+  const claudeWeeklyRem = claudeWeekly && Number.isFinite(claudeWeekly.remainingFraction)
+    ? claudeWeekly.remainingFraction
+    : null;
   const failoverModel = String(cfg.failoverModel || 'claude-sonnet-5-5').trim() || 'claude-sonnet-5-5';
   const judgeClaudeModel = String(cfg.judgeClaudeModel || 'claude-sonnet-5-5').trim() || 'claude-sonnet-5-5';
   const judgeNeonModel = String(cfg.judgeNeonModel || 'gemini-4-neon').trim() || 'gemini-4-neon';
   const qzoneModel = String(cfg.qzoneModel || 'gemini-4-carbon').trim() || 'gemini-4-carbon';
 
-  // 1. 紧急跨油箱预分流：Gemini 主油箱实测 < 4% 且 Claude 副油箱 ≥ 10%
+  // 1. 紧急跨油箱预分流：Gemini 主油箱实测 < 4%，且 Claude 5h ≥ 10% 且周池 ≥ 3%
   if (
     cfg.failoverToClaude !== false
     && geminiRem !== null && geminiRem < 0.04
     && (claudeRem === null || claudeRem >= 0.10)
+    && (claudeWeeklyRem === null || claudeWeeklyRem >= 0.03)
     && primaryModel.startsWith('gemini-')
   ) {
     if (record) {
@@ -103,11 +110,25 @@ export function routeAcpCognitiveCall({
     };
   }
 
-  // 2. 后台纯内部 JSON 提炼/评估（purpose === 'judge'）：优先收割闲置的 Claude 5.5 副油箱，否则走极速 Neon
+  // 2. 后台纯内部 JSON 提炼/评估（purpose === 'judge'）：
+  //    优先收割独立 Claude 5.5 副油箱；平时保留 22% 周池做主对话应急护盾，
+  //    消耗节奏过快（paceRatio > 1.85 且余量 < 65%）时回落 Neon，末日 24h 内放宽至 8% 收割。
   if (normPurpose === 'judge') {
+    const inFinalDayHarvest = Boolean(
+      claudeWeekly && Number.isFinite(claudeWeekly.minutesToReset) && claudeWeekly.minutesToReset <= 1440
+    );
+    const minWeeklyShield = inFinalDayHarvest ? 0.08 : 0.22;
+    const min5h = inFinalDayHarvest ? 0.18 : 0.30;
+    const overWeeklyPace = Boolean(
+      claudeWeekly && !inFinalDayHarvest
+      && Number(claudeWeekly.paceRatio) > 1.85
+      && claudeWeeklyRem !== null && claudeWeeklyRem < 0.65
+    );
+    const weeklyAllowsHarvest = claudeWeeklyRem === null || (claudeWeeklyRem >= minWeeklyShield && !overWeeklyPace);
     const canUseClaudeTank = !hasTools
       && cfg.dualTankJudge !== false
-      && claudeRem !== null && claudeRem >= 0.30;
+      && claudeRem !== null && claudeRem >= min5h
+      && weeklyAllowsHarvest;
     const chosen = canUseClaudeTank ? judgeClaudeModel : judgeNeonModel;
     const tier = canUseClaudeTank ? 'judge-claude-tank' : 'judge-neon';
     if (record) {
@@ -165,6 +186,10 @@ export function shouldFailoverAcpErrorToClaude(error, { api = {}, quota = null }
     ? quota.claude.remainingFraction
     : null;
   if (claudeRem !== null && claudeRem < 0.10) return false;
+  const claudeWeeklyRem = quota?.weekly?.claude && Number.isFinite(quota.weekly.claude.remainingFraction)
+    ? quota.weekly.claude.remainingFraction
+    : null;
+  if (claudeWeeklyRem !== null && claudeWeeklyRem < 0.03) return false;
   const status = Number(error?.status || error?.statusCode || 0);
   if (status === 429 || status === 503) return true;
   const msg = String(error?.message || error || '');

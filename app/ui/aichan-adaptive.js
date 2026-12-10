@@ -74,16 +74,20 @@ const AC6_PEER_BARS = [
     listId: 'global-memory-list',
     afterSel: '.gm-head',
     items: [
-      { tab: 'people-memory', label: '人物记忆' },
-      { tab: 'memory', label: '会话记忆' }
+      { tab: 'people-memory', label: '人物画像' },
+      { tab: 'living-memory', label: '长期语义卡' },
+      { tab: 'memory', label: '会话记忆' },
+      { tab: 'identity', label: '人物印象' }
     ]
   },
   {
     listId: 'memory-list',
     afterSel: '.list-head',
     items: [
-      { tab: 'people-memory', label: '人物记忆' },
-      { tab: 'memory', label: '会话记忆' }
+      { tab: 'people-memory', label: '人物画像' },
+      { tab: 'living-memory', label: '长期语义卡' },
+      { tab: 'memory', label: '会话记忆' },
+      { tab: 'identity', label: '人物印象' }
     ]
   }
 ];
@@ -535,11 +539,26 @@ function ac6RenderStatusSheet() {
         <span class="ac6-tele-copy"><b>当前模型</b><small>${esc(modelText.replace(/^模型：/, ''))}</small></span>
         <span class="ac6-tele-go">切换 →</span>
       </button>
-      <button type="button" class="ac6-tele-row" data-ac6-jump-tab="usage">
-        <span class="ac6-tele-ico">${iconSvg('coins', { size: 15 })}</span>
-        <span class="ac6-tele-copy"><b>今日消耗与联网</b><small>${esc(usageText)} · ${esc(searchText)}</small></span>
-        <span class="ac6-tele-go">明细 →</span>
-      </button>
+      ${(() => {
+        const pt = state.status?.proTurbo;
+        const q = pt?.quota;
+        if (q?.available) {
+          const g5 = q.gemini?.remainingPct != null ? `G4 5h ${q.gemini.remainingPct}%` : '';
+          const cW = q.weekly?.claude?.remainingPct != null ? `周副池 ${q.weekly.claude.remainingPct}%` : '';
+          const hit = Number.isFinite(Number(state.status?.cacheHitRate)) ? `缓存 ${(Number(state.status.cacheHitRate) * 100).toFixed(0)}%` : '';
+          const summary = [g5, cW, hit].filter(Boolean).join(' · ') || usageText;
+          return `<button type="button" class="ac6-tele-row" data-ac6-jump-tab="usage">
+            <span class="ac6-tele-ico">${iconSvg('sparkles', { size: 15 })}</span>
+            <span class="ac6-tele-copy"><b>双周期算力舱（5h × 7d）</b><small>${esc(summary)}</small></span>
+            <span class="ac6-tele-go">算力舱 →</span>
+          </button>`;
+        }
+        return `<button type="button" class="ac6-tele-row" data-ac6-jump-tab="usage">
+          <span class="ac6-tele-ico">${iconSvg('coins', { size: 15 })}</span>
+          <span class="ac6-tele-copy"><b>今日消耗与联网</b><small>${esc(usageText)} · ${esc(searchText)}</small></span>
+          <span class="ac6-tele-go">明细 →</span>
+        </button>`;
+      })()}
     </div>`;
 }
 
