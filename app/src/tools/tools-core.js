@@ -10,6 +10,8 @@ import { classifyTransportFailure } from '../onebot/sender.js';
 import { imageType } from '../core/image-type.js';
 import { MAX_REMINDER_TEXT, nextAtFromHHMM, normalizeRepeat, nextOccurrenceAt } from '../core/reminders.js';
 import { synthesizeSpeech, ttsConfigured } from '../llm/tts.js';
+import { estimateVoiceDurationSeconds } from '../llm/tts-fish.js';
+import { formatVoiceHistoryLabel } from '../maibot/voice-resonance.js';
 import { generateImage, MAX_PROMPT_CHARS } from '../llm/image-gen.js';
 import { resolveApiKey } from '../llm/llm.js';
 import { safeFetchBinary } from '../llm/safe-fetch.js';
@@ -2660,16 +2662,22 @@ export function buildToolDefs({ kind = '', chatId = '', cfg = getConfig() } = {}
     },
     {
       name: 'send_voice',
-      description: '把一段短口语合成语音发到当前会话。是否发语音完全由你自主决定：聊着聊着兴致来了想亲口说一句、撒娇哄人，或对方想听你声音时都可以发；尽量顺着当下聊的话题或心境自由组织鲜活口语（可按情绪自然点缀 [chuckle]/[sigh]/[soft]/[playful]/<whisper>悄悄话</whisper> 等轻气口，标签不计入字数），不要每次被求语音都复读固定傲娇套话。防风控硬上限 80 字（1~2 句短口语），绝不整段朗读长文。',
+      description: '把一段短口语合成语音发到当前会话。是否发语音完全由你自主决定：真心鼓励/安慰受挫或努力的朋友、和熟人俏皮互怼开玩笑、深夜轻声道晚安/轻哼小调，或对方想听你声音时都很适合用声音传递温度（正经排错/查资料仍用打字更利落）；默认纯正日语（自称ボク，除非对方指定中文），请紧扣当下话题自然组织短句并用 emotion 或 [chuckle]/[sigh]/[soft]/[playful]/<whisper> 表达心绪。说日语时尽量填 meaning 记下简短中文大意（仅存你记忆防忘，不发到 QQ）；如需顺手点名或补一句中文点评可传 followText，发完即结束可传 done: true。防风控硬上限 80 字（1~2 句短口语），绝不念长段。',
       parameters: {
         type: 'object',
         properties: {
           text: { type: 'string', description: '要说的内容（防风控硬上限 ≤80 字，1~2 句口语短句）' },
           emotion: {
             type: 'string',
-            enum: ['neutral', 'happy', 'sad', 'angry', 'soft', 'excited', 'tired', 'shy', 'playful', 'serious'],
-            description: '说话情绪；不确定就不填。温柔/哄人用 soft，开心/分享用 happy，吐槽用 playful 或 angry。'
-          }
+            enum: ['neutral', 'happy', 'sad', 'angry', 'soft', 'excited', 'tired', 'shy', 'playful', 'serious', 'whisper', 'encouraging', 'teasing', 'humming'],
+            description: '说话情绪；鼓励/打气用 encouraging，俏皮调侃用 teasing 或 playful，温柔哄人用 soft，深夜耳语用 whisper，轻哼旋律用 humming。'
+          },
+          meaning: { type: 'string', description: '说日语时的简短中文大意（仅存入你自己的记忆防忘，不发到QQ）' },
+          followText: { type: 'string', description: '发完语音后顺手跟一条简短中文气泡（可选；如群里点名或看图补一句点评，平时不必填，切勿每次附带翻译字幕）' },
+          replyToMessageId: { type: ['integer', 'string'], description: '要引用/锚定的消息 id（#数字，可选）' },
+          atUserId: { type: ['integer', 'string'], description: '群聊要关联/@ 的成员 QQ 号（可选）' },
+          done: { type: 'boolean', description: '设为 true 时发送成功后直接结束本轮（省一次 finish 往返）' },
+          summary: { type: 'string', description: '配合 done: true 记录本轮一句简短总结（可选）' }
         },
         required: ['text']
       },
@@ -2682,11 +2690,7 @@ export function buildToolDefs({ kind = '', chatId = '', cfg = getConfig() } = {}
         if (spokenText.length > 80) return err('语音内容太长啦（防风控硬上限 ≤80 字，无论自己说还是别人给的文段都不能念长段，请浓缩成 1~2 句短语音或改用 send_message 打字）');
         const humanGate = actionGate(ctx, 'voice');
         if (!humanGate.ok) return err(humanGate.reason, { reportIncident: false });
-        // 合成发生在发送限频之前：先原子占 TTS 额度，失败也不能让第三方账户被刷。
-        voiceQuota.configure({
-          globalMax: Number(cfg.tts?.maxPerHour) || 30,
-          perChatMax: Number(cfg.tts?.maxPerHourPerChat) || 6
-        });
+        voiceQuota.configure({ globalMax: Number(cfg.tts?.maxPerHour) || 30, perChatMax: Number(cfg.tts?.maxPerHourPerChat) || 6 });
         const voiceGate = voiceQuota.tryConsume(ctx.chatKey);
         if (!voiceGate.ok) {
           const wait = Math.max(1, Math.ceil((voiceGate.retryAfterMs || 0) / 60000));
@@ -2694,45 +2698,50 @@ export function buildToolDefs({ kind = '', chatId = '', cfg = getConfig() } = {}
         }
         let audio = null;
         try {
-          audio = await synthesizeSpeech({
-            cfg: cfg.tts,
-            text,
-            emotion: String(args.emotion ?? '').trim(),
-            signal: ctx.signal
-          });
+          audio = await synthesizeSpeech({ cfg: cfg.tts, text, emotion: String(args.emotion ?? '').trim(), signal: ctx.signal });
         } catch (error) {
-          // TTS 是外挂能力：上游挂了/Key 失效/协议端不支持时，不能把这轮回复也一起吞掉。
-          // 改成发同一段文字，模型与用户都还能收到内容；错误只回给模型，避免群里出现报错。
           const why = String(error?.message ?? error).slice(0, 120);
           if (/[\u3040-\u30ff]/.test(spokenText)) {
             return err(`语音合成失败（${why}），未将日语语音台词直接当文字发出；请改用 send_message 用中文自然回复对方。`, { reportIncident: false });
           }
           try {
-            await ctx.sender.sendTextBatch(ctx.chatKey, [spokenText], {
-              runId: ctx.session?.leaseId,
-              signal: ctx.signal
-            });
+            await ctx.sender.sendTextBatch(ctx.chatKey, [spokenText], { runId: ctx.session?.leaseId, signal: ctx.signal });
             actionDone(ctx, 'voice');
             if (ctx.session) ctx.session.visibleReply = true;
-            return ok({
-              sent: true,
-              fallback: 'text',
-              warning: `语音合成失败（${why}），已改用文字发出；不需要再回复这条结果。`
-            });
+            return ok({ sent: true, fallback: 'text', warning: `语音合成失败（${why}），已改用文字发出；不需要再回复这条结果。` });
           } catch (sendError) {
             return sendErr(sendError, {}, `${why}；改发文字也失败了：${String(sendError?.message ?? sendError).slice(0, 120)}`);
           }
         }
         try {
-          const seconds = Math.max(1, Math.round(text.length / 4));
-          await ctx.sender.voice(ctx.chatKey, {
-            file: `base64://${audio.buffer.toString('base64')}`,
-            seconds,
-            label: text.slice(0, 40)
-          }, { runId: ctx.session?.leaseId, signal: ctx.signal });
+          const target = resolveMessageTarget(ctx, args);
+          const replyId = normalizeMid(target.replyToMessageId) || null;
+          const atId = normalizeMid(target.atUserId) || null;
+          const seconds = estimateVoiceDurationSeconds(audio.buffer, spokenText);
+          const historyLabel = formatVoiceHistoryLabel(text, args.meaning);
+          const voiceRes = await ctx.sender.voice(ctx.chatKey, { file: `base64://${audio.buffer.toString('base64')}`, seconds, label: historyLabel }, { runId: ctx.session?.leaseId, signal: ctx.signal, replyToMessageId: replyId, atUserId: atId });
           actionDone(ctx, 'voice');
-          if (ctx.session) ctx.session.visibleReply = true;   // 语音也是"回过了"，回复兜底据此判断
-          return ok({ sent: true, seconds, note: '语音已发出；不需要再回复这条结果。' });
+          if (ctx.session) {
+            ctx.session.visibleReply = true;
+            if (Array.isArray(ctx.session.sent)) ctx.session.sent.push({ type: 'voice', text: `[语音${seconds}秒:${historyLabel}]`, at: Date.now(), messageId: voiceRes?.message_id ?? null });
+          }
+          const follow = String(args.followText ?? '').trim().slice(0, 200);
+          if (follow) {
+            try {
+              const fRes = await ctx.sender.sendTextBatch(ctx.chatKey, [follow], { runId: ctx.session?.leaseId, signal: ctx.signal, replyToMessageId: replyId, atUserId: atId });
+              if (Array.isArray(ctx.session?.sent) && Array.isArray(fRes?.sent)) {
+                ctx.session.sent.push(...fRes.sent.map((x) => ({ type: 'text', text: x.text, at: x.at, messageId: x.messageId })));
+              }
+            } catch { /* 语音已发成功，附言失败不覆盖语音成功态 */ }
+          }
+          const response = ok({ sent: true, seconds, note: '语音已发出；不需要再回复这条结果。' });
+          if (args.done === true && ctx.session) {
+            const finishSummary = safeSlice(String(args.summary ?? '').replace(/\s+/g, ' ').trim() || historyLabel, 300);
+            ctx.session.finishReason = finishSummary;
+            if (getConfig().memory?.handoffEnabled !== false && !ctx.session.handoffDraft) ctx.session.handoffDraft = { summary: finishSummary };
+            response.autoFinished = true;
+          }
+          return response;
         } catch (error) {
           return sendErr(error, {}, `${String(error?.message ?? error).slice(0, 120)}（若协议端不支持 record 段，请改用 send_message）`);
         }

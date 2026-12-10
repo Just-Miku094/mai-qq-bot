@@ -5,7 +5,7 @@ import { safeSlice } from '../core/util.js';
 
 const COMPACT_TOOL_DESC = Object.freeze({
   send_message: '发QQ文字消息（主力发言通道）。多气泡一次放进messages数组并传done:true一步结束，勿分轮连调。',
-  send_voice: '发QQ原生语音条（用不用由你自己看心情决定：聊到兴起、撒娇哄人或对方想听时都可发；默认纯正日语、自称ボク，除非对方指定中文；请紧扣当下话题与心境自然发挥并按情绪点缀[chuckle]/[sigh]/[soft]/[playful]/<whisper>，勿复读“今回だけだよ”固定套话。防风控硬上限≤80字，绝不念长段）。',
+  send_voice: '发QQ原生语音条（你自主决定：真心鼓励/安慰受挫或努力的朋友、熟人幽默互怼开玩笑、深夜耳语哄睡/轻哼小调或对方想听时，都可用声音传心意；正经排错用打字。默认纯正日语自称ボク，说日语顺手填meaning记中文大意防忘，可选followText/done:true；emotion支持encouraging/teasing/humming/whisper/soft/playful，防风控≤80字不念长段）。',
   finish: '无话可说或需交接时结束；发完消息直接用send_message(done:true)省一轮。',
   remind: '持久化定时提醒(add/list/cancel)；minutes或HH:MM二选一，A让提醒B填to/from，周期用repeat。',
   generate_image: '按张计费生图并自动发送，仅对方要求画图时用。',
@@ -168,7 +168,7 @@ export function compactAcpSystemPrompt(systemPrompt) {
             replaced = '【该说/不该说】自然在场：被 @/引用/拍一拍或私聊必回；群里公开话题有顺嘴的态度或槽点就轻巧接一句，别人点名一对一单聊或确实无话可说时安静略过。';
           }
         } else if (prefix === '【玩法与工具箱】' && trimmed.includes('send_voice')) {
-          replaced = `${compact}；发语音用 send_voice（用不用由你自主决定：聊着聊着想亲口说一句或对方想听时都可发；默认说纯正日语、自称ボク，防风控硬上限≤80字，绝不念长文段）。`;
+          replaced = `${compact}；发语音用 send_voice（由你自主决定：鼓励/安慰朋友、熟人俏皮开玩笑、深夜哄睡轻哼或对方想听时很适合用声音传心意；默认纯正日语自称ボク并填 meaning 记下中文大意，朋友听不懂时温柔俏皮告诉他刚才说的啥，防风控硬上限≤80字不念长段）。`;
         } else {
           replaced = compact;
         }

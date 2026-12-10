@@ -33,6 +33,7 @@ import { buildDecisionSnapshot, createDecisionLog } from './decision-explanation
 import { redactText } from './redact.js';
 import { recentContextFor } from '../living-memory/util.js';
 import { getActiveSocialTopology } from '../social/social-topology.js';
+import { buildVoiceResonanceHint } from '../maibot/voice-resonance.js';
 // ── 主动开话题的时间段：窗口外不主动开口（聊天回复不受影响）──
 
 // 主动开话题的"上次判定时间"要落盘，否则重启后 15 秒就能再开一次，与“约 5 小时一次”不符。
@@ -156,7 +157,7 @@ function continuationParticipantIds(session, triggerEntries, store, chatKey) {
   const ids = [];
   for (const item of session?.messages || []) {
     const call = item?.toolCall;
-    if (!call || !['send_message', 'send_sticker', 'send_poke'].includes(call.name)) continue;
+    if (!call || !['send_message', 'send_sticker', 'send_poke', 'send_voice'].includes(call.name)) continue;
     // 与 tools 层的校验/发送同口径归一化：模型会把 '#42' 这种形态传进来，
     // 直接存进 participantIds 的话后续 `participants.has(senderId)` 永远不命中
     // （该人再发言就不会触发确定性续接；2026-09-29 审查）。
@@ -2154,7 +2155,11 @@ export class Orchestrator {
       personaChangedAt: Number(persona.changedAt) || 0,
       recentTexts: recentTriggerTexts
     }) || '';
-    const heartflowContext = this.getHeartFlow?.()?.formatForPrompt?.(chatKey) || '';
+    const voiceHint = ttsConfigured(cfg) ? buildVoiceResonanceHint({
+      chatKey, triggerEntries, recentEntries: this.store.recent(chatKey, { limit: 12 }),
+      memory: this.memory, ttsEnabled: true, proactive, wakeNote, now: Date.now()
+    }) : '';
+    const heartflowContext = [this.getHeartFlow?.()?.formatForPrompt?.(chatKey) || '', voiceHint].filter(Boolean).join('\n');
 
     // 工具集按配置过滤：工具列表属于缓存前缀，必须先固定后再决定是否复用生命周期 transcript。
     // 口径收敛在 vision-scan.visionEnabled：只读 api.vision 会漏掉"模型不支持图片"那一半

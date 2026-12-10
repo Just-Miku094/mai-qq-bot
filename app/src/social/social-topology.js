@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, getConfig } from '../core/config.js';
+import { ttsConfigured } from '../llm/tts-openai.js';
 import { displayNameOf } from '../core/display-name.js';
 import { visibleImpressions } from '../core/memory-visibility.js';
 import { chatAllowed } from '../core/access.js';
@@ -658,7 +659,8 @@ export class SocialTopologyEngine {
       const didWhat = cand.act.content
         ? `你刚在空间点过赞并留了一句「${clean(cand.act.content, 40)}」`
         : (cand.act.action === 'like' ? '你刚在空间点了个赞' : '你刚刷到这条动态');
-      const note = `空间近况回响：你刚刷到 ${clean(name, 24)} 在 QQ 空间发了动态「${clean(cand.post.content, 90)}」（${didWhat}）。如果你觉得值得像真朋友一样顺道私聊关心或搭两句话，就自然发 1~2 句短话；如果觉得没必要打扰，直接 finish 不发即可。`;
+      const voiceOpt = ttsConfigured(getConfig()) ? '（若觉得亲口说一句鼓励或轻声安慰更有温度，也可自主选 send_voice 发条短语音）' : '';
+      const note = `空间近况回响：你刚刷到 ${clean(name, 24)} 在 QQ 空间发了动态「${clean(cand.post.content, 90)}」（${didWhat}）。如果你觉得值得像真朋友一样顺道私聊关心或搭两句话，就自然发 1~2 句短话${voiceOpt}；如果觉得没必要打扰，直接 finish 不发即可。`;
       try {
         scheduleWake(`private:${cand.uin}`, delayMs, note, { kind: 'selfWake' });
         const rec = {

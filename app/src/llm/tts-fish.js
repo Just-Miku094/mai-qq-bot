@@ -12,15 +12,38 @@ export const FISH_MAX_SPOKEN_CHARS = 80;
 const MAX_TEXT_CHARS = 400;
 const ALLOWED_FORMATS = new Set(['mp3', 'wav', 'opus', 'pcm']);
 
-const EXPLICIT_TAG_RE = /<\/?whisper>|\[(?:chuckle|sigh|giggles|laughs|whisper|whispering|shy|happy|sad|angry|excited|sleepy|soft|calm|playful|pouting|speaking)[^\]]*\]/i;
+const EXPLICIT_TAG_RE = /<\/?whisper>|\[(?:chuckle|sigh|giggles|laughs|whisper|whispering|shy|happy|sad|angry|excited|sleepy|soft|calm|playful|pouting|speaking|singing|melodic|warmly)[^\]]*\]/i;
 const HAS_KANA_RE = /[\u3040-\u30ff]/;
 const WHISPER_HINT_RE = /晚安|夜深|快去睡|好梦|嘘|悄悄|小声|睡吧|おやすみ|夜遅い|内緒|ひそひそ|眠い/;
+const HUMMING_LEAD_RE = /^(?:[♪♫♬\s]*)(?:んー|ふふ|らら|フフ|ララ|嗯[～~—…]|啦啦|哼)/;
+
+/** 轻哼/唱歌模式自动补气口起调，防止 S3-Pro 把紧凑歌词念成快嘴说唱，同时严守 80 字防风控上限。 */
+export function paceMelodicHumming(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text) return '';
+  if (HUMMING_LEAD_RE.test(text)) return text;
+  const prefix = HAS_KANA_RE.test(text) ? 'んー、ふふーん…… ' : '嗯～啦啦啦…… ';
+  const spokenAfter = stripFishActingTags(`${prefix}${text}`);
+  if (spokenAfter.length > FISH_MAX_SPOKEN_CHARS) return text;
+  return `${prefix}${text}`;
+}
+
+/** 按实际合成音频字节数估算语音时长（秒），避免把英文表演标签长度误算进秒数。 */
+export function estimateVoiceDurationSeconds(buffer, spokenText = '') {
+  if (Buffer.isBuffer(buffer) && buffer.length >= 2000) {
+    return Math.max(1, Math.round(buffer.length / 16000));
+  }
+  return Math.max(1, Math.round(String(spokenText || '').trim().length / 5));
+}
 
 const EMOTION_ALIASES = Object.freeze({
   平静: 'neutral', 自然: 'neutral', 一般: 'neutral',
   俏皮: 'playful', 调皮: 'playful', 逗: 'playful',
   耳语: 'whisper', 悄悄话: 'whisper', 悄悄: 'whisper',
   温柔: 'soft', 轻声: 'soft', 哄人: 'soft',
+  鼓励: 'encouraging', 打气: 'encouraging', 安慰: 'encouraging',
+  调侃: 'teasing', 打趣: 'teasing', 嘲讽: 'teasing', 坏笑: 'teasing',
+  哼唱: 'humming', 轻唱: 'humming', 唱歌: 'humming', 小调: 'humming',
   害羞: 'shy', 害羞的: 'shy', 脸红: 'shy',
   开心: 'happy', 高兴: 'happy', 愉快: 'happy', 得意: 'happy',
   兴奋: 'excited', 激动: 'excited', 雀跃: 'excited',
@@ -33,6 +56,9 @@ const EMOTION_ALIASES = Object.freeze({
 const EMOTION_ACTORS = Object.freeze({
   whisper: (t) => `<whisper> ${t} </whisper>`,
   playful: (t) => `[playful] [chuckle] ${t}`,
+  encouraging: (t) => `[speaking warmly and gently] [chuckle] ${t}`,
+  teasing: (t) => `[playful] [chuckle] ${t}`,
+  humming: (t) => `[soft, gentle melodic humming] ${paceMelodicHumming(t)}`,
   soft: (t) => `[speaking softly and gently] ${t}`,
   shy: (t) => `[shy] ${t}`,
   happy: (t) => `[happy] ${t}`,
