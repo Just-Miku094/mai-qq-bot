@@ -18,6 +18,7 @@ import {
   identityDatabasePath,
   readLegacyIdentityMemories
 } from './identity-store.js';
+import { cleanFriendVerificationText } from './friend-request-ux.js';
 import {
   FriendRequestProtocolError,
   sendFriendRequestViaSnowLuma
@@ -554,25 +555,34 @@ export class IdentityPilotManager {
     if (this.identityStore.isIdentityAssetDeleted(userId)) {
       return { ignored: true, reason: 'person-deleted' };
     }
+    const cleanComment = cleanFriendVerificationText(comment);
     const result = this.identityStore.createIncomingFriendRequest({
       userId,
       flag,
-      comment,
+      comment: cleanComment,
       maxPending: cfg.identityPilot?.incomingFriendRequest?.maxPending
     });
     if (result.created || !result.request.notifiedAt) {
       await this.#notifyIncomingFriendRequest(result.request, signal);
     }
+    const latest = this.identityStore.getIncomingFriendRequest(result.request.id);
     return {
       ...result,
-      request: this.identityStore.getIncomingFriendRequest(result.request.id)
+      request: latest ? {
+        ...latest,
+        primaryName: cleanFriendVerificationText(latest.primaryName, 60),
+        comment: cleanFriendVerificationText(latest.comment)
+      } : latest
     };
   }
 
   listIncomingFriendRequests(options = {}) {
-    return this.identityStore
-      ? this.identityStore.listIncomingFriendRequests(options)
-      : [];
+    if (!this.identityStore) return [];
+    return this.identityStore.listIncomingFriendRequests(options).map((r) => ({
+      ...r,
+      primaryName: cleanFriendVerificationText(r.primaryName, 60),
+      comment: cleanFriendVerificationText(r.comment)
+    }));
   }
 
   async decideIncomingFriendRequest(
@@ -611,7 +621,11 @@ export class IdentityPilotManager {
           request.actionAttemptId,
           decision === 'approve' ? 'approved' : 'rejected'
         );
+      if (decision === 'approve' && !deletedMeanwhile) {
+        this.friendSnapshotAt = 0;
+      }
       let whitelistError = '';
+      let whitelistMode = '';
       if (
         decision === 'approve'
         && !deletedMeanwhile
@@ -624,7 +638,8 @@ export class IdentityPilotManager {
             throw new Error('人物已被删除，跳过自动加白');
           }
           if (!this.allowPrivateUser) throw new Error('私聊白名单更新器未配置');
-          await this.allowPrivateUser(completed.userId);
+          const wlRes = await this.allowPrivateUser(completed.userId);
+          whitelistMode = String(wlRes?.mode || '');
           completed = this.identityStore.markIncomingFriendWhitelist(
             completed.id,
             { applied: true }
@@ -637,16 +652,23 @@ export class IdentityPilotManager {
           );
         }
       }
+      const cleanName = cleanFriendVerificationText(completed?.primaryName || '', 40);
+      const who = cleanName && cleanName !== completed?.userId
+        ? `${cleanName}（${completed.userId}）`
+        : String(completed?.userId || request.userId);
+      const approveNote = whitelistError
+        ? `已通过 ${who} 的好友申请，但私聊白名单更新失败：${whitelistError}`
+        : whitelistMode === 'kept_open_all'
+          ? `已经通过 ${who} 的好友申请啦～（当前私聊为「留空=全员放行」，白名单保持空白未改动）`
+          : `已经通过 ${who} 的好友申请，并已加入私聊白名单。`;
       return {
         request: completed,
         execution: decision === 'approve' ? 'approved' : 'rejected',
         note: deletedMeanwhile
           ? '人物资产已被删除，本地审批记录已取消，未加入私聊白名单。'
           : decision === 'approve'
-            ? whitelistError
-              ? `已同意好友请求，但私聊白名单更新失败：${whitelistError}`
-              : '已同意好友请求，并已加入私聊白名单。'
-            : '已拒绝好友请求。'
+            ? approveNote
+            : `已回绝 ${who} 的好友申请。`
       };
     } catch (error) {
       const definiteFailure = /OneBot set_friend_add_request 失败: retcode=/i
@@ -825,6 +847,7 @@ export class IdentityPilotManager {
         proposal.userId === String(userId)
         && ['pending', 'approved_manual', 'dispatching', 'sent', 'held_unknown', 'failed']
           .includes(proposal.status));
+    this.friendSnapshotAt = 0;
     const changed = this.identityStore.markFriendAdded(userId);
     const needsWhitelist = related.some((request) => !request.whitelistApplied)
       || relatedProposals.length > 0;

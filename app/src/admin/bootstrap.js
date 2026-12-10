@@ -82,8 +82,32 @@ export function createAdminServices({
     return groupCommands.handleGroupMessage(message);
   }
 
+  async function decideFriend({ decision, target = '', remark = '', actor = '' } = {}) {
+    const identity = getIdentityPilot?.();
+    if (!identity?.listIncomingFriendRequests || !identity?.decideIncomingFriendRequest) {
+      throw new Error('好友审批服务当前不可用');
+    }
+    const pending = identity.listIncomingFriendRequests({ status: 'pending', limit: 50 });
+    const q = String(target || '').trim();
+    let hit = null;
+    if (q) {
+      hit = pending.find((r) => String(r.id).toLowerCase() === q.toLowerCase()
+        || String(r.userId) === q
+        || (r.primaryName && String(r.primaryName).includes(q)));
+    } else if (pending.length === 1) {
+      hit = pending[0];
+    } else if (pending.length > 1) {
+      throw new Error(`当前有 ${pending.length} 条待审批好友请求，请指定申请人 QQ 号或编号`);
+    }
+    if (!hit) throw new Error(q ? `未找到匹配「${q}」的待审批好友请求` : '当前没有待审批的好友请求');
+    return await identity.decideIncomingFriendRequest(hit.id, decision, {
+      decidedBy: String(actor || adminOwnerUin(config()) || 'admin'),
+      remark: String(remark || '').trim().slice(0, 40)
+    });
+  }
+
   const services = {
-    actions, send, inbox, status, commands, groupCommands, replyOwner, handlePrivateMessage, handleGroupMessage
+    actions, send, inbox, status, commands, groupCommands, replyOwner, handlePrivateMessage, handleGroupMessage, decideFriend
   };
   setAdminServices(services);
   return services;

@@ -150,7 +150,8 @@ export function registerStatusRoutes(router, deps = {}) {
       // 出站副作用账本：unknown > 0 说明有"不知道发没发出去"的动作，需要人工核对
       effects: effects.stats(),
       // 双引擎双周期（5h × 7d）算力遥测：0ms 内存快照，不阻塞轮询
-      proTurbo: getFastProTurboSummary(cfgNow)
+      proTurbo: getFastProTurboSummary(cfgNow),
+      pendingFriendRequests: typeof deps.getPendingFriendCount === 'function' ? (Number(deps.getPendingFriendCount()) || 0) : 0
     });
   });
   router.add('GET', '/api/usage/stats', async (req, res, params, url) => {

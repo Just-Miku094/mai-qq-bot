@@ -14,7 +14,8 @@ import { createNoticeDedup, emojiNoticeKey, pokeNoticeKey } from './notice-dedup
 import { handleRecallNotice } from './recall-sync.js';
 import { extractMemoizedSessionUsage } from './usage-file-memo.js';
 
-import { asrApiKey, asrAvailable, asrConfigured, asrKeyHost, asrKeySlots, asrKeySource, asrLocalBin, asrLocalModel, asrSecretId, asrSecretKey, conversationConfigForChat, findWhisperBinSync, getConfig, getConfigConflict, identityPilotEnabled, imageGenAvailable, imageGenKeyHosts, incidentPilotEnabled, slangPilotEnabled, storeConfigForChat, updateConfig, onTimeControlChange, DATA_DIR, ROOT } from '../core/config.js';
+import { adminOwnerUin, asrApiKey, asrAvailable, asrConfigured, asrKeyHost, asrKeySlots, asrKeySource, asrLocalBin, asrLocalModel, asrSecretId, asrSecretKey, conversationConfigForChat, findWhisperBinSync, getConfig, getConfigConflict, identityPilotEnabled, imageGenAvailable, imageGenKeyHosts, incidentPilotEnabled, slangPilotEnabled, storeConfigForChat, updateConfig, onTimeControlChange, DATA_DIR, ROOT } from '../core/config.js';
+import { computeSafePrivateAllowPatch, formatAmbiguousFriendPendingReply, formatZeroTwoFriendRequestNotice, lookupApplicantContext, parseNaturalFriendDecisionCommand } from '../identity/friend-request-ux.js';
 import { redactText } from '../core/redact.js';
 import { warmMarketIndex } from '../skills/market.js';
 import { catchupReplyWindowMs, catchupLogLine, isFreshForReply } from '../core/catchup-policy.js';
@@ -1097,45 +1098,35 @@ function buildApp({
       },
       notifyIncomingFriendRequest: async (request, ownerUin, signal) => {
         signal?.throwIfAborted();
-        await sendIdentityAdminText(
-          ownerUin,
-          [
-            '【实验功能 · 收到好友请求】',
-            `申请人：${request.primaryName || '未命名'}（${request.userId}）`,
-            `验证消息：${request.comment || '（无）'}`,
-            `编号：${request.id}`,
-            '',
-            `回复“同意好友申请 ${request.id}”或“拒绝好友申请 ${request.id}”，也可以在控制台“设置 → 实验功能”审批。`,
-            '同意后会调用 OneBot 接受请求，并自动加入私聊白名单；结果未知时不会自动重试。'
-          ].join('\n'),
-          signal
-        );
+        const cfgNow = getConfig();
+        const ctx = lookupApplicantContext({ userId: request.userId, storeDb: store.db, identityStore: identityPilot?.identityStore });
+        const pendingCount = identityPilot?.listIncomingFriendRequests?.({ status: 'pending', limit: 50 })?.length || 1;
+        const openAllPrivate = cfgNow.allowAllWhenEmpty !== false && idList(cfgNow.allow?.private).length === 0;
+        await sendIdentityAdminText(ownerUin, formatZeroTwoFriendRequestNotice(request, ctx, { pendingCount, openAllPrivate }), signal);
       },
       allowPrivateUser: async (userId, { clearDeny = true } = {}) => {
         const current = getConfig();
         const id = String(userId || '').trim();
         if (!/^\d{1,15}$/.test(id)) throw new Error('好友 QQ 号无效');
-        const existingAllow = idList(current.allow?.private);
+        const rawAllow = idList(current.allow?.private);
+        const ownerNow = adminOwnerUin(current);
+        const onlyOwnerLegacy = current.allowAllWhenEmpty !== false && Boolean(ownerNow) && rawAllow.length === 1 && rawAllow[0] === ownerNow;
+        const existingAllow = onlyOwnerLegacy ? [] : rawAllow;
         // 「白名单留空时允许所有会话」生效且私聊白名单已留空 → 所有私聊本就全部放行，
         // 绝不能再把单个好友塞回 allow.private，否则空名单语义会直接反转为"仅允许这几人"。
         const keepEmptyAllowAll = current.allowAllWhenEmpty === true && existingAllow.length === 0;
-        const patch = {};
+        const computed = computeSafePrivateAllowPatch(current, id, { clearDeny, ownerUin: ownerNow });
+        const patch = computed.patch;
         if (!keepEmptyAllowAll) {
-          patch.allow = { ...(current.allow || {}), private: [...new Set([...existingAllow, id])] };
-        }
-        // 自动同步"已知好友"只补 allow，绝不能把管理员手写的 deny.private 删掉；
-        // 只有管理员当场批准好友申请的路径才允许清 deny。
-        if (clearDeny) {
-          const prevDeny = idList(current.deny?.private);
-          const nextDeny = prevDeny.filter((item) => item !== id);
-          if (nextDeny.length !== prevDeny.length) {
-            patch.deny = { ...(current.deny || {}), private: nextDeny };
+          if (computed.mode !== 'kept_open_all') {
+            patch.allow = { ...(current.allow || {}), private: [...new Set([...existingAllow, id])] };
           }
         }
         if (Object.keys(patch).length > 0) {
           updateConfig(patch);
           emit('status', { configUpdated: true, friendWhitelisted: id });
         }
+        return computed;
       }
     });
     try {
@@ -1805,37 +1796,42 @@ function buildApp({
     }
   }
 
-  async function handleFriendProposalAdminCommand(kind, id, text) {
-    const identity = getConfig().identityPilot || {};
+  async function handleFriendProposalAdminCommand(kind, id, text, quotedText = '') {
+    const cfgNow = getConfig();
+    const identity = cfgNow.identityPilot || {};
     const settings = identity.friendProposal || {};
     const incoming = identity.incomingFriendRequest || {};
-    if (kind !== 'private' || String(settings.ownerUin) !== String(id)) {
-      return false;
-    }
-    const incomingMatch = incoming.enabled === true
-      ? /^\s*\/?(同意|拒绝)好友申请\s+(fr_[a-f0-9]{12})\s*$/i.exec(String(text || ''))
-      : null;
-    if (incomingMatch) {
-      const decision = incomingMatch[1] === '同意' ? 'approve' : 'reject';
-      let reply;
-      try {
-        const result = await identityPilot?.decideIncomingFriendRequest(
-          incomingMatch[2],
-          decision,
-          { decidedBy: String(id) }
-        );
-        if (!result) throw new Error('统一身份库当前不可用');
-        reply = result.note;
-        emit('identity-pilot-update', identityPilot.status());
-      } catch (error) {
-        reply = `好友请求审批失败：${String(error?.message ?? error)}`;
+    const ownerNow = adminOwnerUin(cfgNow) || String(settings.ownerUin || '');
+    if (kind !== 'private' || !ownerNow || ownerNow !== String(id)) return false;
+
+    if (incoming.enabled === true) {
+      const pending = identityPilot?.listIncomingFriendRequests?.({ status: 'pending', limit: 50 }) || [];
+      const parsed = parseNaturalFriendDecisionCommand(text, { pendingRequests: pending, quotedText });
+      if (parsed) {
+        let reply;
+        if (parsed.kind === 'ambiguous') {
+          reply = formatAmbiguousFriendPendingReply(parsed.pendingRequests);
+        } else if (parsed.kind === 'not_found') {
+          reply = `没找到 QQ ${parsed.uin} 的待处理好友申请呢（可能已经在手机 QQ 里处理过啦）。`;
+        } else {
+          try {
+            const result = await identityPilot?.decideIncomingFriendRequest(
+              parsed.requestId,
+              parsed.decision,
+              { decidedBy: String(id), remark: parsed.remark || '' }
+            );
+            if (!result) throw new Error('统一身份库当前不可用');
+            reply = result.note;
+            emit('identity-pilot-update', identityPilot.status());
+          } catch (error) {
+            reply = `好友请求审批失败：${String(error?.message ?? error)}`;
+          }
+        }
+        try { await sendIdentityAdminText(id, reply); } catch (error) {
+          log(`[identity-pilot] 入站好友请求审批结果通知失败：${error?.message ?? error}`);
+        }
+        return true;
       }
-      try {
-        await sendIdentityAdminText(id, reply);
-      } catch (error) {
-        log(`[identity-pilot] 入站好友请求审批结果通知失败：${error?.message ?? error}`);
-      }
-      return true;
     }
     if (settings.enabled !== true) return false;
     const match = /^\s*\/?(同意|拒绝)好友(?:申请)?\s+(fp_[a-f0-9]{12})\s*$/i.exec(String(text || ''));
@@ -2069,6 +2065,13 @@ function buildApp({
         //（管理员），机器人发一句"同意"就会被当成 owner 批准（2026-10-24 审查 P2）。
         if (event.post_type === 'message') {
           if (await adminServices.handlePrivateMessage(event)) return;
+          const replySeg = Array.isArray(event.message) ? event.message.find((s) => s?.type === 'reply') : null;
+          const replyMid = replySeg?.data?.id != null ? String(replySeg.data.id) : (/\[CQ:reply,id=(-?\d+)\]/.exec(String(event.raw_message || ''))?.[1] || '');
+          const quotedText = replyMid ? (store.findByMid(`private:${peerId}`, replyMid)?.text || '') : '';
+          const msgText = Array.isArray(event.message)
+            ? event.message.filter((s) => s?.type === 'text').map((s) => String(s?.data?.text || '')).join('')
+            : String(event.raw_message || '');
+          if (await handleFriendProposalAdminCommand('private', peerId, msgText, quotedText)) return;
           const approval = pluginRegistry?.handleOwnerApprovalText?.(String(event.raw_message || ''), String(event.user_id));
           if (approval?.handled) {
             if (approval.reply) {
@@ -3120,7 +3123,8 @@ function buildApp({
   registerStatusRoutes(router, {
     json, getConfig, sessions, onebot, orchestrator, incidentPilotStatus,
     effects, uiDir: UI_DIR, version: PKG.version, getConfigConflict,
-    buildUsageStats, buildUsageBreakdown
+    buildUsageStats, buildUsageBreakdown,
+    getPendingFriendCount: () => Number(identityPilot?.status()?.incomingFriendRequest?.counts?.pending) || 0
   });
 
   registerConfigRoutes(router, {

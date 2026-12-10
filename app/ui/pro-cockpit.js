@@ -395,15 +395,34 @@ import { state } from './core/state.js';
     }
 
     const openIncidents = Number(state.status?.incidentPilot?.counts?.open) || 0;
+    const pendingFriends = Number(state.status?.pendingFriendRequests) || 0;
     let foldedCount = 0;
     tabs.querySelectorAll(':scope > .tab').forEach((btn) => {
       const id = btn.dataset.tab || '';
-      const isSecondary = SECONDARY_TABS.has(id) || (id === 'incidents' && openIncidents === 0);
+      const isSecondary = (SECONDARY_TABS.has(id) && !(id === 'friends' && pendingFriends > 0))
+        || (id === 'incidents' && openIncidents === 0);
       const isActive = btn.classList.contains('active');
       const isHiddenByFeature = btn.classList.contains('hidden');
       const shouldFold = !navExpanded && isSecondary && !isActive && !isHiddenByFeature;
       btn.classList.toggle('pc7-tab-folded', shouldFold);
       if (isSecondary && !isHiddenByFeature) foldedCount += 1;
+      if (id === 'friends') {
+        const titleEl = btn.querySelector('.tab-label b') || btn;
+        let badge = btn.querySelector('.pc7-friend-badge');
+        if (pendingFriends > 0) {
+          if (!badge) {
+            badge = document.createElement('em');
+            badge.className = 'pc7-friend-badge';
+            titleEl.appendChild(badge);
+          }
+          badge.textContent = pendingFriends > 99 ? '99+' : String(pendingFriends);
+          badge.title = `有 ${pendingFriends} 条待审批好友请求`;
+          badge.hidden = false;
+        } else if (badge) {
+          badge.hidden = true;
+          badge.textContent = '';
+        }
+      }
     });
 
     toggle.innerHTML = navExpanded

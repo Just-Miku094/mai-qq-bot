@@ -98,6 +98,38 @@ export function adminToolDefs({ kind = '', chatId = '', cfg = getConfig() } = {}
       }
     },
     {
+      name: 'admin_friend_decide',
+      description: '（仅全局管理员私聊）当管理员用自然口语明确指示同意或拒绝入站好友申请时调用（例如“把刚加我的群友通过一下，备注小天”）。绝不要在管理员未明确指示时擅自调用。',
+      parameters: {
+        type: 'object',
+        properties: {
+          decision: { type: 'string', enum: ['approve', 'reject'], description: 'approve=同意，reject=拒绝' },
+          target: { type: 'string', description: '可选：申请人 QQ 号、昵称或 fr_ 编号；当前仅 1 条待审时可省略' },
+          remark: { type: 'string', description: '可选：同意时顺手设置的好友备注名（最多 40 字）' }
+        },
+        required: ['decision']
+      },
+      async execute(ctx, args = {}) {
+        const cfg = ctx.cfg || getConfig();
+        if (!isAdminPrivate({ kind: ctx.kind, chatId: ctx.chatId, cfg })) {
+          return err('只有全局管理员私聊可以审批好友请求');
+        }
+        const services = getAdminServices();
+        if (!services?.decideFriend) return err('好友审批服务未初始化');
+        try {
+          const result = await services.decideFriend({
+            decision: args.decision === 'reject' ? 'reject' : 'approve',
+            target: args.target,
+            remark: args.remark,
+            actor: adminOwnerUin(cfg)
+          });
+          return ok(result?.note || '已处理好友申请。');
+        } catch (error) {
+          return err(String(error?.message ?? error).slice(0, 300));
+        }
+      }
+    },
+    {
       name: 'admin_status',
       description: '（仅全局管理员私聊）查看机器人只读状态：运行模式、OneBot、入站/出站积压、未知发送、插件/MCP、磁盘。'
         + '不包含密钥和配置原文。',

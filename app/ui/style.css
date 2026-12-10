@@ -9918,3 +9918,52 @@ html[data-motion="off"] .pc7-pill-btn {
   transition: none !important;
   transform: none !important;
 }
+
+/* 好友请求体验优化（2026-12-10） */
+.friend-policy-banner {
+  margin: 0 0 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface-2, rgba(148, 163, 184, 0.1)) 75%, transparent);
+}
+.friend-policy-banner.is-open-all {
+  border-color: color-mix(in srgb, #22c55e 38%, var(--line));
+  background: color-mix(in srgb, #22c55e 10%, transparent);
+}
+.incoming-friend-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.incoming-friend-remark {
+  width: 96px;
+  min-width: 78px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface, transparent);
+  color: var(--fg);
+  font-size: 12px;
+}
+.pc7-friend-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 6px;
+  border-radius: 999px;
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+  background: linear-gradient(135deg, #f43f5e, #fb7185);
+  box-shadow: 0 2px 6px rgba(244, 63, 94, 0.35);
+  vertical-align: middle;
+}
