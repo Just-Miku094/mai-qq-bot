@@ -6,7 +6,7 @@
 //      Claude 5.5 副油箱（claude-sonnet-5-5 low），副油箱不足时回落极速 gemini-4-neon（low），0% 消耗 Hydrogen；
 //   4. 当 Gemini 主油箱触底（<4%）或上游突发 429/503 容量抖动时，单次无缝热切 Claude 5.5 副油箱兜底不掉话。
 
-const FAILOVER_ERR_RE = /\b(429|503)\b|quota|rate[\s_-]?limit|resource_exhausted|capacity|overloaded|too many requests/i;
+const FAILOVER_ERR_RE = /\b(429|503)\b|verification required|临时校验拦截|validation_required|quota|rate[\s_-]?limit|resource_exhausted|capacity|overloaded|too many requests/i;
 
 const routerStats = {
   chatHydrogen: 0,

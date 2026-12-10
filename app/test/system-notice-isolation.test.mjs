@@ -15,7 +15,7 @@ const { DEFAULT_CONFIG, updateConfig } = await import('../src/core/config.js');
 const { createApp } = await import('../src/console/app.js');
 
 const OWNER = '100001';
-const SELF_ID = '2974345330';
+const SELF_ID = '100002';
 const cfg = structuredClone(DEFAULT_CONFIG);
 cfg.runtime = { ...cfg.runtime, mode: 'active', paused: false };
 cfg.allow = { ...cfg.allow, groups: [], private: [OWNER] };

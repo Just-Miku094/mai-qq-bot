@@ -430,6 +430,12 @@ export class OneBotClient {
     const statusFailed = body.status != null && body.status !== 'ok' && body.status !== 'async';
     const retcodeFailed = body.status == null && body.retcode != null && Number(body.retcode) !== 0;
     if (statusFailed || retcodeFailed) {
+      if (
+        action === 'get_qzone_msg_list'
+        && /"code"\s*:\s*0\b[\s\S]*?"msglist"\s*:\s*null\b/.test(String(body.wording || body.message || ''))
+      ) {
+        return { code: 0, msglist: [] };
+      }
       throw new OneBotActionError(
         `OneBot ${action} 失败: retcode=${body.retcode ?? body.status} ${body.wording ?? ''}`,
         {
@@ -439,6 +445,9 @@ export class OneBotClient {
           httpStatus: res.status
         }
       );
+    }
+    if (action === 'get_qzone_msg_list' && body.data && typeof body.data === 'object' && body.data.code === 0 && body.data.msglist == null) {
+      return { ...body.data, msglist: [] };
     }
     return body.data;
   }

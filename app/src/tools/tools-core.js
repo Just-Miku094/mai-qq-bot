@@ -626,11 +626,20 @@ export function buildToolDefs({ kind = '', chatId = '', cfg = getConfig() } = {}
               return err(`表情 ${sticker.id} 的图片地址不合法，已拒绝发送：${error?.message ?? error}`);
             }
           }
-          const result = await ctx.sender.sendSticker(ctx.chatKey, sticker, {
-            runId: ctx.session.leaseId, signal: ctx.signal,
-            replyToMessageId: normalizeMid(args.replyToMessageId) || null,
-            atUserId: normalizeMid(args.atUserId) || null
-          });
+          let result;
+          try {
+            result = await ctx.sender.sendSticker(ctx.chatKey, sticker, {
+              runId: ctx.session.leaseId, signal: ctx.signal,
+              replyToMessageId: normalizeMid(args.replyToMessageId) || null,
+              atUserId: normalizeMid(args.atUserId) || null
+            });
+          } catch (sendError) {
+            if (/HTTP download failed:\s*40[04]\b|status code 40[04]\b/i.test(String(sendError?.message || ''))) {
+              try { ctx.stickers?.markBrokenLink?.(sticker.id); } catch { /* noop */ }
+              return err(`表情 ${sticker.id} 远端图片已过期失效（404），已自动从候选库隐藏；请换一张表情或改用 send_message 回复。`, { reportIncident: false });
+            }
+            throw sendError;
+          }
           actionDone(ctx, 'sticker');
           afterSent(() => {
             try { ctx.stickers.markSameSend?.(ctx.chatKey, sticker.id); } catch { /* 记录失败不影响 */ }
@@ -3321,11 +3330,11 @@ export function buildToolDefs({ kind = '', chatId = '', cfg = getConfig() } = {}
             description: '当前话题已完成时设为 true，清除旧交接状态'
           }
         },
-        required: ['summary']
+        required: []
       },
       async execute(ctx, args) {
-        const summary = safeSlice(String(args.summary ?? '').replace(/\s+/g, ' ').trim(), 300);
-        if (!summary) return err('summary 不能为空');
+        const rawSummary = safeSlice(String(args.summary ?? '').replace(/\s+/g, ' ').trim(), 300);
+        const summary = rawSummary || (ctx.session?.visibleReply ? '已完成本轮回复' : '安静旁观');
         const draft = { summary };
         for (const key of [
           'topic', 'hypotheses', 'evidence', 'facts', 'decisions',

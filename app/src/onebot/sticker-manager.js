@@ -214,6 +214,21 @@ export class StickerManager {
     return result.entry;
   }
 
+  /** 发送远端漫游表情时被协议端实测 404/400：记录失效并自动隐藏，避免反复选中死链。 */
+  markBrokenLink(id) {
+    const targetId = String(id || '').trim();
+    if (!targetId) return null;
+    let updated = null;
+    const next = this.entries.map((entry) => {
+      if (String(entry?.id || '') !== targetId) return entry;
+      const missCount = (Number(entry.missCount) || 0) + 1;
+      updated = { ...entry, missCount, hidden: true, updatedAt: new Date().toISOString() };
+      return updated;
+    });
+    if (updated) this.saveEntries(next);
+    return updated;
+  }
+
   /**
    * 把图片字节落到托管目录（sticker-assets/），返回相对路径。
    * 两类条目共用：控制台上传的自定义表情、以及从消息里收藏下来的图（消息链接是临时的，
@@ -417,6 +432,10 @@ export class StickerManager {
           } else {
             log.info('[sticker] 取图或判断失败（上游抖动，本次不重试）：' + (error?.message ?? error));
           }
+          return null;
+        }
+        if (/响应体超过|超过.*字节|图片不能超过|仅支持 PNG/.test(String(error?.message || ''))) {
+          log.info('[sticker] 图片体积超限或格式不支持（不重试）：' + (error?.message ?? error));
           return null;
         }
         if (attempt < 3) {

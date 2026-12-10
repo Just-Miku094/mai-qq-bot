@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { ProWeeklyLedger, formatDurationZh } from './pro-weekly-ledger.js';
 
 const CLOUD_CODE_BASE = 'https://daily-cloudcode-pa.googleapis.com/v1internal';
@@ -138,10 +139,15 @@ export function inspectAgyDiskUsage({ homeDir = os.homedir(), force = false } = 
     breakdown[name] = { bytes, mib: Math.round((bytes / (1024 * 1024)) * 10) / 10 };
     totalBytes += bytes;
   }
+  const summaryDbPath = path.join(cliRoot, 'conversation_summaries.db');
+  const summaryDbBytes = (fs.existsSync(summaryDbPath) ? fs.statSync(summaryDbPath).size : 0)
+    + (fs.existsSync(summaryDbPath + '-wal') ? fs.statSync(summaryDbPath + '-wal').size : 0);
   const value = {
     exists: fs.existsSync(cliRoot),
     ephemeralBytes: totalBytes,
     ephemeralMiB: Math.round((totalBytes / (1024 * 1024)) * 10) / 10,
+    summaryDbBytes,
+    summaryDbMiB: Math.round((summaryDbBytes / (1024 * 1024)) * 10) / 10,
     breakdown
   };
   diskCacheByHome.set(key, { at: now, value });
@@ -219,6 +225,10 @@ export function pruneStaleAgyArtifacts({
     }
   }
 
+  const dbCompacted = pruneConversationSummariesDb(cliRoot, protectedIds);
+  if (dbCompacted.freedBytes > 0) freedBytes += dbCompacted.freedBytes;
+  if (dbCompacted.deletedRows > 0) removedCount += dbCompacted.deletedRows;
+
   const after = inspectAgyDiskUsage({ homeDir, force: true });
   return {
     ok: true,
@@ -227,8 +237,64 @@ export function pruneStaleAgyArtifacts({
     freedBytes,
     freedMiB: Math.round((freedBytes / (1024 * 1024)) * 10) / 10,
     remainingBytes: after.ephemeralBytes,
-    remainingMiB: after.ephemeralMiB
+    remainingMiB: after.ephemeralMiB,
+    summaryDbMiB: after.summaryDbMiB,
+    summaryDbPrunedRows: dbCompacted.deletedRows
   };
+}
+
+
+/** 清理 conversation_summaries.db 中早已删掉 .pb 文件的孤儿摘要与 FTS 索引并 VACUUM 回收磁盘。 */
+export function pruneConversationSummariesDb(cliRoot, protectedIds = new Set(), { minSizeBytes = 24 * 1024 * 1024 } = {}) {
+  const dbFile = path.join(cliRoot, 'conversation_summaries.db');
+  if (!fs.existsSync(dbFile)) return { deletedRows: 0, freedBytes: 0 };
+  const fileSize = (f) => { try { return fs.existsSync(f) ? fs.statSync(f).size : 0; } catch { return 0; } };
+  const beforeBytes = fileSize(dbFile) + fileSize(dbFile + '-wal');
+  if (beforeBytes < minSizeBytes) return { deletedRows: 0, freedBytes: 0 };
+
+  const keep = new Set(protectedIds instanceof Set ? protectedIds : []);
+  const convDir = path.join(cliRoot, 'conversations');
+  if (fs.existsSync(convDir)) {
+    try {
+      for (const entry of fs.readdirSync(convDir)) {
+        const stem = normalizedSessionStem(entry);
+        if (stem) keep.add(stem);
+      }
+    } catch { /* noop */ }
+  }
+
+  let deletedRows = 0;
+  let db = null;
+  try {
+    db = new DatabaseSync(dbFile);
+    db.exec('PRAGMA busy_timeout = 1500;');
+    db.exec('CREATE TEMP TABLE keep_ids (id TEXT PRIMARY KEY);');
+    const ins = db.prepare('INSERT OR IGNORE INTO keep_ids (id) VALUES (?)');
+    for (const id of keep) ins.run(String(id));
+
+    const tables = new Set(
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => String(r.name))
+    );
+    for (const t of ['conversation_summaries', 'conversations_fts', 'conversation_parents']) {
+      if (!tables.has(t)) continue;
+      const r = db.prepare(`DELETE FROM "${t}" WHERE conversation_id NOT IN (SELECT id FROM keep_ids)`).run();
+      deletedRows += Number(r?.changes) || 0;
+    }
+    const freePages = Number(db.prepare('PRAGMA freelist_count').get()?.freelist_count) || 0;
+    if (deletedRows > 0 || freePages > 500) {
+      if (tables.has('conversations_fts')) {
+        try { db.exec("INSERT INTO conversations_fts(conversations_fts) VALUES('optimize')"); } catch { /* noop */ }
+      }
+      db.exec('VACUUM');
+      try { db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } catch { /* noop */ }
+    }
+  } catch {
+    /* 并发被占用时静默跳过，等待下轮 6h 自净 */
+  } finally {
+    try { db?.close(); } catch { /* noop */ }
+  }
+  const afterBytes = fileSize(dbFile) + fileSize(dbFile + '-wal');
+  return { deletedRows, freedBytes: Math.max(0, beforeBytes - afterBytes) };
 }
 
 export class ProQuotaRadar {

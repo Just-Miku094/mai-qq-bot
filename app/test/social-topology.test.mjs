@@ -106,7 +106,7 @@ test('cold-start disk bootstrap absorbs moments, qzone feeds/comments, and profi
     comments: [{
       key: '10001:tid-own-1:c1',
       status: 'replied',
-      post: { uin: '2974345330', tid: 'tid-own-1', content: '今晚海风吹得刚刚好' },
+      post: { uin: '100002', tid: 'tid-own-1', content: '今晚海风吹得刚刚好' },
       comment: { uin: '10001', nickname: '小光', content: '给你留了一块', time: Math.floor((DAYTIME_TS - 600_000) / 1000) },
       replyContent: '那我可就不客气啦'
     }]
@@ -217,7 +217,7 @@ test('cabin atmosphere injects cleanly into moment-prompt and signature mood dri
   const dir = fs.mkdtempSync(path.join(tmpDir, 'mood-'));
   const onebotCalls = [];
   const mockOnebot = {
-    selfId: '2974345330',
+    selfId: '100002',
     call: async (action, params) => {
       onebotCalls.push({ action, params });
       return { ok: true };
@@ -291,11 +291,11 @@ test('all 4 in-chat social MCP tools work offline with dedup, privacy guard, and
     kind: 'private',
     chatId: '10002',
     chatKey: 'private:10002',
-    selfId: '2974345330',
+    selfId: '100002',
     memory: makeMockMemory(),
     triggerEntries: [{ senderId: '10002' }],
     onebot: {
-      selfId: '2974345330',
+      selfId: '100002',
       call: async (action, params) => {
         obCalls.push({ action, params });
         if (action === 'get_qzone_feeds') {
