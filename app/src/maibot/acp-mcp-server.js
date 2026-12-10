@@ -72,10 +72,19 @@ function timingSafeBearerEqual(headerValue, expectedToken) {
 /**
  * Ephemeral loopback MCP server that captures ACP tool invocations as OpenAI-format tool_calls.
  */
+const MAX_CACHED_TOOLSETS = 16;
+
+export function computeToolsetKey(specs) {
+  const list = [...(specs instanceof Map ? specs.values() : [])];
+  return crypto.createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0, 8);
+}
+
 export class AcpToolMcpServer {
   constructor(tools = [], { port = 0, serverName = 'qq-agent-tools', onCall = null, compact = true } = {}) {
     this.onCall = typeof onCall === 'function' ? onCall : null;
     this.specs = openAiToolsToMcpSpecs(tools, { compact });
+    this.currentToolsetKey = computeToolsetKey(this.specs);
+    this.toolsets = new Map([[this.currentToolsetKey, this.specs]]);
     this.requestedPort = Number.isInteger(Number(port)) && Number(port) >= 0 ? Number(port) : 0;
     this.serverName = serverName;
     this.token = crypto.randomBytes(24).toString('base64url');
@@ -94,7 +103,48 @@ export class AcpToolMcpServer {
     return [...this.calls];
   }
 
-  #handleRpc(msg) {
+  getMountInfo(toolsetKey = this.currentToolsetKey) {
+    const key = String(toolsetKey || '').trim();
+    const scopedUrl = key ? `http://127.0.0.1:${this.port}/mcp/${key}` : this.url;
+    return {
+      httpMount: {
+        type: 'http',
+        name: this.serverName,
+        url: scopedUrl,
+        headers: [{ name: 'Authorization', value: `Bearer ${this.token}` }]
+      },
+      port: this.port,
+      url: scopedUrl,
+      baseUrl: this.url,
+      toolsetKey: key,
+      token: this.token
+    };
+  }
+
+  rebind(tools = [], { onCall = null, compact = true } = {}) {
+    const specs = openAiToolsToMcpSpecs(tools, { compact });
+    const key = computeToolsetKey(specs);
+    this.specs = specs;
+    this.currentToolsetKey = key;
+    this.onCall = typeof onCall === 'function' ? onCall : null;
+    this.calls = [];
+    this.active = true;
+    this.toolsets.delete(key);
+    this.toolsets.set(key, specs);
+    while (this.toolsets.size > MAX_CACHED_TOOLSETS) {
+      const oldestKey = this.toolsets.keys().next().value;
+      if (oldestKey === key) break;
+      this.toolsets.delete(oldestKey);
+    }
+    return this.getMountInfo(key);
+  }
+
+  deactivate() {
+    this.active = false;
+    this.onCall = null;
+  }
+
+  #handleRpc(msg, scopedSpecs = null) {
     if (!msg || typeof msg !== 'object') {
       return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
     }
@@ -119,10 +169,11 @@ export class AcpToolMcpServer {
       return { jsonrpc: '2.0', id, result: {} };
     }
     if (method === 'tools/list') {
+      const activeSpecs = scopedSpecs instanceof Map ? scopedSpecs : this.specs;
       return {
         jsonrpc: '2.0',
         id,
-        result: { tools: [...this.specs.values()] }
+        result: { tools: [...activeSpecs.values()] }
       };
     }
     if (method === 'tools/call') {
@@ -184,10 +235,17 @@ export class AcpToolMcpServer {
   async start() {
     this.server = http.createServer(async (req, res) => {
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
-      if (reqUrl.pathname !== '/mcp') {
-        res.writeHead(404);
-        res.end('Not Found');
-        return;
+      let scopedSpecs = null;
+      if (reqUrl.pathname === '/mcp') {
+        scopedSpecs = this.specs;
+      } else {
+        const scopedMatch = /^\/mcp\/([0-9a-f]{6,16})$/i.exec(reqUrl.pathname);
+        if (!scopedMatch) {
+          res.writeHead(404);
+          res.end('Not Found');
+          return;
+        }
+        scopedSpecs = this.toolsets.get(scopedMatch[1].toLowerCase()) || this.specs;
       }
       if (!timingSafeBearerEqual(req.headers.authorization, this.token)) {
         res.writeHead(401);
@@ -207,7 +265,7 @@ export class AcpToolMcpServer {
       try {
         const body = await readJsonBody(req);
         if (Array.isArray(body)) {
-          const replies = body.map((item) => this.#handleRpc(item)).filter(Boolean);
+          const replies = body.map((item) => this.#handleRpc(item, scopedSpecs)).filter(Boolean);
           if (!replies.length) {
             res.writeHead(202);
             res.end();
@@ -216,7 +274,7 @@ export class AcpToolMcpServer {
           sendJson(res, 200, replies);
           return;
         }
-        const reply = this.#handleRpc(body);
+        const reply = this.#handleRpc(body, scopedSpecs);
         if (!reply) {
           res.writeHead(202);
           res.end();
@@ -243,17 +301,7 @@ export class AcpToolMcpServer {
     this.port = typeof addr === 'object' && addr ? addr.port : this.requestedPort;
     this.url = `http://127.0.0.1:${this.port}/mcp`;
     this.active = true;
-    return {
-      httpMount: {
-        type: 'http',
-        name: this.serverName,
-        url: this.url,
-        headers: [{ name: 'Authorization', value: `Bearer ${this.token}` }]
-      },
-      port: this.port,
-      url: this.url,
-      token: this.token
-    };
+    return this.getMountInfo(this.currentToolsetKey);
   }
 
   async close() {

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { AcpToolMcpServer } from '../src/maibot/acp-mcp-server.js';
+import { closeWarmAcpPool, getWarmAcpPoolStats } from '../src/maibot/acp-warm-pool.js';
 import {
   acpChatCompletion,
   buildAcpPromptBlocks,
@@ -258,6 +259,27 @@ test('isAllowedAcpToolPermission approves eager and lazy qq-agent-tools MCP call
     args: { Path: '/home/ubuntu/.gemini/antigravity-cli/mcp/qq-agent-tools/../../config.json' }
   }, srv), false);
 
+  // Disambiguated agy MCP server names (qq-agent-tools_<8-hex>) across eager, lazy call_mcp_tool, and schema read_file
+  assert.equal(isAllowedAcpToolPermission({ name: 'mcp_qq-agent-tools_2d8290e1_send_message' }, srv), true);
+  assert.equal(isAllowedAcpToolPermission({ name: 'qq-agent-tools_2d8290e1:send_voice' }, srv), true);
+  assert.equal(isAllowedAcpToolPermission({ name: 'mcp_qq-agent-tools_2d8290e1_unknown_tool' }, srv), false);
+  assert.equal(isAllowedAcpToolPermission({
+    name: 'call_mcp_tool',
+    args: { ServerName: 'qq-agent-tools_2d8290e1', ToolName: 'send_message', Arguments: {} }
+  }, srv), true);
+  assert.equal(isAllowedAcpToolPermission({
+    name: 'call_mcp_tool',
+    args: { ServerName: 'qq-agent-tools_2d8290e1', ToolName: 'exec_shell', Arguments: {} }
+  }, srv), false);
+  assert.equal(isAllowedAcpToolPermission({
+    name: 'read_file',
+    args: { Path: '/home/ubuntu/.gemini/antigravity-cli/mcp/qq-agent-tools_2d8290e1/send_message.json' }
+  }, srv), true);
+  assert.equal(isAllowedAcpToolPermission({
+    name: 'read_file',
+    args: { Path: '/home/ubuntu/.gemini/antigravity-cli/mcp/qq-agent-tools_2d8290e1/../ide-tools/x.json' }
+  }, srv), false);
+
   // Built-in host tools must always be denied
   assert.equal(isAllowedAcpToolPermission({ name: 'run_command', args: { CommandLine: 'id' } }, srv), false);
   assert.equal(isAllowedAcpToolPermission({ name: 'write_file', args: { Path: '/tmp/x' } }, srv), false);
@@ -344,4 +366,203 @@ test('isAcpUpstreamVerificationChallenge detects synthetic 403 Verification Requ
   assert.equal(isAcpUpstreamVerificationChallenge({ rawContentText: '⚠ Verification Required', toolCalls: [{ id: '1' }], usage: null }), false);
   assert.equal(isAcpUpstreamVerificationChallenge({ rawContentText: '⚠ Verification Required', toolCalls: [], usage: { prompt_tokens: 12000 } }), false);
   assert.equal(isAcpUpstreamVerificationChallenge({ rawContentText: '普通中文回复', toolCalls: [], usage: null }), false);
+});
+
+test('AcpToolMcpServer rebind preserves URL/token for identical toolsets, scopes distinct toolsets, and enforces deactivate()', async () => {
+  const toolA = [{ type: 'function', function: { name: 'send_message', description: 'Send', parameters: { type: 'object' } } }];
+  const toolB = [
+    ...toolA,
+    { type: 'function', function: { name: 'qzone_peek', description: 'Peek', parameters: { type: 'object' } } }
+  ];
+  const srv = new AcpToolMcpServer(toolA);
+  const info1 = await srv.start();
+  try {
+    assert.match(info1.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp\/[0-9a-f]{8}$/);
+
+    // Rebinding identical toolset preserves exact scoped URL, port, and token
+    const info1Again = srv.rebind(toolA);
+    assert.equal(info1Again.url, info1.url);
+    assert.equal(info1Again.port, info1.port);
+    assert.equal(info1Again.token, info1.token);
+
+    // Rebinding a different toolset keeps port/token constant but changes /mcp/<toolsetKey>
+    const info2 = srv.rebind(toolB);
+    assert.equal(info2.port, info1.port);
+    assert.equal(info2.token, info1.token);
+    assert.notEqual(info2.url, info1.url);
+
+    // Earlier /mcp/<key1> still serves toolset 1 tools/list, while /mcp/<key2> serves toolset 2
+    const list1 = await fetch(info1.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${info1.token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+    }).then((r) => r.json());
+    assert.deepEqual(list1.result.tools.map((t) => t.name), ['send_message']);
+
+    const list2 = await fetch(info2.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${info2.token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+    }).then((r) => r.json());
+    assert.deepEqual(list2.result.tools.map((t) => t.name), ['send_message', 'qzone_peek']);
+
+    // Rebinding back to narrower toolA rejects tools/call for qzone_peek even via info2.url
+    srv.rebind(toolA);
+    const denied = await fetch(info2.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${info2.token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'qzone_peek', arguments: {} } })
+    }).then((r) => r.json());
+    assert.equal(denied.result.isError, true);
+
+    // After deactivate(), tools/call is rejected while server stays listening for tools/list
+    srv.deactivate();
+    const afterDeactivate = await fetch(info1.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${info1.token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'send_message', arguments: {} } })
+    }).then((r) => r.json());
+    assert.equal(afterDeactivate.result.isError, true);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('acpChatCompletion with warmPool reuses persistent MCP URL/token across session/new and session/resume', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-agent-warm-mcp-'));
+  const workDir = path.join(tmpDir, 'work');
+  fs.mkdirSync(workDir, { recursive: true });
+  const mountLogPath = path.join(tmpDir, 'mounts.jsonl');
+
+  const fakeScript = path.join(tmpDir, 'fake-warm-acp.mjs');
+  fs.writeFileSync(fakeScript, `
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+let activeMcp = null;
+let count = 0;
+
+async function callHttpMcp(mount, body) {
+  const headers = { 'content-type': 'application/json' };
+  for (const h of mount.headers || []) headers[h.name] = h.value;
+  const res = await fetch(mount.url, { method: 'POST', headers, body: JSON.stringify(body) });
+  return res.json();
+}
+
+rl.on('line', async (line) => {
+  const msg = JSON.parse(line);
+  const { id, method, params } = msg;
+  if (method === 'initialize') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { promptCapabilities: { image: true }, mcpCapabilities: { http: true } }
+      }
+    }) + '\\n');
+    return;
+  }
+  if (method === 'session/new') {
+    count += 1;
+    activeMcp = (params.mcpServers || [])[0] || null;
+    fs.appendFileSync(${JSON.stringify(mountLogPath)}, JSON.stringify({ method, pid: process.pid, url: activeMcp?.url, auth: activeMcp?.headers?.[0]?.value }) + '\\n');
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { sessionId: 'warm_sess_' + count } }) + '\\n');
+    return;
+  }
+  if (method === 'session/resume') {
+    activeMcp = (params.mcpServers || [])[0] || null;
+    fs.appendFileSync(${JSON.stringify(mountLogPath)}, JSON.stringify({ method, pid: process.pid, url: activeMcp?.url, auth: activeMcp?.headers?.[0]?.value }) + '\\n');
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: { sessionId: params.sessionId } }) + '\\n');
+    return;
+  }
+  if (method === 'session/prompt') {
+    if (activeMcp) {
+      await callHttpMcp(activeMcp, { jsonrpc: '2.0', id: 10, method: 'tools/list', params: {} });
+      await callHttpMcp(activeMcp, {
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'tools/call',
+        params: { name: 'send_message', arguments: { text: 'turn-' + count } }
+      });
+    }
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id,
+      result: { usage: { inputTokens: 100, outputTokens: 20 } }
+    }) + '\\n');
+    return;
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: {} }) + '\\n');
+});
+`, 'utf8');
+
+  const toolsA = [{ type: 'function', function: { name: 'send_message', description: 'send', parameters: { type: 'object' } } }];
+  const toolsB = [
+    ...toolsA,
+    { type: 'function', function: { name: 'qzone_peek', description: 'peek', parameters: { type: 'object' } } }
+  ];
+  const baseApi = {
+    apiFormat: 'acp',
+    model: 'gemini-4-hydrogen-medium',
+    acp: { command: process.execPath, args: [fakeScript], cwd: workDir, freshSession: false, warmPool: true }
+  };
+
+  await closeWarmAcpPool();
+  const beforeHits = getWarmAcpPoolStats().warmHits;
+  try {
+    // Turn 1: session/new with toolsA
+    const r1 = await acpChatCompletion({
+      api: baseApi,
+      sessionKey: 'test:warm-mcp',
+      messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: 'hi 1' }],
+      tools: toolsA
+    });
+    assert.equal(r1.choices[0].finish_reason, 'tool_calls');
+    assert.equal(r1.choices[0].message.tool_calls[0].function.name, 'send_message');
+
+    // Turn 2: session/resume with identical toolsA -> identical URL, token, and warm PID
+    const r2 = await acpChatCompletion({
+      api: baseApi,
+      sessionKey: 'test:warm-mcp',
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: 'hi 1' },
+        { role: 'assistant', content: 'ok' },
+        { role: 'user', content: 'hi 2' }
+      ],
+      tools: toolsA
+    });
+    assert.equal(r2.choices[0].finish_reason, 'tool_calls');
+    assert.equal(r2.choices[0].message.tool_calls[0].function.name, 'send_message');
+
+    // Turn 3: distinct toolset toolsB on same warm worker -> same port/token/PID, distinct /mcp/<key>
+    const r3 = await acpChatCompletion({
+      api: baseApi,
+      sessionKey: 'test:warm-mcp-b',
+      messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: 'hi 3' }],
+      tools: toolsB
+    });
+    assert.equal(r3.choices[0].finish_reason, 'tool_calls');
+    assert.equal(r3.choices[0].message.tool_calls[0].function.name, 'send_message');
+
+    const mounts = fs.readFileSync(mountLogPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(mounts.length, 3);
+    assert.equal(mounts[0].method, 'session/new');
+    assert.equal(mounts[1].method, 'session/resume');
+    assert.equal(mounts[0].pid, mounts[1].pid);
+    assert.equal(mounts[1].pid, mounts[2].pid);
+    assert.equal(mounts[0].url, mounts[1].url);
+    assert.equal(mounts[0].auth, mounts[1].auth);
+    assert.equal(mounts[1].auth, mounts[2].auth);
+    assert.notEqual(mounts[1].url, mounts[2].url);
+    assert.equal(new URL(mounts[1].url).port, new URL(mounts[2].url).port);
+    assert.ok(getWarmAcpPoolStats().warmHits >= beforeHits + 2);
+  } finally {
+    clearAcpSession('test:warm-mcp');
+    clearAcpSession('test:warm-mcp-b');
+    await closeWarmAcpPool();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

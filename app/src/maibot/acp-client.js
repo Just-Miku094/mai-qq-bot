@@ -428,28 +428,28 @@ export function isAllowedAcpToolPermission(toolCall, mcpServer = null) {
   const toolName = unquote(toolCall.name);
   if (!toolName) return false;
 
-  // 1. Eager MCP tool name: mcp_qq-agent-tools_<tool> or qq-agent-tools:<tool> / qq-agent-tools/<tool>
-  const eagerMatch = /^(?:mcp_qq-agent-tools_|qq-agent-tools[:/])([a-zA-Z0-9_-]+)$/.exec(toolName);
+  // 1. Eager MCP tool name: mcp_qq-agent-tools[_<hex>]_<tool> or qq-agent-tools[_<hex>]:<tool> / /<tool>
+  const eagerMatch = /^(?:mcp_qq-agent-tools(?:_[0-9a-f]{6,16})?_|qq-agent-tools(?:_[0-9a-f]{6,16})?[:/])([a-zA-Z0-9_-]+)$/i.exec(toolName);
   if (eagerMatch) {
     return !mcpServer || mcpServer.hasTool(eagerMatch[1]);
   }
 
-  // 2. Lazy-loaded MCP tool wrapper in agy: call_mcp_tool({ ServerName: "qq-agent-tools", ToolName: "<tool>", Arguments })
+  // 2. Lazy-loaded MCP tool wrapper in agy: call_mcp_tool({ ServerName: "qq-agent-tools[_<hex>]", ToolName: "<tool>", Arguments })
   if (toolName === 'call_mcp_tool') {
     const input = (toolCall.args && typeof toolCall.args === 'object' && !Array.isArray(toolCall.args))
       ? toolCall.args
       : ((toolCall.rawInput && typeof toolCall.rawInput === 'object' && !Array.isArray(toolCall.rawInput)) ? toolCall.rawInput : {});
     const serverName = unquote(input.ServerName ?? input.serverName ?? input.server_name);
     const subTool = unquote(input.ToolName ?? input.toolName ?? input.tool_name);
-    return serverName === 'qq-agent-tools' && Boolean(subTool) && (!mcpServer || mcpServer.hasTool(subTool));
+    return /^qq-agent-tools(?:_[0-9a-f]{6,16})?$/i.test(serverName) && Boolean(subTool) && (!mcpServer || mcpServer.hasTool(subTool));
   }
 
-  // 3. Defensive read-only schema lookup for lazy MCP tool JSON under ~/.gemini/.../mcp/qq-agent-tools/<tool>.json
+  // 3. Defensive read-only schema lookup for lazy MCP tool JSON under ~/.gemini/.../mcp/qq-agent-tools[_<hex>]/<tool>.json
   if (toolName === 'read_file') {
     const input = (toolCall.args && typeof toolCall.args === 'object') ? toolCall.args : (toolCall.rawInput || {});
     const rawPath = unquote(input.Path ?? input.path ?? '');
     if (!rawPath || rawPath.includes('..')) return false;
-    const schemaMatch = /[/\\]\.gemini[/\\][^/\\]+[/\\]mcp[/\\]qq-agent-tools[/\\]([a-zA-Z0-9_-]+)\.json$/.exec(rawPath);
+    const schemaMatch = /[/\\]\.gemini[/\\][^/\\]+[/\\]mcp[/\\]qq-agent-tools(?:_[0-9a-f]{6,16})?[/\\]([a-zA-Z0-9_-]+)\.json$/i.exec(rawPath);
     if (schemaMatch) {
       return !mcpServer || mcpServer.hasTool(schemaMatch[1]);
     }
@@ -597,8 +597,9 @@ async function acpChatCompletionOnce({
     }, 300);
     cancelAfterCaptureTimer.unref?.();
   };
-  const mcpServer = hasTools ? new AcpToolMcpServer(tools, { port: cfg.mcpPort, onCall: scheduleCancelAfterTool, compact: compactPayload }) : null;
+  let mcpServer = null;
   let mcpInfo = null;
+  let ownsMcpServer = false;
   const textChunks = [];
   const thoughtChunks = [];
 
@@ -631,10 +632,15 @@ async function acpChatCompletionOnce({
     }
   };
 
+  const hasPortPlaceholder = cfg.args.some((arg) => arg.includes('{mcp_port}'));
   let workerLease = null;
   let workerTainted = false;
   try {
-    if (mcpServer) mcpInfo = await mcpServer.start();
+    if (hasTools && hasPortPlaceholder) {
+      mcpServer = new AcpToolMcpServer(tools, { port: cfg.mcpPort, onCall: scheduleCancelAfterTool, compact: compactPayload });
+      mcpInfo = await mcpServer.start();
+      ownsMcpServer = true;
+    }
     const resolvedArgs = cfg.args.map((arg) => (mcpInfo ? arg.replaceAll('{mcp_port}', String(mcpInfo.port)) : arg));
     workerLease = await defaultAcpWarmPool.acquire({
       command: cfg.command,
@@ -646,6 +652,22 @@ async function acpChatCompletionOnce({
       warmEnabled: isWarmPoolEnabled(cfg),
       createConn: () => new AcpStdioConnection(null, null)
     });
+    if (hasTools && !mcpServer) {
+      if (workerLease.pooled && typeof workerLease.bindMcp === 'function') {
+        const bound = await workerLease.bindMcp(tools, {
+          port: cfg.mcpPort,
+          onCall: scheduleCancelAfterTool,
+          compact: compactPayload
+        });
+        mcpServer = bound.mcpServer;
+        mcpInfo = bound.mcpInfo;
+        ownsMcpServer = false;
+      } else {
+        mcpServer = new AcpToolMcpServer(tools, { port: cfg.mcpPort, onCall: scheduleCancelAfterTool, compact: compactPayload });
+        mcpInfo = await mcpServer.start();
+        ownsMcpServer = true;
+      }
+    }
     conn = workerLease.conn;
     conn.setHandlers(handleNotification, handleServerRequest);
     const init = workerLease.initResult;
@@ -814,11 +836,14 @@ async function acpChatCompletionOnce({
   } finally {
     if (markedInFlight) defaultAcpSessionPool.markInFlight(sessionKey, false);
     clearTimeout(cancelAfterCaptureTimer);
+    mcpServer?.deactivate?.();
     if (workerLease) {
       await workerLease.release({ tainted: workerTainted || Boolean(signal?.aborted) }).catch(() => { /* ignore release error */ });
     } else {
       await conn?.close().catch(() => { /* ignore conn close error */ });
     }
-    await mcpServer?.close().catch(() => { /* ignore mcp close error */ });
+    if (ownsMcpServer) {
+      await mcpServer?.close().catch(() => { /* ignore mcp close error */ });
+    }
   }
 }

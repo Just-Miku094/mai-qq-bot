@@ -4,6 +4,7 @@
 //   - 达到 40 次租用或出现异常/中止/流未清空时自动销毁换新，闲置 15 分钟自动休眠回 0 MB 内存；
 //   - 在 node --test 环境下默认关闭（除非显式 warmPool: true），防止空闲子进程挂住测试事件循环。
 import crypto from 'node:crypto';
+import { AcpToolMcpServer } from './acp-mcp-server.js';
 
 const IS_NODE_TEST = Boolean(process.env.NODE_TEST_CONTEXT)
   || process.execArgv.some((arg) => arg.startsWith('--test'));
@@ -63,13 +64,39 @@ export class AcpWarmWorkerPool {
     };
   }
 
+  async #closeSlot(slot) {
+    if (!slot) return;
+    clearTimeout(slot.idleTimer);
+    slot.idleTimer = null;
+    try { slot.conn.setHandlers?.(null, null); } catch { /* noop */ }
+    const mcp = slot.mcpServer;
+    slot.mcpServer = null;
+    await Promise.allSettled([
+      slot.conn.close().catch(() => {}),
+      mcp?.close().catch(() => {})
+    ]);
+  }
+
+  #makeSlotBindMcp(slot) {
+    return async (tools = [], { port = 0, onCall = null, compact = true } = {}) => {
+      if (!slot.mcpServer) {
+        const srv = new AcpToolMcpServer(tools, { port, onCall, compact });
+        const mcpInfo = await srv.start();
+        slot.mcpServer = srv;
+        return { mcpServer: srv, mcpInfo };
+      }
+      const mcpInfo = slot.mcpServer.rebind(tools, { onCall, compact });
+      return { mcpServer: slot.mcpServer, mcpInfo };
+    };
+  }
+
   #armIdleTimer(slot) {
     clearTimeout(slot.idleTimer);
     slot.idleTimer = setTimeout(() => {
       if (this.slot === slot && !slot.busy) {
         this.slot = null;
         this.stats.idleHibernations += 1;
-        void slot.conn.close().catch(() => {});
+        void this.#closeSlot(slot);
       }
     }, this.idleTtlMs);
     slot.idleTimer.unref?.();
@@ -81,16 +108,16 @@ export class AcpWarmWorkerPool {
       if (released) return;
       released = true;
       try { slot.conn.setHandlers?.(null, null); } catch { /* noop */ }
+      try { slot.mcpServer?.deactivate?.(); } catch { /* noop */ }
       const dirty = Boolean(tainted)
         || slot.conn.closed
         || (slot.conn.pending && slot.conn.pending.size > 0);
       const exhausted = slot.leaseCount >= this.maxLeases;
       if (dirty || exhausted) {
-        clearTimeout(slot.idleTimer);
         if (this.slot === slot) this.slot = null;
         if (dirty) this.stats.taintedDrops += 1;
         else this.stats.recycles += 1;
-        await slot.conn.close().catch(() => {});
+        await this.#closeSlot(slot);
         return;
       }
       slot.busy = false;
@@ -171,6 +198,7 @@ export class AcpWarmWorkerPool {
         initResult: slot.initResult,
         pooled: true,
         warmHit: true,
+        bindMcp: this.#makeSlotBindMcp(slot),
         release: this.#makeSlotRelease(slot)
       };
     }
@@ -202,8 +230,7 @@ export class AcpWarmWorkerPool {
     if (this.slot) {
       const stale = this.slot;
       this.slot = null;
-      clearTimeout(stale.idleTimer);
-      void stale.conn.close().catch(() => {});
+      void this.#closeSlot(stale);
     }
 
     const conn = createConn();
@@ -214,6 +241,7 @@ export class AcpWarmWorkerPool {
         specKey,
         conn,
         initResult,
+        mcpServer: null,
         leaseCount: 1,
         busy: true,
         idleTimer: null,
@@ -227,6 +255,7 @@ export class AcpWarmWorkerPool {
         initResult,
         pooled: true,
         warmHit: false,
+        bindMcp: this.#makeSlotBindMcp(slot),
         release: this.#makeSlotRelease(slot)
       };
     } catch (err) {
@@ -254,6 +283,7 @@ export class AcpWarmWorkerPool {
           specKey,
           conn,
           initResult,
+          mcpServer: null,
           leaseCount: 0,
           busy: false,
           idleTimer: null,
@@ -293,9 +323,7 @@ export class AcpWarmWorkerPool {
     if (!this.slot) return;
     const s = this.slot;
     this.slot = null;
-    clearTimeout(s.idleTimer);
-    try { s.conn.setHandlers?.(null, null); } catch { /* noop */ }
-    await s.conn.close().catch(() => {});
+    await this.#closeSlot(s);
   }
 }
 

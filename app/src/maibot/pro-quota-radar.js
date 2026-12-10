@@ -195,6 +195,27 @@ export function pruneStaleAgyArtifacts({
     }
   }
 
+  const mcpDir = path.join(cliRoot, 'mcp');
+  if (fs.existsSync(mcpDir)) {
+    let mcpEntries = [];
+    try { mcpEntries = fs.readdirSync(mcpDir, { withFileTypes: true }); } catch { mcpEntries = []; }
+    for (const entry of mcpEntries) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      if (!/^qq-agent-tools_[0-9a-f]{6,16}$/i.test(entry.name)) continue;
+      const full = path.join(mcpDir, entry.name);
+      try {
+        const st = fs.statSync(full);
+        if (st.mtimeMs >= cutoffMs) continue;
+        const size = dirSizeBytes(full);
+        fs.rmSync(full, { recursive: true, force: true });
+        removedCount += 1;
+        freedBytes += size;
+      } catch {
+        /* 单个被占用目录跳过，不影响其余清理 */
+      }
+    }
+  }
+
   const after = inspectAgyDiskUsage({ homeDir, force: true });
   return {
     ok: true,
