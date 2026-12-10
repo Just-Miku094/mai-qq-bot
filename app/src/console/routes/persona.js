@@ -1,6 +1,8 @@
 // 人设模板（内置 + 自定义）与换人设后的交接清理路由
 // （从 console/app.js 拆出，2026-10-31 结构整治 M3）。
 // PERSONAS / normalizeBehaviorProfile 用动态 import：人设模块较大，只在打开设置页时才加载。
+import { resetAcpSessionPool } from '../../maibot/acp-session-pool.js';
+
 export function registerPersonaRoutes(router, deps = {}) {
   const json = deps.json;
   const readBody = deps.readBody;
@@ -70,6 +72,7 @@ export function registerPersonaRoutes(router, deps = {}) {
     try {
       styleDistiller?.reset?.('persona-changed', Number(getConfig()?.persona?.changedAt) || Date.now());
     } catch { /* 清空蒸馏语感失败不阻断重置主流程 */ }
+    try { resetAcpSessionPool(); } catch { /* 清空 ACP 会话池失败不阻断重置主流程 */ }
     const runs = Number(orchestrator?.activeRuns?.size ?? 0) || 0;   // chatKey -> sessionId
     log(`[persona] 换了人设：已清空 ${chats.length} 个会话的交接与线程状态`
       + (runs > 0 ? `（另有 ${runs} 个运行进行中，结束后会写回它们那轮的交接，可稍后再清一次）` : ''));

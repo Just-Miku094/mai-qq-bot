@@ -343,13 +343,19 @@ export class MaiBotLearnerManager {
 
   reset(reason = 'manual', personaChangedAt = 0) {
     this.resetEpoch += 1;
+    const preserveJargons = reason === 'persona-changed';
     const fresh = createDefaultState(this.now());
     fresh.enabled = this.state.enabled;
     fresh.mode = this.state.mode;
+    fresh.allowExpression = this.state.allowExpression;
+    fresh.allowJargon = this.state.allowJargon;
     fresh.activeHours = this.state.activeHours;
     fresh.minIntervalHours = this.state.minIntervalHours;
     fresh.maxIntervalHours = this.state.maxIntervalHours;
     fresh.personaChangedAt = Number(personaChangedAt) || 0;
+    if (preserveJargons && Array.isArray(this.state.jargons)) {
+      fresh.jargons = this.state.jargons;
+    }
     fresh.lastRunSummary = `reset:${reason}`;
     this.#save(fresh);
     return this.status();

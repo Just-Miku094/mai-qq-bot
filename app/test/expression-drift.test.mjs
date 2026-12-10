@@ -190,3 +190,25 @@ test('detects repeated queshi/ting-de/praise-echo/good-eye habits at threshold a
   assert.match(hit, /顺毛捧场/);
   assert.match(hit, /算你有眼光\/识货/);
 });
+
+test('detects pushback cliches (>=2) and comma two-half streak (>=5) while staying silent below threshold', () => {
+  const mixed = buildExpressionFeedback(collectUnits(makeRows([
+    { user: '洗脚吗', bot: ['找你们群主去'] },
+    { user: '转人工', bot: ['哪来的人工'] },
+    { user: '唱一首', bot: ['少在这儿装委屈啦，我是真唱不来'] },
+    { user: '健身了', bot: ['这么猛'] },
+    { user: '手办', bot: ['光换个头雕也太省事了吧'] }
+  ])));
+  assert.doesNotMatch(mixed, /架盾推挡腔/);
+  assert.doesNotMatch(mixed, /逗号两半句/);
+
+  const streak = buildExpressionFeedback(collectUnits(makeRows([
+    { user: '洗脚吗', bot: ['自己找群主喊去，少来逗我'] },
+    { user: '转人工', bot: ['偏不转，你能拿我怎么样'] },
+    { user: 'api', bot: ['哪来的什么 api，听不懂你在说啥'] },
+    { user: '再问', bot: ['别惦记啦，没有这东西'] },
+    { user: '装哭', bot: ['想得倒美，我是真唱不来'] }
+  ])));
+  assert.match(streak, /架盾推挡腔/);
+  assert.match(streak, /逗号两半句/);
+});

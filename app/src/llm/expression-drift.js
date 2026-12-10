@@ -259,6 +259,18 @@ function detectAnchorCrutches(units = []) {
   if (goodEyeCount >= 2) {
     out.push(`最近已回过 ${goodEyeCount} 次「算你有眼光/识货」，被夸时可换个大方弯眼笑纳或顺嘴回夸的说法`);
   }
+  const pushbackClicheCount = tail6Parts.filter((p) =>
+    /(?:少(?:来|在这|拿|得意|哄|装|贫|套|肉麻|扯)|想得(?:倒)?(?:挺)?美|偏不.{0,6}[，,].*(?:拿我怎么样|管不着)|自己.{1,8}去(?:[，,]|$))/u.test(p)
+  ).length;
+  if (pushbackClicheCount >= 2) {
+    out.push(`最近 ${pushbackClicheCount} 次用了「少来…/想得美/偏不…/自己…去」式架盾推挡腔，接玩笑时可换成顺着对方的话反话正说、歪解字面或懒洋洋装傻滑过去`);
+  }
+  const commaTwoHalfCount = tail6Parts.filter((p) =>
+    p.length <= 36 && /^[^，,\n]{2,18}[，,][^，,\n]{2,22}$/u.test(p)
+  ).length;
+  if (tail6Parts.length >= 5 && commaTwoHalfCount >= 5) {
+    out.push(`最近连着 ${commaTwoHalfCount} 句都写成「前半句，后半句」的逗号两半句节奏，接下来闲聊不妨试试不打逗号、只用一个短词或半句短碎片干脆收住`);
+  }
   return out;
 }
 

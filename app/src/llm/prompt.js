@@ -1219,7 +1219,7 @@ export function buildUserPrompt(ctx) {
   const personaChangedAt = Number(ctx.personaChangedAt ?? getConfig().persona?.changedAt) || 0;
   const personaFreshlyChanged = personaChangedAt > 0 && (now - personaChangedAt) < 24 * 60 * 60 * 1000;
   const staleNote = personaFreshlyChanged
-    ? '（注意：【角色设定】刚换过 —— 下面是换卡之前的旧记录，里面的口癖、自称、称呼都不一定还适用，一切以当前卡为准。）'
+    ? '（注意：【角色设定】刚换过 —— 下面是换卡之前的旧记录，其中你（"我"）此前的句式长短、两半句习惯、应对腔调以及里面的口癖、自称、称呼都不一定还适用，请勿顺着模仿，一切语感与节奏均以当前【角色设定】为准。）'
     : '';
   // 过去状态
   if (lifecycleContinuation) {

@@ -121,6 +121,24 @@ test('MaiBotLearnerManager defaults to jargon-only, enforces persona guardrails 
     assert.equal(dayMgr.formatForPrompt({ chatKey: 'group:900100100', recentTexts: ['抽卡又歪了'] }), '');
     assert.match(dayMgr.formatJargonForPrompt({ chatKey: 'group:900100100', recentTexts: ['我吃大保底了'] }), /大保底/);
 
+    // reset('persona-changed') preserves learned jargons and allowExpression/allowJargon toggles while clearing expressions
+    dayMgr.updateConfig({ allowExpression: true });
+    await dayMgr.runDistill({ force: true, reason: 'before-persona-reset' });
+    assert.equal(dayMgr.status().expressionCount, 1);
+    dayMgr.updateConfig({ allowExpression: false });
+    const personaReset = dayMgr.reset('persona-changed', daytimeMs + 1000);
+    assert.equal(personaReset.allowExpression, false);
+    assert.equal(personaReset.allowJargon, true);
+    assert.equal(personaReset.expressionCount, 0);
+    assert.equal(personaReset.jargonCount, 1);
+    assert.match(dayMgr.formatJargonForPrompt({ chatKey: 'group:900100100', recentTexts: ['我吃大保底了'] }), /大保底/);
+
+    // reset('manual-api') wipes both expressions and jargons
+    const fullReset = dayMgr.reset('manual-api', daytimeMs + 2000);
+    assert.equal(fullReset.expressionCount, 0);
+    assert.equal(fullReset.jargonCount, 0);
+    assert.equal(fullReset.allowExpression, false);
+
     // Both disabled skips cleanly
     dayMgr.updateConfig({ allowJargon: false });
     const bothOff = await dayMgr.runDistill({ force: true, reason: 'both-off' });
