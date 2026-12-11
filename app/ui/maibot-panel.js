@@ -73,10 +73,11 @@ import { esc } from './core/dom.js';
         <div class="hint" style="margin-top:4px">${esc(resetNote)}</div>
       </div>`;
     };
+    const gWkOfficial = wk.gemini?.source === 'google_official' && wk.gemini.remainingPct != null;
     const gWkNote = wk.gemini
-      ? (wk.gemini.source === 'google_official'
-        ? `${wk.gemini.resetCountdown || '7d'}后重置 · ${wk.gemini.paceLabel || '官方周限额'}`
-        : `近 7 天累计燃耗 ${Number(wk.gemini.burned7dTanks || 0).toFixed(2)} 罐（${Number(wk.gemini.burned7dPct || 0).toFixed(1)}%）· ${wk.gemini.policyLabel || '5h滚动'}`)
+      ? (gWkOfficial
+        ? `${wk.gemini.resetCountdown || '7d'}后重置 · 周进度 ${Number(wk.gemini.weekElapsedPct || 0).toFixed(1)}% vs 已用 ${Number(wk.gemini.usedPct || 0).toFixed(1)}% · ${wk.gemini.paceLabel || '官方周限额'}`
+        : `未返回官方周桶 · 近 7 天观测燃耗 ${Number(wk.gemini.burned7dTanks || 0).toFixed(2)} 罐（${Number(wk.gemini.burned7dPct || 0).toFixed(1)}%）`)
       : '';
     const cWkNote = wk.claude
       ? `${wk.claude.resetCountdown || '7d'}后重置 · 周进度 ${Number(wk.claude.weekElapsedPct || 0).toFixed(1)}% vs 已用 ${Number(wk.claude.usedPct || 0).toFixed(1)}% · ${wk.claude.paceLabel || '周余量充沛'}`
@@ -90,7 +91,7 @@ import { esc } from './core/dom.js';
         </div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin-bottom:8px">
           ${bar('Gemini 4 主油箱 · 5h 实时', q.gemini, 'linear-gradient(90deg,#38bdf8,#6366f1)')}
-          ${bar('Gemini 4 周视界 · 7d 燃耗', wk.gemini, 'linear-gradient(90deg,#22d3ee,#38bdf8)', gWkNote)}
+          ${bar(gWkOfficial ? 'Gemini 4 · 官方总周限额' : 'Gemini 4 周视界 · 本地观测', wk.gemini, 'linear-gradient(90deg,#22d3ee,#38bdf8)', gWkNote, gWkOfficial)}
           ${bar('Claude 5.5 副油箱 · 5h 实时', q.claude, 'linear-gradient(90deg,#c084fc,#ec4899)')}
           ${bar('Claude & GPT · 官方总周限额', wk.claude, 'linear-gradient(90deg,#a855f7,#6366f1)', cWkNote, true)}
         </div>

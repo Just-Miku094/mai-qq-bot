@@ -1,6 +1,11 @@
-// 社交星图 60fps 伪 3D 宇宙星轨 Canvas 渲染引擎（零外部依赖，浏览器 ES Module）
-// 约定：全部顶层标识符统一以 ST6M_ / st6m 开头，避免共享 vm 沙箱命名冲突；禁止出现双星号以遵守 ui-markdown-stars 门禁。
+// 社交星图 60fps 真 3D 体积神经网络 / 突触皮层观测引擎（Volumetric 3D Neural Connectome，零依赖 ES Module）
+// 架构融合：Fibonacci 球壳体积分布 + 四元数自由轨迹球旋转 + 避让型 3D 三次贝塞尔轴突 + 24 级景深分桶 + BFS 多跳突触级联放电 + 菲涅尔透光胞体。
+// 约定：全部顶层标识符以 ST6M_ / st6m 开头；禁用双星号写法以遵守 ui-markdown-stars 门禁。
 'use strict';
+
+const ST6M_TAU = Math.PI * 2;
+const ST6M_GOLD = Math.PI * (3 - Math.sqrt(5));
+const ST6M_BINS = 24;
 
 const ST6M_COLORS = {
   chat: '#38bdf8',
@@ -13,18 +18,18 @@ const ST6M_RGB = {
   chat: [56, 189, 248],
   qzone: [251, 113, 133],
   like: [251, 191, 36],
-  echo: [192, 132, 252]
+  echo: [192, 132, 252],
+  core: [251, 113, 133],
+  relay: [96, 178, 246],
+  amber: [251, 191, 36]
 };
 
-const ST6M_RINGS = [0.43, 0.69, 0.94];
-const ST6M_DEFAULT_CAM = { yaw: 0.28, pitch: 0.48, zoom: 1.0 };
-
-function st6mClamp(val, min, max) {
-  return Math.max(min, Math.min(max, val));
+function st6mClamp(x, lo, hi) {
+  return Math.max(lo, Math.min(hi, x));
 }
 
-function st6mRgba(rgb, alpha) {
-  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${st6mClamp(alpha, 0, 1).toFixed(3)})`;
+function st6mRgba(rgb, a) {
+  return `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${st6mClamp(a, 0, 1).toFixed(3)})`;
 }
 
 function st6mHash(str) {
@@ -38,11 +43,94 @@ function st6mHash(str) {
 }
 
 function st6mMakeRng(seed) {
-  let s = (seed >>> 0) || 1337;
+  let s = (seed >>> 0) || 20261212;
   return () => {
     s = (Math.imul(1664525, s) + 1013904223) >>> 0;
     return s / 4294967296;
   };
+}
+
+function st6mAdd(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+function st6mSub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+function st6mMul(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; }
+function st6mDot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+function st6mCross(a, b) {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0]
+  ];
+}
+function st6mLen(a) { return Math.hypot(a[0], a[1], a[2]); }
+function st6mUnit(a) {
+  const l = st6mLen(a) || 1;
+  return [a[0] / l, a[1] / l, a[2] / l];
+}
+function st6mMix(a, b, t) {
+  const u = 1 - t;
+  return [a[0] * u + b[0] * t, a[1] * u + b[1] * t, a[2] * u + b[2] * t];
+}
+function st6mPerp(u) {
+  return st6mUnit(st6mCross(u, Math.abs(u[1]) < 0.8 ? [0, 1, 0] : [1, 0, 0]));
+}
+
+function st6mFibonacci(i, n, r, phase = 0) {
+  const y = 1 - (2 * (i + 0.5)) / Math.max(1, n);
+  const s = Math.sqrt(Math.max(0, 1 - y * y));
+  const a = ST6M_GOLD * i + phase;
+  return [r * s * Math.cos(a), r * y, r * s * Math.sin(a)];
+}
+
+function st6mQMul(q1, q2) {
+  const [w, x, y, z] = q1;
+  const [a, b, c, d] = q2;
+  return [
+    w * a - x * b - y * c - z * d,
+    w * b + x * a + y * d - z * c,
+    w * c - x * d + y * a + z * b,
+    w * d + x * c - y * b + z * a
+  ];
+}
+
+function st6mQNorm(q) {
+  const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+}
+
+function st6mQTurn(axis, angle) {
+  const half = angle * 0.5;
+  const s = Math.sin(half);
+  return [Math.cos(half), axis[0] * s, axis[1] * s, axis[2] * s];
+}
+
+function st6mQMatrix(q) {
+  const [w, x, y, z] = q;
+  return [
+    1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+    2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+    2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)
+  ];
+}
+
+function st6mProject(p, m, cam, out) {
+  const x = p[0];
+  const y = p[1];
+  const z = p[2];
+  const rz = m[6] * x + m[7] * y + m[8] * z;
+  const denom = cam.distance - rz;
+  const safeDenom = denom > 0.35 ? denom : 0.35;
+  const scale = cam.f / safeDenom;
+  out.z = rz;
+  out.scale = scale;
+  out.sx = cam.cx + (m[0] * x + m[1] * y + m[2] * z) * scale;
+  out.sy = cam.cy - (m[3] * x + m[4] * y + m[5] * z) * scale;
+  out.depth01 = st6mClamp(0.5 + rz / 2.25, 0, 1);
+  out.visible = denom > 0.45;
+  return out;
+}
+
+function st6mBin(depth01) {
+  return Math.max(0, Math.min(ST6M_BINS - 1, Math.floor(depth01 * ST6M_BINS)));
 }
 
 function st6mPrimaryChannel(node) {
@@ -66,6 +154,332 @@ function st6mIsReducedMotion() {
   return false;
 }
 
+function st6mClearance(p, line) {
+  let best = Infinity;
+  for (let j = 1; j < line.length; j += 1) {
+    const a = line[j - 1];
+    const d = st6mSub(line[j], a);
+    const v = st6mSub(p, a);
+    const t = st6mClamp(st6mDot(v, d) / (st6mDot(d, d) || 1), 0, 1);
+    const dist = st6mLen(st6mSub(v, st6mMul(d, t)));
+    if (dist < best) best = dist;
+  }
+  return best;
+}
+
+function st6mBuildAxonCurve(nodes, aIdx, bIdx) {
+  const p = nodes[aIdx].p;
+  const q = nodes[bIdx].p;
+  const d = st6mLen(st6mSub(q, p));
+  const tangent = st6mUnit(st6mSub(q, p));
+  const u = st6mPerp(tangent);
+  const v = st6mCross(tangent, u);
+  const others = [];
+  for (let i = 0; i < nodes.length; i += 1) {
+    if (i !== aIdx && i !== bIdx && nodes[i].kind !== 2) others.push(nodes[i]);
+  }
+
+  let best = null;
+  let quality = -1;
+  const attempts = Math.min(10, others.length + 2);
+  for (let k = 0; k < attempts; k += 1) {
+    const angle = aIdx * ST6M_GOLD + bIdx * 0.73 + (k * Math.PI) / attempts;
+    const bend = st6mAdd(st6mMul(u, Math.cos(angle)), st6mMul(v, Math.sin(angle)));
+    const c1 = st6mAdd(st6mMix(p, q, 0.30), st6mMul(bend, 0.21 * d + 0.014));
+    const c2 = st6mAdd(st6mMix(p, q, 0.72), st6mMul(bend, 0.12 * d + 0.010));
+    const line = [];
+    for (let i = 0; i <= 10; i += 1) {
+      const t = i / 10;
+      const s = 1 - t;
+      const s2 = s * s;
+      const t2 = t * t;
+      line.push([
+        s2 * s * p[0] + 3 * s2 * t * c1[0] + 3 * s * t2 * c2[0] + t2 * t * q[0],
+        s2 * s * p[1] + 3 * s2 * t * c1[1] + 3 * s * t2 * c2[1] + t2 * t * q[1],
+        s2 * s * p[2] + 3 * s2 * t * c1[2] + 3 * s * t2 * c2[2] + t2 * t * q[2]
+      ]);
+    }
+    let minRatio = 99;
+    for (const o of others) {
+      const ratio = st6mClearance(o.p, line) / Math.max(0.015, o.r);
+      if (ratio < minRatio) minRatio = ratio;
+    }
+    if (minRatio > quality) {
+      best = line;
+      quality = minRatio;
+    }
+    if (minRatio >= 1.35) break;
+  }
+
+  const root = best[8];
+  const dir = st6mUnit(st6mSub(best[9], root));
+  const tip = st6mAdd(best[9], st6mMul(st6mPerp(dir), Math.min(0.055, 0.22 * d)));
+  const fork = [root, st6mMix(best[9], tip, 0.38), tip];
+  const arc = [0];
+  for (let i = 1; i < best.length; i += 1) {
+    arc.push(arc[i - 1] + st6mLen(st6mSub(best[i], best[i - 1])));
+  }
+  return {
+    line: best,
+    arc,
+    L: arc[arc.length - 1] || 0.01,
+    fork
+  };
+}
+
+function st6mBuildDendrites(pos, r, seed, count) {
+  const rng = st6mMakeRng(seed);
+  const list = [];
+  for (let i = 0; i < count; i += 1) {
+    const dir = st6mUnit([rng() - 0.5, rng() - 0.5, rng() - 0.5]);
+    const ortho = st6mPerp(dir);
+    const len = r * (2.2 + rng() * 1.9);
+    const p0 = st6mAdd(pos, st6mMul(dir, r * 0.92));
+    const p1 = st6mAdd(pos, st6mAdd(st6mMul(dir, len * 0.55), st6mMul(ortho, (rng() - 0.5) * len * 0.45)));
+    const p2 = st6mAdd(pos, st6mAdd(st6mMul(dir, len), st6mMul(ortho, (rng() - 0.5) * len * 0.65)));
+    list.push({ p0, p1, p2, phase: rng() * ST6M_TAU });
+  }
+  return list;
+}
+
+function st6mBuildGraph(rawFriends, prevDimMap) {
+  const list = Array.isArray(rawFriends) ? rawFriends : [];
+  const scores = list.map((f) => Number(f.totalScore) || 10);
+  const low = scores.length ? Math.min(...scores) : 0;
+  const high = scores.length ? Math.max(...scores) : 100;
+  const span = Math.max(1, high - low);
+
+  // kind: 0 = 02 核心核团, 1 = 好友主神经元, 2 = 皮层中继中间神经元
+  const coreNode = {
+    idx: 0,
+    id: '02',
+    uin: '02',
+    kind: 0,
+    name: '02',
+    score: 100,
+    isAdmin: false,
+    channels: ['chat', 'qzone', 'like', 'echo'],
+    primaryCh: 'qzone',
+    rgb: ST6M_RGB.core,
+    color: ST6M_COLORS.qzone,
+    p: [0, 0, 0],
+    r: 0.088,
+    p2: {},
+    hit: -99,
+    pending: Infinity,
+    dimFactor: 1,
+    dendrites: st6mBuildDendrites([0, 0, 0], 0.088, 202, 8),
+    raw: null
+  };
+
+  const nodes = [coreNode];
+  const nFriends = list.length;
+
+  list.forEach((f, i) => {
+    const score = Number(f.totalScore) || 10;
+    const norm = 1 - (score - low) / span; // 0 = 最高共鸣(内壳), 1 = 较低共鸣(外壳)
+    const h = st6mHash(f.uin || f.name || i);
+    const shell = Math.min(2, Math.floor(norm * 2.99));
+    const jitterR = ((h % 100) / 100 - 0.5) * 0.09;
+    const radius = st6mClamp(0.42 + shell * 0.17 + norm * 0.16 + jitterR, 0.36, 0.96);
+    const pos = st6mFibonacci(i, Math.max(1, nFriends), radius, 0.45);
+    const primaryCh = st6mPrimaryChannel(f);
+    const rgb = f.isAdmin ? ST6M_RGB.qzone : (ST6M_RGB[primaryCh] || ST6M_RGB.chat);
+    const chs = Array.isArray(f.channels) && f.channels.length ? f.channels : ['chat'];
+    const r = st6mClamp(0.036 + (1 - norm) * 0.018 + (f.isAdmin ? 0.008 : 0), 0.030, 0.062);
+    const uin = String(f.uin || '');
+    nodes.push({
+      idx: nodes.length,
+      id: uin,
+      uin,
+      kind: 1,
+      name: String(f.name || '好友'),
+      score,
+      isAdmin: Boolean(f.isAdmin),
+      channels: chs,
+      chSet: new Set(chs),
+      primaryCh,
+      rgb,
+      color: ST6M_COLORS[primaryCh] || ST6M_COLORS.chat,
+      p: pos,
+      r,
+      p2: {},
+      hit: -99,
+      pending: Infinity,
+      dimFactor: prevDimMap?.get(uin) ?? 1,
+      dendrites: st6mBuildDendrites(pos, r, h, f.isAdmin ? 7 : 5),
+      vesiclePhase: ((h >> 6) % 628) / 100,
+      raw: f
+    });
+  });
+
+  // 42 个 3D 体积皮层中继神经元：前 3 个为近核枢纽，后 39 个按球体体积均匀铺满三维空间
+  const relayStart = nodes.length;
+  const relayCount = 42;
+  const hubs = [0];
+  for (let i = 0; i < relayCount; i += 1) {
+    const isHub = i < 3;
+    const r = isHub
+      ? 0.27
+      : Math.cbrt(0.04 + 0.94 * (((17 * (i - 3)) % 39 + 0.5) / 39));
+    const pos = isHub
+      ? st6mFibonacci(i, 3, r, 1.35)
+      : st6mFibonacci(i - 3, 39, r, 1.85);
+    const idx = nodes.length;
+    if (isHub) hubs.push(idx);
+    nodes.push({
+      idx,
+      id: `relay-${i}`,
+      uin: '',
+      kind: 2,
+      isHub,
+      name: '',
+      score: 0,
+      isAdmin: false,
+      channels: [],
+      chSet: new Set(),
+      primaryCh: 'chat',
+      rgb: isHub ? [147, 197, 253] : ST6M_RGB.relay,
+      color: '#60b2f6',
+      p: pos,
+      r: isHub ? 0.017 : 0.011,
+      p2: {},
+      hit: -99,
+      pending: Infinity,
+      dimFactor: 1,
+      dendrites: [],
+      raw: null
+    });
+  }
+
+  const friendIds = [];
+  for (let i = 1; i < relayStart; i += 1) friendIds.push(i);
+  const relayIds = [];
+  for (let i = relayStart; i < nodes.length; i += 1) relayIds.push(i);
+
+  const near = (i, pool) => pool
+    .filter((j) => j !== i)
+    .map((j) => [j, st6mLen(st6mSub(nodes[i].p, nodes[j].p))])
+    .sort((a, b) => a[1] - b[1]);
+
+  const adj = nodes.map(() => []);
+  const edges = [];
+  const pairMap = new Map();
+
+  function link(a, b, edgeKind) {
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    const key = lo * nodes.length + hi;
+    if (pairMap.has(key)) return pairMap.get(key);
+    const curve = st6mBuildAxonCurve(nodes, a, b);
+    const aNode = nodes[a];
+    const bNode = nodes[b];
+    const isAdminEdge = aNode.isAdmin || bNode.isAdmin;
+    const mainNode = aNode.kind === 1 ? aNode : (bNode.kind === 1 ? bNode : aNode);
+    const e = {
+      a,
+      b,
+      edgeKind, // 'core' | 'friend' | 'mesh'
+      isAdminEdge,
+      rgb: isAdminEdge ? ST6M_RGB.qzone : mainNode.rgb,
+      ...curve,
+      p: curve.line.map(() => ({})),
+      fp: curve.fork.map(() => ({})),
+      duration: 0.24 + curve.L / 1.05
+    };
+    adj[a].push([b, e]);
+    adj[b].push([a, e]);
+    edges.push(e);
+    pairMap.set(key, e);
+    return e;
+  }
+
+  // 02 与 3 个皮层内枢纽形成中央神经核团互连
+  for (let i = 0; i < hubs.length; i += 1) {
+    for (let j = i + 1; j < hubs.length; j += 1) {
+      link(hubs[i], hubs[j], 'core');
+    }
+  }
+
+  const routes = [];
+  for (let idx = 0; idx < friendIds.length; idx += 1) {
+    const i = friendIds[idx];
+    const nearestHub = near(i, hubs)[0]?.[0] ?? 0;
+    const directCore = nodes[i].isAdmin || st6mLen(nodes[i].p) < 0.56;
+    if (directCore) {
+      const e0 = link(0, i, 'core');
+      routes.push({
+        nodes: [0, i],
+        edges: [e0],
+        next: idx * 0.22 + 0.35,
+        reverse: idx % 2 === 1
+      });
+    } else {
+      const eHub = link(0, nearestHub, 'core');
+      const eLeg = link(nearestHub, i, 'core');
+      routes.push({
+        nodes: [0, nearestHub, i],
+        edges: [eHub, eLeg],
+        next: idx * 0.24 + 0.4,
+        reverse: idx % 2 === 1
+      });
+    }
+
+    // 好友神经元间的 3D kNN + 共享通道突触连接
+    const candidates = near(i, friendIds).slice(0, 6);
+    const ranked = candidates.map(([j, dist]) => {
+      let shared = 0;
+      for (const c of nodes[i].chSet) {
+        if (nodes[j].chSet.has(c)) shared += 1;
+      }
+      const affinity = 0.48 / (0.18 + dist) + shared / (1 + 2.4 * dist);
+      return [j, affinity];
+    }).sort((a, b) => b[1] - a[1]);
+
+    const maxFriends = ranked.slice(0, 3);
+    for (const [j] of maxFriends) {
+      link(i, j, 'friend');
+    }
+
+    // 每个好友连接 2 个最近皮层中继，织成丰满立体的 3D 体积神经网络
+    const nearRelays = near(i, relayIds).slice(0, 2);
+    for (const [rIdx, dist] of nearRelays) {
+      if (dist < 0.64) link(i, rIdx, 'mesh');
+    }
+  }
+
+  // 皮层中继神经元按 3D 空间近邻连结（严格度数与距离剪枝，保持通透不糊）
+  for (const rIdx of relayIds) {
+    if (!nodes[rIdx].isHub) {
+      const nHub = near(rIdx, hubs)[0];
+      if (nHub && nHub[1] < 0.65) link(rIdx, nHub[0], 'mesh');
+    }
+    const nearRelays = near(rIdx, relayIds).slice(0, 2);
+    for (const [other, dist] of nearRelays) {
+      if (dist < 0.54 && adj[rIdx].length < 5 && adj[other].length < 5) {
+        link(rIdx, other, 'mesh');
+      }
+    }
+  }
+
+  const uinToIdx = new Map();
+  for (const n of nodes) {
+    if (n.uin) uinToIdx.set(n.uin, n.idx);
+  }
+  const stageDur = Math.max(0.32, ...edges.map((e) => e.duration)) * 0.72;
+
+  return {
+    nodes,
+    edges,
+    adj,
+    routes,
+    friendCount: friendIds.length,
+    relayCount,
+    uinToIdx,
+    stageDur
+  };
+}
+
 function st6mBuildBackdrop(width, height, dpr) {
   if (typeof document === 'undefined' || width <= 0 || height <= 0) return null;
   const off = document.createElement('canvas');
@@ -75,194 +489,62 @@ function st6mBuildBackdrop(width, height, dpr) {
   if (!ctx) return null;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  const cx = width * 0.5;
-  const cy = height * 0.5;
-  const maxR = Math.hypot(width, height) * 0.66;
+  const cx = width * 0.46;
+  const cy = height * 0.44;
+  const maxR = Math.hypot(width, height) * 0.72;
 
-  const baseGrad = ctx.createRadialGradient(cx, cy * 0.86, 12, cx, cy, maxR);
-  baseGrad.addColorStop(0, '#142048');
-  baseGrad.addColorStop(0.42, '#0a102a');
-  baseGrad.addColorStop(0.78, '#060a1c');
-  baseGrad.addColorStop(1, '#040713');
-  ctx.fillStyle = baseGrad;
+  // 深邃神经皮层暗场
+  const base = ctx.createRadialGradient(cx, cy, 10, width * 0.5, height * 0.5, maxR);
+  base.addColorStop(0, '#0d152c');
+  base.addColorStop(0.45, '#070b1a');
+  base.addColorStop(0.82, '#040610');
+  base.addColorStop(1, '#020308');
+  ctx.fillStyle = base;
   ctx.fillRect(0, 0, width, height);
 
-  const clouds = [
-    { x: width * 0.24, y: height * 0.28, r: maxR * 0.56, col: [251, 113, 133], a: 0.145 },
-    { x: width * 0.78, y: height * 0.70, r: maxR * 0.62, col: [168, 85, 247], a: 0.155 },
-    { x: width * 0.76, y: height * 0.22, r: maxR * 0.48, col: [56, 189, 248], a: 0.125 },
-    { x: width * 0.30, y: height * 0.78, r: maxR * 0.42, col: [251, 191, 36], a: 0.055 }
+  // 克制的低透明度体积神经雾
+  const mists = [
+    { x: width * 0.32, y: height * 0.34, r: maxR * 0.54, col: [251, 113, 133], a: 0.075 },
+    { x: width * 0.72, y: height * 0.62, r: maxR * 0.58, col: [139, 92, 246], a: 0.085 },
+    { x: width * 0.66, y: height * 0.26, r: maxR * 0.48, col: [56, 189, 248], a: 0.070 },
+    { x: width * 0.28, y: height * 0.74, r: maxR * 0.42, col: [34, 211, 238], a: 0.045 }
   ];
-  for (const c of clouds) {
-    const g = ctx.createRadialGradient(c.x, c.y, 0, c.x, c.y, c.r);
-    g.addColorStop(0, st6mRgba(c.col, c.a));
-    g.addColorStop(0.5, st6mRgba(c.col, c.a * 0.32));
-    g.addColorStop(1, st6mRgba(c.col, 0));
+  ctx.save();
+  ctx.globalCompositeOperation = 'screen';
+  for (const m of mists) {
+    const g = ctx.createRadialGradient(m.x, m.y, 0, m.x, m.y, m.r);
+    g.addColorStop(0, st6mRgba(m.col, m.a));
+    g.addColorStop(0.55, st6mRgba(m.col, m.a * 0.3));
+    g.addColorStop(1, st6mRgba(m.col, 0));
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, width, height);
   }
+  ctx.restore();
 
-  const rng = st6mMakeRng(90210);
-  for (let i = 0; i < 90; i += 1) {
-    const sx = rng() * width;
-    const sy = rng() * height;
-    const sr = 0.4 + rng() * 0.9;
-    ctx.fillStyle = `rgba(219,234,254,${(0.08 + rng() * 0.22).toFixed(3)})`;
-    ctx.beginPath();
-    ctx.arc(sx, sy, sr, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const vig = ctx.createRadialGradient(cx, cy, maxR * 0.44, cx, cy, maxR * 0.98);
-  vig.addColorStop(0, 'rgba(3,6,18,0)');
-  vig.addColorStop(1, 'rgba(2,5,16,0.52)');
+  // 四角电影级暗角
+  const vig = ctx.createRadialGradient(width * 0.5, height * 0.5, maxR * 0.36, width * 0.5, height * 0.5, maxR * 0.96);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(0,0,0,0.56)');
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);
   return off;
 }
 
-function st6mCreateStarfield(count) {
-  const rng = st6mMakeRng(20261211);
-  const palette = ['#e2e8f0', '#bae6fd', '#fbcfe8', '#ddd6fe', '#fde68a'];
-  const list = [];
+function st6mCreateDust(count) {
+  const rng = st6mMakeRng(12122026);
+  const out = [];
   for (let i = 0; i < count; i += 1) {
-    const layer = i % 3;
-    list.push({
-      nx: rng(),
-      ny: rng(),
-      depth: layer === 0 ? 0.18 : (layer === 1 ? 0.40 : 0.68),
-      size: layer === 0 ? 0.65 + rng() * 0.7 : (layer === 1 ? 0.9 + rng() * 0.9 : 1.1 + rng() * 1.15),
-      phase: rng() * Math.PI * 2,
-      speed: 0.8 + rng() * 2.1,
-      baseAlpha: 0.24 + rng() * 0.56,
-      color: palette[Math.floor(rng() * palette.length)],
-      sparkle: i < 14
+    // 在半径 0.35..1.55 的三维空间内散布“组织液微尘”，提供强烈 3D 旋转视差
+    const r = 0.42 + rng() * 1.15;
+    const p = st6mFibonacci(i, count, r, rng() * 0.5);
+    out.push({
+      p,
+      size: 0.6 + rng() * 1.15,
+      alpha: 0.08 + rng() * 0.16,
+      tint: i % 5 === 0 ? [251, 182, 206] : (i % 3 === 0 ? [186, 230, 253] : [196, 181, 253])
     });
   }
-  return list;
-}
-
-function st6mBuildLayout(rawNodes, prevItems) {
-  const prevMap = new Map();
-  if (Array.isArray(prevItems)) {
-    for (const p of prevItems) prevMap.set(p.uin, p);
-  }
-  const list = Array.isArray(rawNodes) ? rawNodes : [];
-  const total = list.length;
-  const items = list.map((node, idx) => {
-    const ring = idx < 5 ? 0 : (idx < 12 ? 1 : 2);
-    const ringCount = ring === 0
-      ? Math.min(5, total)
-      : (ring === 1 ? Math.min(7, Math.max(1, total - 5)) : Math.max(1, total - 12));
-    const ringIdx = ring === 0 ? idx : (ring === 1 ? idx - 5 : idx - 12);
-    const h = st6mHash(node.uin || node.name || idx);
-    const jitter = ((h % 1000) / 1000 - 0.5) * 0.18;
-    const ringOffset = ring === 0 ? -Math.PI * 0.42 : (ring === 1 ? 0.34 : -0.18);
-    const baseAngle = ringOffset + (ringIdx / Math.max(1, ringCount)) * Math.PI * 2 + jitter;
-    const score = Number(node.totalScore) || 10;
-    const primaryCh = st6mPrimaryChannel(node);
-    const chs = Array.isArray(node.channels) && node.channels.length ? node.channels : ['chat'];
-    const photonCount = score >= 50 ? 2 : 1;
-    const photons = [];
-    for (let p = 0; p < photonCount; p += 1) {
-      photons.push({
-        offset: ((h % 97) / 97 + p / photonCount) % 1,
-        speed: 0.16 + ((h >> 4) % 10) * 0.011 + (ring === 0 ? 0.05 : 0),
-        reverse: p % 2 === 1
-      });
-    }
-    const uin = String(node.uin || '');
-    const old = prevMap.get(uin);
-    return {
-      uin,
-      node,
-      idx,
-      ring,
-      radiusRatio: ST6M_RINGS[ring],
-      baseAngle,
-      yRatio: (((h >> 8) % 100) / 100 - 0.5) * 0.15,
-      orbitDrift: (ring === 0 ? 0.022 : (ring === 1 ? 0.014 : 0.009)) * (ring === 1 ? -1 : 1),
-      score,
-      primaryCh,
-      color: ST6M_COLORS[primaryCh] || ST6M_COLORS.chat,
-      rgb: ST6M_RGB[primaryCh] || ST6M_RGB.chat,
-      channels: chs,
-      radius: st6mClamp(6.8 + score * 0.095 + (node.isAdmin ? 2.2 : 0), 7.2, 16.5),
-      arcLift: (idx % 2 === 0 ? 1 : -1) * (0.14 + (ring * 0.05)),
-      satPhase: ((h >> 12) % 628) / 100,
-      photons,
-      flash: old ? old.flash : 0,
-      dimFactor: old ? old.dimFactor : 1
-    };
-  });
-
-  const webLinks = [];
-  for (let i = 0; i < items.length; i += 1) {
-    for (let j = i + 1; j < items.length; j += 1) {
-      const a = items[i];
-      const b = items[j];
-      if (Math.abs(a.ring - b.ring) > 1) continue;
-      let shared = 0;
-      for (const ch of a.channels) {
-        if (b.channels.includes(ch)) shared += 1;
-      }
-      if (shared < 2) continue;
-      const dAng = Math.abs(Math.atan2(Math.sin(a.baseAngle - b.baseAngle), Math.cos(a.baseAngle - b.baseAngle)));
-      if (dAng < 1.35) {
-        webLinks.push({ a, b, shared, strength: shared * 0.4 + (1.35 - dAng) * 0.3 });
-      }
-    }
-  }
-  webLinks.sort((x, y) => y.strength - x.strength);
-  return { items, webLinks: webLinks.slice(0, 16) };
-}
-
-function st6mProject(x, y, z, cam, cx, cy, baseR) {
-  const cosY = Math.cos(cam.yaw);
-  const sinY = Math.sin(cam.yaw);
-  const rx = x * cosY - z * sinY;
-  const rz1 = x * sinY + z * cosY;
-
-  const cosP = Math.cos(cam.pitch);
-  const sinP = Math.sin(cam.pitch);
-  const ry = y * cosP - rz1 * sinP;
-  const rz = y * sinP + rz1 * cosP;
-
-  const fov = 780;
-  const camDist = 660 / cam.zoom;
-  const depth = camDist + rz;
-  if (depth <= 70) {
-    return { sx: cx, sy: cy, scale: 0.1, z: rz, visible: false, depthAlpha: 0 };
-  }
-  const persp = fov / depth;
-  const sx = cx + rx * persp;
-  const sy = cy + ry * persp;
-  const normZ = st6mClamp(rz / Math.max(120, baseR), -1, 1);
-  const depthAlpha = st6mClamp(1 - (normZ + 1) * 0.24, 0.46, 1);
-  return { sx, sy, scale: persp, z: rz, visible: true, depthAlpha };
-}
-
-function st6mQuadPoint(x0, y0, cx, cy, x1, y1, t) {
-  const mt = 1 - t;
-  return {
-    x: mt * mt * x0 + 2 * mt * t * cx + t * t * x1,
-    y: mt * mt * y0 + 2 * mt * t * cy + t * t * y1
-  };
-}
-
-function st6mDrawRoundedRect(ctx, x, y, w, h, r) {
-  const rad = Math.min(r, w * 0.5, h * 0.5);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.lineTo(x + w - rad, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
-  ctx.lineTo(x + w, y + h - rad);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
-  ctx.lineTo(x + rad, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
-  ctx.lineTo(x, y + rad);
-  ctx.quadraticCurveTo(x, y, x + rad, y);
-  ctx.closePath();
+  return out;
 }
 
 function st6mMakeNoopController() {
@@ -285,9 +567,7 @@ function st6MountStarMap(canvas, options = {}) {
     return st6mMakeNoopController();
   }
   const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    return st6mMakeNoopController();
-  }
+  if (!ctx) return st6mMakeNoopController();
 
   const callbacks = {
     onSelect: typeof options.onSelect === 'function' ? options.onSelect : null,
@@ -312,816 +592,498 @@ function st6MountStarMap(canvas, options = {}) {
   let hoveredUin = '';
   let autoOrbit = options.autoOrbit !== false;
 
-  let layout = st6mBuildLayout(options.nodes || [], null);
-  const bgStars = st6mCreateStarfield(126);
+  let graph = st6mBuildGraph(options.nodes || [], null);
+  const dust = st6mCreateDust(150);
   const labelWidthCache = new Map();
-  const meteors = [];
-  const particles = [];
-  const shockwaves = [];
-  const pulseWaves = [];
-  let nextMeteorIn = 2.4;
-  let pulseOverdrive = 0;
-  let projectedCache = [];
-  let lastCoreProj = { sx: 320, sy: 240, visible: false };
+  let pulses = [];
+  const sparks = [];
+  const dustProj = { sx: 0, sy: 0, z: 0, scale: 1, depth01: 0.5, visible: true };
+  const tmpPtA = { sx: 0, sy: 0, z: 0, scale: 1, depth01: 0.5, visible: true };
+  const tmpPtB = { sx: 0, sy: 0, z: 0, scale: 1, depth01: 0.5, visible: true };
 
-  const cam = { ...ST6M_DEFAULT_CAM, tiltYaw: 0, tiltPitch: 0 };
-  const targetCam = { ...ST6M_DEFAULT_CAM, tiltYaw: 0, tiltPitch: 0 };
+  // 初始四元数：优雅 3D 仰俯侧角，立刻展现完整纵深
+  const DEFAULT_Q = st6mQNorm(st6mQMul(st6mQTurn([1, 0, 0], 0.34), st6mQTurn([0, 1, 0], -0.42)));
+  let quat = DEFAULT_Q.slice();
+  let spinAxis = [0, 1, 0];
+  let spinSpeed = 0;
+  let zoom = 1.0;
+  let targetZoom = 1.0;
+  let lastInteractTime = -10;
+  let resetAnim = 0;
 
   const drag = {
     active: false,
     moved: false,
     pointerId: null,
+    pointerType: 'mouse',
+    rect: null,
+    v: [0, 0, 1],
     startX: 0,
     startY: 0,
     lastX: 0,
-    lastY: 0,
-    pointerType: 'mouse'
+    lastTime: 0
   };
 
-  function nodeMatchesFilter(item) {
+  const bins = Array.from({ length: ST6M_BINS }, () => ({
+    mesh: [],
+    main: [],
+    pulse: [],
+    soma: []
+  }));
+
+  function nodeMatchesFilter(n) {
+    if (n.kind !== 1) return true;
     if (!filterChannel || filterChannel === 'all') return true;
-    return item.channels.includes(filterChannel);
+    return n.chSet.has(filterChannel);
   }
 
-  function spawnBurst(sx, sy, rgb, count, ringScale) {
-    shockwaves.push({
-      x: sx,
-      y: sy,
-      r: 8,
-      maxR: 46 * (ringScale || 1),
-      life: 0,
-      dur: 0.72,
-      rgb
+  function isNeighborOfFocused(nodeIdx, focusIdx) {
+    if (focusIdx < 0) return false;
+    if (nodeIdx === focusIdx || nodeIdx === 0) return true;
+    for (const [nb] of graph.adj[focusIdx]) {
+      if (nb === nodeIdx) return true;
+    }
+    return false;
+  }
+
+  function pushPulse(e, from, start, duration, rgb, cascade) {
+    pulses.push({
+      e,
+      from,
+      start,
+      end: start + duration,
+      rgb: rgb || e.rgb,
+      cascade: Boolean(cascade)
     });
-    shockwaves.push({
-      x: sx,
-      y: sy,
-      r: 4,
-      maxR: 28 * (ringScale || 1),
-      life: 0,
-      dur: 0.52,
-      rgb: [255, 255, 255]
-    });
+    if (pulses.length > 96) {
+      pulses.splice(0, pulses.length - 96);
+    }
+  }
+
+  function spawnSynapseSparks(sx, sy, rgb, count) {
     for (let i = 0; i < count; i += 1) {
-      const ang = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
-      const spd = 42 + Math.random() * 115;
-      particles.push({
+      const a = (ST6M_TAU * i) / count + (Math.random() - 0.5) * 0.5;
+      const spd = 24 + Math.random() * 72;
+      sparks.push({
         x: sx,
         y: sy,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        size: 1.1 + Math.random() * 2.1,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        size: 0.9 + Math.random() * 1.5,
         life: 0,
-        dur: 0.45 + Math.random() * 0.45,
-        rgb: i % 4 === 0 ? [255, 255, 255] : rgb
+        dur: 0.36 + Math.random() * 0.32,
+        rgb: i % 3 === 0 ? [255, 255, 255] : rgb
       });
     }
-    if (particles.length > 180) {
-      particles.splice(0, particles.length - 180);
+    if (sparks.length > 120) {
+      sparks.splice(0, sparks.length - 120);
     }
   }
 
-  function spawnMeteor() {
-    const fromLeft = Math.random() > 0.42;
-    const sx = fromLeft ? width * (0.06 + Math.random() * 0.45) : width * (0.55 + Math.random() * 0.4);
-    const sy = height * (0.04 + Math.random() * 0.34);
-    const ang = fromLeft ? (0.34 + Math.random() * 0.32) : (Math.PI - 0.34 - Math.random() * 0.32);
-    const spd = 320 + Math.random() * 220;
-    const tints = [[186, 230, 253], [251, 182, 206], [221, 214, 254]];
-    meteors.push({
-      x: sx,
-      y: sy,
-      vx: Math.cos(ang) * spd,
-      vy: Math.sin(ang) * spd,
-      len: 52 + Math.random() * 54,
-      life: 0,
-      dur: 0.72 + Math.random() * 0.48,
-      rgb: tints[Math.floor(Math.random() * tints.length)]
-    });
+  // 真实 3D 图上 BFS 多跳突触级联放电
+  function fireCascade(startUin = '02') {
+    if (destroyed) return;
+    const root = graph.uinToIdx.get(String(startUin || '02')) ?? 0;
+    const t = simTime;
+    const hops = new Int8Array(graph.nodes.length);
+    hops.fill(-1);
+    const queue = [root];
+    hops[root] = 0;
+    graph.nodes[root].hit = t;
+    if (graph.nodes[root].p2?.visible) {
+      spawnSynapseSparks(graph.nodes[root].p2.sx, graph.nodes[root].p2.sy, graph.nodes[root].rgb, 14);
+    }
+
+    for (const n of graph.nodes) n.pending = Infinity;
+
+    for (let i = 0; i < queue.length; i += 1) {
+      const a = queue[i];
+      if (hops[a] >= 3) continue;
+      for (const [b] of graph.adj[a]) {
+        if (hops[b] < 0) {
+          hops[b] = hops[a] + 1;
+          queue.push(b);
+        }
+      }
+    }
+
+    const stage = graph.stageDur;
+    for (const e of graph.edges) {
+      const ha = hops[e.a];
+      const hb = hops[e.b];
+      if (ha < 0 || hb < 0 || Math.abs(ha - hb) !== 1) continue;
+      const from = ha < hb ? e.a : e.b;
+      const to = from === e.a ? e.b : e.a;
+      const start = t + hops[from] * stage * 0.78;
+      const dur = stage * 0.92;
+      const waveRgb = hops[from] === 0 ? ST6M_RGB.core : (e.edgeKind === 'mesh' ? ST6M_RGB.chat : e.rgb);
+      pushPulse(e, from, start, dur, waveRgb, true);
+      graph.nodes[to].pending = Math.min(graph.nodes[to].pending, start + dur);
+    }
+    if (reducedMotion) startLoop();
   }
 
-  function getBaseRadius() {
-    return Math.max(106, Math.min(width, height) * 0.415);
-  }
-
-  function computeProjections(curCam) {
-    const cx = width * 0.5;
-    const cy = height * 0.52;
-    const baseR = getBaseRadius();
-    const viewCam = {
-      yaw: curCam.yaw + curCam.tiltYaw,
-      pitch: st6mClamp(curCam.pitch + curCam.tiltPitch, 0.14, 1.15),
-      zoom: curCam.zoom
+  function makeViewFn(m, cam) {
+    const a = 0.022 * Math.sin(simTime * 0.84);
+    const b = 0.018 * Math.sin(simTime * 0.62);
+    const c = 0.020 * Math.cos(simTime * 0.74);
+    const warped = [0, 0, 0];
+    return (pt, out) => {
+      warped[0] = (1 + a) * pt[0] + b * pt[2];
+      warped[1] = (1 - b) * pt[1] + c * pt[0];
+      warped[2] = (1 + c) * pt[2] + a * pt[1];
+      return st6mProject(warped, m, cam, out);
     };
-    const coreProj = st6mProject(0, 0, 0, viewCam, cx, cy, baseR);
-    const list = layout.items.map((item) => {
-      const ang = item.baseAngle + simTime * item.orbitDrift;
-      const orbitR = item.radiusRatio * baseR;
-      const x = Math.cos(ang) * orbitR;
-      const z = Math.sin(ang) * orbitR;
-      const y = item.yRatio * baseR + Math.sin(simTime * 1.2 + item.satPhase) * 3.5;
-      const proj = st6mProject(x, y, z, viewCam, cx, cy, baseR);
-      const radiusScale = width < 480 ? 0.68 : 0.78;
-      return {
-        item,
-        x,
-        y,
-        z,
-        ang,
-        orbitR,
-        proj,
-        screenR: Math.max(4.8, item.radius * proj.scale * radiusScale)
-      };
-    });
-    return { cx, cy, baseR, viewCam, coreProj, list };
   }
 
-  function drawStarfield(viewCam) {
-    const shiftX = Math.sin(viewCam.yaw) * 26;
-    const shiftY = (viewCam.pitch - ST6M_DEFAULT_CAM.pitch) * 38;
-    for (const st of bgStars) {
-      let sx = (st.nx * width - shiftX * st.depth) % width;
-      let sy = (st.ny * height - shiftY * st.depth) % height;
-      if (sx < 0) sx += width;
-      if (sy < 0) sy += height;
-      const tw = 0.58 + 0.42 * Math.sin(simTime * st.speed + st.phase);
-      const alpha = st.baseAlpha * tw;
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = st.color;
+  function drawDust(view) {
+    for (const d of dust) {
+      view(d.p, dustProj);
+      if (!dustProj.visible) continue;
+      const f = dustProj.depth01;
+      const alpha = d.alpha * (0.25 + 0.75 * f * f);
+      if (alpha < 0.015) continue;
+      const rad = Math.max(0.5, d.size * (0.45 + 0.75 * f));
+      ctx.fillStyle = st6mRgba(d.tint, alpha);
       ctx.beginPath();
-      ctx.arc(sx, sy, st.size, 0, Math.PI * 2);
+      ctx.arc(dustProj.sx, dustProj.sy, rad, 0, ST6M_TAU);
       ctx.fill();
-      if (st.sparkle && tw > 0.72) {
-        const arm = st.size * 3.2 * tw;
-        ctx.strokeStyle = st.color;
-        ctx.lineWidth = 0.7;
-        ctx.beginPath();
-        ctx.moveTo(sx - arm, sy);
-        ctx.lineTo(sx + arm, sy);
-        ctx.moveTo(sx, sy - arm);
-        ctx.lineTo(sx, sy + arm);
-        ctx.stroke();
-      }
-    }
-    ctx.globalAlpha = 1;
-
-    if (meteors.length) {
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      for (const m of meteors) {
-        const p = m.life / m.dur;
-        const fade = p < 0.2 ? p / 0.2 : Math.max(0, 1 - (p - 0.2) / 0.8);
-        const speed = Math.hypot(m.vx, m.vy) || 1;
-        const tx = m.x - (m.vx / speed) * m.len;
-        const ty = m.y - (m.vy / speed) * m.len;
-        const g = ctx.createLinearGradient(m.x, m.y, tx, ty);
-        g.addColorStop(0, st6mRgba([255, 255, 255], 0.9 * fade));
-        g.addColorStop(0.28, st6mRgba(m.rgb, 0.65 * fade));
-        g.addColorStop(1, st6mRgba(m.rgb, 0));
-        ctx.strokeStyle = g;
-        ctx.lineWidth = 1.8;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(m.x, m.y);
-        ctx.lineTo(tx, ty);
-        ctx.stroke();
-      }
-      ctx.restore();
     }
   }
 
-  function drawOrbits(frame) {
-    const { cx, cy, baseR, viewCam } = frame;
+  function drawFresnelSoma(n, fog, hit, focusDim, isSelected, isHovered) {
+    const { sx, sy, scale } = n.p2;
+    const baseR = Math.max(n.kind === 2 ? 1.5 : 5.5, n.r * scale);
+    const emph = isSelected || isHovered;
+    const r = baseR * (1 + hit * 0.24) * (emph ? 1.18 : 1);
+    const alpha = st6mClamp(fog * focusDim, 0.08, 1);
 
-    ctx.save();
-    ctx.lineWidth = 0.7;
-    for (let i = 0; i < 12; i += 1) {
-      const a = (i / 12) * Math.PI * 2;
-      const p0 = st6mProject(Math.cos(a) * baseR * 0.16, 0, Math.sin(a) * baseR * 0.16, viewCam, cx, cy, baseR);
-      const p1 = st6mProject(Math.cos(a) * baseR * 0.96, 0, Math.sin(a) * baseR * 0.96, viewCam, cx, cy, baseR);
-      if (!p0.visible || !p1.visible) continue;
-      ctx.strokeStyle = i % 3 === 0 ? 'rgba(125,211,252,0.11)' : 'rgba(148,163,184,0.055)';
-      ctx.beginPath();
-      ctx.moveTo(p0.sx, p0.sy);
-      ctx.lineTo(p1.sx, p1.sy);
-      ctx.stroke();
-    }
-
-    const ringColors = [
-      [251, 113, 133],
-      [56, 189, 248],
-      [192, 132, 252]
-    ];
-    const segs = 72;
-
-    for (let rIdx = 0; rIdx < ST6M_RINGS.length; rIdx += 1) {
-      const r = ST6M_RINGS[rIdx] * baseR;
-      const col = ringColors[rIdx];
-      const pts = [];
-      for (let i = 0; i <= segs; i += 1) {
-        const a = (i / segs) * Math.PI * 2;
-        pts.push(st6mProject(Math.cos(a) * r, 0, Math.sin(a) * r, viewCam, cx, cy, baseR));
-      }
-
-      for (let i = 0; i < segs; i += 1) {
-        const p0 = pts[i];
-        const p1 = pts[i + 1];
-        if (!p0.visible || !p1.visible) continue;
-        const alpha = (0.11 + (p0.depthAlpha - 0.45) * 0.30) * (rIdx === 0 ? 1.15 : 0.95);
-        ctx.strokeStyle = st6mRgba(col, alpha);
-        ctx.lineWidth = rIdx === 0 ? 1.2 : 1.0;
-        ctx.beginPath();
-        ctx.moveTo(p0.sx, p0.sy);
-        ctx.lineTo(p1.sx, p1.sy);
-        ctx.stroke();
-      }
-
-      const ticks = rIdx === 0 ? 24 : 36;
-      ctx.strokeStyle = st6mRgba(col, 0.24);
-      ctx.lineWidth = 0.8;
-      for (let t = 0; t < ticks; t += 1) {
-        const a = (t / ticks) * Math.PI * 2;
-        const len = t % 3 === 0 ? 5.5 : 2.6;
-        const pa = st6mProject(Math.cos(a) * (r - len), 0, Math.sin(a) * (r - len), viewCam, cx, cy, baseR);
-        const pb = st6mProject(Math.cos(a) * (r + len), 0, Math.sin(a) * (r + len), viewCam, cx, cy, baseR);
-        if (!pa.visible || !pb.visible) continue;
-        ctx.beginPath();
-        ctx.moveTo(pa.sx, pa.sy);
-        ctx.lineTo(pb.sx, pb.sy);
-        ctx.stroke();
-      }
-
-      if (rIdx === 2) {
-        ctx.font = '600 8.5px ui-monospace, SFMono-Regular, Consolas, monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        const degs = ['000°', '090°', '180°', '270°'];
-        for (let d = 0; d < 4; d += 1) {
-          const a = d * (Math.PI * 0.5);
-          const pd = st6mProject(Math.cos(a) * (r + 14), 0, Math.sin(a) * (r + 14), viewCam, cx, cy, baseR);
-          if (!pd.visible) continue;
-          ctx.fillStyle = `rgba(148,163,184,${(0.32 * pd.depthAlpha).toFixed(3)})`;
-          ctx.fillText(degs[d], pd.sx, pd.sy);
-        }
-      }
-
-      const scanDir = rIdx % 2 === 0 ? 1 : -1;
-      const scanHead = simTime * (0.42 - rIdx * 0.08) * scanDir + rIdx * 2.1;
-      const arcSteps = 14;
+    // 1. 中继中间神经元（通透微光突触小结）
+    if (n.kind === 2) {
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      for (let s = 0; s < arcSteps; s += 1) {
-        const f0 = s / arcSteps;
-        const f1 = (s + 1) / arcSteps;
-        const a0 = scanHead - scanDir * f0 * 0.72;
-        const a1 = scanHead - scanDir * f1 * 0.72;
-        const p0 = st6mProject(Math.cos(a0) * r, 0, Math.sin(a0) * r, viewCam, cx, cy, baseR);
-        const p1 = st6mProject(Math.cos(a1) * r, 0, Math.sin(a1) * r, viewCam, cx, cy, baseR);
-        if (!p0.visible || !p1.visible) continue;
-        const fade = (1 - f0) * (1 - f0);
-        ctx.strokeStyle = st6mRgba(col, 0.56 * fade * p0.depthAlpha);
-        ctx.lineWidth = 2.6 * (1 - f0 * 0.6);
-        ctx.beginPath();
-        ctx.moveTo(p0.sx, p0.sy);
-        ctx.lineTo(p1.sx, p1.sy);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-    ctx.restore();
-  }
-
-  function drawConstellationWeb(frame) {
-    if (!layout.webLinks.length) return;
-    const byUin = new Map();
-    for (const p of frame.list) byUin.set(p.item.uin, p);
-
-    ctx.save();
-    ctx.setLineDash([3, 5]);
-    for (const link of layout.webLinks) {
-      const pa = byUin.get(link.a.uin);
-      const pb = byUin.get(link.b.uin);
-      if (!pa || !pb || !pa.proj.visible || !pb.proj.visible) continue;
-      const focused = pa.item.uin === selectedUin || pb.item.uin === selectedUin
-        || pa.item.uin === hoveredUin || pb.item.uin === hoveredUin;
-      const dim = Math.min(pa.item.dimFactor, pb.item.dimFactor);
-      const alpha = (focused ? 0.36 : 0.11) * dim * Math.min(pa.proj.depthAlpha, pb.proj.depthAlpha);
-      if (alpha < 0.02) continue;
-      ctx.strokeStyle = focused ? `rgba(186,230,253,${alpha.toFixed(3)})` : `rgba(148,163,184,${alpha.toFixed(3)})`;
-      ctx.lineWidth = focused ? 1.15 : 0.75;
-      ctx.beginPath();
-      ctx.moveTo(pa.proj.sx, pa.proj.sy);
-      ctx.lineTo(pb.proj.sx, pb.proj.sy);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  function drawFilamentsAndPhotons(frame) {
-    const { cx, cy, baseR, viewCam, coreProj, list } = frame;
-    if (!coreProj.visible) return;
-    const speedBoost = 1 + pulseOverdrive * 2.2;
-
-    ctx.save();
-    for (const entry of list) {
-      const { item, x, y, z, proj } = entry;
-      if (!proj.visible) continue;
-      const active = item.uin === selectedUin;
-      const hovered = item.uin === hoveredUin;
-      const emph = active || hovered;
-      const dim = item.dimFactor;
-
-      const mid = st6mProject(
-        x * 0.52,
-        y * 0.5 - Math.abs(item.arcLift) * baseR * 0.52,
-        z * 0.52,
-        viewCam,
-        cx,
-        cy,
-        baseR
-      );
-      if (!mid.visible) continue;
-
-      const baseOp = emph ? 0.90 : st6mClamp(0.24 + (item.score / 120) * 0.42, 0.22, 0.64);
-      const finalOp = baseOp * dim * proj.depthAlpha;
-
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.strokeStyle = st6mRgba(item.rgb, finalOp * (emph ? 0.44 : 0.22));
-      ctx.lineWidth = emph ? 5.2 : 2.6;
-      ctx.beginPath();
-      ctx.moveTo(coreProj.sx, coreProj.sy);
-      ctx.quadraticCurveTo(mid.sx, mid.sy, proj.sx, proj.sy);
-      ctx.stroke();
-      ctx.restore();
-
-      if (emph) {
-        const grad = ctx.createLinearGradient(coreProj.sx, coreProj.sy, proj.sx, proj.sy);
-        grad.addColorStop(0, st6mRgba([251, 113, 133], finalOp * 0.8));
-        grad.addColorStop(0.55, st6mRgba(item.rgb, finalOp));
-        grad.addColorStop(1, st6mRgba([255, 255, 255], finalOp * 0.96));
-        ctx.strokeStyle = grad;
-      } else {
-        ctx.strokeStyle = st6mRgba(item.rgb, finalOp * 0.88);
-      }
-      ctx.lineWidth = emph ? 2.15 : 1.1;
-      ctx.beginPath();
-      ctx.moveTo(coreProj.sx, coreProj.sy);
-      ctx.quadraticCurveTo(mid.sx, mid.sy, proj.sx, proj.sy);
-      ctx.stroke();
-
-      if (dim > 0.3) {
-        ctx.save();
+      if (hit > 0.05 || n.isHub) {
         ctx.globalCompositeOperation = 'lighter';
-        ctx.lineCap = 'round';
-        for (const ph of item.photons) {
-          let t = (ph.offset + simTime * ph.speed * speedBoost) % 1;
-          if (ph.reverse && !active) continue;
-          if (ph.reverse) t = 1 - t;
-          const pt = st6mQuadPoint(coreProj.sx, coreProj.sy, mid.sx, mid.sy, proj.sx, proj.sy, t);
-          const midTailT = st6mClamp(ph.reverse ? t + 0.038 : t - 0.038, 0, 1);
-          const endTailT = st6mClamp(ph.reverse ? t + 0.082 : t - 0.082, 0, 1);
-          const ptMid = st6mQuadPoint(coreProj.sx, coreProj.sy, mid.sx, mid.sy, proj.sx, proj.sy, midTailT);
-          const ptEnd = st6mQuadPoint(coreProj.sx, coreProj.sy, mid.sx, mid.sy, proj.sx, proj.sy, endTailT);
-
-          ctx.strokeStyle = st6mRgba(item.rgb, 0.34 * dim);
-          ctx.lineWidth = emph ? 2.0 : 1.3;
-          ctx.beginPath();
-          ctx.moveTo(ptMid.x, ptMid.y);
-          ctx.lineTo(ptEnd.x, ptEnd.y);
-          ctx.stroke();
-
-          ctx.strokeStyle = st6mRgba(item.rgb, 0.78 * dim);
-          ctx.lineWidth = emph ? 2.9 : 2.0;
-          ctx.beginPath();
-          ctx.moveTo(pt.x, pt.y);
-          ctx.lineTo(ptMid.x, ptMid.y);
-          ctx.stroke();
-
-          ctx.fillStyle = st6mRgba([255, 255, 255], 0.95 * dim);
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, emph ? 2.45 : 1.7, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.restore();
-      }
-    }
-    ctx.restore();
-  }
-
-  function drawPulseWaves(frame) {
-    if (!pulseWaves.length) return;
-    const { cx, cy, baseR, viewCam } = frame;
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (const pw of pulseWaves) {
-      if (pw.life < 0) continue;
-      const r = pw.radiusRatio * baseR;
-      const alpha = Math.max(0, 1 - pw.life / pw.dur);
-      const segs = 64;
-      ctx.strokeStyle = st6mRgba(pw.rgb, alpha * 0.85);
-      ctx.lineWidth = 2.6 + alpha * 2.4;
-      ctx.beginPath();
-      let started = false;
-      for (let i = 0; i <= segs; i += 1) {
-        const a = (i / segs) * Math.PI * 2;
-        const p = st6mProject(Math.cos(a) * r, 0, Math.sin(a) * r, viewCam, cx, cy, baseR);
-        if (!p.visible) continue;
-        if (!started) {
-          ctx.moveTo(p.sx, p.sy);
-          started = true;
-        } else {
-          ctx.lineTo(p.sx, p.sy);
-        }
-      }
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  function drawCore(frame) {
-    const { cx, cy, baseR, viewCam, coreProj } = frame;
-    if (!coreProj.visible) return;
-    const x = coreProj.sx;
-    const y = coreProj.sy;
-    const coreR = Math.max(18, 22 * coreProj.scale * 0.92);
-    const breath = 0.5 + 0.5 * Math.sin(simTime * 2.1);
-
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const corona = ctx.createRadialGradient(x, y, coreR * 0.25, x, y, coreR * (3.1 + breath * 0.35));
-    corona.addColorStop(0, 'rgba(255,140,175,0.52)');
-    corona.addColorStop(0.32, 'rgba(251,113,133,0.28)');
-    corona.addColorStop(0.62, 'rgba(192,132,252,0.14)');
-    corona.addColorStop(1, 'rgba(56,189,248,0)');
-    ctx.fillStyle = corona;
-    ctx.beginPath();
-    ctx.arc(x, y, coreR * 3.5, 0, Math.PI * 2);
-    ctx.fill();
-
-    for (let w = 0; w < 2; w += 1) {
-      const wp = (simTime * 0.34 + w * 0.5) % 1;
-      const wr = coreR * (1.2 + wp * 1.9);
-      ctx.strokeStyle = `rgba(251,113,133,${((1 - wp) * 0.42).toFixed(3)})`;
-      ctx.lineWidth = 1.4 * (1 - wp) + 0.4;
-      ctx.beginPath();
-      ctx.arc(x, y, wr, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    const gyroR1 = baseR * 0.165;
-    const gyroR2 = baseR * 0.215;
-    for (let gIdx = 0; gIdx < 2; gIdx += 1) {
-      const gr = gIdx === 0 ? gyroR1 : gyroR2;
-      const spin = simTime * (gIdx === 0 ? 0.72 : -0.46);
-      const tilt = gIdx === 0 ? 0.38 : -0.52;
-      ctx.strokeStyle = gIdx === 0 ? 'rgba(253,164,175,0.58)' : 'rgba(125,211,252,0.44)';
-      ctx.lineWidth = gIdx === 0 ? 1.35 : 1.0;
-      ctx.setLineDash(gIdx === 0 ? [8, 5] : [4, 7]);
-      ctx.beginPath();
-      let started = false;
-      for (let i = 0; i <= 40; i += 1) {
-        const a = (i / 40) * Math.PI * 2 + spin;
-        const p = st6mProject(Math.cos(a) * gr, Math.sin(a) * gr * tilt, Math.sin(a) * gr, viewCam, cx, cy, baseR);
-        if (!p.visible) continue;
-        if (!started) {
-          ctx.moveTo(p.sx, p.sy);
-          started = true;
-        } else {
-          ctx.lineTo(p.sx, p.sy);
-        }
-      }
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      for (let k = 0; k < 4; k += 1) {
-        const a = (k / 4) * Math.PI * 2 + spin;
-        const p = st6mProject(Math.cos(a) * gr, Math.sin(a) * gr * tilt, Math.sin(a) * gr, viewCam, cx, cy, baseR);
-        if (!p.visible) continue;
-        ctx.fillStyle = gIdx === 0 ? '#fecdd3' : '#bae6fd';
+        const gr = r * (n.isHub ? 3.2 : 2.6 + hit * 1.4);
+        const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, gr);
+        g.addColorStop(0, st6mRgba(n.rgb, alpha * (0.22 + hit * 0.55)));
+        g.addColorStop(1, st6mRgba(n.rgb, 0));
+        ctx.fillStyle = g;
         ctx.beginPath();
-        ctx.arc(p.sx, p.sy, 2.2, 0, Math.PI * 2);
+        ctx.arc(sx, sy, gr, 0, ST6M_TAU);
         ctx.fill();
       }
-    }
-    ctx.restore();
-
-    ctx.save();
-    const orb = ctx.createRadialGradient(x - coreR * 0.3, y - coreR * 0.3, coreR * 0.1, x, y, coreR);
-    orb.addColorStop(0, '#fff1f2');
-    orb.addColorStop(0.28, '#fb7185');
-    orb.addColorStop(0.76, '#e11d48');
-    orb.addColorStop(1, '#881337');
-    ctx.fillStyle = orb;
-    ctx.beginPath();
-    ctx.arc(x, y, coreR, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = 'rgba(255,241,242,0.85)';
-    ctx.lineWidth = 1.6;
-    ctx.stroke();
-
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = `800 ${Math.round(coreR * 0.62)}px system-ui, -apple-system, sans-serif`;
-    ctx.fillText('02', x, y - coreR * 0.08);
-    ctx.fillStyle = 'rgba(255,241,242,0.86)';
-    ctx.font = `700 ${Math.max(7, Math.round(coreR * 0.25))}px ui-monospace, Consolas, monospace`;
-    ctx.fillText('CORE', x, y + coreR * 0.44);
-    ctx.restore();
-  }
-
-  function drawStarPlanet(entry) {
-    const { item, proj, screenR } = entry;
-    if (!proj.visible) return;
-    const x = proj.sx;
-    const y = proj.sy;
-    const active = item.uin === selectedUin;
-    const hovered = item.uin === hoveredUin;
-    const emph = active || hovered;
-    const flashBoost = item.flash;
-    const r = screenR * (emph ? 1.18 : 1) * (1 + flashBoost * 0.22);
-    const alpha = item.dimFactor * proj.depthAlpha;
-
-    ctx.save();
-    ctx.globalAlpha = st6mClamp(alpha, 0.14, 1);
-
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const glowR = r * (emph ? 3.4 : 2.55) + flashBoost * 24;
-    const g = ctx.createRadialGradient(x, y, r * 0.15, x, y, glowR);
-    g.addColorStop(0, st6mRgba([255, 255, 255], 0.55 + flashBoost * 0.4));
-    g.addColorStop(0.32, st6mRgba(item.rgb, (emph ? 0.58 : 0.36) + flashBoost * 0.35));
-    g.addColorStop(1, st6mRgba(item.rgb, 0));
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(x, y, glowR, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-
-    if (item.node.isAdmin || item.score >= 52) {
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(-0.34);
-      ctx.strokeStyle = item.node.isAdmin
-        ? 'rgba(253,224,71,0.68)'
-        : st6mRgba(item.rgb, 0.45);
-      ctx.lineWidth = item.node.isAdmin ? 1.5 : 1.05;
+      ctx.fillStyle = st6mRgba(n.rgb, alpha * (n.isHub ? 0.72 : 0.44 + hit * 0.42));
       ctx.beginPath();
-      ctx.ellipse(0, 0, r * 1.92, r * 0.62, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      if (item.node.isAdmin) {
-        ctx.strokeStyle = 'rgba(251,113,133,0.48)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, r * 2.28, r * 0.78, 0.18, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    const planet = ctx.createRadialGradient(x - r * 0.32, y - r * 0.32, r * 0.1, x, y, r);
-    planet.addColorStop(0, '#ffffff');
-    planet.addColorStop(0.36, item.color);
-    planet.addColorStop(0.86, st6mRgba(item.rgb, 0.92));
-    planet.addColorStop(1, 'rgba(9,14,33,0.92)');
-    ctx.fillStyle = planet;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.strokeStyle = item.node.isAdmin ? 'rgba(254,240,138,0.92)' : 'rgba(255,255,255,0.72)';
-    ctx.lineWidth = emph ? 1.7 : 1.1;
-    ctx.stroke();
-
-    if (item.dimFactor > 0.32) {
-      const chs = item.channels;
-      for (let c = 0; c < chs.length; c += 1) {
-        const ch = chs[c];
-        const satAng = item.satPhase + simTime * (0.95 + c * 0.28) + (c / chs.length) * Math.PI * 2;
-        const satDist = r + 5.8 + (c % 2) * 2.4;
-        const sx = x + Math.cos(satAng) * satDist;
-        const sy = y + Math.sin(satAng) * satDist * 0.72;
-        ctx.fillStyle = ST6M_COLORS[ch] || '#e2e8f0';
-        ctx.beginPath();
-        ctx.arc(sx, sy, emph ? 2.5 : 1.95, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    if (emph) {
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(simTime * (active ? 0.65 : 1.1));
-      const retR = r + 10.5;
-      ctx.strokeStyle = active ? '#ffffff' : st6mRgba(item.rgb, 0.92);
-      ctx.lineWidth = active ? 1.65 : 1.3;
-      for (let q = 0; q < 4; q += 1) {
-        const a0 = q * (Math.PI * 0.5) + 0.16;
-        const a1 = a0 + 0.52;
-        ctx.beginPath();
-        ctx.arc(0, 0, retR, a0, a1);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-
-    ctx.restore();
-  }
-
-  function drawShockwavesAndParticles() {
-    if (!shockwaves.length && !particles.length) return;
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    for (const sw of shockwaves) {
-      const p = sw.life / sw.dur;
-      const eased = 1 - Math.pow(1 - p, 3);
-      const rad = sw.r + (sw.maxR - sw.r) * eased;
-      ctx.strokeStyle = st6mRgba(sw.rgb, (1 - p) * 0.85);
-      ctx.lineWidth = 2.2 * (1 - p) + 0.4;
-      ctx.beginPath();
-      ctx.arc(sw.x, sw.y, rad, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    for (const pt of particles) {
-      const p = pt.life / pt.dur;
-      const fade = 1 - p;
-      ctx.fillStyle = st6mRgba(pt.rgb, fade * 0.95);
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, pt.size * (0.4 + fade * 0.6), 0, Math.PI * 2);
+      ctx.arc(sx, sy, r, 0, ST6M_TAU);
       ctx.fill();
+      ctx.restore();
+      return;
     }
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // 2. 细腻树突触须（仅前景或聚焦节点清晰显现）
+    if (n.dendrites.length && (fog > 0.34 || emph)) {
+      ctx.save();
+      ctx.strokeStyle = st6mRgba(n.rgb, (emph ? 0.46 : 0.26) * fog);
+      ctx.lineCap = 'round';
+      for (const den of n.dendrites) {
+        if (!den.dp0 || !den.dp2 || !den.dp0.visible || !den.dp2.visible) continue;
+        ctx.lineWidth = Math.max(0.45, 0.95 * (baseR / 16));
+        ctx.beginPath();
+        ctx.moveTo(den.dp0.sx, den.dp0.sy);
+        ctx.quadraticCurveTo(den.dp1.sx, den.dp1.sy, den.dp2.sx, den.dp2.sy);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 3. 体积外层辉光（柔和不过曝）
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const haloR = r * (n.kind === 0 ? 3.4 : (emph ? 3.1 : 2.55));
+    const halo = ctx.createRadialGradient(sx, sy, r * 0.2, sx, sy, haloR);
+    halo.addColorStop(0, st6mRgba(n.rgb, (n.kind === 0 ? 0.34 : 0.19) + hit * 0.34));
+    halo.addColorStop(0.45, st6mRgba(n.rgb, (n.kind === 0 ? 0.14 : 0.08) + hit * 0.16));
+    halo.addColorStop(1, st6mRgba(n.rgb, 0));
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(sx, sy, haloR, 0, ST6M_TAU);
+    ctx.fill();
+    ctx.restore();
+
+    // 4. 空心菲涅尔玻璃胞体膜（中心通透、边缘高亮）
+    const memb = ctx.createRadialGradient(sx, sy, r * 0.08, sx, sy, r);
+    memb.addColorStop(0, st6mRgba(n.rgb, n.kind === 0 ? 0.16 : 0.06));
+    memb.addColorStop(0.68, st6mRgba(n.rgb, n.kind === 0 ? 0.28 : 0.16));
+    memb.addColorStop(0.92, st6mRgba(n.rgb, emph || n.kind === 0 ? 0.88 : 0.72));
+    memb.addColorStop(1, st6mRgba([255, 255, 255], emph ? 0.92 : 0.45));
+    ctx.fillStyle = memb;
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, ST6M_TAU);
+    ctx.fill();
+
+    // 清晰膜轮廓
+    ctx.strokeStyle = n.isAdmin
+      ? 'rgba(253,224,71,0.82)'
+      : st6mRgba(n.kind === 0 ? [255, 228, 232] : n.rgb, emph ? 0.95 : 0.62);
+    ctx.lineWidth = emph || n.kind === 0 ? 1.35 : 0.9;
+    ctx.stroke();
+
+    // 5. 偏移发光细胞核仁 + 微高光
+    const nx = sx - r * 0.18;
+    const ny = sy - r * 0.18;
+    const nr = r * (n.kind === 0 ? 0.46 : 0.36);
+    const nuc = ctx.createRadialGradient(nx, ny, 0, nx, ny, nr);
+    nuc.addColorStop(0, '#ffffff');
+    nuc.addColorStop(0.45, st6mRgba(n.rgb, 0.92));
+    nuc.addColorStop(1, st6mRgba(n.rgb, 0));
+    ctx.fillStyle = nuc;
+    ctx.beginPath();
+    ctx.arc(nx, ny, nr, 0, ST6M_TAU);
+    ctx.fill();
+
+    // 02 核团专属双层心跳脉冲波 + 精致核心字标
+    if (n.kind === 0) {
+      const wave = (simTime * 0.42) % 1;
+      ctx.strokeStyle = st6mRgba(ST6M_RGB.core, (1 - wave) * 0.42);
+      ctx.lineWidth = 1.2 * (1 - wave) + 0.3;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r * (1.1 + wave * 1.45), 0, ST6M_TAU);
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `800 ${Math.max(10, Math.round(r * 0.56))}px system-ui, -apple-system, sans-serif`;
+      ctx.fillText('02', sx, sy + 0.5);
+    }
+
+    // isAdmin 专属双层膜 + 6 颗慢转琥珀色突触小泡
+    if (n.isAdmin) {
+      ctx.strokeStyle = 'rgba(251,113,133,0.48)';
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.arc(sx, sy, r * 1.42, 0, ST6M_TAU);
+      ctx.stroke();
+
+      for (let v = 0; v < 6; v += 1) {
+        const va = n.vesiclePhase + simTime * 0.52 + (v / 6) * ST6M_TAU;
+        const vx = sx + Math.cos(va) * r * 1.68;
+        const vy = sy + Math.sin(va) * r * 1.12;
+        ctx.fillStyle = v % 2 === 0 ? '#fbbf24' : '#fda4af';
+        ctx.beginPath();
+        ctx.arc(vx, vy, Math.max(1.2, r * 0.11), 0, ST6M_TAU);
+        ctx.fill();
+      }
+    }
+
+    // 选中 / 悬停极细准星圆环
+    if (emph && n.kind === 1) {
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate(simTime * (isSelected ? 0.55 : 0.95));
+      ctx.strokeStyle = isSelected ? 'rgba(255,255,255,0.88)' : st6mRgba(n.rgb, 0.85);
+      ctx.lineWidth = 1.25;
+      for (let q = 0; q < 4; q += 1) {
+        const a0 = q * (Math.PI * 0.5) + 0.22;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 6.5, a0, a0 + 0.48);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     ctx.restore();
   }
 
-  function drawLabels(frame) {
-    const candidates = frame.list
-      .filter((e) => e.proj.visible && e.item.dimFactor > 0.25)
-      .slice()
-      .sort((a, b) => {
-        const pa = (a.item.uin === selectedUin ? 1000 : 0)
-          + (a.item.uin === hoveredUin ? 800 : 0)
-          + (a.item.node.isAdmin ? 300 : 0)
-          + a.item.score;
-        const pb = (b.item.uin === selectedUin ? 1000 : 0)
-          + (b.item.uin === hoveredUin ? 800 : 0)
-          + (b.item.node.isAdmin ? 300 : 0)
-          + b.item.score;
-        return pb - pa;
-      });
-
+  // 极简克制的编辑感引线标签（彻底告别堆叠胶囊）
+  function drawEditorialLabels(focusIdx) {
+    const core = graph.nodes[0];
     const placed = [];
-    if (frame.coreProj.visible) {
-      const coreR = Math.max(18, 22 * frame.coreProj.scale * 0.92);
-      placed.push({
-        x: frame.coreProj.sx - coreR - 8,
-        y: frame.coreProj.sy - coreR - 6,
-        w: (coreR + 8) * 2,
-        h: (coreR + 6) * 2
-      });
+    if (core?.p2?.visible) {
+      const cr = Math.max(16, core.r * core.p2.scale);
+      placed.push({ x: core.p2.sx - cr - 8, y: core.p2.sy - cr - 8, w: (cr + 8) * 2, h: (cr + 8) * 2 });
     }
-    const compact = width < 480;
-    ctx.save();
-    ctx.textBaseline = 'middle';
 
-    function hitsPlaced(x, y, w, h) {
-      for (const box of placed) {
-        if (x < box.x + box.w + 4 && x + w + 4 > box.x
-          && y < box.y + box.h + 3 && y + h + 3 > box.y) {
+    const candidates = [];
+    for (const n of graph.nodes) {
+      if (n.kind !== 1 || !n.p2?.visible || n.dimFactor < 0.3) continue;
+      const isSel = n.uin === selectedUin;
+      const isHov = n.uin === hoveredUin;
+      const isNeighbor = focusIdx > 0 && isNeighborOfFocused(n.idx, focusIdx);
+      // 远景深处非聚焦节点隐藏标签，保留纯粹 3D 空间层次
+      if (!isSel && !isHov && n.p2.depth01 < 0.42) continue;
+      const prio = (isSel ? 1200 : 0) + (isHov ? 1000 : 0) + (n.isAdmin ? 450 : 0) + (isNeighbor ? 120 : 0) + n.score + n.p2.depth01 * 45;
+      candidates.push({ n, isSel, isHov, prio });
+    }
+    candidates.sort((a, b) => b.prio - a.prio);
+
+    const compact = width < 480;
+    const maxLabels = compact ? 6 : 9;
+    let shown = 0;
+
+    function collides(x, y, w, h) {
+      for (const b of placed) {
+        if (x < b.x + b.w + 6 && x + w + 6 > b.x && y < b.y + b.h + 4 && y + h + 4 > b.y) {
           return true;
         }
       }
       return false;
     }
 
-    for (const entry of candidates) {
-      const { item, proj, screenR } = entry;
-      const active = item.uin === selectedUin;
-      const hovered = item.uin === hoveredUin;
-      const emph = active || hovered;
-      const rawName = String(item.node.name || '好友').slice(0, compact ? 5 : 7);
-      const text = `${item.node.isAdmin ? '★ ' : ''}${rawName}${emph ? ` · ${item.score}` : ''}`;
-      const fontStr = `${emph ? 600 : 500} ${compact ? 10 : 11}px system-ui, -apple-system, sans-serif`;
-      ctx.font = fontStr;
-      const cacheKey = `${fontStr}|${text}`;
-      let tw = labelWidthCache.get(cacheKey);
+    ctx.save();
+    ctx.textBaseline = 'middle';
+
+    for (const item of candidates) {
+      const { n, isSel, isHov } = item;
+      const emph = isSel || isHov;
+      if (!emph && shown >= maxLabels) break;
+
+      const r = Math.max(5.5, n.r * n.p2.scale);
+      const rawName = n.name.slice(0, compact ? 6 : 8);
+      const text = `${n.isAdmin ? '★ ' : ''}${rawName}${emph ? `  ${n.score}` : ''}`;
+      const font = `${emph ? 600 : 500} ${compact ? 10 : 11}px system-ui, -apple-system, sans-serif`;
+      ctx.font = font;
+      const key = `${font}|${text}`;
+      let tw = labelWidthCache.get(key);
       if (tw === undefined) {
         tw = ctx.measureText(text).width;
         if (labelWidthCache.size > 160) labelWidthCache.clear();
-        labelWidthCache.set(cacheKey, tw);
+        labelWidthCache.set(key, tw);
       }
-      const padX = emph ? 8 : 6;
-      const boxW = tw + padX * 2;
-      const boxH = compact ? 18 : 20;
-      const bx = st6mClamp(proj.sx - boxW * 0.5, 8, width - boxW - 8);
-      const byBelow = st6mClamp(proj.sy + screenR + 9, 54, height - boxH - 54);
-      const byAbove = st6mClamp(proj.sy - screenR - boxH - 8, 54, height - boxH - 54);
 
-      let by = byBelow;
-      if (hitsPlaced(bx, byBelow, boxW, boxH)) {
-        if (!hitsPlaced(bx, byAbove, boxW, boxH)) {
-          by = byAbove;
-        } else if (!emph) {
-          continue;
-        } else {
-          // 选中节点也尽量避开 02 核心本身
-          const coreBox = placed[0];
-          const hitsCore = coreBox && bx < coreBox.x + coreBox.w && bx + boxW > coreBox.x
-            && byBelow < coreBox.y + coreBox.h && byBelow + boxH > coreBox.y;
-          if (hitsCore) by = byAbove;
-        }
-      }
-      placed.push({ x: bx, y: by, w: boxW, h: boxH });
+      const rightSide = n.p2.sx < width * 0.68;
+      const dirX = rightSide ? 1 : -1;
+      const dirY = n.p2.sy > height * 0.56 ? 1 : -1;
+      const lead = compact ? 13 : 17;
+      const ax = n.p2.sx + dirX * (r + 3);
+      const ay = n.p2.sy + dirY * (r * 0.52);
+      const elbowX = st6mClamp(ax + dirX * lead, 14, width - 14);
+      const elbowY = st6mClamp(ay + dirY * (lead * 0.62), 56, height - 58);
+      const tx = rightSide ? elbowX + 6 : elbowX - 6 - tw;
+      const boxX = st6mClamp(tx, 10, width - tw - 10);
+      const boxY = elbowY - 8;
+      const boxW = tw + 4;
+      const boxH = 16;
 
-      ctx.globalAlpha = st6mClamp(item.dimFactor * (emph ? 1 : proj.depthAlpha * 0.92), 0.25, 1);
-      st6mDrawRoundedRect(ctx, bx, by, boxW, boxH, 999);
-      ctx.fillStyle = emph ? 'rgba(9,15,38,0.92)' : 'rgba(7,11,28,0.74)';
-      ctx.fill();
-      ctx.strokeStyle = emph ? st6mRgba(item.rgb, 0.82) : 'rgba(148,163,184,0.24)';
-      ctx.lineWidth = emph ? 1.15 : 0.8;
+      if (!emph && collides(boxX, boxY, boxW, boxH)) continue;
+      placed.push({ x: boxX, y: boxY, w: boxW, h: boxH });
+      shown += 1;
+
+      const labelAlpha = emph ? 0.96 : st6mClamp((n.p2.depth01 - 0.25) * 1.15, 0.36, 0.78) * n.dimFactor;
+      ctx.globalAlpha = labelAlpha;
+
+      // 0.6px 极细科技引线 + 端节点
+      ctx.strokeStyle = emph ? st6mRgba(n.rgb, 0.85) : 'rgba(203,213,225,0.34)';
+      ctx.lineWidth = emph ? 0.95 : 0.65;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(elbowX, elbowY);
+      ctx.lineTo(rightSide ? boxX - 2 : boxX + boxW + 2, elbowY);
       ctx.stroke();
 
-      ctx.fillStyle = emph ? '#ffffff' : '#e2e8f0';
-      ctx.textAlign = 'center';
-      ctx.fillText(text, bx + boxW * 0.5, by + boxH * 0.5 + 0.5);
+      ctx.fillStyle = emph ? st6mRgba(n.rgb, 0.95) : 'rgba(226,232,240,0.65)';
+      ctx.beginPath();
+      ctx.arc(elbowX, elbowY, emph ? 1.8 : 1.2, 0, ST6M_TAU);
+      ctx.fill();
+
+      // 干净浅色文字（无厚重黑胶囊底，仅极微暗影保对比度）
+      ctx.fillStyle = 'rgba(4,7,18,0.65)';
+      ctx.textAlign = 'left';
+      ctx.fillText(text, boxX + 1, elbowY + 1);
+      ctx.fillStyle = emph ? '#ffffff' : (n.isAdmin ? '#fde68a' : '#e2e8f0');
+      ctx.fillText(text, boxX, elbowY);
     }
     ctx.restore();
   }
 
   function stepSimulation(dt) {
     simTime += dt;
-    if (autoOrbit && !drag.active) {
-      targetCam.yaw += dt * 0.11;
-    }
 
-    const smooth = 1 - Math.exp(-dt * 8.5);
-    cam.yaw += (targetCam.yaw - cam.yaw) * smooth;
-    cam.pitch += (targetCam.pitch - cam.pitch) * smooth;
-    cam.zoom += (targetCam.zoom - cam.zoom) * smooth;
-    cam.tiltYaw += (targetCam.tiltYaw - cam.tiltYaw) * smooth;
-    cam.tiltPitch += (targetCam.tiltPitch - cam.tiltPitch) * smooth;
-
-    for (const item of layout.items) {
-      const targetDim = nodeMatchesFilter(item) ? 1 : 0.16;
-      item.dimFactor += (targetDim - item.dimFactor) * (1 - Math.exp(-dt * 10));
-      if (item.flash > 0) {
-        item.flash = Math.max(0, item.flash - dt * 1.9);
+    if (resetAnim > 0) {
+      resetAnim = Math.max(0, resetAnim - dt * 3.2);
+      const s = 1 - Math.exp(-dt * 9);
+      quat = st6mQNorm([
+        quat[0] + (DEFAULT_Q[0] - quat[0]) * s,
+        quat[1] + (DEFAULT_Q[1] - quat[1]) * s,
+        quat[2] + (DEFAULT_Q[2] - quat[2]) * s,
+        quat[3] + (DEFAULT_Q[3] - quat[3]) * s
+      ]);
+      spinSpeed *= Math.exp(-8 * dt);
+    } else if (!drag.active) {
+      if (spinSpeed > 0.0005) {
+        const decay = Math.exp(-4.2 * dt);
+        quat = st6mQNorm(st6mQMul(st6mQTurn(spinAxis, (spinSpeed * (1 - decay)) / 4.2), quat));
+        spinSpeed *= decay;
+      }
+      if (autoOrbit) {
+        const idleBlend = st6mClamp((simTime - lastInteractTime - 0.8) / 1.4, 0, 1);
+        const yawStep = dt * 0.16 * idleBlend;
+        const nodStep = dt * 0.032 * Math.sin(simTime * 0.35) * idleBlend;
+        quat = st6mQNorm(st6mQMul(st6mQTurn([0, 1, 0], yawStep), quat));
+        quat = st6mQNorm(st6mQMul(st6mQTurn([1, 0, 0], nodStep), quat));
       }
     }
 
-    if (pulseOverdrive > 0) {
-      pulseOverdrive = Math.max(0, pulseOverdrive - dt * 0.7);
-    }
+    zoom += (targetZoom - zoom) * (1 - Math.exp(-dt * 8.5));
 
-    nextMeteorIn -= dt;
-    if (nextMeteorIn <= 0) {
-      spawnMeteor();
-      nextMeteorIn = 3.4 + Math.random() * 3.8;
-    }
-    for (let i = meteors.length - 1; i >= 0; i -= 1) {
-      const m = meteors[i];
-      m.life += dt;
-      m.x += m.vx * dt;
-      m.y += m.vy * dt;
-      if (m.life >= m.dur) meteors.splice(i, 1);
-    }
-
-    for (let i = shockwaves.length - 1; i >= 0; i -= 1) {
-      shockwaves[i].life += dt;
-      if (shockwaves[i].life >= shockwaves[i].dur) shockwaves.splice(i, 1);
-    }
-
-    for (let i = particles.length - 1; i >= 0; i -= 1) {
-      const pt = particles[i];
-      pt.life += dt;
-      pt.x += pt.vx * dt;
-      pt.y += pt.vy * dt;
-      pt.vx *= Math.pow(0.18, dt);
-      pt.vy *= Math.pow(0.18, dt);
-      if (pt.life >= pt.dur) particles.splice(i, 1);
-    }
-
-    for (let i = pulseWaves.length - 1; i >= 0; i -= 1) {
-      const pw = pulseWaves[i];
-      if (pw.life < 0) {
-        pw.life += dt;
-        continue;
-      }
-      const prevRatio = pw.radiusRatio;
-      pw.life += dt;
-      const p = st6mClamp(pw.life / pw.dur, 0, 1);
-      pw.radiusRatio = 0.1 + 1.06 * (1 - Math.pow(1 - p, 2.2));
-      for (const entry of projectedCache) {
-        if (!pw.hit.has(entry.item.uin) && prevRatio <= entry.item.radiusRatio && pw.radiusRatio >= entry.item.radiusRatio) {
-          pw.hit.add(entry.item.uin);
-          entry.item.flash = 1;
-          if (entry.proj.visible) {
-            spawnBurst(entry.proj.sx, entry.proj.sy, entry.item.rgb, 7, 0.58);
-          }
+    for (const n of graph.nodes) {
+      const targetDim = nodeMatchesFilter(n) ? 1 : 0.14;
+      n.dimFactor += (targetDim - n.dimFactor) * (1 - Math.exp(-dt * 10));
+      if (simTime >= n.pending) {
+        n.hit = Math.max(n.hit, n.pending);
+        n.pending = Infinity;
+        if (n.kind !== 2 && n.p2?.visible) {
+          spawnSynapseSparks(n.p2.sx, n.p2.sy, n.rgb, 6);
         }
       }
-      if (pw.life >= pw.dur) pulseWaves.splice(i, 1);
+    }
+
+    // 常态自发生物电脉冲（保持 8-14 条稀疏克制，高级不乱）
+    for (const r of graph.routes) {
+      if (simTime >= r.next) {
+        const friendIdx = r.nodes[r.nodes.length - 1];
+        const friendNode = graph.nodes[friendIdx];
+        if (!friendNode || friendNode.dimFactor > 0.35) {
+          let start = simTime;
+          for (let i = 0; i < r.edges.length; i += 1) {
+            const j = r.reverse ? r.edges.length - 1 - i : i;
+            const edge = r.edges[j];
+            const from = r.nodes[j + (r.reverse ? 1 : 0)];
+            pushPulse(edge, from, start, edge.duration, friendNode?.rgb || edge.rgb, false);
+            start += edge.duration * 0.92;
+          }
+          r.reverse = !r.reverse;
+        }
+        r.next = simTime + 2.4 + (friendIdx % 5) * 0.38;
+      }
+    }
+
+    // 清理完成脉冲并在抵达节点触发去极化辉光
+    if (pulses.length) {
+      const nextPulses = [];
+      for (const pl of pulses) {
+        if (simTime >= pl.end) {
+          const targetIdx = pl.from === pl.e.a ? pl.e.b : pl.e.a;
+          const targetNode = graph.nodes[targetIdx];
+          if (targetNode) targetNode.hit = Math.max(targetNode.hit, pl.end);
+          continue;
+        }
+        nextPulses.push(pl);
+      }
+      pulses = nextPulses;
+    }
+
+    for (let i = sparks.length - 1; i >= 0; i -= 1) {
+      const sp = sparks[i];
+      sp.life += dt;
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      sp.vx *= Math.pow(0.16, dt);
+      sp.vy *= Math.pow(0.16, dt);
+      if (sp.life >= sp.dur) sparks.splice(i, 1);
     }
   }
 
@@ -1131,34 +1093,202 @@ function st6MountStarMap(canvas, options = {}) {
     if (backdrop) {
       ctx.drawImage(backdrop, 0, 0, width, height);
     } else {
-      ctx.fillStyle = '#060918';
+      ctx.fillStyle = '#040610';
       ctx.fillRect(0, 0, width, height);
     }
 
-    const frame = computeProjections(cam);
-    projectedCache = frame.list;
-    lastCoreProj = frame.coreProj;
+    const cam = {
+      cx: width * 0.5,
+      cy: height * 0.5,
+      distance: 2.38 / zoom,
+      f: Math.min(width, height) * 1.12
+    };
+    const m = st6mQMatrix(quat);
+    const view = makeViewFn(m, cam);
 
-    drawStarfield(frame.viewCam);
-    drawOrbits(frame);
-    drawConstellationWeb(frame);
-    drawFilamentsAndPhotons(frame);
-    drawPulseWaves(frame);
+    // 1. 远近组织液微尘视差层
+    drawDust(view);
 
-    const zQueue = frame.list.map((entry) => ({ kind: 'star', z: entry.proj.z, entry }));
-    zQueue.push({ kind: 'core', z: frame.coreProj.z });
-    zQueue.sort((a, b) => b.z - a.z);
+    // 2. 投影所有神经元胞体 & 树突，入景深桶
+    const hoverIdx = hoveredUin ? (graph.uinToIdx.get(hoveredUin) ?? -1) : -1;
+    const selIdx = selectedUin ? (graph.uinToIdx.get(selectedUin) ?? -1) : -1;
+    const focusIdx = hoverIdx > 0 ? hoverIdx : selIdx;
 
-    for (const obj of zQueue) {
-      if (obj.kind === 'core') {
-        drawCore(frame);
-      } else {
-        drawStarPlanet(obj.entry);
+    for (const n of graph.nodes) {
+      view(n.p, n.p2);
+      if (n.p2.visible) {
+        bins[st6mBin(n.p2.depth01)].soma.push(n);
+      }
+      if (n.dendrites.length && n.p2.visible && (n.p2.depth01 > 0.35 || n.idx === focusIdx || n.kind === 0)) {
+        for (const den of n.dendrites) {
+          const sway = Math.sin(simTime * 1.4 + den.phase) * 0.012;
+          den.dp0 = view(den.p0, den.dp0 || {});
+          den.dp1 = view(den.p1, den.dp1 || {});
+          den.dp2 = view([den.p2[0] + sway, den.p2[1] - sway * 0.7, den.p2[2]], den.dp2 || {});
+        }
       }
     }
 
-    drawShockwavesAndParticles();
-    drawLabels(frame);
+    // 3. 投影 3D 弯曲轴突 + 树突分叉，按线段中点深度入 24 桶
+    for (const e of graph.edges) {
+      const na = graph.nodes[e.a];
+      const nb = graph.nodes[e.b];
+      const edgeDim = Math.min(na.dimFactor, nb.dimFactor);
+      const isHoveredEdge = hoverIdx > 0 && (e.a === hoverIdx || e.b === hoverIdx);
+      const isSelectedEdge = selIdx > 0 && (e.a === selIdx || e.b === selIdx);
+      const isFocusedEdge = isHoveredEdge || isSelectedEdge;
+      // 仅在主动悬停时大幅压暗非邻边，默认态保持整个 3D 神经网络通透饱满
+      const edgeAlphaBoost = hoverIdx > 0
+        ? (isHoveredEdge ? 1.55 : 0.28)
+        : (isSelectedEdge ? 1.38 : 1.0);
+
+      for (let i = 0; i < e.line.length; i += 1) {
+        view(e.line[i], e.p[i]);
+      }
+      const bucketKey = e.edgeKind === 'mesh' ? 'mesh' : 'main';
+      for (let i = 1; i < e.p.length; i += 1) {
+        const p0 = e.p[i - 1];
+        const p1 = e.p[i];
+        if (!p0.visible || !p1.visible) continue;
+        const bIdx = st6mBin((p0.depth01 + p1.depth01) * 0.5);
+        bins[bIdx][bucketKey].push({
+          a: p0,
+          b: p1,
+          rgb: e.rgb,
+          dim: edgeDim * edgeAlphaBoost,
+          emph: isFocusedEdge || e.isAdminEdge
+        });
+      }
+      if (e.edgeKind !== 'mesh' && e.fork.length === 3) {
+        for (let i = 0; i < 3; i += 1) view(e.fork[i], e.fp[i]);
+        for (let i = 1; i < 3; i += 1) {
+          const p0 = e.fp[i - 1];
+          const p1 = e.fp[i];
+          if (!p0.visible || !p1.visible) continue;
+          const bIdx = st6mBin((p0.depth01 + p1.depth01) * 0.5);
+          bins[bIdx].mesh.push({ a: p0, b: p1, rgb: e.rgb, dim: edgeDim * 0.85, emph: isFocusedEdge });
+        }
+      }
+    }
+
+    // 4. 投影生物电动作电位（按真实 3D 弧长切出流光彗尾）
+    for (const pl of pulses) {
+      if (simTime < pl.start || simTime >= pl.end) continue;
+      const e = pl.e;
+      const f = (simTime - pl.start) / (pl.end - pl.start);
+      const headDist = e.L * (pl.from === e.a ? f : 1 - f);
+      const tailLen = pl.cascade ? 0.22 : 0.16;
+      const tailDist = st6mClamp(headDist + (pl.from === e.a ? -tailLen : tailLen), 0, e.L);
+      const loD = Math.min(headDist, tailDist);
+      const hiD = Math.max(headDist, tailDist);
+      for (let i = 1; i < e.arc.length; i += 1) {
+        const s0 = e.arc[i - 1];
+        const segLen = e.arc[i] - s0;
+        if (segLen <= 1e-6) continue;
+        const segLo = Math.max(s0, loD);
+        const segHi = Math.min(s0 + segLen, hiD);
+        if (segHi <= segLo) continue;
+        const pt0 = view(st6mMix(e.line[i - 1], e.line[i], (segLo - s0) / segLen), { ...tmpPtA });
+        const pt1 = view(st6mMix(e.line[i - 1], e.line[i], (segHi - s0) / segLen), { ...tmpPtB });
+        if (!pt0.visible || !pt1.visible) continue;
+        const bIdx = st6mBin((pt0.depth01 + pt1.depth01) * 0.5);
+        bins[bIdx].pulse.push({ a: pt0, b: pt1, rgb: pl.rgb, cascade: pl.cascade });
+      }
+    }
+
+    // 5. 由远到近逐桶渲染（真 3D 前后遮挡 + 景深雾化）
+    for (let bIdx = 0; bIdx < ST6M_BINS; bIdx += 1) {
+      const bucket = bins[bIdx];
+      const d = (bIdx + 0.5) / ST6M_BINS;
+      const fog = 0.12 + 0.88 * d * d;
+
+      // 皮层弱连接（中继微丝）
+      if (bucket.mesh.length) {
+        ctx.beginPath();
+        ctx.strokeStyle = `rgba(96,174,248,${(0.30 * fog).toFixed(3)})`;
+        ctx.lineWidth = 0.55 + 0.42 * d;
+        for (const seg of bucket.mesh) {
+          ctx.moveTo(seg.a.sx, seg.a.sy);
+          ctx.lineTo(seg.b.sx, seg.b.sy);
+        }
+        ctx.stroke();
+        bucket.mesh.length = 0;
+      }
+
+      // 主突触轴突
+      if (bucket.main.length) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        for (const seg of bucket.main) {
+          const op = st6mClamp((seg.emph ? 0.62 : 0.40) * fog * seg.dim, 0.03, 0.80);
+          ctx.strokeStyle = st6mRgba(seg.rgb, op);
+          ctx.lineWidth = (seg.emph ? 1.4 : 0.88) + 0.72 * d;
+          ctx.beginPath();
+          ctx.moveTo(seg.a.sx, seg.a.sy);
+          ctx.lineTo(seg.b.sx, seg.b.sy);
+          ctx.stroke();
+        }
+        ctx.restore();
+        bucket.main.length = 0;
+      }
+
+      // 生物电神经脉冲光束（外层青/彩辉光 + 内层白金电芯）
+      if (bucket.pulse.length) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.lineCap = 'round';
+        for (const seg of bucket.pulse) {
+          ctx.strokeStyle = st6mRgba(seg.rgb, (seg.cascade ? 0.48 : 0.34) * (0.35 + 0.65 * d));
+          ctx.lineWidth = (seg.cascade ? 3.8 : 2.8) * (0.55 + 0.55 * d);
+          ctx.beginPath();
+          ctx.moveTo(seg.a.sx, seg.a.sy);
+          ctx.lineTo(seg.b.sx, seg.b.sy);
+          ctx.stroke();
+
+          ctx.strokeStyle = `rgba(248,250,255,${((seg.cascade ? 0.92 : 0.78) * (0.4 + 0.6 * d)).toFixed(3)})`;
+          ctx.lineWidth = (seg.cascade ? 1.4 : 1.0) * (0.6 + 0.6 * d);
+          ctx.beginPath();
+          ctx.moveTo(seg.a.sx, seg.a.sy);
+          ctx.lineTo(seg.b.sx, seg.b.sy);
+          ctx.stroke();
+        }
+        ctx.restore();
+        bucket.pulse.length = 0;
+      }
+
+      // 同深度桶内神经元胞体按 z 精确排序绘制
+      if (bucket.soma.length) {
+        bucket.soma.sort((a, b) => a.p2.z - b.p2.z);
+        for (const n of bucket.soma) {
+          const hit = Math.exp(-5.5 * Math.max(0, simTime - n.hit));
+          const isSel = n.kind === 1 && n.uin === selectedUin;
+          const isHov = n.kind === 1 && n.uin === hoveredUin;
+          let focusDim = n.dimFactor;
+          if (hoverIdx > 0 && n.kind === 1 && !isHov && !isNeighborOfFocused(n.idx, hoverIdx)) {
+            focusDim *= 0.32;
+          }
+          drawFresnelSoma(n, fog, hit, focusDim, isSel, isHov);
+        }
+        bucket.soma.length = 0;
+      }
+    }
+
+    // 6. 突触放电微粒火花
+    if (sparks.length) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (const sp of sparks) {
+        const fade = Math.max(0, 1 - sp.life / sp.dur);
+        ctx.fillStyle = st6mRgba(sp.rgb, fade * 0.9);
+        ctx.beginPath();
+        ctx.arc(sp.x, sp.y, sp.size * (0.4 + 0.6 * fade), 0, ST6M_TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 7. 极简编辑感引线标签
+    drawEditorialLabels(focusIdx);
   }
 
   function shouldAnimate() {
@@ -1175,7 +1305,7 @@ function st6MountStarMap(canvas, options = {}) {
   function tick(ts) {
     rafId = 0;
     if (!shouldAnimate()) return;
-    const dt = lastTs ? Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000)) : 0.016;
+    const dt = lastTs ? st6mClamp((ts - lastTs) / 1000, 0.001, 0.05) : 0.016;
     lastTs = ts;
     stepSimulation(dt);
     renderFrame();
@@ -1188,11 +1318,9 @@ function st6MountStarMap(canvas, options = {}) {
     if (destroyed) return;
     if (!shouldAnimate()) {
       stopLoop();
-      cam.yaw = targetCam.yaw;
-      cam.pitch = targetCam.pitch;
-      cam.zoom = targetCam.zoom;
-      for (const item of layout.items) {
-        item.dimFactor = nodeMatchesFilter(item) ? 1 : 0.16;
+      zoom = targetZoom;
+      for (const n of graph.nodes) {
+        n.dimFactor = nodeMatchesFilter(n) ? 1 : 0.14;
       }
       renderFrame();
       return;
@@ -1203,43 +1331,47 @@ function st6MountStarMap(canvas, options = {}) {
     }
   }
 
+  function trackballVec(clientX, clientY, rect) {
+    const s = Math.min(rect.width, rect.height) * 0.5 || 1;
+    const x = (clientX - rect.left - rect.width * 0.5) / s;
+    const y = (rect.top + rect.height * 0.5 - clientY) / s;
+    const d = x * x + y * y;
+    const z = d < 0.5 ? Math.sqrt(Math.max(0, 1 - d)) : 0.5 / Math.sqrt(d);
+    return st6mUnit([x, y, z]);
+  }
+
   function hitTest(px, py, isTouch) {
     let best = null;
-    let bestDist = Infinity;
+    let bestZ = -Infinity;
     const pad = isTouch ? 18 : 11;
-    for (const entry of projectedCache) {
-      if (!entry.proj.visible) continue;
-      const dx = px - entry.proj.sx;
-      const dy = py - entry.proj.sy;
-      const dist = Math.hypot(dx, dy);
-      const hitR = Math.max(isTouch ? 26 : 18, entry.screenR + pad);
-      if (dist <= hitR && dist < bestDist) {
-        best = entry;
-        bestDist = dist;
+    for (const n of graph.nodes) {
+      if (n.kind === 2 || !n.p2?.visible) continue;
+      const dist = Math.hypot(px - n.p2.sx, py - n.p2.sy);
+      const hitR = Math.max(isTouch ? 26 : 16, n.r * n.p2.scale + pad);
+      if (dist <= hitR && n.p2.z > bestZ) {
+        best = n;
+        bestZ = n.p2.z;
       }
     }
     return best;
   }
 
-  function getCanvasPos(e) {
-    const rect = canvas.getBoundingClientRect();
-    return {
-      x: e.clientX - rect.left,
-      y: e.clientY - rect.top
-    };
-  }
-
   function onPointerDown(e) {
     if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
-    const pos = getCanvasPos(e);
+    const rect = canvas.getBoundingClientRect();
     drag.active = true;
     drag.moved = false;
     drag.pointerId = e.pointerId;
-    drag.startX = pos.x;
-    drag.startY = pos.y;
-    drag.lastX = pos.x;
-    drag.lastY = pos.y;
     drag.pointerType = e.pointerType || 'mouse';
+    drag.rect = rect;
+    drag.startX = e.clientX;
+    drag.startY = e.clientY;
+    drag.lastX = e.clientX;
+    drag.v = trackballVec(e.clientX, e.clientY, rect);
+    drag.lastTime = simTime;
+    spinSpeed = 0;
+    resetAnim = 0;
+    lastInteractTime = simTime;
     if (typeof canvas.setPointerCapture === 'function' && e.pointerId !== undefined) {
       try { canvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     }
@@ -1247,45 +1379,62 @@ function st6MountStarMap(canvas, options = {}) {
   }
 
   function onPointerMove(e) {
-    const pos = getCanvasPos(e);
     if (drag.active && (drag.pointerId === null || e.pointerId === drag.pointerId)) {
-      const dx = pos.x - drag.lastX;
-      const dy = pos.y - drag.lastY;
-      if (Math.hypot(pos.x - drag.startX, pos.y - drag.startY) > 6) {
+      if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 5) {
         drag.moved = true;
         if (hoveredUin) {
           hoveredUin = '';
           if (callbacks.onHover) callbacks.onHover(null);
         }
       }
-      if (drag.moved) {
-        targetCam.yaw += dx * 0.0068;
-        const allowPitch = drag.pointerType !== 'touch'
+      if (drag.moved && drag.rect) {
+        const allowFull3D = drag.pointerType !== 'touch'
           || Boolean(canvas.parentElement?.classList?.contains('is-immersive'));
-        if (allowPitch) {
-          targetCam.pitch = st6mClamp(targetCam.pitch + dy * 0.0052, 0.16, 1.08);
+        const dt = Math.max(0.008, simTime - drag.lastTime);
+        if (allowFull3D) {
+          const v = trackballVec(e.clientX, e.clientY, drag.rect);
+          const c = st6mCross(drag.v, v);
+          const s = st6mLen(c);
+          const d = st6mDot(drag.v, v);
+          if (s > 1e-6 || d < 0) {
+            spinAxis = s > 1e-6 ? st6mMul(c, 1 / s) : st6mPerp(drag.v);
+            const ang = Math.atan2(s, d);
+            quat = st6mQNorm(st6mQMul(st6mQTurn(spinAxis, ang), quat));
+            spinSpeed = st6mClamp(ang / dt, 0, 7.5);
+          }
+          drag.v = v;
+        } else {
+          // 移动端非沉浸态：横向自由旋绕 Y 轴，纵向让位于页面顺滑滚动
+          const dx = e.clientX - drag.lastX;
+          const ang = dx * 0.0085;
+          spinAxis = [0, 1, 0];
+          quat = st6mQNorm(st6mQMul(st6mQTurn(spinAxis, ang), quat));
+          spinSpeed = st6mClamp(Math.abs(ang) / dt, 0, 5.5) * (ang >= 0 ? 1 : -1);
+          if (spinSpeed < 0) {
+            spinAxis = [0, -1, 0];
+            spinSpeed = -spinSpeed;
+          }
         }
+        drag.lastX = e.clientX;
+        drag.lastTime = simTime;
+        lastInteractTime = simTime;
         if (reducedMotion) startLoop();
       }
-      drag.lastX = pos.x;
-      drag.lastY = pos.y;
       return;
     }
 
     if (e.pointerType === 'touch') return;
-    const nx = (pos.x / Math.max(1, width) - 0.5) * 2;
-    const ny = (pos.y / Math.max(1, height) - 0.5) * 2;
-    targetCam.tiltYaw = nx * 0.085;
-    targetCam.tiltPitch = ny * 0.065;
-
-    const hit = hitTest(pos.x, pos.y, false);
-    const nextHover = hit ? hit.item.uin : '';
+    const rect = canvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    const hit = hitTest(px, py, false);
+    const nextHover = hit && hit.kind === 1 ? hit.uin : '';
     canvas.style.cursor = hit ? 'pointer' : 'grab';
-    if (nextHover !== hoveredUin || hit) {
+    if (nextHover !== hoveredUin || (hit && hit.kind === 1)) {
       hoveredUin = nextHover;
       if (callbacks.onHover) {
-        callbacks.onHover(hit
-          ? { node: hit.item.node, x: hit.proj.sx, y: hit.proj.sy, width, height }
+        callbacks.onHover(hit && hit.kind === 1
+          ? { node: hit.raw, x: hit.p2.sx, y: hit.p2.sy, width, height }
           : null);
       }
     }
@@ -1295,6 +1444,7 @@ function st6MountStarMap(canvas, options = {}) {
     if (!drag.active) return;
     const wasMoved = drag.moved;
     const pType = drag.pointerType;
+    const rect = drag.rect || canvas.getBoundingClientRect();
     drag.active = false;
     drag.moved = false;
     drag.pointerId = null;
@@ -1302,20 +1452,24 @@ function st6MountStarMap(canvas, options = {}) {
       try { canvas.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
     }
     canvas.style.cursor = hoveredUin ? 'pointer' : 'grab';
-    if (wasMoved) return;
-
-    const pos = getCanvasPos(e);
-    const hit = hitTest(pos.x, pos.y, pType === 'touch');
-    if (hit) {
-      selectedUin = hit.item.uin;
-      hit.item.flash = 1;
-      spawnBurst(hit.proj.sx, hit.proj.sy, hit.item.rgb, 20, 1.05);
-      if (callbacks.onSelect) callbacks.onSelect(hit.item.node);
-      if (reducedMotion) startLoop();
+    if (wasMoved) {
+      spinSpeed *= Math.exp(-8 * Math.max(0, simTime - drag.lastTime));
+      lastInteractTime = simTime;
       return;
     }
-    if (lastCoreProj.visible && Math.hypot(pos.x - lastCoreProj.sx, pos.y - lastCoreProj.sy) <= 30) {
-      triggerPulseBurst();
+
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    const hit = hitTest(px, py, pType === 'touch');
+    if (hit) {
+      if (hit.kind === 0) {
+        fireCascade('02');
+      } else if (hit.kind === 1) {
+        selectedUin = hit.uin;
+        fireCascade(hit.uin);
+        if (callbacks.onSelect) callbacks.onSelect(hit.raw);
+      }
+      if (reducedMotion) startLoop();
     }
   }
 
@@ -1331,8 +1485,6 @@ function st6MountStarMap(canvas, options = {}) {
   }
 
   function onPointerLeave() {
-    targetCam.tiltYaw = 0;
-    targetCam.tiltPitch = 0;
     if (hoveredUin) {
       hoveredUin = '';
       if (callbacks.onHover) callbacks.onHover(null);
@@ -1344,18 +1496,26 @@ function st6MountStarMap(canvas, options = {}) {
     const immersive = Boolean(canvas.parentElement?.classList?.contains('is-immersive'));
     if (!immersive && !e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 0.11 : -0.11;
-    targetCam.zoom = st6mClamp(targetCam.zoom + factor, 0.72, 1.72);
+    const factor = e.deltaY < 0 ? 0.12 : -0.12;
+    targetZoom = st6mClamp(targetZoom + factor, 0.72, 1.82);
     if (reducedMotion) startLoop();
   }
 
   function onDblClick(e) {
-    const pos = getCanvasPos(e);
-    if (!hitTest(pos.x, pos.y, false)) {
-      targetCam.yaw = ST6M_DEFAULT_CAM.yaw;
-      targetCam.pitch = ST6M_DEFAULT_CAM.pitch;
-      targetCam.zoom = ST6M_DEFAULT_CAM.zoom;
-      if (reducedMotion) startLoop();
+    const rect = canvas.getBoundingClientRect();
+    if (!hitTest(e.clientX - rect.left, e.clientY - rect.top, false)) {
+      resetView();
+    }
+  }
+
+  function resetView() {
+    if (destroyed) return;
+    resetAnim = 1;
+    targetZoom = 1.0;
+    spinSpeed = 0;
+    if (reducedMotion) {
+      quat = DEFAULT_Q.slice();
+      startLoop();
     }
   }
 
@@ -1402,7 +1562,6 @@ function st6MountStarMap(canvas, options = {}) {
     interObs.observe(canvas);
   }
 
-  let motionObs = null;
   const onMotionChange = () => {
     const next = st6mIsReducedMotion();
     if (next !== reducedMotion) {
@@ -1410,6 +1569,7 @@ function st6MountStarMap(canvas, options = {}) {
       startLoop();
     }
   };
+  let motionObs = null;
   if (typeof MutationObserver === 'function' && document.documentElement) {
     motionObs = new MutationObserver(onMotionChange);
     motionObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-motion'] });
@@ -1436,30 +1596,6 @@ function st6MountStarMap(canvas, options = {}) {
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
 
-  function triggerPulseBurst() {
-    if (destroyed) return;
-    pulseWaves.push({
-      radiusRatio: 0.1,
-      life: 0,
-      dur: 1.55,
-      rgb: [56, 189, 248],
-      hit: new Set()
-    });
-    pulseWaves.push({
-      radiusRatio: 0.06,
-      life: -0.14,
-      dur: 1.68,
-      rgb: [251, 113, 133],
-      hit: new Set()
-    });
-    pulseOverdrive = 1;
-    const frame = computeProjections(cam);
-    if (frame.coreProj.visible) {
-      spawnBurst(frame.coreProj.sx, frame.coreProj.sy, [251, 113, 133], 24, 1.3);
-    }
-    if (reducedMotion) startLoop();
-  }
-
   resize();
   startLoop();
 
@@ -1467,7 +1603,12 @@ function st6MountStarMap(canvas, options = {}) {
     update(next = {}) {
       if (destroyed) return;
       if (Array.isArray(next.nodes)) {
-        layout = st6mBuildLayout(next.nodes, layout.items);
+        const prevDim = new Map();
+        for (const n of graph.nodes) {
+          if (n.uin) prevDim.set(n.uin, n.dimFactor);
+        }
+        graph = st6mBuildGraph(next.nodes, prevDim);
+        pulses = [];
       }
       if (next.selectedUin !== undefined) {
         selectedUin = String(next.selectedUin || '');
@@ -1480,14 +1621,7 @@ function st6MountStarMap(canvas, options = {}) {
     focusNode(uin) {
       if (destroyed) return;
       selectedUin = String(uin || '');
-      const found = projectedCache.find((e) => e.item.uin === selectedUin);
-      if (found) {
-        found.item.flash = 1;
-        if (found.proj.visible) {
-          spawnBurst(found.proj.sx, found.proj.sy, found.item.rgb, 18, 0.96);
-        }
-      }
-      if (reducedMotion) startLoop();
+      fireCascade(selectedUin || '02');
     },
     setFilter(channel) {
       if (destroyed) return;
@@ -1496,18 +1630,10 @@ function st6MountStarMap(canvas, options = {}) {
     },
     zoomBy(delta) {
       if (destroyed) return;
-      targetCam.zoom = st6mClamp(targetCam.zoom + (Number(delta) || 0), 0.72, 1.72);
+      targetZoom = st6mClamp(targetZoom + (Number(delta) || 0), 0.72, 1.82);
       if (reducedMotion) startLoop();
     },
-    resetView() {
-      if (destroyed) return;
-      targetCam.yaw = ST6M_DEFAULT_CAM.yaw;
-      targetCam.pitch = ST6M_DEFAULT_CAM.pitch;
-      targetCam.zoom = ST6M_DEFAULT_CAM.zoom;
-      targetCam.tiltYaw = 0;
-      targetCam.tiltPitch = 0;
-      if (reducedMotion) startLoop();
-    },
+    resetView,
     setAutoOrbit(flag) {
       autoOrbit = Boolean(flag);
       if (callbacks.onOrbitStateChange) callbacks.onOrbitStateChange(autoOrbit);
@@ -1517,7 +1643,9 @@ function st6MountStarMap(canvas, options = {}) {
       if (callbacks.onOrbitStateChange) callbacks.onOrbitStateChange(autoOrbit);
       return autoOrbit;
     },
-    triggerPulseBurst,
+    triggerPulseBurst() {
+      fireCascade('02');
+    },
     resize,
     destroy() {
       if (destroyed) return;

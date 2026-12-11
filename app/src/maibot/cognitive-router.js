@@ -73,9 +73,18 @@ export function routeAcpCognitiveCall({
     return { api, model: primaryModel, effortOverride: null, tier: 'direct' };
   }
 
-  const geminiRem = quota?.gemini && Number.isFinite(quota.gemini.remainingFraction)
+  const gemini5hRem = quota?.gemini && Number.isFinite(quota.gemini.remainingFraction)
     ? quota.gemini.remainingFraction
     : null;
+  const geminiWeeklyObj = quota?.weekly?.gemini && quota.weekly.gemini.source === 'google_official'
+    ? quota.weekly.gemini
+    : null;
+  const geminiWeeklyRem = geminiWeeklyObj && Number.isFinite(geminiWeeklyObj.remainingFraction)
+    ? geminiWeeklyObj.remainingFraction
+    : null;
+  const geminiRem = gemini5hRem !== null && geminiWeeklyRem !== null
+    ? Math.min(gemini5hRem, geminiWeeklyRem)
+    : (gemini5hRem !== null ? gemini5hRem : geminiWeeklyRem);
   const claudeRem = quota?.claude && Number.isFinite(quota.claude.remainingFraction)
     ? quota.claude.remainingFraction
     : null;

@@ -547,3 +547,129 @@ test('ProQuotaRadar startBackgroundLoop runs zero periodic quota timer and maybe
   await new Promise((r) => setTimeout(r, 30));
   assert.ok(fetchCount > afterFirst, 'activity after cooldown should refresh on demand');
 });
+
+
+test('ProQuotaRadar & ProWeeklyLedger handle official gemini-weekly + gemini-5h, UA fallback, and proto3 zero-omission', async () => {
+  const { ProWeeklyLedger, parseOfficialQuotaSummary } = await import('../src/maibot/pro-weekly-ledger.js');
+  const { ProQuotaRadar } = await import('../src/maibot/pro-quota-radar.js');
+  const { routeAcpCognitiveCall } = await import('../src/maibot/cognitive-router.js');
+
+  const now = Date.parse('2026-12-11T17:30:00Z');
+  const zeroSummary = {
+    groups: [
+      {
+        displayName: 'Gemini Models',
+        buckets: [
+          { bucketId: 'gemini-weekly', window: 'weekly', resetTime: '2026-12-13T01:00:00Z', remainingFraction: 0.3857 },
+          { bucketId: 'gemini-5h', window: '5h', resetTime: '2026-12-11T19:30:00Z' }
+        ]
+      },
+      {
+        displayName: 'Claude and GPT models',
+        buckets: [
+          { bucketId: '3p-weekly', window: 'weekly', resetTime: '2026-12-17T01:00:00Z', remainingFraction: 0.5715 },
+          { bucketId: '3p-5h', window: '5h', resetTime: '2026-12-11T21:00:00Z', remainingFraction: 0.9117 }
+        ]
+      }
+    ]
+  };
+  const parsed = parseOfficialQuotaSummary(zeroSummary, now);
+  assert.equal(parsed.geminiWeekly.source, 'google_official');
+  assert.equal(parsed.geminiWeekly.remainingPct, 38.6);
+  assert.equal(parsed.gemini5h.remainingPct, 0);
+  assert.equal(parsed.gemini5h.remainingFraction, 0);
+  assert.equal(parsed.claudeWeekly.remainingPct, 57.2);
+
+  const ledger = new ProWeeklyLedger({ filePath: null });
+  const fb = ledger.recordAndSummarize({
+    gemini5h: { remainingFraction: 0.85, resetTime: '2026-12-11T19:30:00Z', minutesToReset: 120 },
+    claude5h: { remainingFraction: 0.91, resetTime: '2026-12-11T21:00:00Z', minutesToReset: 210 },
+    officialSummary: { groups: [zeroSummary.groups[1]] },
+    now
+  });
+  assert.equal(fb.weekly.gemini.source, 'rolling_ledger');
+  assert.equal(fb.weekly.gemini.remainingPct, null);
+  assert.equal(fb.weekly.gemini.remainingFraction, null);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-agent-ua-fallback-'));
+  const fakeHome = path.join(tmpDir, 'home');
+  const cliDir = path.join(fakeHome, '.gemini', 'antigravity-cli');
+  fs.mkdirSync(cliDir, { recursive: true });
+  fs.writeFileSync(path.join(cliDir, 'antigravity-oauth-token'), JSON.stringify({ access_token: 'tok-test' }), 'utf8');
+  try {
+    let curNow = now;
+    const seenUas = [];
+    const radar = new ProQuotaRadar({
+      homeDir: fakeHome,
+      ledgerPath: null,
+      now: () => curNow,
+      fetchImpl: async (url, init) => {
+        const ua = init?.headers?.['User-Agent'] || '';
+        if (String(url).includes('loadCodeAssist')) {
+          return { ok: true, status: 200, json: async () => ({ paidTier: { id: 'g1-pro-tier', name: 'Google AI Pro' }, cloudaicompanionProject: 'proj-1' }) };
+        }
+        if (String(url).includes('retrieveUserQuotaSummary')) {
+          seenUas.push(ua);
+          if (seenUas.length === 1) {
+            return { ok: true, status: 200, json: async () => ({ groups: [zeroSummary.groups[1]] }) };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              groups: [
+                {
+                  displayName: 'Gemini Models',
+                  buckets: [
+                    { bucketId: 'gemini-weekly', window: 'weekly', resetTime: '2026-12-13T01:00:00Z', remainingFraction: 0.3857 },
+                    { bucketId: 'gemini-5h', window: '5h', resetTime: '2026-12-11T19:30:00Z', remainingFraction: 0.825 }
+                  ]
+                },
+                zeroSummary.groups[1]
+              ]
+            })
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            models: {
+              'gemini-4-hydrogen-medium': { quotaInfo: { remainingFraction: 0.825, resetTime: '2026-12-11T19:30:00Z' } },
+              'claude-sonnet-5-5-medium': { quotaInfo: { remainingFraction: 1, resetTime: '2026-12-11T21:00:00Z' } }
+            }
+          })
+        };
+      }
+    });
+    const snap = await radar.fetchQuotaSnapshot({ force: true });
+    assert.equal(seenUas.length, 2);
+    assert.equal(snap.gemini.remainingPct, 82.5);
+    assert.equal(snap.weekly.gemini.source, 'google_official');
+    assert.equal(snap.weekly.gemini.remainingPct, 38.6);
+    assert.equal(snap.gemini.minutesToReset, 120);
+
+    curNow = Date.parse('2026-12-11T19:35:00Z');
+    const cachedLater = radar.getCached();
+    assert.equal(cachedLater.stale, true);
+    assert.equal(cachedLater.gemini.minutesToReset, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const api = { apiFormat: 'acp', model: 'gemini-4-hydrogen', acp: { model: 'gemini-4-hydrogen' } };
+  const stayGemini = routeAcpCognitiveCall({
+    api,
+    purpose: 'chat',
+    quota: { gemini: { remainingFraction: 0.8 }, claude: { remainingFraction: 0.9 }, weekly: { gemini: { source: 'rolling_ledger', remainingFraction: null } } },
+    record: false
+  });
+  assert.equal(stayGemini.tier, 'chat-hydrogen');
+  const failoverOnWeekly = routeAcpCognitiveCall({
+    api,
+    purpose: 'chat',
+    quota: { gemini: { remainingFraction: 0.8 }, claude: { remainingFraction: 0.9 }, weekly: { gemini: { source: 'google_official', remainingFraction: 0.02 }, claude: { remainingFraction: 0.5 } } },
+    record: false
+  });
+  assert.equal(failoverOnWeekly.tier, 'failover-claude');
+});

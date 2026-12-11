@@ -4,10 +4,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ProWeeklyLedger, formatDurationZh } from './pro-weekly-ledger.js';
+import { ProWeeklyLedger, formatDurationZh, normalizeResetTime, parseResetMinutes as ledgerParseResetMinutes } from './pro-weekly-ledger.js';
 
 const CLOUD_CODE_BASE = 'https://daily-cloudcode-pa.googleapis.com/v1internal';
-const USER_AGENT = 'antigravity/1.5.26';
+const USER_AGENT_CHAIN = Object.freeze([
+  process.env.AGY_QUOTA_USER_AGENT || 'antigravity/acp/1.3.0',
+  'antigravity/hub/2.24.0'
+]);
 const QUOTA_ON_DEMAND_MIN_MS = 15 * 60_000;
 const QUOTA_ON_DEMAND_MAX_MS = 25 * 60_000;
 const TIER_TTL_MS = 6 * 3600_000;
@@ -27,29 +30,39 @@ function parseResetMinutes(resetTime, now) {
   return Math.max(0, Math.round((ms - now) / 60_000));
 }
 
+function readQuotaInfoFraction(qi) {
+  if (!qi || typeof qi !== 'object') return null;
+  if (qi.remainingFraction !== undefined && qi.remainingFraction !== null) {
+    return clamp01(qi.remainingFraction);
+  }
+  return qi.resetTime ? 0 : null;
+}
+
 function extractTank(models, matcher, preferredKeys = [], now = Date.now()) {
   if (!models || typeof models !== 'object') return null;
   let picked = null;
   for (const key of preferredKeys) {
     const info = models[key];
-    if (info?.quotaInfo && clamp01(info.quotaInfo.remainingFraction) !== null) {
-      picked = { key, qi: info.quotaInfo };
+    const frac = readQuotaInfoFraction(info?.quotaInfo);
+    if (frac !== null) {
+      picked = { key, qi: info.quotaInfo, frac };
       break;
     }
   }
   if (!picked) {
     for (const [key, info] of Object.entries(models)) {
       if (!matcher(key)) continue;
-      if (info?.quotaInfo && clamp01(info.quotaInfo.remainingFraction) !== null) {
-        picked = { key, qi: info.quotaInfo };
+      const frac = readQuotaInfoFraction(info?.quotaInfo);
+      if (frac !== null) {
+        picked = { key, qi: info.quotaInfo, frac };
         break;
       }
     }
   }
   if (!picked) return null;
-  const rem = clamp01(picked.qi.remainingFraction);
-  const resetTime = typeof picked.qi.resetTime === 'string' ? picked.qi.resetTime : '';
-  const minutesToReset = parseResetMinutes(resetTime, now);
+  const rem = picked.frac;
+  const resetTime = normalizeResetTime(picked.qi.resetTime) || '';
+  const minutesToReset = ledgerParseResetMinutes(resetTime, now);
   return {
     sampleModel: picked.key,
     remainingFraction: Number(rem.toFixed(4)),
@@ -315,17 +328,65 @@ export class ProQuotaRadar {
     this.lastHygiene = null;
   }
 
-  getCached() {
-    return this.cached ? { ...this.cached } : null;
+  #refreshTankCountdown(tank, now) {
+    if (!tank || !tank.resetTime) return { tank, expired: false };
+    const ms = Date.parse(tank.resetTime);
+    if (!Number.isFinite(ms)) return { tank, expired: false };
+    const expired = ms <= now;
+    const minutesToReset = Math.max(0, Math.round((ms - now) / 60_000));
+    return {
+      tank: {
+        ...tank,
+        minutesToReset,
+        resetCountdown: expired ? '已到重置窗口' : formatDurationZh(minutesToReset)
+      },
+      expired
+    };
   }
 
-  async #postCloudCode(endpoint, body, accessToken) {
+  #refreshWeeklyCountdown(wk, now) {
+    if (!wk || wk.source !== 'google_official' || !wk.resetTime) return wk;
+    const ms = Date.parse(wk.resetTime);
+    if (!Number.isFinite(ms)) return wk;
+    const minutesToReset = Math.max(0, Math.round((ms - now) / 60_000));
+    const weekElapsedPct = Math.round(Math.max(0, Math.min(100, ((7 * 1440 - minutesToReset) / (7 * 1440)) * 100)) * 10) / 10;
+    return {
+      ...wk,
+      minutesToReset,
+      resetCountdown: ms <= now ? '已到重置窗口' : formatDurationZh(minutesToReset),
+      weekElapsedPct
+    };
+  }
+
+  getCached() {
+    if (!this.cached) return null;
+    const now = this.now();
+    const gRes = this.#refreshTankCountdown(this.cached.gemini, now);
+    const cRes = this.#refreshTankCountdown(this.cached.claude, now);
+    const weekly = this.cached.weekly
+      ? {
+          ...this.cached.weekly,
+          gemini: this.#refreshWeeklyCountdown(this.cached.weekly.gemini, now),
+          claude: this.#refreshWeeklyCountdown(this.cached.weekly.claude, now)
+        }
+      : null;
+    const expired = gRes.expired || cRes.expired;
+    return {
+      ...this.cached,
+      gemini: gRes.tank,
+      claude: cRes.tank,
+      weekly,
+      ...(expired ? { stale: true } : {})
+    };
+  }
+
+  async #postCloudCode(endpoint, body, accessToken, userAgent = USER_AGENT_CHAIN[0]) {
     const res = await this.fetch(`${CLOUD_CODE_BASE}:${endpoint}`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
         'Content-Type': 'application/json',
-        'User-Agent': USER_AGENT
+        'User-Agent': userAgent
       },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(5000)
@@ -336,8 +397,9 @@ export class ProQuotaRadar {
 
   async fetchQuotaSnapshot({ force = false } = {}) {
     const now = this.now();
-    if (!force && this.cached && this.cached.available && now < this.nextAllowedRefreshAt) {
-      return this.getCached();
+    const cachedSnap = this.getCached();
+    if (!force && cachedSnap && cachedSnap.available && !cachedSnap.stale && now < this.nextAllowedRefreshAt) {
+      return cachedSnap;
     }
     if (this.inFlight) return await this.inFlight;
 
@@ -373,16 +435,33 @@ export class ProQuotaRadar {
           }
         }
 
-        const summaryBody = this.tierCache.project ? { project: this.tierCache.project } : {};
-        const [data, officialSummary] = await Promise.all([
-          this.#postCloudCode('fetchAvailableModels', {}, accessToken),
-          this.#postCloudCode('retrieveUserQuotaSummary', summaryBody, accessToken).catch(() => null)
+        const projectBody = this.tierCache.project ? { project: this.tierCache.project } : {};
+        const [data, firstSummary] = await Promise.all([
+          this.#postCloudCode('fetchAvailableModels', projectBody, accessToken),
+          this.#postCloudCode('retrieveUserQuotaSummary', projectBody, accessToken).catch(() => null)
         ]);
+        let officialSummary = firstSummary;
+        const hasGeminiBucket = (sum) => {
+          const grps = Array.isArray(sum?.groups) ? sum.groups : [];
+          for (const g of grps) {
+            for (const b of Array.isArray(g?.buckets) ? g.buckets : []) {
+              const id = String(b?.bucketId || '').toLowerCase();
+              if (id === 'gemini-weekly' || id === '1p-weekly' || id === 'gemini-5h' || id === '1p-5h') return true;
+            }
+          }
+          return false;
+        };
+        if (officialSummary && !hasGeminiBucket(officialSummary) && USER_AGENT_CHAIN[1] && USER_AGENT_CHAIN[1] !== USER_AGENT_CHAIN[0]) {
+          const retrySummary = await this.#postCloudCode('retrieveUserQuotaSummary', projectBody, accessToken, USER_AGENT_CHAIN[1]).catch(() => null);
+          if (retrySummary && hasGeminiBucket(retrySummary)) {
+            officialSummary = retrySummary;
+          }
+        }
         const models = data?.models || {};
-        const gemini = extractTank(
+        let gemini = extractTank(
           models,
           (k) => k.startsWith('gemini-') && !k.includes('tab_'),
-          ['gemini-4-hydrogen-sonar', 'gemini-4-hydrogen-medium', 'gemini-3.8-flash-tiered', 'gemini-3-flash', 'gemini-2.5-flash'],
+          ['gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-sonar', 'gemini-3.8-flash-tiered', 'gemini-3-flash', 'gemini-2.5-flash'],
           now
         );
         let claude = extractTank(
@@ -391,12 +470,22 @@ export class ProQuotaRadar {
           ['claude-sonnet-5-5-medium', 'claude-sonnet-5-5-low', 'claude-opus-5-5-medium'],
           now
         );
-        const { refinedClaude5h, weekly } = this.weeklyLedger.recordAndSummarize({
+        const { refinedGemini5h, refinedClaude5h, weekly } = this.weeklyLedger.recordAndSummarize({
           gemini5h: gemini,
           claude5h: claude,
           officialSummary,
           now
         });
+        if (refinedGemini5h) {
+          gemini = {
+            sampleModel: gemini?.sampleModel || 'gemini-4-hydrogen',
+            remainingFraction: refinedGemini5h.remainingFraction,
+            remainingPct: refinedGemini5h.remainingPct,
+            resetTime: refinedGemini5h.resetTime || gemini?.resetTime || null,
+            minutesToReset: refinedGemini5h.minutesToReset ?? gemini?.minutesToReset ?? null,
+            resetCountdown: refinedGemini5h.resetCountdown || gemini?.resetCountdown || '未知'
+          };
+        }
         if (refinedClaude5h) {
           claude = {
             sampleModel: claude?.sampleModel || 'claude-sonnet-5-5',

@@ -544,9 +544,11 @@ function ac6RenderStatusSheet() {
         const q = pt?.quota;
         if (q?.available) {
           const g5 = q.gemini?.remainingPct != null ? `G4 5h ${q.gemini.remainingPct}%` : '';
-          const cW = q.weekly?.claude?.remainingPct != null ? `周副池 ${q.weekly.claude.remainingPct}%` : '';
+          const gW = q.weekly?.gemini?.source === 'google_official' && q.weekly.gemini.remainingPct != null
+            ? `G4周 ${q.weekly.gemini.remainingPct}%` : '';
+          const cW = q.weekly?.claude?.remainingPct != null ? `C周 ${q.weekly.claude.remainingPct}%` : '';
           const hit = Number.isFinite(Number(state.status?.cacheHitRate)) ? `缓存 ${(Number(state.status.cacheHitRate) * 100).toFixed(0)}%` : '';
-          const summary = [g5, cW, hit].filter(Boolean).join(' · ') || usageText;
+          const summary = [g5, gW, cW, hit].filter(Boolean).join(' · ') || usageText;
           return `<button type="button" class="ac6-tele-row" data-ac6-jump-tab="usage">
             <span class="ac6-tele-ico">${iconSvg('sparkles', { size: 15 })}</span>
             <span class="ac6-tele-copy"><b>双周期算力舱（5h × 7d）</b><small>${esc(summary)}</small></span>

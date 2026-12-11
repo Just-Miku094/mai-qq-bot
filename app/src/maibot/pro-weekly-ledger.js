@@ -29,11 +29,35 @@ function round1(v) {
   return Math.round(n * 10) / 10;
 }
 
-function parseResetMinutes(resetTime, now) {
-  if (!resetTime || typeof resetTime !== 'string') return null;
-  const ms = Date.parse(resetTime);
+export function normalizeResetTime(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) ? raw : null;
+  }
+  if (typeof raw === 'object' && Number.isFinite(Number(raw.seconds))) {
+    const ms = Number(raw.seconds) * 1000 + Math.round((Number(raw.nanos) || 0) / 1e6);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  }
+  return null;
+}
+
+export function parseResetMinutes(resetTime, now) {
+  const iso = normalizeResetTime(resetTime);
+  if (!iso) return null;
+  const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return null;
   return Math.max(0, Math.round((ms - now) / 60_000));
+}
+
+function readBucketFraction(bucket) {
+  if (!bucket || typeof bucket !== 'object') return null;
+  if (bucket.remainingFraction !== undefined && bucket.remainingFraction !== null) {
+    return clamp01(bucket.remainingFraction);
+  }
+  // proto3 JSON 序列化会省略数值 0；若 bucket 存在且带 resetTime 或 bucketId，缺失 remainingFraction 表示已耗尽（0%）
+  if (bucket.resetTime || bucket.bucketId) return 0;
+  return null;
 }
 
 export function formatDurationZh(minutes) {
@@ -56,11 +80,11 @@ export function cstDayKeyOf(ms = Date.now()) {
 }
 
 function enrichWeeklyBucket(bucket, now) {
-  const rem = clamp01(bucket?.remainingFraction);
+  const rem = readBucketFraction(bucket);
   if (rem === null) return null;
   const remainingPct = round1(rem * 100);
   const usedPct = round1(100 - remainingPct);
-  const resetTime = typeof bucket?.resetTime === 'string' ? bucket.resetTime : null;
+  const resetTime = normalizeResetTime(bucket?.resetTime);
   const minutesToReset = parseResetMinutes(resetTime, now);
   const resetCountdown = formatDurationZh(minutesToReset);
   const weekElapsedPct = minutesToReset === null
@@ -101,9 +125,9 @@ function enrichWeeklyBucket(bucket, now) {
 }
 
 function enrich5hBucket(bucket, now) {
-  const rem = clamp01(bucket?.remainingFraction);
+  const rem = readBucketFraction(bucket);
   if (rem === null) return null;
-  const resetTime = typeof bucket?.resetTime === 'string' ? bucket.resetTime : null;
+  const resetTime = normalizeResetTime(bucket?.resetTime);
   const minutesToReset = parseResetMinutes(resetTime, now);
   return {
     bucketId: String(bucket?.bucketId || ''),
@@ -123,6 +147,7 @@ export function parseOfficialQuotaSummary(summary, now = Date.now()) {
     claudeWeekly: null,
     claude5h: null,
     geminiWeekly: null,
+    gemini5h: null,
     bankedResetsCount: Array.isArray(summary?.bankedResets) ? summary.bankedResets.length : 0
   };
   if (!summary || typeof summary !== 'object') return result;
@@ -150,8 +175,10 @@ export function parseOfficialQuotaSummary(summary, now = Date.now()) {
       result.claudeWeekly = enrichWeeklyBucket(bucket, now);
     } else if (id === '3p-5h' || (win === '5h' && is3p)) {
       result.claude5h = enrich5hBucket(bucket, now);
-    } else if (id === '1p-weekly' || (win === 'weekly' && is1p)) {
+    } else if (id === 'gemini-weekly' || id === '1p-weekly' || (win === 'weekly' && is1p)) {
       result.geminiWeekly = enrichWeeklyBucket(bucket, now);
+    } else if (id === 'gemini-5h' || id === '1p-5h' || (win === '5h' && is1p)) {
+      result.gemini5h = enrich5hBucket(bucket, now);
     }
   }
   return result;
@@ -258,9 +285,10 @@ export class ProWeeklyLedger {
 
   recordAndSummarize({ gemini5h = null, claude5h = null, officialSummary = null, now = Date.now() } = {}) {
     const parsed = parseOfficialQuotaSummary(officialSummary, now);
+    const effectiveGemini5h = parsed.gemini5h || gemini5h;
     const effectiveClaude5h = parsed.claude5h || claude5h;
 
-    this.#accumulate('gemini', gemini5h, now);
+    this.#accumulate('gemini', effectiveGemini5h, now);
     this.#accumulate('claude', effectiveClaude5h, now);
     this.#pruneDays(now);
     this.#save();
@@ -291,27 +319,26 @@ export class ProWeeklyLedger {
         burned7dTanks: geminiBurn7dTanks
       };
     } else {
-      const weeklyLockActive = Number.isFinite(gemini5h?.minutesToReset) && gemini5h.minutesToReset > 330;
-      const refCapPct = REFERENCE_WEEKLY_TANKS * 100;
-      const refRemPct = round1(clamp((1 - geminiBurn7dPct / refCapPct) * 100, 0, 100));
+      const weeklyLockActive = Number.isFinite(effectiveGemini5h?.minutesToReset) && effectiveGemini5h.minutesToReset > 330;
       geminiWeekly = {
         source: 'rolling_ledger',
-        policyLabel: weeklyLockActive ? '周冷却恢复中' : 'Pro 一方无周硬顶 · 5h×33.6轮滚动池',
+        policyLabel: weeklyLockActive ? '周冷却恢复中' : '未返回官方周桶 · 仅本地 7d 燃耗观测',
         weeklyLockActive,
         burned7dPct: geminiBurn7dPct,
         burned7dTanks: geminiBurn7dTanks,
         theoreticalWeeklyTanks: THEORETICAL_WEEKLY_TANKS,
         referenceWeeklyTanks: REFERENCE_WEEKLY_TANKS,
-        remainingFraction: Number((refRemPct / 100).toFixed(4)),
-        remainingPct: refRemPct,
-        usedPct: round1(100 - refRemPct),
-        resetCountdown: Number.isFinite(gemini5h?.minutesToReset)
-          ? `${formatDurationZh(gemini5h.minutesToReset)}（5h滚动满血）`
-          : '5h滚动刷新'
+        remainingFraction: null,
+        remainingPct: null,
+        usedPct: null,
+        resetCountdown: Number.isFinite(effectiveGemini5h?.minutesToReset)
+          ? `${formatDurationZh(effectiveGemini5h.minutesToReset)}（5h刷新）`
+          : '待同步'
       };
     }
 
     return {
+      refinedGemini5h: parsed.gemini5h,
       refinedClaude5h: parsed.claude5h,
       weekly: {
         gemini: geminiWeekly,

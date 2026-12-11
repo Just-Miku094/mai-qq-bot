@@ -104,17 +104,19 @@ import { state } from './core/state.js';
     const tierName = q?.tierName || 'Google AI Pro';
     const paceText = q?.pace?.label ? `${q.pace.label} · ${Number(q.pace.quotaMult) || 1}×` : '实时观测中';
 
-    const g5Pct = g5 ? clampPct(g5.remainingPct) : null;
-    const c5Pct = c5 ? clampPct(c5.remainingPct) : null;
-    const gWPct = gW ? clampPct(gW.remainingPct) : null;
-    const cWPct = cW ? clampPct(cW.remainingPct) : null;
+    const g5Pct = g5 && g5.remainingPct != null ? clampPct(g5.remainingPct) : null;
+    const c5Pct = c5 && c5.remainingPct != null ? clampPct(c5.remainingPct) : null;
+    const gWOfficial = gW?.source === 'google_official' && gW.remainingPct != null;
+    const gWPct = gWOfficial ? clampPct(gW.remainingPct) : null;
+    const cWPct = cW && cW.remainingPct != null ? clampPct(cW.remainingPct) : null;
+    const gWeekElapsed = gWOfficial && Number.isFinite(Number(gW.weekElapsedPct)) ? clampPct(gW.weekElapsedPct) : null;
     const weekElapsed = cW && Number.isFinite(Number(cW.weekElapsedPct)) ? clampPct(cW.weekElapsedPct) : null;
 
     const gWSub = gW
-      ? (gW.source === 'google_official'
-        ? `${gW.resetCountdown || '7d'}后重置 · ${gW.paceLabel || '官方周限额'}`
-        : `近 7 天累计 ${Number(gW.burned7dTanks || 0).toFixed(2)} 罐（${Number(gW.burned7dPct || 0).toFixed(1)}%）· 5h×33.6 轮滚动无硬顶`)
-      : '等待首次双周期遥测';
+      ? (gWOfficial
+        ? `${gW.resetCountdown || '7d'}后重置 · 周进 ${Number(gW.weekElapsedPct || 0).toFixed(1)}% / 已用 ${Number(gW.usedPct || 0).toFixed(1)}% · ${gW.paceLabel || '官方周限额'}`
+        : `未返回官方周桶 · 近 7 天观测燃耗 ${Number(gW.burned7dTanks || 0).toFixed(2)} 罐（${Number(gW.burned7dPct || 0).toFixed(1)}%）`)
+      : '等待官方 gemini-weekly 遥测';
     const cWSub = cW
       ? `${cW.resetCountdown || '7d'}后重置 · 周进 ${Number(cW.weekElapsedPct || 0).toFixed(1)}% / 已用 ${Number(cW.usedPct || 0).toFixed(1)}% · ${cW.paceLabel || '周余量充沛'}`
       : '等待官方 3p-weekly 遥测';
@@ -153,10 +155,14 @@ import { state } from './core/state.js';
 
         <div class="pc7-gauge-card is-gemini-week">
           <div class="pc7-gauge-top">
-            <span class="pc7-gauge-name">Gemini 4 周视界 <small>7d 滚动账本</small></span>
-            <strong class="pc7-gauge-val">${gWPct !== null ? fmtPct(gWPct) : '—'}</strong>
+            <span class="pc7-gauge-name">Gemini 4 总周限额 <small>${gWOfficial ? esc(`官方 ${gW.bucketId || 'gemini-weekly'}`) : '本地 7d 观测'}</small></span>
+            <strong class="pc7-gauge-val">${gWPct !== null ? fmtPct(gWPct) : (gW ? `${Number(gW.burned7dTanks || 0).toFixed(2)}罐` : '—')}</strong>
           </div>
-          <div class="pc7-bar"><div class="pc7-bar-fill is-cyan" style="width:${gWPct ?? 0}%"></div></div>
+          ${gWPct !== null ? `<div class="pc7-bar">
+            <div class="pc7-bar-fill is-cyan" style="width:${gWPct}%"></div>
+            <span class="pc7-bar-shield" style="left:22%" title="22% 周余量护盾线"></span>
+            ${gWeekElapsed !== null ? `<span class="pc7-bar-time" style="left:${Math.max(2, Math.min(98, 100 - gWeekElapsed))}%" title="本周剩余时间线（已过 ${gWeekElapsed}%）"></span>` : ''}
+          </div>` : ''}
           <div class="pc7-gauge-foot">${esc(gWSub)}</div>
         </div>
 
@@ -205,9 +211,14 @@ import { state } from './core/state.js';
       pt?.isAcp,
       q.fetchedAt,
       q.gemini?.remainingPct,
+      q.gemini?.minutesToReset,
       q.claude?.remainingPct,
-      q.weekly?.claude?.remainingPct,
+      q.claude?.minutesToReset,
+      q.weekly?.gemini?.source,
+      q.weekly?.gemini?.remainingPct,
       q.weekly?.gemini?.burned7dPct,
+      q.weekly?.claude?.remainingPct,
+      q.stale,
       pt?.warmPool?.warmHits,
       pt?.warmPool?.activeSlot,
       pt?.router?.chatHydrogen,
@@ -325,11 +336,13 @@ import { state } from './core/state.js';
     const usageLabel = $('#usage-label');
     if (!usageLabel || !pt?.isAcp || !q?.available) return;
     const g5 = q.gemini?.remainingPct != null ? `G4 ${q.gemini.remainingPct}%` : '';
-    const cW = q.weekly?.claude?.remainingPct != null ? `周 ${q.weekly.claude.remainingPct}%` : '';
+    const gW = q.weekly?.gemini?.source === 'google_official' && q.weekly.gemini.remainingPct != null
+      ? `G周 ${q.weekly.gemini.remainingPct}%` : '';
+    const cW = q.weekly?.claude?.remainingPct != null ? `C周 ${q.weekly.claude.remainingPct}%` : '';
     const hit = Number.isFinite(Number(state.status?.cacheHitRate))
       ? `缓存 ${(Number(state.status.cacheHitRate) * 100).toFixed(0)}%`
       : '';
-    const nextText = [g5, cW, hit].filter(Boolean).join(' · ');
+    const nextText = [g5, gW, cW, hit].filter(Boolean).join(' · ');
     if (nextText && nextText !== lastTopbarText) {
       usageLabel.textContent = nextText;
       usageLabel.title = 'Google AI Pro 双周期算力实时余量（点击查看算力舱）';

@@ -137,18 +137,18 @@ function st6RenderConstellationStage(nodes) {
 
       <div class="st6-hud-telemetry" aria-live="polite">
         <i class="st6-live-dot${ST6_STATE.autoOrbit ? '' : ' is-paused'}"></i>
-        <span id="st6-orbit-mode">${ST6_STATE.autoOrbit ? 'ORBIT LIVE' : 'ORBIT HOLD'}</span>
-        <b id="st6-star-count">${list.length} STARS</b>
-        <span class="st6-hud-hint">拖拽旋转 · 点击星辰聚焦</span>
+        <span id="st6-orbit-mode">${ST6_STATE.autoOrbit ? 'SYNAPSE LIVE' : 'CORTEX HOLD'}</span>
+        <b id="st6-star-count">${list.length} NEURONS</b>
+        <span class="st6-hud-hint">360° 自由拖拽 · 点击神经元级联放电</span>
       </div>
 
       <div class="st6-hud-controls" role="toolbar" aria-label="星图微控坞">
         <button type="button" class="st6-hud-btn" data-st6-map="zoom-in" title="放大视角（沉浸态或 Ctrl+滚轮）" aria-label="放大">+</button>
         <button type="button" class="st6-hud-btn" data-st6-map="zoom-out" title="缩小视角" aria-label="缩小">−</button>
         <button type="button" class="st6-hud-btn" data-st6-map="reset" title="重置 3D 视角" aria-label="重置视角"><span class="st6-reset-icon">⌖</span></button>
-        <button type="button" class="st6-hud-btn" data-st6-map="orbit" title="暂停 / 恢复轨道环绕" aria-label="切换轨道环绕" aria-pressed="${ST6_STATE.autoOrbit ? 'false' : 'true'}"><span class="st6-pause-icon" id="st6-orbit-icon">${ST6_STATE.autoOrbit ? 'Ⅱ' : '▶'}</span></button>
-        <button type="button" class="st6-hud-btn st6-pulse-btn" data-st6-map="pulse" title="从 02 核心发射全轨道共鸣脉冲波">
-          <span class="st6-pulse-ring"></span>共鸣脉冲
+        <button type="button" class="st6-hud-btn" data-st6-map="orbit" title="暂停 / 恢复 3D 自转" aria-label="切换 3D 自转" aria-pressed="${ST6_STATE.autoOrbit ? 'false' : 'true'}"><span class="st6-pause-icon" id="st6-orbit-icon">${ST6_STATE.autoOrbit ? 'Ⅱ' : '▶'}</span></button>
+        <button type="button" class="st6-hud-btn st6-pulse-btn" data-st6-map="pulse" title="从 02 神经核团触发全网 3D BFS 突触级联放电">
+          <span class="st6-pulse-ring"></span>突触放电
         </button>
         <button type="button" class="st6-hud-btn" data-st6-map="immersive" title="沉浸全屏观测（Esc 退出）" aria-label="切换沉浸模式" aria-pressed="${ST6_STATE.immersive ? 'true' : 'false'}"><span id="st6-immersive-icon">${ST6_STATE.immersive ? '✕' : '⛶'}</span></button>
       </div>
@@ -159,7 +159,7 @@ function st6RenderConstellationStage(nodes) {
       ${Object.entries(ST6_CHANNEL_META).map(([, m]) => (
         `<span class="st6-legend-item"><i style="background:${m.color}"></i>${esc(m.label)}</span>`
       )).join('')}
-      <span class="st6-legend-tip">双指/Ctrl+滚轮可缩放 · 双击空域回正</span>
+      <span class="st6-legend-tip">任意方向拖拽立体翻转 · 点击节点沿突触级联传导</span>
     </div>`;
 }
 
@@ -218,11 +218,11 @@ function st6SyncHudState(nodes) {
       ? list.length
       : list.filter((n) => Array.isArray(n.channels) && n.channels.includes(ST6_STATE.filterChannel)).length;
     countEl.textContent = ST6_STATE.filterChannel === 'all'
-      ? `${list.length} STARS`
-      : `${shown}/${list.length} STARS`;
+      ? `${list.length} NEURONS`
+      : `${shown}/${list.length} NEURONS`;
   }
   const modeEl = $('#st6-orbit-mode');
-  if (modeEl) modeEl.textContent = ST6_STATE.autoOrbit ? 'ORBIT LIVE' : 'ORBIT HOLD';
+  if (modeEl) modeEl.textContent = ST6_STATE.autoOrbit ? 'SYNAPSE LIVE' : 'CORTEX HOLD';
   const dotEl = document.querySelector('#st6-canvas-stage .st6-live-dot');
   if (dotEl) dotEl.classList.toggle('is-paused', !ST6_STATE.autoOrbit);
   const orbitBtn = document.querySelector('#st6-canvas-stage [data-st6-map="orbit"]');
@@ -606,8 +606,8 @@ function st6Render() {
       <div class="st6-stage">
         <div class="st6-card st6-constellation-card">
           <div class="st6-card-head">
-            <h3>多维关系共鸣星图</h3>
-            <span class="st6-pill">3D 实时观测舱 · 可拖拽交互</span>
+            <h3>3D 突触神经网络星图</h3>
+            <span class="st6-pill">体积皮层连接 · 360° 自由轨迹球</span>
           </div>
           ${st6RenderConstellationStage(nodes)}
         </div>
