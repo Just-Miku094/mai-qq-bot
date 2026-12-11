@@ -127,6 +127,11 @@ test('analyzeGroupSignal classifies low-signal fillers and closers as lone_stick
   assert.equal(qSig.signalKind, 'open_hook');
   assert.equal(qSig.signalMult, 1);
   assert.ok(qSig.openHookBonus > 0);
+
+  const feedbackSig = analyzeGroupSignal([{ text: '（居然没人评价）', senderId: '2000011' }], { selfId: '9000099' });
+  assert.equal(feedbackSig.signalKind, 'open_hook');
+  assert.equal(feedbackSig.signalMult, 1);
+  assert.ok(feedbackSig.openHookBonus > 0);
 });
 
 test('VitalityGovernor dampens late-night quietHours and replaces always-on abundant nudge with consecutive reply restraint', () => {
