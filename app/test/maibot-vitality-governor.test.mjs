@@ -116,3 +116,71 @@ test('MaiBotHeartFlow drought curiosity lifts open chatter after skipped batches
   hf.observeBotReply('group:1000011', { now: clock });
   assert.equal(hf.status(clock).vitality.drought['group:1000011'], undefined);
 });
+
+test('analyzeGroupSignal classifies low-signal fillers and closers as lone_sticker_or_face while keeping real short questions as open_hook', () => {
+  for (const text of ['喵喵喵', '。。。', '好吧']) {
+    const sig = analyzeGroupSignal([{ text, senderId: '2000011' }], { selfId: '9000099' });
+    assert.equal(sig.signalKind, 'lone_sticker_or_face', `expected ${text} to be lone_sticker_or_face, got ${sig.signalKind}`);
+    assert.ok(sig.signalMult <= 0.35, `expected strong dampen for ${text}, got ${sig.signalMult}`);
+  }
+  const qSig = analyzeGroupSignal([{ text: '真的吗？', senderId: '2000011' }], { selfId: '9000099' });
+  assert.equal(qSig.signalKind, 'open_hook');
+  assert.equal(qSig.signalMult, 1);
+  assert.ok(qSig.openHookBonus > 0);
+});
+
+test('VitalityGovernor dampens late-night quietHours and replaces always-on abundant nudge with consecutive reply restraint', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-vitality-quiet-'));
+  process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+
+  const nightMs = Date.parse('2026-12-11T04:30:00+08:00');
+  const dayMs = Date.parse('2026-12-11T14:00:00+08:00');
+  const quietHours = { enabled: true, start: '01:30', end: '08:30', mult: 0.25, tz: 'Asia/Shanghai' };
+
+  const hf = new MaiBotHeartFlow({
+    dataDir: dir,
+    getConfig: () => ({
+      maibot: {
+        heartflow: {
+          enabled: true,
+          vitalityEnabled: true,
+          halfLifeMinutes: 16,
+          minFloorRatio: 0.28,
+          maxBoostRatio: 1.55,
+          maxProbabilityCap: 52,
+          fatigueStartReplies: 2,
+          fatiguePenaltyPerReply: 18,
+          quietHours
+        }
+      }
+    }),
+    now: () => dayMs
+  });
+
+  const nightRes = hf.previewProbability('group:1000011', {
+    baseProbability: 28,
+    selfId: '9000099',
+    entries: [{ text: '今天天气还不错', senderId: '2000011' }],
+    now: nightMs
+  });
+  const dayRes = hf.previewProbability('group:1000011', {
+    baseProbability: 28,
+    selfId: '9000099',
+    entries: [{ text: '今天天气还不错', senderId: '2000011' }],
+    now: dayMs
+  });
+  assert.equal(nightRes.vitality.quietMult, 0.25);
+  assert.ok(nightRes.probability < 10, `expected late-night prob < 10%, got ${nightRes.probability}`);
+  assert.equal(dayRes.vitality.quietMult, 1);
+  assert.ok(dayRes.probability > nightRes.probability * 2, `expected day prob > 2x night prob: ${dayRes.probability} vs ${nightRes.probability}`);
+
+  // Normal abundant prompt should NOT nudge "不必端着潜水"
+  const normalPrompt = hf.formatForPrompt('group:1000011', { now: dayMs });
+  assert.doesNotMatch(normalPrompt, /不必端着潜水/);
+
+  // After 2 consecutive replies -> gentle restraint line appears
+  hf.observeBotReply('group:1000011', { now: dayMs });
+  hf.observeBotReply('group:1000011', { now: dayMs + 10_000 });
+  const streakPrompt = hf.formatForPrompt('group:1000011', { now: dayMs + 20_000 });
+  assert.match(streakPrompt, /不抢最后一句话垫底/);
+});

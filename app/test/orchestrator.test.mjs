@@ -1404,6 +1404,61 @@ describe('Orchestrator', () => {
     assert.match(latestDetail.contextReason, /续接/);
   });
 
+  it('skips deterministic threaded continuation for low-signal closers, fillers, and @other while keeping real follow-ups', async (t) => {
+    const { cfg, runner, store, append } = fixture(t);
+    cfg.conversation.mode = 'threaded';
+    let calls = 0;
+    globalThis.fetch = async () => {
+      calls += 1;
+      if (calls === 1) {
+        return Response.json({
+          choices: [{
+            message: {
+              tool_calls: [{
+                id: 'send-1',
+                type: 'function',
+                function: {
+                  name: 'send_message',
+                  arguments: JSON.stringify({ messages: ['明白啦'], replyToMessageId: 1 })
+                }
+              }]
+            }
+          }],
+          usage: { total_tokens: 10 }
+        });
+      }
+      return Response.json({
+        choices: [{ message: { content: 'done' } }],
+        usage: { total_tokens: 10 }
+      });
+    };
+
+    append(1, '@bot 先聊这个', '42');
+    await runner.wake('group:1');
+    assert.ok(store.getConversationThread('group:1'));
+    const callsAfterFirst = calls;
+
+    cfg.store.contextTier = 1;
+    cfg.store.randomPercent = 0;
+    append(2, '。。。', '42');
+    await runner.wake('group:1');
+    assert.equal(calls, callsAfterFirst, '纯省略号不应触发强制续接');
+
+    append(3, '喵喵喵', '42');
+    await runner.wake('group:1');
+    assert.equal(calls, callsAfterFirst, '纯拟声不应触发强制续接');
+
+    append(4, '@43 明天见', '42');
+    await runner.wake('group:1');
+    assert.equal(calls, callsAfterFirst, '@别人 不应触发强制续接');
+
+    append(5, '那接下来呢', '42');
+    await runner.wake('group:1');
+    assert.equal(calls, callsAfterFirst + 1, '正常追问仍应触发确定性续接');
+    const latest = runner.sessions.listSummaries(1)[0];
+    assert.equal(runner.sessions.get(latest.id).contextTier, 5);
+  });
+
   it('deterministically wakes a reply to the bot without an existing thread', async (t) => {
     const { cfg, runner, append } = fixture(t);
     cfg.conversation.mode = 'threaded';

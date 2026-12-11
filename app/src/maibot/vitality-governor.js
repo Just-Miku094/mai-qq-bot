@@ -17,12 +17,56 @@ const QUOTE_PREFIX_RE = /^\[引用#[^\]]+\]/;
 const STICKER_OR_FACE_RE = /\[(?:动画表情|表情包[^\]]*|QQ表情[^\]]*)\]/g;
 const OPEN_HOOK_RE = /[?？]|怎么|啥|为什么|为啥|有没有|好不好|好看|好听|推荐|谁懂|哪里|多少|觉得|离谱|卧槽|笑死|哈哈|牛逼|绝了/;
 const RICH_MEDIA_RE = /\[(?:图片|视频|卡片|音乐|分享)[^\]]*\]|https?:\/\/|bilibili|b23\.tv/i;
+const LOW_SIGNAL_CLOSER_RE = /^(?:好吧|好滴|好的|好嘞|好哒|行吧|行|嗯+|哦+|噢+|喔+|呃+|额+|啊这|也是|确实|收到|了解|原来如此|这样啊|好家伙|笑死|哈哈+|嘿嘿+|呜呜+|喵+|汪+|草+|噗+|啧+|略+)$/iu;
+const REPEATED_UNIT_RE = /^(.{1,2})\1+$/u;
+const HHMM_RE = /^(\d{2}):(\d{2})$/;
 
 function clamp(v, min, max) {
   return Math.min(max, Math.max(min, v));
 }
 
-function entryTargetsOtherHuman(entry, selfId) {
+function parseHhMm(str) {
+  const m = HHMM_RE.exec(String(str || '').trim());
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isInteger(hh) || !Number.isInteger(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return null;
+  return hh * 60 + mm;
+}
+
+export function resolveQuietHoursMult(quietHours, nowMs = Date.now()) {
+  if (!quietHours || typeof quietHours !== 'object' || Array.isArray(quietHours) || quietHours.enabled === false) {
+    return 1;
+  }
+  const startMin = parseHhMm(quietHours.start);
+  const endMin = parseHhMm(quietHours.end);
+  if (startMin === null || endMin === null || startMin === endMin) return 1;
+  const tz = String(quietHours.tz || 'Asia/Shanghai').trim() || 'Asia/Shanghai';
+  let curMin = null;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: tz,
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    }).formatToParts(new Date(Number(nowMs) || Date.now()));
+    const hh = Number(parts.find((p) => p.type === 'hour')?.value);
+    const mm = Number(parts.find((p) => p.type === 'minute')?.value);
+    if (Number.isFinite(hh) && Number.isFinite(mm)) {
+      curMin = (hh % 24) * 60 + mm;
+    }
+  } catch {
+    return 1;
+  }
+  if (curMin === null) return 1;
+  const inWindow = startMin < endMin
+    ? (curMin >= startMin && curMin < endMin)
+    : (curMin >= startMin || curMin < endMin);
+  if (!inWindow) return 1;
+  return clamp(Number(quietHours.mult ?? 0.25), 0.05, 1);
+}
+
+export function entryTargetsOtherHuman(entry, selfId) {
   if (!entry || typeof entry !== 'object') return false;
   if (entry.mentionsSelf || entry.mentions_self) return false;
   const selfStr = String(selfId || '').trim();
@@ -38,14 +82,19 @@ function entryTargetsOtherHuman(entry, selfId) {
   return false;
 }
 
-function isLoneStickerOrNoise(entry) {
+export function isLoneStickerOrNoise(entry) {
   if (!entry || typeof entry !== 'object') return true;
+  if (entry.mentionsSelf || entry.mentions_self) return false;
   const media = Array.isArray(entry.media) ? entry.media : [];
   if (media.some((m) => m && !m.isSticker)) return false;
   const raw = String(entry.text || '').trim();
   if (RICH_MEDIA_RE.test(raw)) return false;
   const stripped = raw.replace(STICKER_OR_FACE_RE, '').replace(/[\s\p{P}\p{S}]/gu, '').trim();
-  return stripped.length <= 1;
+  if (/[?？]/.test(raw) && stripped.length >= 2) return false;
+  if (stripped.length <= 1) return true;
+  if (LOW_SIGNAL_CLOSER_RE.test(stripped)) return true;
+  if (stripped.length <= 6 && REPEATED_UNIT_RE.test(stripped)) return true;
+  return false;
 }
 
 /**
@@ -66,7 +115,7 @@ export function analyzeGroupSignal(entries = [], { selfId = '' } = {}) {
   }
 
   if (list.every((e) => isLoneStickerOrNoise(e))) {
-    return { signalKind: 'lone_sticker_or_face', signalMult: 0.38, openHookBonus: 0 };
+    return { signalKind: 'lone_sticker_or_face', signalMult: 0.30, openHookBonus: 0 };
   }
 
   const openEntries = list.filter((e) => !entryTargetsOtherHuman(e, selfId));
@@ -321,6 +370,7 @@ export class VitalityGovernor {
     consecutiveReplies = 0,
     minFloor = 5,
     maxCap = 88,
+    quietHours = null,
     now = this.now(),
     forceQuotaEval = false
   } = {}) {
@@ -339,22 +389,36 @@ export class VitalityGovernor {
     let droughtBonus = 0;
     if (sig.signalKind === 'cross_talk_others' || sig.signalKind === 'lone_sticker_or_face') {
       prob = heartflowProb * sig.signalMult;
-    } else if (consecutiveReplies >= 3) {
-      prob = heartflowProb * Math.min(1, q.quotaMult);
+    } else if (consecutiveReplies >= 2) {
+      prob = heartflowProb * Math.min(0.9, q.quotaMult);
+    } else if (consecutiveReplies === 1) {
+      prob = heartflowProb * Math.min(0.95, q.quotaMult) + sig.openHookBonus * 0.35;
     } else {
       droughtBonus = (unanswered >= 2 && sinceReplyMs >= 15 * 60_000 && consecutiveReplies === 0)
         ? Math.min(24, (unanswered - 1) * 4.5)
         : 0;
-      prob = heartflowProb * q.quotaMult + (sig.openHookBonus + droughtBonus) * Math.min(1.15, q.quotaMult);
+      if (droughtBonus > 0) {
+        prob = heartflowProb * q.quotaMult + (sig.openHookBonus + droughtBonus) * Math.min(1.15, q.quotaMult);
+      } else {
+        prob = heartflowProb * Math.min(1.12, q.quotaMult) + sig.openHookBonus * 0.65;
+      }
     }
 
-    prob = Math.round(clamp(prob, minFloor, maxCap) * 10) / 10;
+    const quietMult = resolveQuietHoursMult(quietHours, now);
+    const effectiveFloor = quietMult < 1
+      ? Math.min(minFloor, Math.max(1.5, Math.round(minFloor * quietMult * 10) / 10))
+      : minFloor;
+    if (quietMult < 1) {
+      prob *= quietMult;
+    }
+    prob = Math.round(clamp(prob, effectiveFloor, maxCap) * 10) / 10;
     return {
       probability: prob,
       signalKind: sig.signalKind,
       openHookBonus: sig.openHookBonus,
       droughtBonus: Math.round(droughtBonus * 10) / 10,
       unansweredBatches: unanswered,
+      quietMult,
       quotaMode: q.mode,
       quotaMult: q.quotaMult,
       runs5h: q.runs5h,
@@ -362,7 +426,12 @@ export class VitalityGovernor {
     };
   }
 
-  buildVitalityPromptLine(chatKey, { lastBotReplyAt = 0, now = this.now(), forceQuotaEval = false } = {}) {
+  buildVitalityPromptLine(chatKey, {
+    lastBotReplyAt = 0,
+    consecutiveReplies = 0,
+    now = this.now(),
+    forceQuotaEval = false
+  } = {}) {
     if (!String(chatKey || '').startsWith('group:')) return '';
     const useLiveQuota = Boolean(this.dataDir) || forceQuotaEval || this.runs.length > 0;
     const q = useLiveQuota
@@ -379,8 +448,8 @@ export class VitalityGovernor {
     if (unanswered >= 3 && sinceReplyMs >= 20 * 60_000) {
       return '- 当前活力与余量节奏：群里已聊了好一阵子你还没冒头，且当前额度很充裕 —— 只要眼前这批消息不是别人一对一私事问答，不妨抓个顺眼的细节、槽点或图片轻巧接一句短话/表情包自然露个面。';
     }
-    if (q.mode === 'abundant') {
-      return '- 当前活力与余量节奏：当前额度充裕（灵动在线）—— 公开闲聊里遇到好笑、好奇或能接的梗就顺手搭半句短话，不必端着潜水。';
+    if (consecutiveReplies >= 2) {
+      return '- 当前活力与余量节奏：你刚在群里连着接过话了 —— 除非对方正追着问你或抛来特别对味的新切口，若话题已落音或只是随口应声/省略号/纯表情，直接安静收手（finish）留白就好，不抢最后一句话垫底。';
     }
     return '';
   }

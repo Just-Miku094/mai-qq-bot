@@ -34,6 +34,7 @@ import { redactText } from './redact.js';
 import { recentContextFor } from '../living-memory/util.js';
 import { getActiveSocialTopology } from '../social/social-topology.js';
 import { buildVoiceResonanceHint } from '../maibot/voice-resonance.js';
+import { entryTargetsOtherHuman, isLoneStickerOrNoise } from '../maibot/vitality-governor.js';
 // ── 主动开话题的时间段：窗口外不主动开口（聊天回复不受影响）──
 
 // 主动开话题的"上次判定时间"要落盘，否则重启后 15 秒就能再开一次，与“约 5 小时一次”不符。
@@ -926,8 +927,12 @@ export class Orchestrator {
       return { ...fallback, conversationMode: 'threaded' };
     }
     const participants = new Set((thread.participantIds || []).map(String));
-    const sameParticipant = entries.some((m) => participants.has(String(m.senderId || '')));
-    if (!sameParticipant) return { ...fallback, conversationMode: 'threaded' };
+    const pEntries = entries.filter((m) => participants.has(String(m.senderId || '')));
+    if (!pEntries.length) return { ...fallback, conversationMode: 'threaded' };
+    const selfId = String(getConfig().onebot?.selfId || this.onebot.selfId || '');
+    if (pEntries.every((m) => entryTargetsOtherHuman(m, selfId) || isLoneStickerOrNoise(m))) {
+      return { ...fallback, conversationMode: 'threaded' };
+    }
     return {
       tier: 5,
       count,

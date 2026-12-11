@@ -78,4 +78,8 @@ test('compactAcpSystemPrompt preserves participation level (活跃型 vs 安静�
   assert.match(cActive, /活跃在场/);
   assert.doesNotMatch(cActive, /群里插不上或无关时直接沉默/);
   assert.match(cQuiet, /偏安静潜水/);
+  const mediumRaw = `${pad}\n\n【该说/不该说】开口频率参考：普通 —— 能接的话题就接，插不上就安静看。`;
+  const cMedium = compactAcpSystemPrompt(mediumRaw);
+  assert.match(cMedium, /少而精/);
+  assert.match(cMedium, /不抢最后一句话垫底/);
 });

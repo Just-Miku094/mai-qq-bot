@@ -40,11 +40,26 @@ export const HEARTFLOW_DEFAULTS = Object.freeze({
   fatiguePenaltyPerReply: 14,
   momentumWindowMs: 5 * 60 * 1000,
   fatigueResetMs: 8 * 60 * 1000,
-  maxTrackedChats: 64
+  maxTrackedChats: 64,
+  quietHours: null
 });
 
 function clamp(v, min, max) {
   return Math.min(max, Math.max(min, v));
+}
+
+function normalizeQuietHours(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.enabled === false) return null;
+  const start = String(raw.start || '').trim();
+  const end = String(raw.end || '').trim();
+  if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) return null;
+  return {
+    enabled: true,
+    start,
+    end,
+    mult: clamp(Number(raw.mult ?? 0.25), 0.05, 1),
+    tz: String(raw.tz || 'Asia/Shanghai').trim() || 'Asia/Shanghai'
+  };
 }
 
 export function normalizeHeartFlowConfig(raw = {}) {
@@ -66,7 +81,8 @@ export function normalizeHeartFlowConfig(raw = {}) {
     fatiguePenaltyPerReply: clamp(Number(src.fatiguePenaltyPerReply ?? HEARTFLOW_DEFAULTS.fatiguePenaltyPerReply), 0, 40),
     momentumWindowMs: clamp(Number(src.momentumWindowMs ?? HEARTFLOW_DEFAULTS.momentumWindowMs), 30000, 30 * 60 * 1000),
     fatigueResetMs: clamp(Number(src.fatigueResetMs ?? HEARTFLOW_DEFAULTS.fatigueResetMs), 60000, 60 * 60 * 1000),
-    maxTrackedChats: clamp(Math.round(Number(src.maxTrackedChats ?? HEARTFLOW_DEFAULTS.maxTrackedChats)), 8, 500)
+    maxTrackedChats: clamp(Math.round(Number(src.maxTrackedChats ?? HEARTFLOW_DEFAULTS.maxTrackedChats)), 8, 500),
+    quietHours: normalizeQuietHours(src.quietHours)
   };
 }
 
@@ -86,7 +102,7 @@ export function buildAttentionDriftPrompt(rawCfg = {}, chatState = null) {
   const focus = chatState && Number.isFinite(Number(chatState.focus)) ? Number(chatState.focus) : null;
   const focusLine = focus === null
     ? ''
-    : `- 当前群聊注意力状态：${stateLabelOf(focus)}（专注度 ${Math.round(focus * 100)}%）；专注度高时更积极接梗延伸；专注度偏低时若遇到公开闲聊或有趣的点，用一两句轻巧短话或表情顺手接住即可，不必长篇铺陈。`;
+    : `- 当前群聊注意力状态：${stateLabelOf(focus)}（专注度 ${Math.round(focus * 100)}%）；专注度高时顺着眼前话题自然短接，话题落音即收；专注度偏低时从容旁听，只在真被某个细节戳中时轻巧搭半句。`;
   return [
     '【心流与注意力漂移风格（MaiSaka）】',
     '- 你可以短暂被聊天里新鲜、好笑、反差强或熟悉的人和梗吸引，但每次漂移都必须能从最近消息里找到明确触发点。',
@@ -228,7 +244,7 @@ export class MaiBotHeartFlow {
     const sinceBot = st.lastBotReplyAt ? now - st.lastBotReplyAt : Infinity;
     if (sinceBot <= cfg.momentumWindowMs && entries.length > 0) {
       // Someone kept talking right after Bot spoke -> lively conversational momentum
-      delta += 0.22;
+      delta += 0.18;
     } else if (entries.length >= 3) {
       delta += 0.08;
     } else if (entries.length > 0) {
@@ -254,7 +270,7 @@ export class MaiBotHeartFlow {
     const st = this.#decayedState(chatKey, now);
     const next = {
       ...st,
-      focus: clamp(Math.max(st.focus, 0.55), 0.08, 1),
+      focus: clamp(Math.max(st.focus, 0.48), 0.08, 1),
       consecutiveReplies: st.consecutiveReplies + 1,
       lastActivityAt: now,
       lastBotReplyAt: now,
@@ -324,7 +340,7 @@ export class MaiBotHeartFlow {
     let projectedFocus = st.focus;
     if (hits.length) projectedFocus += Math.min(0.24, 0.14 + (hits.length - 1) * 0.05);
     const sinceBot = st.lastBotReplyAt ? now - st.lastBotReplyAt : Infinity;
-    if (sinceBot <= cfg.momentumWindowMs && entries.length > 0) projectedFocus += 0.22;
+    if (sinceBot <= cfg.momentumWindowMs && entries.length > 0) projectedFocus += 0.18;
     else if (entries.length >= 3) projectedFocus += 0.08;
     else if (entries.length > 0) projectedFocus += 0.04;
     projectedFocus = clamp(projectedFocus, 0.08, 1);
@@ -347,6 +363,7 @@ export class MaiBotHeartFlow {
         consecutiveReplies: st.consecutiveReplies,
         minFloor: cfg.minProbabilityFloor,
         maxCap: cfg.maxProbabilityCap,
+        quietHours: cfg.quietHours,
         now
       });
       prob = vitality.probability;
@@ -397,6 +414,7 @@ export class MaiBotHeartFlow {
         consecutiveReplies: st.consecutiveReplies,
         minFloor: cfg.minProbabilityFloor,
         maxCap: cfg.maxProbabilityCap,
+        quietHours: cfg.quietHours,
         now
       });
       prob = vitality.probability;
@@ -421,6 +439,7 @@ export class MaiBotHeartFlow {
     if (!basePrompt || !cfg.vitalityEnabled) return basePrompt;
     const vitalityLine = this.vitality.buildVitalityPromptLine(chatKey, {
       lastBotReplyAt: st?.lastBotReplyAt || 0,
+      consecutiveReplies: st?.consecutiveReplies || 0,
       now
     });
     return vitalityLine ? `${basePrompt}\n${vitalityLine}` : basePrompt;
