@@ -330,7 +330,6 @@ export function buildSocialToolDefs({ getTopology = getActiveSocialTopology, get
         try {
           if (!ctx?.onebot) return err('OneBot 未连接');
           const cfg = getConfig();
-          if (cfg.dailyMoments?.enabled === false) return err('控制台已关闭空间说说功能');
           const content = clean(args?.content || '', 140);
           if (!content) return err('说说内容不能为空');
           if (PRIVACY_BLOCK_RE.test(content)) {

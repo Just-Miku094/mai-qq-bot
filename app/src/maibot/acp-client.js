@@ -515,6 +515,7 @@ export function prewarmAcpFromConfig(api = {}) {
 
 export async function acpChatCompletion(opts = {}) {
   const quota = defaultProQuotaRadar.getCached();
+  defaultProQuotaRadar.maybeRefreshOnActivity();
   const hasTools = Array.isArray(opts.tools) && opts.tools.length > 0;
   const routed = routeAcpCognitiveCall({
     api: opts.api || {},

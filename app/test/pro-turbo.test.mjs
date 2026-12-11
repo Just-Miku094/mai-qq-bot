@@ -505,3 +505,45 @@ test('extractMemoizedSessionUsage caches unchanged (mtimeMs, size) and invalidat
   assert.equal(r3.mtimeMs, 200);
   clearSessionUsageMemo();
 });
+
+test('ProQuotaRadar startBackgroundLoop runs zero periodic quota timer and maybeRefreshOnActivity throttles on-demand calls', async () => {
+  let clock = 1_800_000_000_000;
+  let fetchCount = 0;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-radar-lazy-'));
+  process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+  fs.mkdirSync(path.join(dir, '.gemini', 'antigravity-cli'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ access_token: 'mock-tok' }));
+
+  const radar = new ProQuotaRadar({
+    homeDir: dir,
+    now: () => clock,
+    log: () => {},
+    fetchImpl: async () => {
+      fetchCount += 1;
+      return new Response(JSON.stringify({ models: { 'gemini-4-hydrogen': { quotaInfo: { remainingFraction: 0.9 } } } }), { status: 200 });
+    }
+  });
+
+  radar.startBackgroundLoop();
+  assert.equal(radar.quotaTimer, null, 'must not create a 24/7 periodic quota polling timer');
+  assert.equal(fetchCount, 0, 'must not hit Google quota endpoint automatically on startup');
+  radar.stopBackgroundLoop();
+
+  // First real chat activity triggers lazy refresh
+  radar.maybeRefreshOnActivity();
+  await new Promise((r) => setTimeout(r, 30));
+  const afterFirst = fetchCount;
+  assert.ok(afterFirst >= 1, 'activity should trigger initial on-demand refresh');
+
+  // Calling again 2 minutes later is strictly throttled (0 extra requests)
+  clock += 2 * 60_000;
+  radar.maybeRefreshOnActivity();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(fetchCount, afterFirst, 'subsequent activity within 15m cooldown must not refetch');
+
+  // After 30 minutes, next real activity refreshes once
+  clock += 30 * 60_000;
+  radar.maybeRefreshOnActivity();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(fetchCount > afterFirst, 'activity after cooldown should refresh on demand');
+});

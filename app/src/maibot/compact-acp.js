@@ -59,7 +59,7 @@ const COMPACT_TOOL_DESC = Object.freeze({
   'hot-trends__hot_brief': '看当前热搜简报。',
   qzone_peek: '实时看好友空间说说、自己说说评论或好友动态流(scope=user/self/feed)。',
   qzone_react: '当场给空间说说点赞/短评(action=like/comment/like_comment，每小时≤4次)。',
-  qzone_post_moment: '发空间说说(日记心绪/直球锐评/抽象玩梗，可配snapshotId/stickerId/memoryImageId，6h冷却)。',
+  qzone_post_moment: '聊天有真情触动/看完B站视频抽帧/或应要求时随心发空间说说(可配snapshotId/stickerId，6h冷却)。',
   capture_media_snapshot: '抓拍B站视频720P真实画面/封面或公开网页截图并返回看图(得snapshotId)。',
   send_media_snapshot: '把刚抓拍的实况截图snapshotId直接发到当前QQ聊天(单轮≤2张)。',
   social_footprint: '查今日QQ名片点赞榜、近期空间足迹与某人多维社交轨迹。'

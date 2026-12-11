@@ -8,8 +8,9 @@ import { ProWeeklyLedger, formatDurationZh } from './pro-weekly-ledger.js';
 
 const CLOUD_CODE_BASE = 'https://daily-cloudcode-pa.googleapis.com/v1internal';
 const USER_AGENT = 'antigravity/1.5.26';
-const QUOTA_TTL_MS = 5 * 60_000;
-const TIER_TTL_MS = 30 * 60_000;
+const QUOTA_ON_DEMAND_MIN_MS = 15 * 60_000;
+const QUOTA_ON_DEMAND_MAX_MS = 25 * 60_000;
+const TIER_TTL_MS = 6 * 3600_000;
 const HYGIENE_INTERVAL_MS = 6 * 3600_000;
 const SAFE_EPHEMERAL_DIRS = Object.freeze(['conversations', 'brain', 'annotations', 'log']);
 
@@ -303,6 +304,7 @@ export class ProQuotaRadar {
     this.fetch = fetchImpl;
     this.now = now;
     this.log = log;
+    this.nextAllowedRefreshAt = 0;
     this.cached = null;
     this.tierCache = { at: 0, tierId: '', tierName: '', project: '' };
     this.weeklyLedger = new ProWeeklyLedger({ filePath: ledgerPath });
@@ -334,7 +336,7 @@ export class ProQuotaRadar {
 
   async fetchQuotaSnapshot({ force = false } = {}) {
     const now = this.now();
-    if (!force && this.cached && this.cached.available && now - this.cached.fetchedAt < QUOTA_TTL_MS) {
+    if (!force && this.cached && this.cached.available && now < this.nextAllowedRefreshAt) {
       return this.getCached();
     }
     if (this.inFlight) return await this.inFlight;
@@ -418,6 +420,9 @@ export class ProQuotaRadar {
           weekly,
           pace
         };
+        this.nextAllowedRefreshAt = now + Math.round(
+          QUOTA_ON_DEMAND_MIN_MS + Math.random() * (QUOTA_ON_DEMAND_MAX_MS - QUOTA_ON_DEMAND_MIN_MS)
+        );
         return this.getCached();
       } catch (error) {
         if (this.cached && now - this.cached.fetchedAt < 30 * 60_000) {
@@ -442,13 +447,20 @@ export class ProQuotaRadar {
     return await this.inFlight;
   }
 
+  /** 仅在真实聊天调用模型时惰性顺手刷新（15~25 分钟随机冷却），无人聊天时对 Google 零请求。 */
+  maybeRefreshOnActivity() {
+    const now = this.now();
+    if (this.inFlight) return;
+    if (this.nextAllowedRefreshAt && now < this.nextAllowedRefreshAt) return;
+    this.nextAllowedRefreshAt = now + Math.round(
+      QUOTA_ON_DEMAND_MIN_MS + Math.random() * (QUOTA_ON_DEMAND_MAX_MS - QUOTA_ON_DEMAND_MIN_MS)
+    );
+    void this.fetchQuotaSnapshot({ force: true }).catch(() => {});
+  }
+
   startBackgroundLoop({ getActiveSessionIds = null } = {}) {
     this.stopBackgroundLoop();
-    void this.fetchQuotaSnapshot({ force: true }).catch(() => {});
-    this.quotaTimer = setInterval(() => {
-      void this.fetchQuotaSnapshot({ force: true }).catch(() => {});
-    }, QUOTA_TTL_MS);
-    this.quotaTimer.unref?.();
+    // 防自动化风控：不再启动 24/7 固定周期配额心跳，仅保留纯本地磁盘垃圾自净（零网络请求）
 
     const runHygiene = () => {
       try {

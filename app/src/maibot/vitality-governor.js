@@ -305,7 +305,7 @@ export class VitalityGovernor {
     const upstream = (() => { try { return this.upstreamQuotaProvider?.(now) || null; } catch { return null; } })();
     if (
       upstream && upstream.available && upstream.fetchedAt
-      && (now - Number(upstream.fetchedAt)) <= 30 * 60_000
+      && (now - Number(upstream.fetchedAt)) <= 90 * 60_000
       && upstream.gemini && Number.isFinite(upstream.gemini.remainingFraction)
       && upstream.pace
     ) {
