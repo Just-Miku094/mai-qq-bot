@@ -10,8 +10,10 @@ import { displayNameOf } from '../core/display-name.js';
 import { historyAllowsSourceTime } from '../core/history-exclusions.js';
 import { formatShortTime, sanitizeUserText, todayKey } from '../core/util.js';
 import { parseQzoneFeed, QzoneWebClient } from '../onebot/qzone-feed.js';
+import { toVisionImage } from '../llm/gemini-media-inline.js';
 import { loadMemoryAssetsManifest, memoryAssetsDir } from '../tools/memory-assets.js';
 import { getActiveSocialTopology } from './social-topology.js';
+import { captureBilibiliSnapshot, captureWebpageSnapshot, extractBvidSync, loadSnapshotById } from './media-snapshot.js';
 
 const HOUR_MS = 3600 * 1000;
 const REACT_MAX_PER_HOUR = 4;
@@ -62,7 +64,16 @@ function pruneRecent(list, windowMs, now = Date.now()) {
   while (list.length && list[0] < cutoff) list.shift();
 }
 
-function resolveOptionalImageBase64(ctx, { stickerId = '', memoryImageId = '' } = {}) {
+function resolveOptionalImageBase64(ctx, { stickerId = '', memoryImageId = '', snapshotId = '' } = {}) {
+  const snapId = String(snapshotId || '').trim();
+  if (snapId) {
+    const snap = loadSnapshotById(snapId);
+    if (!snap) return { error: `找不到或已过期的实况截图 ${snapId}，请先调用 capture_media_snapshot 重新抓拍` };
+    return {
+      image: snap.base64Uri,
+      label: clean(snap.meta?.caption || snap.meta?.title || '实况截图', 60)
+    };
+  }
   const sid = String(stickerId || '').trim();
   if (sid && ctx?.stickers && typeof ctx.stickers.get === 'function') {
     const entry = ctx.stickers.get(sid);
@@ -304,11 +315,12 @@ export function buildSocialToolDefs({ getTopology = getActiveSocialTopology, get
     },
     {
       name: 'qzone_post_moment',
-      description: '随心发一条自己的 QQ 空间说说（可附带一张表情库图或本地视觉参考明信片）。仅在管理员要求或你自己真有灵感记录时用，严禁帮群友传话/发广告/泄露群号或私聊秘密；全局每 6 小时最多直发 1 条。',
+      description: '随心发一条自己的 QQ 空间说说：可写走心的日记心绪、对刚刷到的番剧/游戏/B站视频的直球锐评，或偶尔来一句 02 式抽象玩梗（可配表情库图、本地参考图或刚用 capture_media_snapshot 抓拍的 B 站视频帧/网页实况截图 snapshotId）。不写没头没尾的空壳谜语，严禁帮群友传话或泄露隐私；全局每 6 小时最多直发 1 条。',
       parameters: {
         type: 'object',
         properties: {
-          content: { type: 'string', description: '公开说说正文（1~140 字，自然一句或短段，不带隐私和网址）' },
+          content: { type: 'string', description: '公开说说正文（1~140 字，真情实感/直球感想/抽象整活，不带隐私和网址）' },
+          snapshotId: { type: 'string', description: '可选：capture_media_snapshot 返回的实况截图 id（B 站视频抽帧或网页截图）' },
           stickerId: { type: 'string', description: '可选：表情库 stickerId 配图' },
           memoryImageId: { type: 'string', description: '可选：本地参考图库（memory/assets）图片 id 作为明信片配图' }
         },
@@ -337,6 +349,7 @@ export function buildSocialToolDefs({ getTopology = getActiveSocialTopology, get
           }
 
           const imgRes = resolveOptionalImageBase64(ctx, {
+            snapshotId: args?.snapshotId,
             stickerId: args?.stickerId,
             memoryImageId: args?.memoryImageId
           });
@@ -377,6 +390,117 @@ export function buildSocialToolDefs({ getTopology = getActiveSocialTopology, get
           return ok({ tid, content, hasImage: Boolean(imgRes.image), imageLabel: imgRes.label });
         } catch (error) {
           return err(`发布空间说说失败：${clean(error?.message || error, 120)}`);
+        }
+      }
+    },
+    {
+      name: 'capture_media_snapshot',
+      description: '实况视觉抓拍工具：输入 B 站 BV 号/视频链接（自动用本地 ffmpeg 直接抽高清 720P 视频帧或官方封面，不下载整部视频）或公开网页地址（单次按需截屏），并把抓拍画面直接展示给你亲眼确认。看中画面后再用 send_media_snapshot 发到当前聊天，或用 qzone_post_moment(snapshotId) 配图发空间。',
+      parameters: {
+        type: 'object',
+        properties: {
+          urlOrBvid: { type: 'string', description: 'B 站 BV 号（如 BV1xxx）、B 站视频链接（含 b23.tv 短链）或公开网页 URL' },
+          mode: { type: 'string', enum: ['frame', 'cover', 'webpage'], description: 'frame=B站视频真实抽帧（默认）；cover=B站官方高清封面；webpage=公开网页实况截屏' },
+          atPercent: { type: 'integer', description: 'mode=frame 时按视频进度百分比抽帧（5~92，默认 35）' },
+          atSeconds: { type: 'integer', description: '可选：mode=frame 时按精确秒数抽帧（优先于 atPercent）' }
+        },
+        required: ['urlOrBvid']
+      },
+      async execute(ctx, args) {
+        try {
+          const capCount = Number(ctx?.session?._mediaSnapshotCapCount) || 0;
+          if (capCount >= 4) {
+            return err('本轮实况抓拍已达上限（最多 4 次），请直接用已截好的画面或文字回复');
+          }
+          const raw = String(args?.urlOrBvid || '').trim();
+          if (!raw) return err('请提供 B 站 BV 号、视频链接或公开网页地址');
+          const mode = String(args?.mode || 'frame').trim().toLowerCase();
+          const isBili = Boolean(extractBvidSync(raw)) || /^https?:\/\/(?:www\.)?b23\.tv\//i.test(raw);
+          const snap = (mode === 'webpage' && !isBili)
+            ? await captureWebpageSnapshot({ url: raw, signal: ctx?.signal })
+            : await captureBilibiliSnapshot({
+                input: raw,
+                mode: mode === 'cover' ? 'cover' : 'frame',
+                atPercent: args?.atPercent ?? 35,
+                atSeconds: args?.atSeconds,
+                signal: ctx?.signal
+              });
+          if (ctx?.session) ctx.session._mediaSnapshotCapCount = capCount + 1;
+          const vis = await toVisionImage(snap.buffer, snap.meta?.mime || 'image/jpeg', ctx?.signal);
+          const summary = JSON.stringify({
+            ok: true,
+            snapshotId: snap.snapshotId,
+            kind: snap.meta.kind,
+            title: snap.meta.title,
+            up: snap.meta.up || '',
+            bvid: snap.meta.bvid || '',
+            seekSec: snap.meta.seekSec,
+            durationSec: snap.meta.durationSec,
+            caption: snap.meta.caption,
+            ...(snap.fallbackReason ? { note: snap.fallbackReason } : {}),
+            tip: '上面就是抓拍到的真实画面；觉得够出片可调 send_media_snapshot 发进群里/私聊，或传给 qzone_post_moment 配图。'
+          });
+          if (vis?.dataUrl) {
+            return {
+              content: [
+                { type: 'text', text: summary },
+                { type: 'image_url', image_url: { url: vis.dataUrl } }
+              ],
+              isError: false
+            };
+          }
+          return { content: summary, isError: false };
+        } catch (error) {
+          return err(`实况抓拍失败：${clean(error?.message || error, 120)}`);
+        }
+      }
+    },
+    {
+      name: 'send_media_snapshot',
+      description: '把刚用 capture_media_snapshot 抓拍并亲自看过的实况截图（B 站视频帧或网页截图）作为高清图片直接发到当前 QQ 群/私聊（单轮最多 2 张）；配话请配合 send_message。',
+      parameters: {
+        type: 'object',
+        properties: {
+          snapshotId: { type: 'string', description: 'capture_media_snapshot 返回的 snapshotId' },
+          replyToMessageId: { type: ['integer', 'string'], description: '可选：要引用的消息 id（聊天记录里的 #数字）' },
+          atUserId: { type: ['integer', 'string'], description: '可选：要 @ 的 QQ 号' }
+        },
+        required: ['snapshotId']
+      },
+      async execute(ctx, args) {
+        try {
+          if (!ctx?.sender?.sendImage) return err('当前会话未接入图片发送能力');
+          const sentCount = Number(ctx?.session?._mediaSnapshotSentCount) || 0;
+          if (sentCount >= 2) {
+            return err('本轮最多发送 2 张实况截图，别刷屏啦');
+          }
+          const snapId = String(args?.snapshotId || '').trim();
+          const snap = loadSnapshotById(snapId);
+          if (!snap) return err(`找不到或已过期的实况截图 ${snapId}，请先调用 capture_media_snapshot`);
+          const replyToMessageId = args?.replyToMessageId != null && String(args.replyToMessageId).trim() !== ''
+            ? String(args.replyToMessageId).trim()
+            : null;
+          const atUserId = args?.atUserId != null && String(args.atUserId).trim() !== ''
+            ? String(args.atUserId).trim()
+            : null;
+          const result = await ctx.sender.sendImage(
+            ctx.chatKey,
+            { id: snap.snapshotId, desc: snap.meta.caption || snap.meta.title || '实况截图', url: snap.base64Uri },
+            {
+              runId: ctx?.session?.leaseId,
+              signal: ctx?.signal,
+              replyToMessageId,
+              atUserId
+            }
+          );
+          if (ctx?.session) {
+            ctx.session._mediaSnapshotSentCount = sentCount + 1;
+            ctx.session.sent?.push({ type: 'image', text: `[图片:${snap.meta.caption || snap.snapshotId}]` });
+          }
+          ctx.emit?.('chat-update', ctx.chatKey);
+          return ok({ snapshotId: snap.snapshotId, caption: snap.meta.caption, messageId: result?.messageId ?? null });
+        } catch (error) {
+          return err(`发送实况截图失败：${clean(error?.message || error, 120)}`);
         }
       }
     },

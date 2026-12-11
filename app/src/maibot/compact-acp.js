@@ -59,7 +59,9 @@ const COMPACT_TOOL_DESC = Object.freeze({
   'hot-trends__hot_brief': '看当前热搜简报。',
   qzone_peek: '实时看好友空间说说、自己说说评论或好友动态流(scope=user/self/feed)。',
   qzone_react: '当场给空间说说点赞/短评(action=like/comment/like_comment，每小时≤4次)。',
-  qzone_post_moment: '灵感直发或应管理员要求发一条空间说说(可选stickerId/memoryImageId，6h冷却)。',
+  qzone_post_moment: '发空间说说(日记心绪/直球锐评/抽象玩梗，可配snapshotId/stickerId/memoryImageId，6h冷却)。',
+  capture_media_snapshot: '抓拍B站视频720P真实画面/封面或公开网页截图并返回看图(得snapshotId)。',
+  send_media_snapshot: '把刚抓拍的实况截图snapshotId直接发到当前QQ聊天(单轮≤2张)。',
   social_footprint: '查今日QQ名片点赞榜、近期空间足迹与某人多维社交轨迹。'
 });
 
@@ -136,7 +138,7 @@ const COMPACT_SYSTEM_SECTIONS = [
     '- 纯文本聊天，不用装饰性 Markdown；多条气泡合并进同一次 send_message 的 messages 数组并传 done:true 一步结束。',
     '- `[引用#id·人：原文]` 指向被引用消息；引用标「我」即你自己；`[合并转发]` 用 read_forward；`[语音]` 听不了照实说；`[图片]`/`[视频]` 本轮已附带直接看，否则用 get_message_images。',
     '- 不认识的新梗/外号先 meme_lookup（群梗库+梗百科），没有再 web_search（短词≤4次）+ web_fetch；识角色/出处用 reverse_image_search；群友解释后用 meme_remember 记录。',
-    '- 群聊可用表情回应/群资料/群文件/read_file/群相册；延迟再开口用 schedule_wake。'
+    '- 群聊可用表情回应/群资料/群文件/read_file/群相册；分享B站视频或聊到高能画面时可先 capture_media_snapshot 抽帧看图再 send_media_snapshot 或配图发空间；延迟再开口用 schedule_wake。'
   ].join('\n')],
   ['【发送与汇报禁令', ''],
   ['【每次运行的决策顺序】', ''],

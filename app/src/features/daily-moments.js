@@ -19,7 +19,8 @@ import { visibleImpressions } from '../core/memory-visibility.js';
 import { webSearch } from '../llm/web-search.js';
 import { fetchWebPage } from '../llm/web-page.js';
 import { buildMomentSystemPrompt, momentPersonaHash, MOMENT_PROMPT_VERSION } from '../llm/moment-prompt.js';
-import { pickLifeFeedIdeas, pickMomentFormat, resolvePersonaInterests, sampleMomentStickers, stanzaTemplateReason, summarizeRecentPostsForPrompt } from '../llm/moment-style.js';
+import { buildDailyMomentUserPrompt, collectRecentEmotionalMoments, pickLifeFeedIdeas, pickMomentFormat, pickMomentMood, resolvePersonaInterests, sampleMomentStickers, stanzaTemplateReason, summarizeRecentPostsForPrompt } from '../llm/moment-style.js';
+import { createMomentCaptureBilibiliToolDef } from '../social/media-snapshot.js';
 import { assertTimeAllowed, isTimeActive, watchTimeWindow, withTimeScope } from '../core/time-gate.js';
 import { timeControlState } from '../core/time-control.js';
 import { chatAllowed } from '../core/access.js';
@@ -58,10 +59,7 @@ function samePublicationScope(existing, target) {
   return !automaticRecord(target)
     || (existing.scheduleSlotId || '') === (target.scheduleSlotId || '');
 }
-const STYLE_SEEDS = [
-  '随手吐槽', '生活碎片', '抽象观察', '今日见闻', '认真想一想', '冷幽默',
-  '自言自语', '轻量研究', '情绪片段', '意外联想'
-];
+
 
 function readJson(file, fallback) {
   try {
@@ -1351,7 +1349,7 @@ export class DailyMomentsManager {
 
   async #decide(snapshot, cfg, session, signal) {
     const rootConfig = getConfig();
-    const style = STYLE_SEEDS[Math.floor(this.random() * STYLE_SEEDS.length)] || STYLE_SEEDS[0];
+    const mood = pickMomentMood(this.random);
     const fmt = pickMomentFormat(this.random);
     const systemPrompt = buildMomentSystemPrompt(rootConfig.persona, { accountNickname: this.onebot?.selfNickname || '' });
     const personaHash = momentPersonaHash(rootConfig.persona, this.onebot?.selfNickname || '');
@@ -1361,48 +1359,14 @@ export class DailyMomentsManager {
     const interests = resolvePersonaInterests(rootConfig.persona, loadPersonaInterests());
     const lifeFeedIdeas = source !== 'group' && rootConfig.dailyMoments?.useLifeFeed === true
       ? pickLifeFeedIdeas(this.getLifeFeed?.()?.status?.().candidates || [], recentPosts, this.random, 4) : [];
-    const lifeFeedLine = lifeFeedIdeas.length
-      ? `【可参考的见闻（不是必须发）】${lifeFeedIdeas.map((item) => sanitizeUserText(
-        `${String(item.title || '')}（${item.source === 'bilibili' ? 'B站' : item.source || '见闻'}）${item.url}`
-      )).join('；')}。`
-        + '只借一个点写自己的感受，不要复述标题、不要写成播报；没兴趣就忽略。'
-      : '';
-    const materialLines = source === 'self'
-      ? [
-        '【自己的动态】（不引用群聊；从你的兴趣、观点或此刻在想的事里挑一件。可以表达感受、观察、疑问或吐槽，不虚构现实行动和现场。）',
-        `【你的兴趣与立场（参考，不是任务）】${JSON.stringify(interests)}`,
-        ...(lifeFeedLine ? [lifeFeedLine] : []),
-        rootConfig.webSearch?.enabled !== false ? '可以先用一次搜索找一个今天真实发生的话题当由头（搜到的事实照实写，别编）。' : '没有外部素材也没关系，一条想法就够。'
-      ]
-      : source === 'mixed'
-        ? [
-          '【自己的动态】以人设为主：写你自己的兴趣、观点或此刻在想的事。',
-          `【你的兴趣与立场（参考）】${JSON.stringify(interests)}`,
-          ...(lifeFeedLine ? [lifeFeedLine] : []),
-          '【群聊材料】最多点缀一句（比如"群里今天聊到X，我倒觉得…"），禁止转述或汇总群聊。',
-          JSON.stringify({ candidates: snapshot.momentCandidates.slice(0, 3), groups: groupsForPrompt })
-        ]
-        : [
-          '【群聊材料】（候选瞬间 + 群背景；只挑一个瞬间写，不需要转述或汇总）',
-          JSON.stringify({ candidates: snapshot.momentCandidates, groups: groupsForPrompt })
-        ];
-    const summaryLines = source === 'self'
-      ? ['【内部群摘要】本次没有收集群聊，提交时 groupSummaries 必须为空数组 []。']
-      : ['【内部群摘要】提交时按 chatKey 原样填回 groupSummaries；只是留档，不要写进正文。',
-        JSON.stringify(snapshot.groups.map((group) => ({ chatKey: group.chatKey, groupName: group.groupName })))];
-    const userPrompt = [
-      `【上海时间】${formatFullTime(this.now())}`,
-      `【总结日期】${snapshot.dayKey}`,
-      `【内容来源】${source === 'self' ? '人设自己的动态' : source === 'mixed' ? '人设为主，群聊见闻可选' : '群聊见闻'}`,
-      `【可忽略的灵感】角度参考：${style}；本次形态参考（尽量按此篇幅写，打破长文套路）：${fmt.instruction}`,
-      `【预算】最多研究 ${cfg.maxResearchCalls} 次；最多配图 ${cfg.maxImages} 张。`,
-      '【最近已发动态】',
-      JSON.stringify(recentPosts),
-      ...materialLines,
-      ...summaryLines,
-      '【可选配图】',
-      JSON.stringify(snapshot.imageCandidates)
-    ].join('\n\n');
+    const emotionalMoments = collectRecentEmotionalMoments(this.dataDir, { now: this.now() });
+    const userPrompt = buildDailyMomentUserPrompt({
+      nowText: formatFullTime(this.now()), dayKey: snapshot.dayKey, source, mood, fmt,
+      maxResearchCalls: cfg.maxResearchCalls, maxImages: cfg.maxImages, recentPosts, interests,
+      lifeFeedIdeas, emotionalMoments, groupsForPrompt, snapshotGroups: snapshot.groups,
+      momentCandidates: snapshot.momentCandidates, imageCandidates: snapshot.imageCandidates,
+      webSearchEnabled: rootConfig.webSearch?.enabled !== false
+    });
     const context = {
       snapshot,
       cfg,
@@ -1667,6 +1631,11 @@ export class DailyMomentsManager {
           };
         }
       },
+      createMomentCaptureBilibiliToolDef({
+        context,
+        dataDir: this.dataDir,
+        loadImageCandidate: (id) => this.#loadImageCandidate(context.snapshot, id, context.signal)
+      }),
       {
         name: 'submit_daily_moment',
         description: '提交今天这条动态的最终决定：要发就给出公开正文，不发就 skip，并把内部群摘要一并附上。摘要是给系统留档的内部记录（不会公开），正文才是别人看到的那条动态——不要把摘要的写法用来写正文，也不要把正文写成当天的纪事（时间线、次数统计）。只能在完成必要研究和看图后调用。',

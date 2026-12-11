@@ -316,7 +316,7 @@ test('all 4 in-chat social MCP tools work offline with dedup, privacy guard, and
         if (action === 'get_profile_like') {
           return {
             favoriteInfo: {
-              userInfos: [{ uin: '10002', nick: '小阳', customId: 10, latestTime: Math.floor((DAYTIME_TS - 60_000) / 1000) }]
+              userInfos: [{ uin: '10002', nick: '小阳', customId: 10, latestTime: Math.floor((Date.now() - 60_000) / 1000) }]
             }
           };
         }
