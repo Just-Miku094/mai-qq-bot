@@ -1,5 +1,5 @@
-// 社交星图 · 空间拓补舱（2026-12-10）：
-//   ① 交互式 SVG 关系共鸣星图（中心 02 + 多维好友星轨：聊天记忆 / 空间互动 / 名片互赞 / 跨界回响）；
+// 社交星图 · 空间拓补舱（2026-12-11 升级版）：
+//   ① 60fps 伪 3D 宇宙星轨观测舱（持久化 Canvas 引擎 + 浮层通道聚光 HUD + 遥测浮窗 + 共鸣脉冲波 + 沉浸放大）；
 //   ② 四大神经桥接实时开关（Memory⇄Qzone、空间→私聊回响、说说→签名微漂移、海边小屋心境）；
 //   ③ 海边小屋实时氛围 + 02 近期说说与签名漂移史 + 四维社交脉冲流。
 // 注意：全部顶层标识符统一以 ST6_ / st6 开头（除导出入口 loadSocialTopologyPage），避免共享 vm 沙箱命名冲突。
@@ -8,6 +8,7 @@
 import { api } from '../core/api.js';
 import { $, esc } from '../core/dom.js';
 import { iconSvg } from '../core/icons.js';
+import { st6MountStarMap } from './social-starmap-engine.js';
 
 const ST6_STATE = {
   data: null,
@@ -16,15 +17,24 @@ const ST6_STATE = {
   savingKey: '',
   error: '',
   selectedUin: '',
+  filterChannel: 'all',
   feedTab: 'all',
-  bound: false
+  autoOrbit: true,
+  immersive: false,
+  prevBodyOverflow: '',
+  boundHost: null,
+  abortCtrl: null,
+  reqSeq: 0,
+  engine: null,
+  engineCanvas: null,
+  pulseTimer: 0
 };
 
 const ST6_CHANNEL_META = {
-  chat: { label: '聊天记忆', color: '#38bdf8' },
-  qzone: { label: '空间互动', color: '#fb7185' },
-  like: { label: '名片互赞', color: '#fbbf24' },
-  echo: { label: '跨界回响', color: '#c084fc' }
+  chat: { label: '聊天记忆', short: '聊天', color: '#38bdf8' },
+  qzone: { label: '空间互动', short: '空间', color: '#fb7185' },
+  like: { label: '名片互赞', short: '名片赞', color: '#fbbf24' },
+  echo: { label: '跨界回响', short: '回响', color: '#c084fc' }
 };
 
 const ST6_BRIDGES = [
@@ -67,26 +77,34 @@ function st6MaskUin(uin) {
   return `${s.slice(0, 3)}···${s.slice(-3)}`;
 }
 
-function st6NodePos(index, total) {
-  const cx = 280;
-  const cy = 200;
-  const ring = index < 5 ? 0 : (index < 12 ? 1 : 2);
-  const ringCount = ring === 0 ? Math.min(5, total) : (ring === 1 ? Math.min(7, Math.max(1, total - 5)) : Math.max(1, total - 12));
-  const ringIdx = ring === 0 ? index : (ring === 1 ? index - 5 : index - 12);
-  const rx = ring === 0 ? 104 : (ring === 1 ? 176 : 236);
-  const ry = ring === 0 ? 78 : (ring === 1 ? 132 : 166);
-  const offset = ring === 0 ? -Math.PI / 2 : (ring === 1 ? -Math.PI / 2 + 0.42 : -Math.PI / 2 + 0.18);
-  const angle = offset + (ringIdx / Math.max(1, ringCount)) * Math.PI * 2;
-  return {
-    x: Math.round(cx + Math.cos(angle) * rx),
-    y: Math.round(cy + Math.sin(angle) * ry),
-    ring
-  };
+function st6RestoreBodyOverflow() {
+  if (typeof document !== 'undefined' && document.body && ST6_STATE.immersive) {
+    document.body.style.overflow = ST6_STATE.prevBodyOverflow;
+  }
 }
 
-function st6RenderConstellation(nodes, selectedUin) {
-  const cx = 280;
-  const cy = 200;
+function st6DestroyEngine() {
+  clearTimeout(ST6_STATE.pulseTimer);
+  ST6_STATE.pulseTimer = 0;
+  st6RestoreBodyOverflow();
+  ST6_STATE.immersive = false;
+  if (ST6_STATE.engine) {
+    try { ST6_STATE.engine.destroy(); } catch { /* ignore */ }
+  }
+  ST6_STATE.engine = null;
+  ST6_STATE.engineCanvas = null;
+}
+
+function st6RenderKpis(stats) {
+  const s = stats || {};
+  return `
+    <div class="st6-kpi"><i class="st6-kpi-glow"></i><span>星图共振节点</span><b>${Number(s.constellationNodes) || 0}</b><i>多维融合关系网</i></div>
+    <div class="st6-kpi"><i class="st6-kpi-glow"></i><span>空间动态脉冲</span><b>${Number(s.feedPulses) || 0}</b><i>评论往来 ${Number(s.commentThreads) || 0} 条</i></div>
+    <div class="st6-kpi"><i class="st6-kpi-glow"></i><span>今日名片互赞</span><b>${Number(s.profileLikesToday) || 0}</b><i>自动回赞闭环</i></div>
+    <div class="st6-kpi"><i class="st6-kpi-glow"></i><span>跨界私聊回响</span><b>${Number(s.echoesTotal) || 0}</b><i>签名漂移 ${Number(s.signaturesTotal) || 0} 次</i></div>`;
+}
+
+function st6RenderConstellationStage(nodes) {
   const list = Array.isArray(nodes) ? nodes : [];
   if (!list.length) {
     return `
@@ -97,76 +115,172 @@ function st6RenderConstellation(nodes, selectedUin) {
       </div>`;
   }
 
-  const beams = [];
-  const stars = [];
-
-  list.forEach((node, idx) => {
-    const pos = st6NodePos(idx, list.length);
-    const active = String(node.uin) === String(selectedUin);
-    const radius = Math.max(9, Math.min(20, Math.round(8 + (Number(node.totalScore) || 10) * 0.11)));
-    const primaryColor = node.channels?.includes('echo')
-      ? ST6_CHANNEL_META.echo.color
-      : (node.channels?.includes('qzone')
-        ? ST6_CHANNEL_META.qzone.color
-        : (node.channels?.includes('like') ? ST6_CHANNEL_META.like.color : ST6_CHANNEL_META.chat.color));
-    const opacity = active ? 0.85 : Math.max(0.18, Math.min(0.58, (Number(node.totalScore) || 15) / 130));
-    const midX = Math.round((cx + pos.x) / 2 + (pos.y - cy) * 0.1);
-    const midY = Math.round((cy + pos.y) / 2 - (pos.x - cx) * 0.08);
-    beams.push(
-      `<path class="st6-beam${active ? ' active' : ''}" d="M ${cx} ${cy} Q ${midX} ${midY} ${pos.x} ${pos.y}" `
-      + `stroke="${primaryColor}" stroke-opacity="${opacity.toFixed(2)}" stroke-width="${active ? 2.4 : 1.35}" fill="none" />`
-    );
-
-    const chDots = (node.channels || []).map((ch, cIdx) => {
-      const a = -Math.PI / 4 + cIdx * 0.9;
-      const dx = Math.round(pos.x + Math.cos(a) * (radius + 5));
-      const dy = Math.round(pos.y + Math.sin(a) * (radius + 5));
-      const col = ST6_CHANNEL_META[ch]?.color || '#94a3b8';
-      return `<circle cx="${dx}" cy="${dy}" r="2.7" fill="${col}" />`;
-    }).join('');
-
-    const label = esc(String(node.name || '好友').slice(0, 7));
-    stars.push(
-      `<g class="st6-star${active ? ' active' : ''}" data-st6-uin="${esc(node.uin)}" role="button" tabindex="0" aria-label="${esc(node.name)} 共鸣分 ${Number(node.totalScore) || 0}">`
-      + (active ? `<circle class="st6-star-select" cx="${pos.x}" cy="${pos.y}" r="${radius + 9}" fill="none" stroke="${primaryColor}" stroke-width="1.6" stroke-dasharray="4 3" />` : '')
-      + `<circle cx="${pos.x}" cy="${pos.y}" r="${radius + 4}" fill="${primaryColor}" fill-opacity="${active ? '0.26' : '0.13'}" />`
-      + `<circle cx="${pos.x}" cy="${pos.y}" r="${radius}" fill="${primaryColor}" fill-opacity="0.88" stroke="#ffffff" stroke-opacity="0.7" stroke-width="1.2" />`
-      + chDots
-      + `<text class="st6-star-score" x="${pos.x}" y="${pos.y + 3.5}" text-anchor="middle">${Number(node.totalScore) || 0}</text>`
-      + `<text class="st6-star-name" x="${pos.x}" y="${pos.y + radius + 15}" text-anchor="middle">${node.isAdmin ? '★ ' : ''}${label}</text>`
-      + `</g>`
-    );
-  });
+  const filterChips = [
+    { id: 'all', label: '全部', dot: '' },
+    { id: 'chat', label: '聊天', dot: 'chat' },
+    { id: 'qzone', label: '空间', dot: 'qzone' },
+    { id: 'like', label: '名片赞', dot: 'like' },
+    { id: 'echo', label: '回响', dot: 'echo' }
+  ];
 
   return `
-    <div class="st6-svg-wrap">
-      <svg class="st6-svg" viewBox="0 0 560 400" role="img" aria-label="02 多维社交共鸣星图">
-        <defs>
-          <radialGradient id="st6CoreGlow" cx="50%" cy="50%" r="50%">
-            <stop offset="0%" stop-color="#fb7185" stop-opacity="0.42" />
-            <stop offset="55%" stop-color="#c084fc" stop-opacity="0.16" />
-            <stop offset="100%" stop-color="#38bdf8" stop-opacity="0" />
-          </radialGradient>
-        </defs>
-        <ellipse cx="${cx}" cy="${cy}" rx="236" ry="166" class="st6-orbit st6-orbit-3" />
-        <ellipse cx="${cx}" cy="${cy}" rx="176" ry="132" class="st6-orbit st6-orbit-2" />
-        <ellipse cx="${cx}" cy="${cy}" rx="104" ry="78" class="st6-orbit st6-orbit-1" />
-        <circle cx="${cx}" cy="${cy}" r="64" fill="url(#st6CoreGlow)" />
-        ${beams.join('')}
-        ${stars.join('')}
-        <g class="st6-core-node">
-          <circle class="st6-core-pulse" cx="${cx}" cy="${cy}" r="31" fill="none" stroke="#fb7185" stroke-opacity="0.45" stroke-width="1.5" />
-          <circle cx="${cx}" cy="${cy}" r="24" fill="#fb7185" stroke="#ffffff" stroke-width="2" />
-          <text class="st6-core-title" x="${cx}" y="${cy + 1}" text-anchor="middle">02</text>
-          <text class="st6-core-sub" x="${cx}" y="${cy + 13}" text-anchor="middle">RESONANCE</text>
-        </g>
-      </svg>
+    <div class="st6-canvas-stage${ST6_STATE.immersive ? ' is-immersive' : ''}" id="st6-canvas-stage">
+      <canvas class="st6-canvas" id="st6-canvas" aria-label="02 多维社交共鸣星图"></canvas>
+
+      <div class="st6-hud-top" role="toolbar" aria-label="通道聚光筛选">
+        ${filterChips.map((c) => {
+          const on = ST6_STATE.filterChannel === c.id;
+          return `<button type="button" class="st6-hud-chip${on ? ' is-active' : ''}" data-st6-filter="${c.id}" aria-pressed="${on ? 'true' : 'false'}">`
+            + `${c.dot ? `<i class="st6-channel-dot ${c.dot}"></i>` : ''}${esc(c.label)}</button>`;
+        }).join('')}
+      </div>
+
+      <div class="st6-hud-telemetry" aria-live="polite">
+        <i class="st6-live-dot${ST6_STATE.autoOrbit ? '' : ' is-paused'}"></i>
+        <span id="st6-orbit-mode">${ST6_STATE.autoOrbit ? 'ORBIT LIVE' : 'ORBIT HOLD'}</span>
+        <b id="st6-star-count">${list.length} STARS</b>
+        <span class="st6-hud-hint">拖拽旋转 · 点击星辰聚焦</span>
+      </div>
+
+      <div class="st6-hud-controls" role="toolbar" aria-label="星图微控坞">
+        <button type="button" class="st6-hud-btn" data-st6-map="zoom-in" title="放大视角（沉浸态或 Ctrl+滚轮）" aria-label="放大">+</button>
+        <button type="button" class="st6-hud-btn" data-st6-map="zoom-out" title="缩小视角" aria-label="缩小">−</button>
+        <button type="button" class="st6-hud-btn" data-st6-map="reset" title="重置 3D 视角" aria-label="重置视角"><span class="st6-reset-icon">⌖</span></button>
+        <button type="button" class="st6-hud-btn" data-st6-map="orbit" title="暂停 / 恢复轨道环绕" aria-label="切换轨道环绕" aria-pressed="${ST6_STATE.autoOrbit ? 'false' : 'true'}"><span class="st6-pause-icon" id="st6-orbit-icon">${ST6_STATE.autoOrbit ? 'Ⅱ' : '▶'}</span></button>
+        <button type="button" class="st6-hud-btn st6-pulse-btn" data-st6-map="pulse" title="从 02 核心发射全轨道共鸣脉冲波">
+          <span class="st6-pulse-ring"></span>共鸣脉冲
+        </button>
+        <button type="button" class="st6-hud-btn" data-st6-map="immersive" title="沉浸全屏观测（Esc 退出）" aria-label="切换沉浸模式" aria-pressed="${ST6_STATE.immersive ? 'true' : 'false'}"><span id="st6-immersive-icon">${ST6_STATE.immersive ? '✕' : '⛶'}</span></button>
+      </div>
+
+      <div class="st6-hover-tip" id="st6-hover-tip" role="status" aria-hidden="true"></div>
     </div>
     <div class="st6-legend">
       ${Object.entries(ST6_CHANNEL_META).map(([, m]) => (
         `<span class="st6-legend-item"><i style="background:${m.color}"></i>${esc(m.label)}</span>`
       )).join('')}
+      <span class="st6-legend-tip">双指/Ctrl+滚轮可缩放 · 双击空域回正</span>
     </div>`;
+}
+
+function st6UpdateHoverTip(info) {
+  const tip = $('#st6-hover-tip');
+  if (!tip) return;
+  if (!info || !info.node) {
+    tip.classList.remove('is-visible');
+    tip.setAttribute('aria-hidden', 'true');
+    return;
+  }
+  const n = info.node;
+  const pills = [];
+  if (Number(n.chatInteractions) > 0 || n.channels?.includes('chat')) {
+    pills.push(`<span class="st6-tip-pill chat">聊天 ${Number(n.chatInteractions) || 0}</span>`);
+  }
+  if (Number(n.qzoneFeeds) + Number(n.qzoneComments) > 0 || n.channels?.includes('qzone')) {
+    pills.push(`<span class="st6-tip-pill qzone">空间 ${Number(n.qzoneFeeds) + Number(n.qzoneComments)}</span>`);
+  }
+  if (Number(n.profileLikes) > 0 || n.channels?.includes('like')) {
+    pills.push(`<span class="st6-tip-pill like">名片赞 ${Number(n.profileLikes) || 0}</span>`);
+  }
+  if (Number(n.echoes) > 0 || n.channels?.includes('echo')) {
+    pills.push(`<span class="st6-tip-pill echo">回响 ${Number(n.echoes) || 0}</span>`);
+  }
+
+  tip.innerHTML = `
+    <div class="st6-tip-head">
+      <strong class="st6-tip-name">${n.isAdmin ? '★ ' : ''}${esc(n.name || '好友')}</strong>
+      <span class="st6-tip-score">${Number(n.totalScore) || 0} 共鸣</span>
+    </div>
+    <div class="st6-tip-channels">${pills.join('')}</div>
+    <div class="st6-tip-time">最近活跃 · ${esc(st6FmtTime(n.lastActiveAt))}</div>`;
+
+  tip.classList.add('is-visible');
+  tip.setAttribute('aria-hidden', 'false');
+
+  const tipW = tip.offsetWidth || 210;
+  const tipH = tip.offsetHeight || 86;
+  const stageW = Number(info.width) || 640;
+  const stageH = Number(info.height) || 460;
+  const preferRight = info.x + 18 + tipW <= stageW - 12;
+  const left = preferRight
+    ? Math.min(stageW - tipW - 12, Math.max(12, info.x + 18))
+    : Math.max(12, info.x - tipW - 18);
+  const top = Math.min(stageH - tipH - 60, Math.max(58, info.y - tipH * 0.5));
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+function st6SyncHudState(nodes) {
+  const countEl = $('#st6-star-count');
+  if (countEl) {
+    const list = Array.isArray(nodes) ? nodes : [];
+    const shown = ST6_STATE.filterChannel === 'all'
+      ? list.length
+      : list.filter((n) => Array.isArray(n.channels) && n.channels.includes(ST6_STATE.filterChannel)).length;
+    countEl.textContent = ST6_STATE.filterChannel === 'all'
+      ? `${list.length} STARS`
+      : `${shown}/${list.length} STARS`;
+  }
+  const modeEl = $('#st6-orbit-mode');
+  if (modeEl) modeEl.textContent = ST6_STATE.autoOrbit ? 'ORBIT LIVE' : 'ORBIT HOLD';
+  const dotEl = document.querySelector('#st6-canvas-stage .st6-live-dot');
+  if (dotEl) dotEl.classList.toggle('is-paused', !ST6_STATE.autoOrbit);
+  const orbitBtn = document.querySelector('#st6-canvas-stage [data-st6-map="orbit"]');
+  if (orbitBtn) orbitBtn.setAttribute('aria-pressed', ST6_STATE.autoOrbit ? 'false' : 'true');
+  const orbitIcon = $('#st6-orbit-icon');
+  if (orbitIcon) orbitIcon.textContent = ST6_STATE.autoOrbit ? 'Ⅱ' : '▶';
+
+  const stage = $('#st6-canvas-stage');
+  if (stage) stage.classList.toggle('is-immersive', ST6_STATE.immersive);
+  const immBtn = document.querySelector('#st6-canvas-stage [data-st6-map="immersive"]');
+  if (immBtn) immBtn.setAttribute('aria-pressed', ST6_STATE.immersive ? 'true' : 'false');
+  const immIcon = $('#st6-immersive-icon');
+  if (immIcon) immIcon.textContent = ST6_STATE.immersive ? '✕' : '⛶';
+
+  const chips = document.querySelectorAll('#st6-canvas-stage [data-st6-filter]');
+  chips.forEach((btn) => {
+    const on = btn.getAttribute('data-st6-filter') === ST6_STATE.filterChannel;
+    btn.classList.toggle('is-active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
+function st6SyncEngine(nodes) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const canvas = $('#st6-canvas');
+  if (!canvas || !list.length) {
+    st6DestroyEngine();
+    return;
+  }
+  if (ST6_STATE.engine && ST6_STATE.engineCanvas === canvas) {
+    ST6_STATE.engine.update({
+      nodes: list,
+      selectedUin: ST6_STATE.selectedUin,
+      filterChannel: ST6_STATE.filterChannel
+    });
+    st6SyncHudState(list);
+    return;
+  }
+  st6DestroyEngine();
+  ST6_STATE.engineCanvas = canvas;
+  ST6_STATE.engine = st6MountStarMap(canvas, {
+    nodes: list,
+    selectedUin: ST6_STATE.selectedUin,
+    filterChannel: ST6_STATE.filterChannel,
+    autoOrbit: ST6_STATE.autoOrbit,
+    onSelect: (node) => {
+      ST6_STATE.selectedUin = String(node?.uin || '');
+      st6PatchDossier(ST6_STATE.data?.constellation || []);
+    },
+    onHover: (info) => {
+      st6UpdateHoverTip(info);
+    },
+    onOrbitStateChange: (isOrbiting) => {
+      ST6_STATE.autoOrbit = Boolean(isOrbiting);
+      st6SyncHudState(ST6_STATE.data?.constellation || []);
+    }
+  });
+  st6SyncHudState(list);
 }
 
 function st6RenderDossier(nodes, selectedUin) {
@@ -180,7 +294,7 @@ function st6RenderDossier(nodes, selectedUin) {
       </div>`;
   }
 
-  const chips = list.slice(0, 8).map((n) => (
+  const chips = list.slice(0, 10).map((n) => (
     `<button type="button" class="st6-star-chip${String(n.uin) === String(node.uin) ? ' active' : ''}" data-st6-uin="${esc(n.uin)}">`
     + `${n.isAdmin ? '★ ' : ''}${esc(n.name)}</button>`
   )).join('');
@@ -236,6 +350,11 @@ function st6RenderDossier(nodes, selectedUin) {
       </div>
       <ul class="st6-ev-list">${events}</ul>
     </div>`;
+}
+
+function st6PatchDossier(nodes) {
+  const slot = $('#st6-dossier-slot');
+  if (slot) slot.innerHTML = st6RenderDossier(nodes, ST6_STATE.selectedUin);
 }
 
 function st6KindLabel(kind) {
@@ -413,10 +532,12 @@ function st6Render() {
   st6BindEvents(host);
 
   if (ST6_STATE.loading && !ST6_STATE.data) {
+    st6DestroyEngine();
     host.innerHTML = '<div class="st6-shell"><div class="st6-card st6-muted">正在点亮 02 的社交共鸣星图…</div></div>';
     return;
   }
   if (ST6_STATE.error && !ST6_STATE.data) {
+    st6DestroyEngine();
     host.innerHTML = `
       <div class="st6-shell">
         <div class="st6-card">
@@ -436,6 +557,32 @@ function st6Render() {
     ST6_STATE.selectedUin = String(nodes[0].uin);
   }
 
+  const existingCanvas = host.querySelector('#st6-canvas');
+  const existingShell = host.querySelector('#st6-dossier-slot');
+  if (existingShell && ((nodes.length > 0 && existingCanvas) || (!nodes.length && !existingCanvas))) {
+    const syncEl = $('#st6-sync-pill');
+    if (syncEl) syncEl.textContent = `最近同步 ${st6FmtTime(data.lastSyncAt)}`;
+    const refBtn = $('#st6-refresh-btn');
+    if (refBtn) {
+      refBtn.disabled = ST6_STATE.refreshing;
+      refBtn.innerHTML = `${iconSvg('refresh', { size: 15 })} ${ST6_STATE.refreshing ? '同步中…' : '刷新实时足迹'}`;
+    }
+    const errSlot = $('#st6-error-slot');
+    if (errSlot) errSlot.innerHTML = ST6_STATE.error ? `<div class="st6-error-bar">${esc(ST6_STATE.error)}</div>` : '';
+    const kpiSlot = $('#st6-kpis-slot');
+    if (kpiSlot) kpiSlot.innerHTML = st6RenderKpis(stats);
+    st6PatchDossier(nodes);
+    const bridgesSlot = $('#st6-bridges-slot');
+    if (bridgesSlot) bridgesSlot.innerHTML = st6RenderBridges(data.settings);
+    const moodSlot = $('#st6-mood-slot');
+    if (moodSlot) moodSlot.innerHTML = st6RenderMoodPanel(data);
+    const pulseSlot = $('#st6-pulse-slot');
+    if (pulseSlot) pulseSlot.innerHTML = st6RenderPulseStream(data);
+    st6SyncEngine(nodes);
+    return;
+  }
+
+  st6DestroyEngine();
   host.innerHTML = `
     <div class="st6-shell">
       <div class="st6-hero">
@@ -445,41 +592,38 @@ function st6Render() {
           <p>打通 QQ 聊天记忆、好友空间说说、评论往来、今日名片赞与海边小屋实时心境，让 02 真正活在连续的社交世界里。</p>
         </div>
         <div class="st6-hero-actions">
-          <span class="st6-sync-pill">最近同步 ${esc(st6FmtTime(data.lastSyncAt))}</span>
-          <button type="button" class="btn primary st6-refresh-btn" data-st6-action="refresh" ${ST6_STATE.refreshing ? 'disabled' : ''}>
+          <span class="st6-sync-pill" id="st6-sync-pill">最近同步 ${esc(st6FmtTime(data.lastSyncAt))}</span>
+          <button type="button" class="btn primary st6-refresh-btn" id="st6-refresh-btn" data-st6-action="refresh" ${ST6_STATE.refreshing ? 'disabled' : ''}>
             ${iconSvg('refresh', { size: 15 })} ${ST6_STATE.refreshing ? '同步中…' : '刷新实时足迹'}
           </button>
         </div>
       </div>
 
-      ${ST6_STATE.error ? `<div class="st6-error-bar">${esc(ST6_STATE.error)}</div>` : ''}
+      <div id="st6-error-slot">${ST6_STATE.error ? `<div class="st6-error-bar">${esc(ST6_STATE.error)}</div>` : ''}</div>
 
-      <div class="st6-kpis">
-        <div class="st6-kpi"><span>星图共振节点</span><b>${Number(stats.constellationNodes) || 0}</b><i>多维融合关系网</i></div>
-        <div class="st6-kpi"><span>空间动态脉冲</span><b>${Number(stats.feedPulses) || 0}</b><i>评论往来 ${Number(stats.commentThreads) || 0} 条</i></div>
-        <div class="st6-kpi"><span>今日名片互赞</span><b>${Number(stats.profileLikesToday) || 0}</b><i>自动回赞闭环</i></div>
-        <div class="st6-kpi"><span>跨界私聊回响</span><b>${Number(stats.echoesTotal) || 0}</b><i>签名漂移 ${Number(stats.signaturesTotal) || 0} 次</i></div>
-      </div>
+      <div class="st6-kpis" id="st6-kpis-slot">${st6RenderKpis(stats)}</div>
 
       <div class="st6-stage">
         <div class="st6-card st6-constellation-card">
           <div class="st6-card-head">
             <h3>多维关系共鸣星图</h3>
-            <span class="st6-pill">点击星辰查看多维档案</span>
+            <span class="st6-pill">3D 实时观测舱 · 可拖拽交互</span>
           </div>
-          ${st6RenderConstellation(nodes, ST6_STATE.selectedUin)}
+          ${st6RenderConstellationStage(nodes)}
         </div>
         <div class="st6-side-stack">
-          ${st6RenderDossier(nodes, ST6_STATE.selectedUin)}
-          ${st6RenderBridges(data.settings)}
+          <div id="st6-dossier-slot">${st6RenderDossier(nodes, ST6_STATE.selectedUin)}</div>
+          <div id="st6-bridges-slot">${st6RenderBridges(data.settings)}</div>
         </div>
       </div>
 
       <div class="st6-grid">
-        ${st6RenderMoodPanel(data)}
-        ${st6RenderPulseStream(data)}
+        <div id="st6-mood-slot">${st6RenderMoodPanel(data)}</div>
+        <div id="st6-pulse-slot">${st6RenderPulseStream(data)}</div>
       </div>
     </div>`;
+
+  st6SyncEngine(nodes);
 }
 
 async function st6ToggleBridge(key, checked) {
@@ -504,75 +648,179 @@ async function st6ToggleBridge(key, checked) {
 
 async function st6RefreshNow() {
   if (ST6_STATE.refreshing) return;
+  const seq = ++ST6_STATE.reqSeq;
   ST6_STATE.refreshing = true;
   ST6_STATE.error = '';
   st6Render();
+  let ok = false;
   try {
     const data = await api('/api/social-topology/refresh', { method: 'POST', body: '{}' });
+    if (seq !== ST6_STATE.reqSeq) return;
     ST6_STATE.data = data;
+    ok = true;
   } catch (error) {
+    if (seq !== ST6_STATE.reqSeq) return;
     ST6_STATE.error = String(error?.message || error);
   } finally {
-    ST6_STATE.refreshing = false;
-    st6Render();
+    if (seq === ST6_STATE.reqSeq) {
+      ST6_STATE.refreshing = false;
+      st6Render();
+      if (ok) ST6_STATE.engine?.triggerPulseBurst();
+    }
+  }
+}
+
+function st6SetImmersive(flag) {
+  const next = Boolean(flag);
+  if (next === ST6_STATE.immersive) return;
+  if (typeof document !== 'undefined' && document.body) {
+    if (next) {
+      ST6_STATE.prevBodyOverflow = document.body.style.overflow || '';
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = ST6_STATE.prevBodyOverflow;
+    }
+  }
+  ST6_STATE.immersive = next;
+  st6SyncHudState(ST6_STATE.data?.constellation || []);
+  st6UpdateHoverTip(null);
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => ST6_STATE.engine?.resize());
+  } else {
+    ST6_STATE.engine?.resize();
+  }
+}
+
+function st6HandleMapControl(action, btn) {
+  const eng = ST6_STATE.engine;
+  if (action === 'zoom-in') {
+    eng?.zoomBy(0.18);
+  } else if (action === 'zoom-out') {
+    eng?.zoomBy(-0.18);
+  } else if (action === 'reset') {
+    eng?.resetView();
+  } else if (action === 'orbit') {
+    if (eng) {
+      ST6_STATE.autoOrbit = eng.toggleAutoOrbit();
+    } else {
+      ST6_STATE.autoOrbit = !ST6_STATE.autoOrbit;
+    }
+    st6SyncHudState(ST6_STATE.data?.constellation || []);
+  } else if (action === 'pulse') {
+    eng?.triggerPulseBurst();
+    if (btn) {
+      btn.classList.remove('is-firing');
+      void btn.offsetWidth;
+      btn.classList.add('is-firing');
+      clearTimeout(ST6_STATE.pulseTimer);
+      ST6_STATE.pulseTimer = setTimeout(() => btn.classList.remove('is-firing'), 650);
+    }
+  } else if (action === 'immersive') {
+    st6SetImmersive(!ST6_STATE.immersive);
   }
 }
 
 function st6BindEvents(host) {
-  if (ST6_STATE.bound || !host) return;
-  ST6_STATE.bound = true;
+  if (!host || ST6_STATE.boundHost === host) return;
+  if (ST6_STATE.abortCtrl) {
+    try { ST6_STATE.abortCtrl.abort(); } catch { /* ignore */ }
+  }
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  const opt = ac ? { signal: ac.signal } : undefined;
+  ST6_STATE.boundHost = host;
+  ST6_STATE.abortCtrl = ac;
 
   host.addEventListener('click', (e) => {
     const target = e.target?.closest ? e.target : null;
     if (!target) return;
-    const star = target.closest('[data-st6-uin]');
-    if (star) {
-      ST6_STATE.selectedUin = String(star.getAttribute('data-st6-uin') || '');
-      st6Render();
+
+    const filterBtn = target.closest('[data-st6-filter]');
+    if (filterBtn) {
+      ST6_STATE.filterChannel = String(filterBtn.getAttribute('data-st6-filter') || 'all');
+      ST6_STATE.engine?.setFilter(ST6_STATE.filterChannel);
+      st6SyncHudState(ST6_STATE.data?.constellation || []);
       return;
     }
+
+    const mapBtn = target.closest('[data-st6-map]');
+    if (mapBtn) {
+      st6HandleMapControl(String(mapBtn.getAttribute('data-st6-map') || ''), mapBtn);
+      return;
+    }
+
+    const star = target.closest('[data-st6-uin]');
+    if (star) {
+      const uin = String(star.getAttribute('data-st6-uin') || '');
+      ST6_STATE.selectedUin = uin;
+      ST6_STATE.engine?.focusNode(uin);
+      st6PatchDossier(ST6_STATE.data?.constellation || []);
+      return;
+    }
+
     const tabBtn = target.closest('[data-st6-feed]');
     if (tabBtn) {
       ST6_STATE.feedTab = String(tabBtn.getAttribute('data-st6-feed') || 'all');
-      st6Render();
+      const pulseSlot = $('#st6-pulse-slot');
+      if (pulseSlot && ST6_STATE.data) {
+        pulseSlot.innerHTML = st6RenderPulseStream(ST6_STATE.data);
+      } else {
+        st6Render();
+      }
       return;
     }
+
     const actBtn = target.closest('[data-st6-action="refresh"]');
     if (actBtn) {
       st6RefreshNow();
     }
-  });
+  }, opt);
 
   host.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     const star = e.target?.closest ? e.target.closest('[data-st6-uin]') : null;
     if (!star) return;
     e.preventDefault();
-    ST6_STATE.selectedUin = String(star.getAttribute('data-st6-uin') || '');
-    st6Render();
-  });
+    const uin = String(star.getAttribute('data-st6-uin') || '');
+    ST6_STATE.selectedUin = uin;
+    ST6_STATE.engine?.focusNode(uin);
+    st6PatchDossier(ST6_STATE.data?.constellation || []);
+  }, opt);
 
   host.addEventListener('change', (e) => {
     const input = e.target?.closest ? e.target.closest('[data-st6-toggle]') : null;
     if (!input) return;
     const key = String(input.getAttribute('data-st6-toggle') || '');
     if (key) st6ToggleBridge(key, Boolean(input.checked));
-  });
+  }, opt);
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && ST6_STATE.immersive) {
+        st6SetImmersive(false);
+      }
+    }, opt);
+  }
 }
 
 async function loadSocialTopologyPage() {
+  const seq = ++ST6_STATE.reqSeq;
   ST6_STATE.loading = true;
   ST6_STATE.error = '';
   st6Render();
   try {
     const data = await api('/api/social-topology/status');
+    if (seq !== ST6_STATE.reqSeq) return;
     ST6_STATE.data = data;
   } catch (error) {
+    if (seq !== ST6_STATE.reqSeq) return;
     ST6_STATE.error = String(error?.message || error);
   } finally {
-    ST6_STATE.loading = false;
-    st6Render();
+    if (seq === ST6_STATE.reqSeq) {
+      ST6_STATE.loading = false;
+      st6Render();
+    }
   }
 }
 
 export { loadSocialTopologyPage };
+
