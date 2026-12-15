@@ -1,13 +1,12 @@
 // Fish Audio REST v1 语音合成适配器（POST https://api.fish.audio/v1/tts）。
 // 默认走官方免费开发者档 s3-pro-free（$0，无需绑卡，latency 固定 normal）；
 // 内置 S3-Pro 情绪声线导演（[chuckle]、<whisper>...</whisper>、[shy] 等）与多音字/口语清洗器。
-import { modelHttpError } from './model-http-error.js';
+import { DATA_DIR } from '../core/config.js';
 import { watchTimeWindow } from '../core/time-gate.js';
-import { readBytesBounded, readTextBounded } from '../core/http-body.js';
+import { FISH_DEFAULT_MODEL, requestFishAudio } from './fish-request.js';
 
 export const FISH_DEFAULT_URL = 'https://api.fish.audio/v1/tts';
-export const FISH_DEFAULT_MODEL = 's3-pro-free';
-export const FISH_FALLBACK_FREE_MODEL = 's2.1-pro-free';
+export { FISH_DEFAULT_MODEL };
 export const FISH_MAX_SPOKEN_CHARS = 80;
 const MAX_TEXT_CHARS = 400;
 const ALLOWED_FORMATS = new Set(['mp3', 'wav', 'opus', 'pcm']);
@@ -176,128 +175,14 @@ export async function synthesizeFish({
     };
   }
 
-  const totalTimeoutMs = Math.max(5000, Number(cfg?.timeoutMs) || 30000);
-  const candidates = (model === FISH_DEFAULT_MODEL && cfg?.disableFreeFallback !== true)
-    ? [FISH_DEFAULT_MODEL, FISH_FALLBACK_FREE_MODEL]
-    : [model];
-
-  if (candidates.length === 1) {
-    return requestFishOnce({
-      url,
-      key,
-      targetModel: candidates[0],
-      payload,
-      format,
-      timeoutMs: totalTimeoutMs,
-      signal,
-      onTimeGuardAbort: () => {},
-      fetchFn
-    });
-  }
-
-  const rawPrimaryMs = Number(cfg?.primaryTimeoutMs);
-  const primaryTimeoutMs = Number.isFinite(rawPrimaryMs) && rawPrimaryMs >= 20
-    ? rawPrimaryMs
-    : Math.min(12000, Math.max(4000, Math.floor(totalTimeoutMs * 0.45)));
-  let timeGuardAborted = false;
-  const startedAt = Date.now();
-
+  const guard = new AbortController();
+  const releaseTimeGuard = watchTimeWindow(error => guard.abort(error));
   try {
-    return await requestFishOnce({
-      url,
-      key,
-      targetModel: candidates[0],
-      payload,
-      format,
-      timeoutMs: primaryTimeoutMs,
-      signal,
-      onTimeGuardAbort: () => { timeGuardAborted = true; },
-      fetchFn
+    return await requestFishAudio({
+      dataDir: DATA_DIR, url, key, model, payload, timeoutMs: cfg?.timeoutMs, fetchFn,
+      signal: signal ? AbortSignal.any([signal, guard.signal]) : guard.signal
     });
-  } catch (primaryErr) {
-    if (
-      signal?.aborted
-      || timeGuardAborted
-      || primaryErr?.status === 401
-      || primaryErr?.status === 403
-      || primaryErr?.code === 'BODY_TOO_LARGE'
-    ) {
-      throw primaryErr;
-    }
-    const fallbackTimeoutMs = Math.max(5000, totalTimeoutMs - (Date.now() - startedAt));
-    return requestFishOnce({
-      url,
-      key,
-      targetModel: candidates[1],
-      payload,
-      format,
-      timeoutMs: fallbackTimeoutMs,
-      signal,
-      onTimeGuardAbort: () => { timeGuardAborted = true; },
-      fetchFn
-    });
-  }
-}
-
-async function requestFishOnce({
-  url,
-  key,
-  targetModel,
-  payload,
-  format,
-  timeoutMs,
-  signal,
-  onTimeGuardAbort,
-  fetchFn
-}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error(`Fish Audio 语音合成超时（${targetModel}）`)), timeoutMs);
-  const onAbort = () => controller.abort(signal?.reason ?? new Error('Run cancelled'));
-  if (signal) {
-    if (signal.aborted) controller.abort(signal.reason ?? new Error('aborted'));
-    else signal.addEventListener('abort', onAbort, { once: true });
-  }
-  const releaseTimeGuard = watchTimeWindow((error) => {
-    onTimeGuardAbort();
-    controller.abort(error);
-  });
-
-  try {
-    const res = await fetchFn(url, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${key}`,
-        model: targetModel
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal
-    });
-    if (!res.ok) {
-      let detail = '';
-      let errorBody = '';
-      try {
-        errorBody = await readTextBounded(res, 4096);
-        detail = String(errorBody).slice(0, 200);
-      } catch { /* 忽略错误体读取异常 */ }
-      throw modelHttpError(
-        `Fish Audio 语音合成失败 HTTP ${res.status}${detail ? `：${detail}` : ''}`,
-        res.status,
-        errorBody
-      );
-    }
-    let buffer;
-    try {
-      buffer = await readBytesBounded(res, 4 * 1024 * 1024);
-    } catch (error) {
-      if (error?.code === 'BODY_TOO_LARGE') throw new Error('Fish Audio 语音合成结果过大（>4MB）');
-      throw error;
-    }
-    if (!buffer.length) throw new Error('Fish Audio 语音合成返回了空音频');
-    return { buffer, format, modelUsed: targetModel };
   } finally {
-    clearTimeout(timer);
     releaseTimeGuard();
-    if (signal) signal.removeEventListener('abort', onAbort);
   }
 }

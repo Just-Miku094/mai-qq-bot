@@ -8,7 +8,9 @@ import { synthesizeSpeech, ttsConfigured } from '../llm/tts.js';
 import { formatVoiceHistoryLabel } from '../maibot/voice-resonance.js';
 import { normalizeMid, resolveMessageTarget } from './message-target.js';
 import { actionDone, actionGate, err, ok, sendErr } from './tool-common.js';
-import { recurringRemindersByContext, reminderSnapshot, voiceQuota } from './tool-quotas.js';
+import { checkVoiceQuota, recurringRemindersByContext, reminderSnapshot, voiceQuota } from './tool-quotas.js';
+
+const attemptedVoice = new WeakSet();
 
 // 只记录发送器实际确认的文字。部分成功时不能让 done 掩盖缺失的回执。
 function recordVoiceText(ctx, result) {
@@ -219,7 +221,7 @@ function reminderToolDefs() {
     },
     {
       name: 'send_voice',
-      description: '把一段短口语合成语音发到当前会话。是否发语音完全由你自主决定：真心鼓励/安慰受挫或努力的朋友、和熟人俏皮互怼开玩笑、深夜轻声道晚安/轻哼小调，或对方想听你声音时都很适合用声音传递温度（正经排错/查资料仍用打字更利落）；默认纯正日语（自称ボク，除非对方指定中文），请紧扣当下话题自然组织短句并用 emotion 或 [chuckle]/[sigh]/[soft]/[playful]/<whisper> 表达心绪。说日语时尽量填 meaning 记下简短中文大意（仅存你记忆防忘，不发到 QQ）；如需顺手点名或补一句中文点评可传 followText，发完即结束可传 done: true。防风控硬上限 80 字（1~2 句短口语），绝不念长段。',
+      description: '把一段短口语合成语音发到当前会话。平时主要打字，对方想听时优先开口。熟人报喜、需要打气、俏皮互怼或道晚安时，试着用一句短语音传达心情，不重复发同样的文字。排错或需要复制时用文字。默认纯正日语（自称ボク，除非对方指定中文），请紧扣当下话题自然组织短句并用 emotion 或 [chuckle]/[sigh]/[soft]/[playful]/<whisper> 表达心绪。说日语时尽量填 meaning 记下简短中文大意（仅存你记忆防忘，不发到 QQ）；如需顺手点名或补一句中文点评可传 followText，发完即结束可传 done: true。防风控硬上限 80 字（1~2 句短口语），绝不念长段。',
       parameters: {
         type: 'object',
         properties: {
@@ -247,16 +249,19 @@ function reminderToolDefs() {
         if (spokenText.length > 80) return err('语音内容太长啦（防风控硬上限 ≤80 字，无论自己说还是别人给的文段都不能念长段，请浓缩成 1~2 句短语音或改用 send_message 打字）');
         const humanGate = actionGate(ctx, 'voice');
         if (!humanGate.ok) return err(humanGate.reason, { reportIncident: false });
-        voiceQuota.configure({ globalMax: Number(cfg.tts?.maxPerHour) || 30, perChatMax: Number(cfg.tts?.maxPerHourPerChat) || 6 });
-        const voiceGate = voiceQuota.tryConsume(ctx.chatKey);
+        if (attemptedVoice.has(ctx)) return err('本轮已经尝试过语音，不再合成或补发同一句。', { reportIncident: false });
+        if (ctx.signal?.aborted) return err('本轮已取消。', { reportIncident: false });
+        const at = Date.now();
+        const voiceGate = checkVoiceQuota(cfg.tts, ctx.chatKey, true, at);
         if (!voiceGate.ok) {
-          const wait = Math.max(1, Math.ceil((voiceGate.retryAfterMs || 0) / 60000));
-          return err(`语音合成太频繁（每会话每小时 6 条/全局 30 条），约 ${wait} 分钟后再试`, { reportIncident: false });
+          return err('这轮只用 send_message 自然打字，不重试、不提限额。', { reportIncident: false });
         }
+        attemptedVoice.add(ctx);
         let audio = null;
         try {
           audio = await synthesizeSpeech({ cfg: cfg.tts, text, emotion: String(args.emotion ?? '').trim(), signal: ctx.signal });
         } catch (error) {
+          if (error?.code === 'FISH_LIMIT' && !error.requested) voiceQuota.refund(ctx.chatKey, at);
           if (ctx.signal?.aborted) return err('本轮已取消，不再改发文字。', { reportIncident: false });
           const why = String(error?.message ?? error).slice(0, 120);
           if (/[\u3040-\u30ff]/.test(spokenText)) {

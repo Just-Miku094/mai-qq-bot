@@ -237,7 +237,6 @@ export const TTS_SERVICES = [
     models: [
       { id: 's3-pro-free', voices: [] },
       { id: 's3-pro', voices: [] },
-      { id: 's2.1-pro-free', voices: [] },
       { id: 's2.1-pro', voices: [] }
     ],
     voicesFlat: [
@@ -245,7 +244,7 @@ export const TTS_SERVICES = [
       { id: '112e2b6035e548bea8be13b113e28790', label: 'Zero Two!（日版原声 #2）', cat: 'Fish 社区音色' },
       { id: 'a946cda8f5104128b042da15af969001', label: 'ゼロツー（日版原声 #3）', cat: 'Fish 社区音色' }
     ],
-    note: '模型选 s3-pro-free 即走官方免费开发者档（$0，无需绑卡；单次超时或上游拥堵时自动临时改用 s2.1-pro-free 备用，下次仍优先 s3-pro-free）；音色栏填 32 位 reference_id（可直接选内置候选或粘贴 fish.audio/m/<id> 末尾 ID）。'
+      note: 's3-pro-free 是免费开发者档，受公平使用限制。音色填 32 位 reference_id，可选内置候选或粘贴音色页面末尾的 ID。聊天、试音和小屋共用本机保护，每次只合成 1 条，滚动 1 分钟最多 2 次、10 分钟最多 6 次。限流时暂停请求，聊天用文字。'
   },
   {
     id: 'custom',

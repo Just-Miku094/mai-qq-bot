@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, beforeEach, test } from 'node:test';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-tts-fish-'));
 process.env.QQ_AGENT_DATA_DIR = dataDir;
+beforeEach(() => fs.rmSync(path.join(dataDir, 'fish-voice.sqlite'), { force: true }));
+after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({
   runtime: { mode: 'active' },
   allow: { private: ['100001'] },
@@ -144,63 +146,50 @@ test('synthesizeFish enforces 80-char spoken anti-risk limit while excluding S3-
   assert.equal(sentBody.normalize, false);
 });
 
-test('synthesizeFish falls back to s2.1-pro-free on s3-pro-free timeout/upstream error, and still tries s3-pro-free first on the next call', async () => {
-  const { synthesizeFish, FISH_DEFAULT_MODEL, FISH_FALLBACK_FREE_MODEL } = await import('../src/llm/tts-fish.js');
-  const fakeMp3 = Buffer.from([0xff, 0xfb, 0x90, 0xc4, 0x05, 0x06]);
-
-  // Call 1: s3-pro-free hangs until primaryTimeoutMs aborts -> automatic per-call fallback to s2.1-pro-free
-  const call1Models = [];
-  const timeoutThenOkFetch = async (_url, init) => {
-    call1Models.push(init.headers.model);
-    if (init.headers.model === FISH_DEFAULT_MODEL) {
-      return new Promise((_resolve, reject) => {
-        init.signal.addEventListener('abort', () => reject(init.signal.reason || new Error('aborted')), { once: true });
-      });
-    }
-    return new Response(fakeMp3, { status: 200 });
-  };
-  const r1 = await synthesizeFish({
-    cfg: { apiKey: 'sk-test-fish-dummy', model: FISH_DEFAULT_MODEL, primaryTimeoutMs: 40, timeoutMs: 5000 },
-    text: 'おはよう',
-    fetchFn: timeoutThenOkFetch
-  });
-  assert.deepEqual(call1Models, [FISH_DEFAULT_MODEL, FISH_FALLBACK_FREE_MODEL]);
-  assert.equal(r1.modelUsed, FISH_FALLBACK_FREE_MODEL);
-  assert.deepEqual(r1.buffer, fakeMp3);
-
-  // Call 2 immediately after: MUST still try s3-pro-free first (no sticky switch to s2.1-pro-free)
-  const call2Models = [];
-  const primaryOkFetch = async (_url, init) => {
-    call2Models.push(init.headers.model);
-    return new Response(fakeMp3, { status: 200 });
-  };
-  const r2 = await synthesizeFish({
-    cfg: { apiKey: 'sk-test-fish-dummy', model: FISH_DEFAULT_MODEL },
-    text: 'おはよう',
-    fetchFn: primaryOkFetch
-  });
-  assert.deepEqual(call2Models, [FISH_DEFAULT_MODEL]);
-  assert.equal(r2.modelUsed, FISH_DEFAULT_MODEL);
-
-  // Call 3: upstream 503 on s3-pro-free -> falls back to s2.1-pro-free
-  const call3Models = [];
-  const err503ThenOkFetch = async (_url, init) => {
-    call3Models.push(init.headers.model);
-    if (init.headers.model === FISH_DEFAULT_MODEL) {
-      return new Response('service unavailable', { status: 503 });
-    }
-    return new Response(fakeMp3, { status: 200 });
-  };
-  const r3 = await synthesizeFish({
-    cfg: { apiKey: 'sk-test-fish-dummy', model: FISH_DEFAULT_MODEL },
-    text: 'おはよう',
-    fetchFn: err503ThenOkFetch
-  });
-  assert.deepEqual(call3Models, [FISH_DEFAULT_MODEL, FISH_FALLBACK_FREE_MODEL]);
-  assert.equal(r3.modelUsed, FISH_FALLBACK_FREE_MODEL);
+test('Fish 网络异常、503 均只请求一次，不改投已替代的免费型号', async () => {
+  const models = [];
+  for (const kind of ['timeout', '503']) {
+    await assert.rejects(synthesizeFish({
+      cfg: { apiKey: 'test', model: FISH_DEFAULT_MODEL }, text: '晚安',
+      fetchFn: async (_url, init) => {
+        models.push(init.headers.model);
+        if (kind === 'timeout') throw new DOMException('timeout', 'TimeoutError');
+        return new Response('service unavailable', { status: 503 });
+      }
+    }), /timeout|503/);
+  }
+  assert.deepEqual(models, [FISH_DEFAULT_MODEL, FISH_DEFAULT_MODEL]);
 });
 
-test('synthesizeFish does NOT fall back to s2.1-pro-free on 401 auth error or external signal abort', async () => {
+test('Fish 旧免费档配置兼容到当前免费档，无额外调用', async () => {
+  const models = [];
+  const result = await synthesizeFish({
+    cfg: { apiKey: 'test', model: 's2.1-pro-free' }, text: '晚安',
+    fetchFn: async (_url, init) => {
+      models.push(init.headers.model);
+      return new Response('audio');
+    }
+  });
+  assert.equal(result.modelUsed, 's3-pro-free');
+  assert.deepEqual(models, ['s3-pro-free']);
+  assert.equal(ttsServiceById('fish').models.some(x => x.id === 's2.1-pro-free'), false);
+});
+
+test('Fish 429 立即共享退避，不用响应正文触发换模，下一次连试音也不再请求', async () => {
+  let calls = 0;
+  const cfg = { enabled: true, provider: 'fish', apiKey: 'test', model: FISH_DEFAULT_MODEL };
+  const fetchFn = async () => {
+    calls++;
+    return Response.json({ error: { code: 'insufficient_quota' } }, { status: 429, headers: { 'Retry-After': '180' } });
+  };
+  await assert.rejects(synthesizeSpeech({ cfg, text: '晚安', fetchFn }), error =>
+    error.status === 429 && error.requested && !error.modelRequest && error.retryAfterMs === 180000);
+  await assert.rejects(synthesizeFish({ cfg, text: '早安', fetchFn }), error =>
+    error.code === 'FISH_LIMIT' && !error.requested && error.retryAfterMs > 170000);
+  assert.equal(calls, 1);
+});
+
+test('Fish 401 不重试，调用方已取消则完全不发请求', async () => {
   const { synthesizeFish, FISH_DEFAULT_MODEL } = await import('../src/llm/tts-fish.js');
 
   const models401 = [];
@@ -232,5 +221,53 @@ test('synthesizeFish does NOT fall back to s2.1-pro-free on 401 auth error or ex
     }),
     /caller cancelled/
   );
-  assert.deepEqual(modelsAborted, [FISH_DEFAULT_MODEL]);
+  assert.deepEqual(modelsAborted, []);
+});
+
+test('Fish 限流期间聊天不重复回落、预检不扣小时额度，试音返回等待时间', async t => {
+  const { DEFAULT_CONFIG, setRuntimeConfig, getConfig } = await import('../src/core/config.js');
+  const { checkVoiceQuota, voiceQuota } = await import('../src/tools/tool-quotas.js');
+  const { registerMediaSettingsRoutes } = await import('../src/console/routes/media-settings.js');
+  const { buildToolDefs } = await import('../src/tools/tools-core.js');
+  const cfg = structuredClone(DEFAULT_CONFIG);
+  cfg.tts = { enabled: true, provider: 'fish', apiKey: 'test', model: FISH_DEFAULT_MODEL, maxPerHour: 4, maxPerHourPerChat: 2 };
+  setRuntimeConfig(cfg);
+  t.after(() => voiceQuota.reset());
+  const calls = t.mock.method(globalThis, 'fetch', async () => new Response('busy', { status: 429 }));
+  const text = [];
+  const ctx = { chatKey: 'private:fixture', session: { sent: [] }, sender: {
+    sendTextBatch: async (_, lines) => { text.push(...lines); return { sent: [{ text: lines[0] }] }; }
+  } };
+  for (let i = 0; i < 5; i++) assert.ok(checkVoiceQuota(cfg.tts, ctx.chatKey).ok);
+  const tool = buildToolDefs().find(d => d.name === 'send_voice');
+  const args = { text: '[chuckle] 加油呀' };
+  const result = await tool.execute(ctx, args);
+  assert.equal(JSON.parse(result.content).fallback, 'text');
+  assert.ok((await tool.execute(ctx, args)).isError);
+  assert.ok((await tool.execute({ ...ctx, chatKey: 'private:other', session: {} }, args)).isError);
+  assert.deepEqual(text, ['加油呀']);
+  assert.equal(voiceQuota.snapshot().globalUsed, 1);
+  assert.equal(checkVoiceQuota({ provider: 'mimo' }, 'private:other').ok, true);
+  let testVoice;
+  registerMediaSettingsRoutes({ add: (_, route, fn) => { if (route === '/api/tts/test') testVoice = fn; } }, {
+    json: (_, status, body) => ({ status, body }), getConfig, readBody: async () => args, keyEndpointAllowed: () => true
+  });
+  const headers = {};
+  const preview = await testVoice({}, { setHeader: (k, v) => { headers[k] = v; } });
+  assert.equal(preview.status, 429);
+  assert.ok(Number(headers['Retry-After']) > 0);
+  assert.equal(preview.body.ok, false);
+  assert.equal(calls.mock.callCount(), 1);
+});
+
+test('小时额度仍按配置单独限制，探测和拒绝不占额度', async t => {
+  const { checkVoiceQuota, voiceQuota } = await import('../src/tools/tool-quotas.js');
+  t.after(() => voiceQuota.reset());
+  const tts = { provider: 'fish', maxPerHour: 2, maxPerHourPerChat: 1 };
+  const at = Date.now();
+  assert.ok(checkVoiceQuota(tts, 'a', true, at).ok);
+  assert.equal(checkVoiceQuota(tts, 'a', true, at).scope, 'chat');
+  assert.ok(checkVoiceQuota(tts, 'b', true, at).ok);
+  assert.equal(checkVoiceQuota(tts, 'c', false, at).scope, 'global');
+  assert.ok(checkVoiceQuota(tts, 'a', false, at + 3600000).ok);
 });

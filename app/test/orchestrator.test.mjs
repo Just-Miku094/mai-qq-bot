@@ -1065,6 +1065,44 @@ describe('Orchestrator', () => {
     }
   });
 
+  it('熟人语音建议与工具同时生效，普通文字、近期语音和 Fish 退避能阻止再次合成', async t => {
+    const { cfg, runner, store, memory } = fixture(t);
+    const { fishBudget } = await import('../src/llm/fish-request.js');
+    cfg.tts = { enabled: true, provider: 'fish', apiKey: 'test', model: 's3-pro-free' };
+    setRuntimeConfig(cfg);
+    memory.getMember = (chat, id) => chat === 'group:1' && id === '42' ? { relationship: { interactions: 23 } } : null;
+    let body;
+    globalThis.fetch = async (_url, options) => {
+      body = JSON.parse(options.body);
+      return Response.json({ choices: [{ message: { content: 'done' } }], usage: { total_tokens: 10 } });
+    };
+    let mid = 0;
+    const check = async (text, expected, senderId = '42') => {
+      body = null;
+      store.appendIncoming('group:1', { mid: ++mid, senderId, text, mentionsSelf: true });
+      await runner.wake('group:1');
+      const tools = body.tools.map(d => d.function.name);
+      assert.equal(runner.decisionFor('group:1').waterfall.expression.voice, expected, text);
+      assert.equal(tools.includes('send_voice'), expected === 'hint');
+      if (expected !== 'hint') assert.ok(!tools.includes('send_qq_voice'));
+    };
+    await check('终于拿到录取通知书了！', 'hint');
+    assert.match(JSON.stringify(body.messages), /听见你的开心/);
+    await check('我今天考砸了', 'writing', '51');
+    await check('今天好烦，帮忙看下代码', 'writing');
+    runner.actionMemory.set('group:1', { at: { voice: Date.now() - 14 * 60000 } });
+    await check('好久不见', 'balance');
+    await check('来条语音吧', 'hint');
+    const release = fishBudget(root).start(30000);
+    t.after(() => fs.rmSync(path.join(root, 'fish-voice.sqlite'), { force: true }));
+    try {
+      await check('来条语音吧', 'limited');
+    } finally {
+      release({ throttled: true });
+    }
+    await check('想听你说话', 'limited');
+  });
+
   it('转述和功能咨询仅本轮移除语音工具，回复本人时只看引用外的新请求', async context => {
     const { cfg, runner, store } = fixture(context);
     cfg.tts = { enabled: true, provider: 'openai', baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'test', model: 'tts-1', voice: 'alloy' };

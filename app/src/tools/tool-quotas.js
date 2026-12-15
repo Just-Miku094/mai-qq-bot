@@ -1,4 +1,6 @@
-import { getConfig } from '../core/config.js';
+import { DATA_DIR, getConfig } from '../core/config.js';
+import { fishBudget } from '../llm/fish-request.js';
+import { ttsServiceOf } from '../llm/tts-presets.js';
 import { platformQuotaLimit } from '../core/platform-gates.js';
 import { createQuota } from '../core/quota.js';
 
@@ -27,6 +29,19 @@ const privateFileQuota = createQuota({ windowMs: 24 * 3600_000 });
 // TTS 按字符/按次计费，且合成发生在发送限频之前；和 ASR/生图一样必须有独立闸门。
 // 默认每会话 6 条/小时、全局 30 条/小时，可用 tts.maxPerHour / tts.maxPerHourPerChat 覆盖。
 const voiceQuota = createQuota({ windowMs: 3600_000 });
+
+// 提示词阶段只看额度。生成完台词后再检查，Fish 的跨进程额度在实际请求前原子占用。
+export function checkVoiceQuota(tts, chatKey, consume = false, now = Date.now()) {
+  const max = (n, fallback) => Number.isFinite(Number(n)) && Number(n) >= 1 ? Math.floor(Number(n)) : fallback;
+  voiceQuota.configure({ globalMax: max(tts?.maxPerHour, 30), perChatMax: max(tts?.maxPerHourPerChat, 6) });
+  const hourly = voiceQuota.peek(chatKey, now);
+  if (!hourly.ok) return hourly;
+  if (ttsServiceOf(tts)?.provider === 'fish') {
+    const window = fishBudget(DATA_DIR).peek();
+    if (!window.ok) return window;
+  }
+  return consume ? voiceQuota.tryConsume(chatKey, now) : hourly;
+}
 
 // ctx 只属于本轮工具循环；新一轮即使复用 session，也不合并独立的提醒请求。
 const recurringRemindersByContext = new WeakMap();

@@ -10,18 +10,22 @@ const SPONTANEOUS_COOLDOWN_MS = 12 * 60 * 1000;
 const EXCHANGE_COOLDOWN_MS = 4 * 60 * 1000;
 const TEXT_PREFERENCE_MS = 15 * 60 * 1000;
 const FOLLOWUP_WINDOW_MS = 20 * 60 * 1000;
+const BALANCE_WINDOW_MS = 60 * 60 * 1000;
+const VOICE_LABEL = /^\[(?:QQ)?语音/;
 
 const DID_NOT_UNDERSTAND_RE = /(?:听不懂|没听懂|说的啥|说的什么|啥意思|什么意思|日语听不懂|翻译一下)/;
 const EXPLICIT_VOICE_ASK_RE = /(?:(?:发|来|留|回)(?:一?[个条段句])?(?:日语|中文|日文|汉语|普通话|短)?语音|说(?:两句|一句)听听|来两句.{0,10}听|(?:想听|听听)你(?:的?声音|说话|唱歌|用.{0,4}说|轻声说|叫我|喊我|念|读|哼|说(?:句|一句|晚安|早安))|唱(?:首歌|两句|一段|个)|哼(?:两句|一段|首歌)|(?:用|换成|改成)?(?:日语|中文)?语音(?:再)?(?:说|给|祝|回我|回复|念|读|聊|哄|版|发给我|来一句)|(?:读|念|说|唱|哼).{0,10}给我听|用(?:日语|中文|日文|汉语|普通话)(?:再)?(?:说|念|读).{0,12}听听)/;
 const TEXT_ONLY_RE = /(?:别|不要|不用|不许|不准|不想|不能|不方便|没法|不需要|拒绝|不可以|不再|禁止|别再|不希望|先停).{0,10}(?:语音|听你|听声音|唱|哼|出声)|(?:只|还是|请|就|改|用).{0,4}(?:打字|文字|文本)(?!识别|转语音)|(?:打字|文字)(?:就好|就行|回我)|开会中|在开会|正在上课|在上课呢|室友睡了|(?:不方便|没法|不能)(?:开声音|外放|听)(?:了|[，。！,\s]|$)|(?:语音|唱歌).{0,4}(?:不要|不方便|别发|算了|先停)|(?:先别说|别打扰|不想聊|停止互动)|(?:别|不要|不用|无需)回(?:复)?(?:我|消息)?(?:[了吧呀啦哦啊，。！,!~～\s]|$)/;
 const META_VOICE_RE = /(?:怎么|如何|为什么|为啥).{0,12}(?:发|用).{0,4}语音|语音.{0,8}(?:功能|失败|报错|设置|怎么用|出问题|没声音|无法播放|不能用)|(?:他|她|朋友|同事|群友|有人|刚才我|我刚)(?:给我|给你|在群里|也)?(?:发|回)(?:了|过)?(?:一?[个段条])?语音|我(?:用|发)语音(?:回|给)|(?:他说|她说|有人说|转述|引用)|(?:语音识别|语音通话|语音转文字|语音输入|文字转语音|语音包|语音条怎么)/;
-const RELIEF_RE = /(?:我(?:回来了|到家啦|到家了|下班啦|放假啦)|好久不见|想你了|抱抱我|给我个抱抱|想要抱抱|给我加油|给我打打气|哄哄我|哄我睡|早上好|早安呀|おはよう|ただいま)/;
-const GOOD_NEWS_RE = /(?:我.{0,8}(?:通过了|考过了|获奖了|拿到录取|被选上|成功了)|终于.{0,8}(?:过了|成功|做到了|完成了))/;
-const TECH_TROUBLESHOOT_RE = /(?:报错|堆栈|代码|怎么配|节点|渲染器|参数|教程|安装包|价格|新闻|查一下|帮我查)/;
-const COMFORT_NEED_RE = /(?:考砸|挂科|补考|诸事不顺|倒霉|搞不定|好难啊|太难了|崩溃|心累|累死|烦死|好烦|睡不着|失眠|难受|委屈|叹气|抽风了|白干了|废了)/;
+const RELIEF_RE = /(?:(?:我|终于)(?:下班)?(?:回来|到家|下班|放假)[了啦咯]|好久不见|想你了|抱抱我|给我个抱抱|想要抱抱|给我加油|给我打打气|哄哄我|哄我睡|夸夸我|早上好|早安呀|おはよう|ただいま)/;
+const GOOD_NEWS_RE = /(?:我.{0,8}(?:通过了|考过了|获奖了|拿到录取|被选上|成功了)|终于.{0,8}(?:过了|成功|做到了|完成了|拿到录取|获奖了))/;
+const TECH_TROUBLESHOOT_RE = /(?:报错|堆栈|代码|怎么配|节点|渲染器|参数|教程|安装包|价格|新闻|查一下|帮我查|复制|粘贴|命令行|链接|网址|列个清单|整理成表格|帮我写一段)/;
+const COMFORT_NEED_RE = /(?:考砸|挂科|补考|诸事不顺|倒霉|搞不定|好难啊|太难了|崩溃|心累|好累|累坏了|累死|烦死|好烦|睡不着|失眠|难受|委屈|叹气|抽风了|白干了|废了)/;
 const CREATION_SHARE_RE = /(?:blender|建模|渲染|画完|肝完|剪完|做完|我的作品|肿么样|怎么样呀|好看吗)/i;
 const PLAYFUL_BANTER_RE = /(?:不许发|不准发|管不着|略略略|杂鱼|ざぁこ|你才(?:是)?ai|笨蛋|大笨蛋|吃醋|偏心|不服|有本事)/i;
 const GOODNIGHT_RE = /(?:晚安|先睡了|去睡了|困死了|熬不住了|おやすみ)/;
+const AFFECTION_RE = /(?:哈{2,}|嘿嘿|嘻嘻|笑死|绷不住|好耶|太好[啦了]|好开心|真有你的|真可爱|好可爱|喜欢你|爱你|贴贴|摸摸头|抱抱|好乖|辛苦啦|想你啦|好想你|真好听|好厉害|逗你的|开玩笑的|坏蛋|才不[是要]|早安[！!呀啊～~。 ]*$|生日快乐|🥹|😆|🥰|🤣|😂)/;
+const NOT_BANTER_RE = /(?:[?？\[\]「」“”"]|https?:|[0-9]{4,}|他[们说]|她[们说]|有人说|转述|引用|假如|如果|要是|比如|别再|不要|不许|不想|不能|别发|别回|别说|不方便|什么|怎么|请问|麻烦|帮我|给我|介绍|解释|分析|搜索|翻译|推荐|设置|文件|语音|表情包|视频|几点|多少|地址|密码|模型|技术|任务)/;
 const VOICE_GREETING_RE = /(?:发|来|留|回|想听)(?:一?[个条段句])?(?:短的?|日语|中文|日文|汉语|普通话)?(?:早安|晚安|生日祝福|祝福|加油|哄睡|问候|打气)的?语音(?!包|功能|设置|教程|怎么|转文字)/;
 
 // 只读本人的话，不把歌词、引述或功能咨询当成语音偏好。
@@ -31,7 +35,7 @@ function voiceIntent(text) {
     .replace(/能不能|可不可以|能否/g, '可以')
     .replace(/(?:不用|别|不要)(?:再)?(?:打字|文字回复)/g, '');
   if (/^(?:他说|她说|有人说|转述|引用|[“「『"])/.test(raw)) return 'meta';
-  if (TEXT_ONLY_RE.test(words)) return 'text';
+  if (TEXT_ONLY_RE.test(words) || /(?:我|还)在上课|不方便听|没带耳机/.test(words)) return 'text';
   if (META_VOICE_RE.test(words)) return 'meta';
   if (/^(?:现在)?(?:可以(?:听|发)语音了|方便听了|能听语音了)[呀啦哦。！!，, ]*$/.test(words)) return 'resume';
   if (EXPLICIT_VOICE_ASK_RE.test(words) || VOICE_GREETING_RE.test(words)) return 'voice';
@@ -46,6 +50,93 @@ function sameChatMessage(e, chatKey) {
   return e && !e.self && (!e.chatKey || e.chatKey === chatKey) && (!e.eventKind || e.eventKind === 'message');
 }
 
+function familiarWith(memory, chatKey, senderId) {
+  if (chatKey.startsWith('private:')) return true;
+  if (!senderId || !memory) return false;
+  try {
+    const person = typeof memory.getMember === 'function'
+      ? memory.getMember(chatKey, String(senderId)) : memory.getPerson?.(String(senderId));
+    return Number(person?.relationship?.warmth) >= 22 || Number(person?.relationship?.interactions) >= 15;
+  } catch {
+    return false;
+  }
+}
+
+// 仅在同一人和自己来回聊的短窗口内延续点名。遇到新发言人、其他引用或 @ 他人即中断。
+function voiceAudience(context) {
+  const { chatKey, triggerEntries, recentEntries = [], selfId, now = Date.now(), names = [] } = context;
+  if (!chatKey.startsWith('group:') || !triggerEntries?.length) return context;
+  const sender = triggerEntries[0]?.senderId;
+  if (!sender || triggerEntries.some(e => !sameChatMessage(e, chatKey) || e.senderId !== sender)) return context;
+  const isDirect = e => {
+    if (e.reply || e.mentionsSelf) return directlyAddressed(e, selfId);
+    const words = authoredMessageText(e).replace(/^@/, '');
+    return names.some(name => name && words.startsWith(name) && /^[\s,，、~～！!？?。]/.test(words.slice(name.length)));
+  };
+  const first = triggerEntries[0];
+  let addressed = false;
+  let answered = false;
+  let anchoredAt = 0;
+  const prior = recentEntries.map(e => {
+    if (!e || (e.chatKey && e.chatKey !== chatKey) || e.ts < now - TEXT_PREFERENCE_MS
+      || !(e.ts < (first.ts || now)) || (e.eventKind && e.eventKind !== 'message')) return e;
+    if (e.ts - anchoredAt > 120000) addressed = answered = false;
+    if (e.self) {
+      if (addressed) answered = true;
+    } else if (e.senderId !== sender) {
+      addressed = answered = false;
+    } else if (isDirect(e)) {
+      addressed = true;
+      anchoredAt = e.ts;
+      return e.mentionsSelf ? e : { ...e, mentionsSelf: true };
+    } else if (e.reply || /@|\[引用/.test(e.text)) {
+      addressed = answered = false;
+    } else if (answered) {
+      return { ...e, mentionsSelf: true };
+    }
+    return e;
+  });
+  let active = answered && now - anchoredAt <= 120000;
+  const entries = triggerEntries.map(e => {
+    const direct = isDirect(e);
+    if (direct) active = true;
+    else if (e.reply || /@|\[引用/.test(e.text)) active = false;
+    return active && !e.mentionsSelf ? { ...e, mentionsSelf: true } : e;
+  });
+  return { ...context, triggerEntries: entries, recentEntries: prior };
+}
+
+export function voiceTurnPlan(context) {
+  const current = context.ttsEnabled ? voiceAudience(context) : context;
+  const constraints = voiceReplyConstraints(current);
+  const hint = constraints.textOnly ? constraints.hint : buildVoiceResonanceHint(current);
+  return { ...constraints, hint };
+}
+
+// 同一个人最近几轮都在和你打字，才提示模型听听语气。不会为凑比例制造一次发言。
+function casualMoment(text, sender, chatKey, recentEntries, now, elapsed) {
+  const words = text.replace(/^@\S+\s+/, '').trim();
+  if (!words || words.length > 30 || NOT_BANTER_RE.test(words)) return '';
+  if (AFFECTION_RE.test(words)) {
+    return '（心声直觉：如果这句是在跟你亲昵或逗趣，试着用 send_voice 带点笑意回一句，不复述原话。没这个气氛就打字。）';
+  }
+  if (elapsed < 20 * 60000 || words.length < 3) return '';
+  const since = now - 20 * 60000;
+  let mine = false;
+  let exchanges = 0;
+  for (const e of recentEntries || []) {
+    if (!e || e.ts < since || !(e.ts < now) || (e.chatKey && e.chatKey !== chatKey)
+      || (e.eventKind && e.eventKind !== 'message')) continue;
+    if (!e.self) mine = String(e.senderId) === sender;
+    else if (mine && e.text && !/^\[/.test(e.text)) {
+      exchanges++;
+      mine = false;
+    }
+  }
+  if (exchanges < 3) return '';
+  return '（心声直觉：你们已经用文字聊了几轮。如果正聊得起劲，笑一声或软软接一句比打字更传神，可以用 send_voice 代替这一句。普通叙述、追问和讲细节继续打字。）';
+}
+
 // 和声线工具共用。只延续同一会话、同一说话人的短期文字偏好，允许下一句明确改口。
 export function prefersTextReply({ chatKey = '', triggerEntries = [], recentEntries = [], selfId = '', now = Date.now() } = {}) {
   const group = chatKey.startsWith('group:');
@@ -57,7 +148,7 @@ export function prefersTextReply({ chatKey = '', triggerEntries = [], recentEntr
   const sender = String(current.at(-1)?.senderId || peer);
   if (!sender || current.some(e => String(e.senderId || peer) !== sender)) return false;
   const past = recentEntries.filter(e => relevant(e) && String(e.senderId || peer) === sender
-    && /语音|听|打字|文字|文本|外放|在开会|开会中|上课|室友睡了|声音|唱|哼/.test(e.text)
+    && /语音|听|打字|文字|文本|外放|在开会|开会中|上课|室友睡了|声音|唱|哼|耳机/.test(e.text)
     && e.ts > 0 && e.ts <= now && now - e.ts < TEXT_PREFERENCE_MS)
     .sort((a, b) => a.ts - b.ts);
   for (const e of [...past, ...current].reverse()) {
@@ -71,27 +162,56 @@ export function prefersTextReply({ chatKey = '', triggerEntries = [], recentEntr
 export function timeSinceVoice({ chatKey, recentEntries, now, lastVoiceAt }) {
   let last = Number(lastVoiceAt) || 0;
   for (const e of Array.isArray(recentEntries) ? recentEntries : []) {
-    if (e?.self && (!e.chatKey || e.chatKey === chatKey) && /^\[(?:QQ)?语音/.test(String(e.text || ''))
+    if (e?.self && (!e.chatKey || e.chatKey === chatKey) && VOICE_LABEL.test(String(e.text || ''))
       && e.ts > last && e.ts <= now) last = Number(e.ts);
   }
   return last > 0 ? Math.max(0, now - last) : Infinity;
 }
 
+// 一条回复拆成多个气泡仍算一轮。只从本会话里实际发出的文字判断，表情、附言与系统事件不凑数。
+function needsTextTurns({ recentEntries = [], chatKey, now }, elapsed) {
+  if (elapsed >= BALANCE_WINDOW_MS) return false;
+  const after = now - elapsed;
+  let pending = false;
+  let remaining = chatKey.startsWith('group:') ? 6 : 4;
+  const messages = recentEntries.filter(e => e && (!e.chatKey || e.chatKey === chatKey)
+    && (!e.eventKind || e.eventKind === 'message') && e.ts > after && e.ts <= now);
+  for (const e of messages.sort((a, b) => a.ts - b.ts)) {
+    if (!e.self) {
+      pending = true;
+    } else if (pending && String(e.text || '').trim() && !/^\[(?:图片|动画表情|表情|视频|文件|(?:QQ)?语音)/.test(e.text)) {
+      pending = false;
+      if (--remaining === 0) return false;
+    }
+  }
+  return true;
+}
+
 export function voiceReplyConstraints(context = {}) {
   const { chatKey = '', triggerEntries = [], selfId, voiceCooldownMs = 0 } = context;
   const textPreferred = prefersTextReply(context);
-  const coolingDown = timeSinceVoice(context) < voiceCooldownMs;
+  const now = context.now ?? Date.now();
+  const elapsed = timeSinceVoice({ ...context, now });
+  const coolingDown = elapsed < voiceCooldownMs;
   const incoming = triggerEntries.filter(entry => sameChatMessage(entry, chatKey)
     && (!chatKey.startsWith('private:') || !entry.senderId || String(entry.senderId) === chatKey.slice(8)));
   const directed = chatKey.startsWith('group:') ? incoming.filter(entry => directlyAddressed(entry, selfId)) : [];
   const latest = (directed.length ? directed : incoming).at(-1);
   const body = authoredMessageText(latest);
-  const discussion = voiceIntent(body) === 'meta' && /语音|声音|听你|给我听|唱歌|哼两句/.test(body);
+  const intent = voiceIntent(body);
+  const discussion = intent === 'meta' && /语音|声音|听你|给我听|唱歌|哼两句/.test(body);
+  const limited = context.quotaLimited === true;
+  const writing = context.ttsEnabled === true && (TECH_TROUBLESHOOT_RE.test(body)
+    || (chatKey.startsWith('group:') && (!directed.length || new Set(directed.map(e => e.senderId)).size > 1
+      || (intent !== 'voice' && !familiarWith(context.memory, chatKey, latest?.senderId)))));
+  const balance = context.ttsEnabled === true && intent !== 'voice'
+    && (elapsed < EXCHANGE_COOLDOWN_MS || needsTextTurns({ ...context, now }, elapsed));
   const hint = textPreferred ? '（对方现在不方便听语音，本轮如需回应请用文字。若对方要求暂停，保持安静。）'
     : discussion ? '（本轮是转述、引用或讨论语音，并非本人邀请。只用文字接当前的话题，不用对着被提到的人说话。）'
     : coolingDown ? '（这轮只打字，不用解释原因。对方没听懂时用中文简短说明上一句的意思，找不到原话就先问清，别猜。）'
+    : limited || writing || balance ? '（这轮如果要回，直接用文字接话。别提工具、限额或选择文字的原因，也别承诺稍后补发。）'
     : '';
-  return { textPreferred, coolingDown, discussion, textOnly: Boolean(hint), hint };
+  return { textPreferred, coolingDown, discussion, limited, writing, balance, textOnly: Boolean(hint), hint };
 }
 
 function cstHourOf(now) {
@@ -195,37 +315,27 @@ export function buildVoiceResonanceHint({
   const primarySenderId = String(
     nonSelfTriggers[nonSelfTriggers.length - 1]?.senderId || ''
   ).trim();
-  let warmth = 0;
-  let interactions = 0;
-  if (primarySenderId && memory?.getPerson) {
-    try {
-      const person = memory.getPerson(primarySenderId);
-      warmth = Number(person?.relationship?.warmth) || 0;
-      interactions = Number(person?.relationship?.interactions) || 0;
-    } catch { /* 读人物关系失败不影响正常对话 */ }
-  }
-  const isFamiliar = isPrivate || warmth >= 22 || interactions >= 15;
-  if (!isFamiliar) return '';
+  if (!familiarWith(memory, chatKey, primarySenderId)) return '';
 
   const audioReply = nonSelfTriggers.some(e => Array.isArray(e.media)
     && e.media.some(m => m?.kind === 'audio' && !m.fromFile)
     && !e.media.some(m => m?.kind === 'video'));
-  const closeMoment = RELIEF_RE.test(combined) && !/(?:不想你|别抱|不要抱|比如|假如|如果|他说|她说)/.test(combined);
+  const closeMoment = RELIEF_RE.test(combined) && !/(?:不想你|别抱|不要抱|别夸|不用夸|比如|假如|如果|他说|她说)/.test(combined);
   if (recentVoiceAgoMs < SPONTANEOUS_COOLDOWN_MS && !audioReply && !closeMoment) return '';
   if (audioReply && !COMFORT_NEED_RE.test(combined)) {
-    return '（心声直觉：对方用语音找你。听清内容且适合闲聊时，可以用 send_voice 顺着话题回一句短的。听不清就打字确认，不猜内容。）';
+    return '（心声直觉：对方用语音找你。听清内容且适合闲聊时，试着用 send_voice 顺着话题接一句。听不清就打字确认，不猜内容。）';
   }
 
   if (COMFORT_NEED_RE.test(combined)) {
-    return '（心声直觉：对方这会儿正有点受挫或疲惫；如果你也想让鼓励更有温度，这轮除了打字，也可以自主选 send_voice（emotion="encouraging" 或 "soft"，记得填 meaning 记下大意）亲口温柔打气或哄两句，只打字陪伴也完全随你。）';
+    return '（心声直觉：如果对方正在找你倾诉，试着用 send_voice 轻声接住最让人难受的那一点，别急着讲道理。用 encouraging 或 soft，说一句就好，不再发一遍文字。需要讨论具体办法就打字。）';
   }
 
   if (GOOD_NEWS_RE.test(combined) && !/[没未不否假?？]|要是|如果|差点|希望/.test(combined)) {
-    return '（心声直觉：如果对方在分享好消息，可以用 send_voice 简短祝贺，接住对方说的具体事情，不猜测经历或结果。）';
+    return '（心声直觉：这份好消息值得让对方听见你的开心。想祝贺时，优先用 send_voice 笑着说一句，点到对方刚做成的事就好，不编经历，不再配字幕。）';
   }
 
   if (closeMoment) {
-    return '（心声直觉：熟悉的人正在和你打招呼或寻求一点陪伴，可以用 send_voice 轻快或温柔地接一句。回应眼前这件事，别再叠一份文字或表情。）';
+    return '（心声直觉：若要回应熟人的问候、撒娇或打气，这回试试 send_voice，让对方听出你在笑或认真陪着。只说一句贴着眼前的话，不叠文字或表情。）';
   }
 
   if (CREATION_SHARE_RE.test(combined)) {
@@ -238,8 +348,8 @@ export function buildVoiceResonanceHint({
 
   const hour = cstHourOf(now);
   if ((hour >= 22 || hour <= 2) && GOODNIGHT_RE.test(combined)) {
-    return '（心声直觉：深夜道晚安的时刻，若心情好也可以自主选 send_voice（emotion="whisper" 轻声道晚安，或 "humming" 轻哼两句小调哄睡），只温柔打字道晚安也很好。）';
+    return '（心声直觉：对方真要休息了，适合用 send_voice 轻轻道句晚安，emotion="whisper"。用一句短的收尾，不追问、不叠文字，不主动唱歌。）';
   }
 
-  return '';
+  return casualMoment(combined, primarySenderId, chatKey, recentEntries, now, recentVoiceAgoMs);
 }

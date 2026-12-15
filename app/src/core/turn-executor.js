@@ -15,7 +15,7 @@ import { buildSystemPrompt, buildUserPrompt } from '../llm/prompt.js';
 import { ttsConfigured } from '../llm/tts-openai.js';
 import { visionEnabled } from '../llm/vision-scan.js';
 import { dormLifeContext } from '../local/life-context.js';
-import { buildVoiceResonanceHint, voiceReplyConstraints } from '../maibot/voice-resonance.js';
+import { voiceTurnPlan } from '../maibot/voice-resonance.js';
 import { memesForPrompt } from '../memes/store.js';
 import { resolvePersona, voiceForPersona } from '../personas.js';
 import { vendorOfBaseUrl, vendorOfConfig } from '../pricing/model-prices.js';
@@ -23,6 +23,7 @@ import { skillGateMessage } from '../skills/registry.js';
 import { getActiveSocialTopology } from '../social/social-topology.js';
 import { transcribeMessageAudio } from '../tools/audio-transcribe.js';
 import { parseInlineToolCalls } from '../tools/inline-tools.js';
+import { checkVoiceQuota } from '../tools/tool-quotas.js';
 import { buildToolDefs, executeTool as invokeTool, platformToolAllowed, toOpenAiTools } from '../tools/tools.js';
 import { canRun } from './access.js';
 import {
@@ -266,7 +267,8 @@ async function runAgent(agent, session, {
 
   // 上下文统计
   const tenMinAgo = Date.now() - 600000;
-  const recentCount = agent.store.recent(chatKey, { limit: 200 }).filter((m) => m.ts >= tenMinAgo).length;
+  const recentEntries = agent.store.recent(chatKey, { limit: 200 });
+  const recentCount = recentEntries.filter((m) => m.ts >= tenMinAgo).length;
   // 直接查最新一条 self；活跃群 100 条窗口里可能已经没有自己，误判成“从没发过言”。
   const selfLastMessageAt = typeof agent.store.lastSelfMessageAt === 'function'
     ? agent.store.lastSelfMessageAt(chatKey)
@@ -327,14 +329,17 @@ async function runAgent(agent, session, {
   const humanShare = manual && !paced;
   const lifeFeedUsable = cfg.lifeFeed?.enabled === true
     && (humanShare || (lifeFeed?.shareMode?.() !== 'manual' && lifeFeed?.isShareTarget?.(chatKey) !== false));
+  const ttsEnabled = ttsConfigured(cfg);
   const voiceContext = {
-    chatKey, triggerEntries, recentEntries: agent.store.recent(chatKey, { limit: 12 }),
+    chatKey, triggerEntries, recentEntries, ttsEnabled, memory: agent.memory, proactive, wakeNote,
+    names: [selfNickname, persona.botName, agent.onebot.selfNickname].filter(Boolean),
+    quotaLimited: ttsEnabled && !checkVoiceQuota(cfg.tts, chatKey).ok,
     selfId: cfg.onebot?.selfId || agent.onebot.selfId || '', now: Date.now(),
     lastVoiceAt: agent.actionMemory?.get(chatKey)?.at?.voice,
     voiceCooldownMs: cfg.humanize?.enabled && cfg.humanize.actions?.enabled !== false
       ? Number(cfg.humanize.actions?.voiceCooldownMs) || 0 : 0
   };
-  const { textPreferred, coolingDown, discussion, textOnly, hint: textHint } = voiceReplyConstraints(voiceContext);
+  const { textPreferred, coolingDown, discussion, limited, writing, balance, textOnly, hint: voiceHint } = voiceTurnPlan(voiceContext);
   const toolDefs = buildToolDefs({ kind, chatId, cfg }).filter((d) => {
     if (textOnly && (d.name === 'send_voice' || d.name === 'send_qq_voice')) return false;
     if (!viewMessageImages && (d.name === 'get_message_images' || d.name === 'reverse_image_search' || d.name === 'view_memory_image' || d.name === 'send_memory_image')) return false;
@@ -347,7 +352,7 @@ async function runAgent(agent, session, {
     // 收藏总闸关闭：只摘主动收藏工具。
     if (cfg.sticker?.collectEnabled === false && d.name === 'collect_sticker') return false;
     // 语音回复与提醒：与提示词侧按同一开关收敛。
-    if (!ttsConfigured(cfg) && d.name === 'send_voice') return false;
+    if (!ttsEnabled && d.name === 'send_voice') return false;
     if (cfg.reminders?.enabled === false && d.name === 'remind') return false;
     if (!searchEnabled && (d.name === 'web_search' || d.name === 'web_fetch')) return false;
     if (!selfWakeEnabled && d.name === 'schedule_wake') return false;
@@ -399,11 +404,8 @@ async function runAgent(agent, session, {
     return true;
   });
   const tts = toolDefs.some((tool) => tool.name === 'send_voice');
-  const voiceHint = textOnly ? textHint : tts ? buildVoiceResonanceHint({
-    ...voiceContext, memory: agent.memory, ttsEnabled: true, proactive, wakeNote
-  }) : '';
   traceExpression({
-    textPreferred, coolingDown, discussion, tts, hint: Boolean(voiceHint),
+    textPreferred, coolingDown, discussion, limited, writing, balance, tts, hint: Boolean(voiceHint),
     nativeVoice: toolDefs.some((tool) => tool.name === 'send_qq_voice'),
     stickers: toolDefs.some((tool) => tool.name === 'send_sticker')
   });

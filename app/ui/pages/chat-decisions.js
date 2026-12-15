@@ -17,6 +17,7 @@ function expressionDetails(entry) {
   if (!entry || entry.paused) return '';
   const voiceLabels = {
     discussion: '转述或讨论语音，本轮用文字',
+    balance: '近期发过语音，先聊几轮文字', writing: '本轮适合打字', limited: '语音额度受限或合成中，暂用文字',
     text: '按对方偏好暂停语音', cooldown: '语音冷却中', off: '语音不可用',
     available: '语音可用', native: '仅 QQ 语音可用', hint: '已给语音提示'
   };

@@ -79,6 +79,10 @@ export function registerMediaSettingsRoutes(router, deps = {}) {
       const { buffer, format } = await synthesizeSpeech({ cfg: cfgNow.tts, text, emotion });
       return json(res, 200, { ok: true, format, audio: buffer.toString('base64') });
     } catch (error) {
+      if (error?.code === 'FISH_LIMIT') {
+        res.setHeader('Retry-After', String(Math.ceil(error.retryAfterMs / 1000)));
+        return json(res, 429, { ok: false, error: error.message });
+      }
       return json(res, 400, { ok: false, error: String(error?.message ?? error) });
     }
   });
