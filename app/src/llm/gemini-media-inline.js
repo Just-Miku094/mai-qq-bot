@@ -4,6 +4,7 @@ import { imageType } from '../core/image-type.js';
 import { sanitizeUserText } from '../core/util.js';
 import { extractMediaFromSegments } from '../onebot/onebot.js';
 import { safeFetchBinary, validateImageUrl } from './safe-fetch.js';
+import { canReadQuotedImage, quotedImageId, visualContinuityHint } from './visual-continuity.js';
 import {
   convertGifToStillStrip,
   convertStillImageToJpeg,
@@ -186,7 +187,8 @@ function linkedAbortSignal(parentSignal, timeoutMs) {
 }
 
 function quoteReplyMid(entry) {
-  if (entry?.reply?.id != null && String(entry.reply.id).trim()) return String(entry.reply.id).trim();
+  const mid = quotedImageId(entry?.reply);
+  if (mid) return mid;
   const m = /\[引用#(-?\d+)·/.exec(String(entry?.text || ''));
   return m ? m[1] : '';
 }
@@ -281,7 +283,7 @@ export async function buildMultimodalInitialContent({
       const replyMid = quoteReplyMid(entry);
       if (replyMid && store?.findByMid) {
         const refEntry = store.findByMid(chatKey, replyMid);
-        if (refEntry) {
+        if (canReadQuotedImage(refEntry, chatKey, cfg)) {
           const refItems = await resolveEntryMedia(refEntry, { chatKey, store, onebot, stickers });
           if (pushCandidates(refEntry, `被引用消息 #${replyMid}`, refItems)) break;
         }
@@ -322,10 +324,6 @@ export async function buildMultimodalInitialContent({
     }
   }
 
-  if (!attached.length && !audioNotes.length) {
-    return { content: baseText, attachedCount: 0, attachedMids: [], videoCount: 0, audioTranscribed: 0 };
-  }
-
   const manifest = [];
   let videoCount = 0;
   const attachedMids = new Set();
@@ -342,6 +340,9 @@ export async function buildMultimodalInitialContent({
     }
   }
   const appendix = [];
+  const visualHint = allowImages && !videoCount && !attached.some(item => item.isGif)
+    ? visualContinuityHint({ chatKey, triggerEntries: entries, store, cfg, selfId: onebot?.selfId, attachedMids: [...attachedMids] }) : '';
+  if (visualHint) appendix.push(visualHint);
   if (manifest.length) {
     appendix.push(
       '【已随本轮自动附带的多模态内容（可直接看懂回应，无需再调 get_message_images 重复拉取）】',
@@ -351,7 +352,7 @@ export async function buildMultimodalInitialContent({
   if (audioNotes.length) {
     appendix.push('【已随本轮自动附带的语音内容】', ...audioNotes);
   }
-  const fullText = `${baseText}\n\n${appendix.join('\n')}`;
+  const fullText = appendix.length ? `${baseText}\n\n${appendix.join('\n')}` : baseText;
   if (!attached.length) {
     return {
       content: fullText,
