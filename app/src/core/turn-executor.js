@@ -405,7 +405,7 @@ async function runAgent(agent, session, {
   });
   const tts = toolDefs.some((tool) => tool.name === 'send_voice');
   traceExpression({
-    textPreferred, coolingDown, discussion, limited, writing, balance, tts, hint: Boolean(voiceHint),
+    textPreferred, coolingDown, discussion, limited, writing, balance, tts, hint: voiceHint.includes('send_voice'),
     nativeVoice: toolDefs.some((tool) => tool.name === 'send_qq_voice'),
     stickers: toolDefs.some((tool) => tool.name === 'send_sticker')
   });

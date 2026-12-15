@@ -28,6 +28,35 @@ const AFFECTION_RE = /(?:哈{2,}|嘿嘿|嘻嘻|笑死|绷不住|好耶|太好[�
 const NOT_BANTER_RE = /(?:[?？\[\]「」“”"]|https?:|[0-9]{4,}|他[们说]|她[们说]|有人说|转述|引用|假如|如果|要是|比如|别再|不要|不许|不想|不能|别发|别回|别说|不方便|什么|怎么|请问|麻烦|帮我|给我|介绍|解释|分析|搜索|翻译|推荐|设置|文件|语音|表情包|视频|几点|多少|地址|密码|模型|技术|任务)/;
 const VOICE_GREETING_RE = /(?:发|来|留|回|想听)(?:一?[个条段句])?(?:短的?|日语|中文|日文|汉语|普通话)?(?:早安|晚安|生日祝福|祝福|加油|哄睡|问候|打气)的?语音(?!包|功能|设置|教程|怎么|转文字)/;
 
+// 群名片可能带空格。仅去掉开头的点名，保留正文里的其他人名和否定词。
+function requestText(text) {
+  return text.replace(/^@[^@\s，,、。！!？?~～]+(?: [a-z0-9_-]+(?:[（(][^@（）()\n]{1,24}[）)])?)*[\s，,、。！!？?~～]+/i, '')
+    .replace(/\s+/g, '').replace(/[，,。！!？?~～呀啊嘛吗吧呗啦哇呢哦哈]+$/, '');
+}
+
+// 区分点名想听、随口逗趣和谈论撒娇。只接受短邀请，不从长句里摘出一段当成命令。
+function playfulRequest(text) {
+  if (!/撒(?:一?[个個下点點]|撒)?[娇嬌]/.test(text)) return '';
+  if (text.length > 160) return 'meta';
+  const words = text.replace(/發/g, '发').replace(/語/g, '语').replace(/個/g, '个')
+    .replace(/撒(?:一?[个下点點]|撒)?[娇嬌]/g, '撒娇')
+    .replace(/能不能|可不可以|能否/g, '可以');
+  if (META_VOICE_RE.test(words) || TECH_TROUBLESHOOT_RE.test(words)
+    || /[“”「」『』"‘’]|如果|假如|要是|比如|转发|转述|翻译|示范|怎么|为什么|算了|别|不要|不用|不想|不许|不准|先停|停下|不回|安静/.test(words)) return 'meta';
+  const request = requestText(words)
+    .replace(/^(?:[哈嘿嘻]{2,}|(?:没听懂|听不懂)(?:那段|刚才那句|日语)?|下课了|现在可以听[啦了]|我?(?:正在|在)(?:上课|开会)|用文字就好)[，,。！!？?]/, '')
+    .replace(/[，,]?(?:好不好|好不|可以|行不行|就好|就行|好|行)$/, '')
+    .replace(/^(?:[哈嘿嘻]{2,})?(?:那|再|请|麻烦)?你?(?:能|可以|来|试着)?[再先]?/, '')
+    .replace(/日语|中文|普通话|汉语|日文|一?[个段条句]|版的?|(?<=撒娇)(?:一下|的)/g, '');
+  const core = request.replace(/^(?:我)?好?想听听?你?/, '').replace(/(?:给我听听?|听听|看看|试试)$/, '');
+  if (/^(?:给我)?(?:来|发|留|回|录)?撒娇(?:晚安|早安)?(?:语音|声音)$/.test(core)
+    || /^(?:给我)?(?:用|来|发|回)?语音(?:给我|跟我)?撒娇$/.test(core)
+    || /^撒娇语音(?:来|发给我)$/.test(core)) return 'voice';
+  if (/^(?:给我|自己)?撒娇$/.test(core)) return request.includes('听') ? 'voice' : 'play';
+  if (/^用?(?:打字|文字)(?:给我)?撒娇$/.test(core)) return 'play';
+  return 'meta';
+}
+
 // 只读本人的话，不把歌词、引述或功能咨询当成语音偏好。
 function voiceIntent(text) {
   const raw = String(text || '').trim();
@@ -37,6 +66,9 @@ function voiceIntent(text) {
   if (/^(?:他说|她说|有人说|转述|引用|[“「『"])/.test(raw)) return 'meta';
   if (TEXT_ONLY_RE.test(words) || /(?:我|还)在上课|不方便听|没带耳机/.test(words)) return 'text';
   if (META_VOICE_RE.test(words)) return 'meta';
+  const request = playfulRequest(raw);
+  if (request === 'play' && /打字|文字/.test(words)) return 'text';
+  if (request) return request;
   if (/^(?:现在)?(?:可以(?:听|发)语音了|方便听了|能听语音了)[呀啦哦。！!，, ]*$/.test(words)) return 'resume';
   if (EXPLICIT_VOICE_ASK_RE.test(words) || VOICE_GREETING_RE.test(words)) return 'voice';
   return '';
@@ -62,16 +94,20 @@ function familiarWith(memory, chatKey, senderId) {
   }
 }
 
+function calledName(words, names) {
+  return names.find(name => name && words.startsWith(name) && /^[\s,，、~～！!？?。]/.test(words.slice(name.length)));
+}
+
 // 仅在同一人和自己来回聊的短窗口内延续点名。遇到新发言人、其他引用或 @ 他人即中断。
 function voiceAudience(context) {
-  const { chatKey, triggerEntries, recentEntries = [], selfId, now = Date.now(), names = [] } = context;
+  const { chatKey = '', triggerEntries, recentEntries = [], selfId, now = Date.now(), names = [] } = context;
   if (!chatKey.startsWith('group:') || !triggerEntries?.length) return context;
   const sender = triggerEntries[0]?.senderId;
   if (!sender || triggerEntries.some(e => !sameChatMessage(e, chatKey) || e.senderId !== sender)) return context;
   const isDirect = e => {
     if (e.reply || e.mentionsSelf) return directlyAddressed(e, selfId);
     const words = authoredMessageText(e).replace(/^@/, '');
-    return names.some(name => name && words.startsWith(name) && /^[\s,，、~～！!？?。]/.test(words.slice(name.length)));
+    return Boolean(calledName(words, names));
   };
   const first = triggerEntries[0];
   let addressed = false;
@@ -101,14 +137,48 @@ function voiceAudience(context) {
     const direct = isDirect(e);
     if (direct) active = true;
     else if (e.reply || /@|\[引用/.test(e.text)) active = false;
+    // 只在本轮规划副本去掉文字点名，原消息和引用不变。
+    if (direct && !e.reply) {
+      const words = authoredMessageText(e);
+      const name = calledName(words, names);
+      if (name) return { ...e, mentionsSelf: true, text: words.slice(name.length).replace(/^[\s,，、~～！!？?。]+/, '') };
+    }
     return active && !e.mentionsSelf ? { ...e, mentionsSelf: true } : e;
   });
   return { ...context, triggerEntries: entries, recentEntries: prior };
 }
 
+function directMessages({ chatKey = '', triggerEntries = [], selfId = '' }) {
+  const entries = (Array.isArray(triggerEntries) ? triggerEntries : []).filter(e => sameChatMessage(e, chatKey));
+  if (chatKey.startsWith('private:')) {
+    return entries.every(e => !e.senderId || String(e.senderId) === chatKey.slice(8)) ? entries : [];
+  }
+  const sender = entries[0]?.senderId;
+  return chatKey.startsWith('group:') && sender
+    && entries.every(e => e.senderId === sender && directlyAddressed(e, selfId)) ? entries : [];
+}
+
+function playfulHint(voice) {
+  const channel = voice
+    ? '对方点名想听，优先用 send_voice 发一条短语音，emotion 选 playful 或 shy。默认说日语，填中文 meaning，不另配字幕。只有明确指定中文才用中文说。'
+    : '这次用一句简短中文文字接住玩笑。';
+  return '（' + channel + '这是个轻松的玩笑。直接用你自己的口气撒娇，软软地讨一件小事，或带笑耍一点小赖。顺着刚聊的细节，没前文就接对方逗你的语气，别光看钟点就聊睡觉或要人陪。省去预告和点评，别让对方先示范或给回报。不编往事，不重复刚用过的梗，不加专属称呼，不认领关系。）';
+}
+
 export function voiceTurnPlan(context) {
-  const current = context.ttsEnabled ? voiceAudience(context) : context;
+  const current = voiceAudience(context);
   const constraints = voiceReplyConstraints(current);
+  const request = playfulRequest(authoredMessageText(directMessages(current).at(-1)));
+  // 通道受限时，直接把打字当成这次撒娇。避免把技术限制演成自己不愿意。
+  if (request === 'voice' && (constraints.textOnly || !current.ttsEnabled)) {
+    return {
+      ...constraints,
+      hint: '（用一句简短中文文字接住玩笑。这句话本身就是撒娇，甜一点点就够了。只写一个你想向对方讨的具体小愿望，顺着刚才的话软软地开口。避开刚用过的梗。不谈语音、听不听、肯不肯或补发，不解释原因，不加专属称呼，不认领关系。）'
+    };
+  }
+  if (request === 'play') {
+    return { ...constraints, hint: [constraints.hint, playfulHint(false)].filter(Boolean).join('') };
+  }
   const hint = constraints.textOnly ? constraints.hint : buildVoiceResonanceHint(current);
   return { ...constraints, hint };
 }
@@ -187,6 +257,20 @@ function needsTextTurns({ recentEntries = [], chatKey, now }, elapsed) {
   return true;
 }
 
+// 一句「翻译」只接自己被引用的语音，或紧邻的上一条语音。不能把要翻译的其他内容也套进来。
+function asksVoiceMeaning(context, latest, body, elapsed) {
+  if (!latest || body.length > 160 || !/翻译|听不懂|没听懂|意思|听不明白/.test(body)) return false;
+  const question = requestText(body).replace(/^(?:刚才|刚刚)?(?:那句|这句|那条语音|语音)?/, '');
+  const followup = question.replace(/^(?:听不懂|没听懂|听不明白)(?:日语)?[，,。]?/, '');
+  if (!question || (followup && !/^(?:(?:请|帮我|AI)?翻译(?:一下|下)?|啥意思|什么意思)$/i.test(followup))) return false;
+  if (directMessages(context).at(-1) !== latest) return false;
+  if (latest.reply) return replyTargetsSelf(latest.reply, context.selfId) && VOICE_LABEL.test(latest.reply.text);
+  if (elapsed > FOLLOWUP_WINDOW_MS) return false;
+  const previous = context.recentEntries?.findLast(e => e?.self && (!e.chatKey || e.chatKey === context.chatKey)
+    && e.ts <= (latest.ts || context.now || Date.now()));
+  return VOICE_LABEL.test(previous?.text);
+}
+
 export function voiceReplyConstraints(context = {}) {
   const { chatKey = '', triggerEntries = [], selfId, voiceCooldownMs = 0 } = context;
   const textPreferred = prefersTextReply(context);
@@ -199,14 +283,16 @@ export function voiceReplyConstraints(context = {}) {
   const latest = (directed.length ? directed : incoming).at(-1);
   const body = authoredMessageText(latest);
   const intent = voiceIntent(body);
+  const translate = !intent && asksVoiceMeaning(context, latest, body, elapsed);
   const discussion = intent === 'meta' && /语音|声音|听你|给我听|唱歌|哼两句/.test(body);
   const limited = context.quotaLimited === true;
-  const writing = context.ttsEnabled === true && (TECH_TROUBLESHOOT_RE.test(body)
+  const writing = context.ttsEnabled === true && (translate || TECH_TROUBLESHOOT_RE.test(body)
     || (chatKey.startsWith('group:') && (!directed.length || new Set(directed.map(e => e.senderId)).size > 1
       || (intent !== 'voice' && !familiarWith(context.memory, chatKey, latest?.senderId)))));
   const balance = context.ttsEnabled === true && intent !== 'voice'
     && (elapsed < EXCHANGE_COOLDOWN_MS || needsTextTurns({ ...context, now }, elapsed));
-  const hint = textPreferred ? '（对方现在不方便听语音，本轮如需回应请用文字。若对方要求暂停，保持安静。）'
+  const hint = translate ? '（对方想听懂你说的那一句。优先对照被引用的语音，否则看紧挨着的上一条语音。按原话或留档大意，用简短中文文字直接解释，别再发语音，也别笑对方听不懂。找不到原话就问清，不猜。）'
+    : textPreferred ? '（对方现在不方便听语音，本轮如需回应请用文字。若对方要求暂停，保持安静。）'
     : discussion ? '（本轮是转述、引用或讨论语音，并非本人邀请。只用文字接当前的话题，不用对着被提到的人说话。）'
     : coolingDown ? '（这轮只打字，不用解释原因。对方没听懂时用中文简短说明上一句的意思，找不到原话就先问清，别猜。）'
     : limited || writing || balance ? '（这轮如果要回，直接用文字接话。别提工具、限额或选择文字的原因，也别承诺稍后补发。）'
@@ -265,22 +351,19 @@ export function buildVoiceResonanceHint({
   if (ttsEnabled !== true) return '';
 
   const isPrivate = String(chatKey).startsWith('private:');
-  const isGroup = String(chatKey).startsWith('group:');
-  if (!isPrivate && !isGroup) return '';
-  const nonSelfTriggers = (Array.isArray(triggerEntries) ? triggerEntries : [])
-    .filter(e => sameChatMessage(e, chatKey));
   // 不把群友各自说的话拼成一个语音请求。群里只对明确点名或引用自己的消息给提示。
-  if (isPrivate && nonSelfTriggers.some((e) => e.senderId && String(e.senderId) !== chatKey.slice(8))) return '';
-  if (isGroup) {
-    if (!nonSelfTriggers[0]?.senderId || new Set(nonSelfTriggers.map((e) => e.senderId)).size !== 1) return '';
-    if (!nonSelfTriggers.every(e => directlyAddressed(e, selfId))) return '';
-  }
+  const nonSelfTriggers = directMessages({ chatKey, triggerEntries, selfId });
+  if (!nonSelfTriggers.length && (!isPrivate || triggerEntries?.length)) return '';
   const statements = nonSelfTriggers.map(authoredMessageText).filter(Boolean);
   const combined = statements.join(' ');
 
   const intent = voiceIntent(statements.at(-1)) || voiceIntent(combined);
   if (intent === 'meta' || intent === 'text' || prefersTextReply({ chatKey, triggerEntries: nonSelfTriggers, recentEntries: Array.isArray(recentEntries) ? recentEntries : [], selfId, now })) return '';
   const recentVoiceAgoMs = timeSinceVoice({ chatKey, recentEntries, now, lastVoiceAt });
+  if (intent === 'play') return '';
+  if (intent === 'voice' && playfulRequest(statements.at(-1) || '') === 'voice') {
+    return recentVoiceAgoMs < voiceCooldownMs || TECH_TROUBLESHOOT_RE.test(combined) ? '' : playfulHint(true);
+  }
 
   // 1. 刚发过日语语音后朋友说「没听懂/好听但听不懂」：即便在语音冷却内也要帮她自然接住这份互动
   if (recentVoiceAgoMs <= FOLLOWUP_WINDOW_MS && DID_NOT_UNDERSTAND_RE.test(combined)

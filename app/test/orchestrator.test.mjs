@@ -1083,20 +1083,30 @@ describe('Orchestrator', () => {
       await runner.wake('group:1');
       const tools = body.tools.map(d => d.function.name);
       assert.equal(runner.decisionFor('group:1').waterfall.expression.voice, expected, text);
-      assert.equal(tools.includes('send_voice'), expected === 'hint');
-      if (expected !== 'hint') assert.ok(!tools.includes('send_qq_voice'));
+      const voiceAvailable = ['hint', 'available'].includes(expected);
+      assert.equal(tools.includes('send_voice'), voiceAvailable);
+      if (!voiceAvailable) assert.ok(!tools.includes('send_qq_voice'));
     };
     await check('终于拿到录取通知书了！', 'hint');
     assert.match(JSON.stringify(body.messages), /听见你的开心/);
+    await check('撒个娇看看嘛', 'available');
+    assert.match(JSON.stringify(body.messages), /中文文字接住玩笑/);
+    await check('打字撒个娇就好', 'text');
+    assert.match(JSON.stringify(body.messages), /中文文字接住玩笑/);
+    await check('来个撒娇语音听听', 'hint');
     await check('我今天考砸了', 'writing', '51');
     await check('今天好烦，帮忙看下代码', 'writing');
     runner.actionMemory.set('group:1', { at: { voice: Date.now() - 14 * 60000 } });
     await check('好久不见', 'balance');
     await check('来条语音吧', 'hint');
+    await check('给我来段撒娇语音嘛', 'hint');
+    assert.match(JSON.stringify(body.messages), /优先用 send_voice 发一条短语音/);
     const release = fishBudget(root).start(30000);
     t.after(() => fs.rmSync(path.join(root, 'fish-voice.sqlite'), { force: true }));
     try {
       await check('来条语音吧', 'limited');
+      await check('来个撒娇语音吧', 'limited');
+      assert.match(JSON.stringify(body.messages), /具体小愿望/);
     } finally {
       release({ throttled: true });
     }
