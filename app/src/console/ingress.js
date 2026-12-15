@@ -1,0 +1,835 @@
+import { chatAllowed } from '../core/access.js';
+import { catchupLogLine, catchupReplyWindowMs, isFreshForReply } from '../core/catchup-policy.js';
+import { DATA_DIR, adminOwnerUin, getConfig } from '../core/config.js';
+import {
+  historyAllowsSourceTime, historyExcludesOneBotEvent, oneBotEventTimeMs
+} from '../core/history-exclusions.js';
+import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
+import { idList } from '../core/list.js';
+import { createTimeBudget } from '../core/time-budget.js';
+import { isTimeActive } from '../core/time-gate.js';
+import { isIsolatedSystemSelfNotice, isSelfSender, safeSlice, sanitizeUserText } from '../core/util.js';
+import {
+  formatAmbiguousFriendPendingReply, parseNaturalFriendDecisionCommand
+} from '../identity/friend-request-ux.js';
+import { syncExternalSelfEcho } from '../maibot/external-self-sync.js';
+import { faceNameOf } from '../onebot/face-catalog.js';
+import { forwardResIdFromSegment, readForwardMessages, readForwardNodesById } from '../onebot/forward-reader.js';
+import { expandForwardNodes, extractMediaFromSegments, segmentsToText } from '../onebot/onebot.js';
+import { allowed } from './http-auth.js';
+import { createNoticeDedup, emojiNoticeKey, pokeNoticeKey } from './notice-dedup.js';
+import { handleRecallNotice } from './recall-sync.js';
+
+function createIngress({
+  onebot, log, store, emit, adminServices, groupGame, getIdentityPilot, getSlangPilot, pluginRegistry, stickers,
+  livingMemory, orchestrator, heartFlow, sendIdentityAdminText, sender
+}) {
+  // ── 入站事件处理 ──
+  let atNameCache = new Map(); // groupId:userId -> name
+  async function resolveAtName(groupId, userId) {
+    const key = `${groupId}:${userId}`;
+    if (atNameCache.has(key)) return atNameCache.get(key);
+    try {
+      const info = await onebot.getGroupMemberInfo(groupId, userId);
+      const name = info?.card || info?.nickname || null;
+      if (name) {
+        atNameCache.set(key, String(name));
+        if (atNameCache.size > 500) atNameCache.clear(); // 简单防膨胀
+        return String(name);
+      }
+    } catch { /* ignore */ }
+    return null;
+  }
+
+  async function resolveReply(chatKey, messageId) {
+    try {
+      const msg = await onebot.getMsg(messageId);
+      if (!historyAllowsSourceTime(DATA_DIR, msg?.time)) return null;
+      // OneBot 的 message_id 是全局的：引用的可能是别的群/私聊消息。入站富化只能把
+      // 当前会话里的引用原文带进历史，否则跨会话内容会被复制到本群并送进模型。
+      const [kind, chatId] = String(chatKey).split(':');
+      if (kind === 'group') {
+        if (msg?.group_id == null || String(msg.group_id) !== String(chatId)) return null;
+      } else if (kind === 'private') {
+        // 私聊里不能接受群消息（适配器可能不带 message_type，但带 group_id）。
+        if (msg?.group_id != null || msg?.message_type === 'group') return null;
+        if (msg?.message_type && String(msg.message_type) !== 'private') return null;
+        if (msg?.user_id != null && String(msg.user_id) !== String(chatId)) return null;
+      }
+      const senderName = msg?.sender?.card || msg?.sender?.nickname || '';
+      const senderId = String(msg?.sender?.user_id ?? msg?.user_id ?? '');
+      let text = '';
+      if (Array.isArray(msg?.message)) {
+        // 引用富化与正文同口径（Issue #99）：[图片] 才能命中提示词的看图触发词；includeReply:false 防递归。
+        text = await segmentsToText(msg.message, { includeReply: false, selfId: String(onebot.selfId || '') });
+      } else if (typeof msg?.message === 'string') {
+        text = msg.message;
+      }
+      return {
+        messageId: String(messageId),
+        sender: String(senderName),
+        senderId,
+        // 引用的是不是自己的消息：引用块里要标"我"（与历史行口径一致），
+        // 否则模型会把机器人自己的名片名当成别人（Issue #16：引用了自己的一条，答成"你发的啊"）。
+        self: isSelfSender(senderId, onebot.selfId),
+        text: safeSlice(String(text), 120)
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  // 入站富化任务：串行执行同会话的富化（保持引用/转发的处理顺序），但不阻塞事件入口。
+  const deferredIngestChains = new Map();
+  const deferredIngestTasks = new Set();
+  let ingestAbort = new AbortController();
+  let ingestStopping = false;
+
+  function enqueueDeferredIngest(chatKey, job) {
+    const previous = deferredIngestChains.get(chatKey) || Promise.resolve();
+    const task = previous.then(() => job.run()).catch(async (error) => {
+      log('[ingest] 延迟富化失败：', error?.message ?? error);
+      try {
+        await job.fallback();
+      } catch (fallbackError) {
+        log('[ingest] 延迟富化兜底失败：', fallbackError?.message ?? fallbackError);
+      }
+    });
+    deferredIngestChains.set(chatKey, task);
+    deferredIngestTasks.add(task);
+    const cleanup = () => {
+      deferredIngestTasks.delete(task);
+      if (deferredIngestChains.get(chatKey) === task) deferredIngestChains.delete(chatKey);
+    };
+    task.then(cleanup, cleanup);
+  }
+
+  async function resolveReplyWithLocal(chatKey, mid, budget, cfgNow) {
+    const remote = await budget.run(resolveReply(chatKey, mid), null);
+    if (remote) return remote;
+    const local = store.findByMid(chatKey, mid);
+    if (!local) return null;
+    return {
+      messageId: String(mid),
+      sender: local.self ? (onebot.selfNickname || cfgNow.persona?.botName || '我') : local.senderName,
+      senderId: local.self ? String(onebot.selfId || '') : String(local.senderId || ''),
+      self: Boolean(local.self),
+      text: safeSlice(String(local.text || ''), 120)
+    };
+  }
+
+  /**
+   * 富化一条入站消息：解析引用、@昵称、合并转发。
+   * 所有网络操作都走同一个 budget；到点返回 null/占位符，调用方照常落库与唤醒。
+   * 黑名单不在里面做：调用方拿到最终正文后再判，避免把未展开的内容喂给模型。
+   */
+  async function enrichIncomingMessage({
+    chatKey, kind, id, segments, replySegment, looksForward, autoExpand, forwardResId, event, media, budget, cfgNow
+  }) {
+    const replyCache = new Map();
+    const getReply = (mid) => {
+      const key = String(mid);
+      if (!replyCache.has(key)) {
+        replyCache.set(key, resolveReplyWithLocal(chatKey, key, budget, cfgNow));
+      }
+      return replyCache.get(key);
+    };
+    let text = await segmentsToText(segments, {
+      selfId: String(onebot.selfId || ''),
+      resolveReply: getReply,
+      resolveAtName: (qq) => (kind === 'group' ? budget.run(resolveAtName(id, qq), null) : null)
+    });
+    let reply = replySegment ? await getReply(replySegment.data.id) : null;
+    let nextMedia = media;
+    if (segments && looksForward && event.message_id != null && autoExpand) {
+      const isCard = !text.includes('[合并转发') && !text.includes('[转发消息');
+      if (budget.expired) {
+        log(`[ingest] ${chatKey} 合并转发富化预算用尽，保留占位符`);
+      } else {
+        const work = (async () => {
+          try {
+            const nodes = await readForwardMessages(onebot, event.message_id, segments);
+            const ex = await expandForwardNodes(nodes, {
+              filterNode: (node) => historyAllowsSourceTime(DATA_DIR, node?.time),
+              fetchNested: (rid) => readForwardNodesById(onebot, rid)
+            });
+            return { nodes, ex };
+          } catch (error) {
+            return { error };
+          }
+        })();
+        const result = await budget.run(work, { timeout: true });
+        if (result?.ex?.text) {
+          text = result.ex.text;
+          if (result.ex.media?.length) nextMedia = [...media, ...result.ex.media];
+          // 诊断（每张卡片一行，低噪音）：卡片能不能读，靠这行下结论
+          if (isCard) log(`[ingest] 聊天记录卡片：resid ${forwardResId ? '有' : '无'}，取回 ${result.nodes?.length ?? 0} 条`);
+        } else if (result?.error) {
+          if (isCard) log(`[ingest] 聊天记录卡片展开失败（resid ${forwardResId ? '有' : '无'}）: ${result.error?.message ?? result.error}`);
+          else log(`[ingest] 展开合并转发失败（保留占位符）: ${result.error?.message ?? result.error}`);
+        } else {
+          log(`[ingest] ${chatKey} 合并转发展开超时（保留占位符，可用 read_forward 重试）`);
+        }
+      }
+    }
+    return { text: text || '', reply, media: nextMedia };
+  }
+
+  /**
+   * 消息落库后的统一收尾。非延迟路径直接调用；延迟路径在富化完成、状态放行前调用。
+   * finalize 只在延迟路径传入：命令拦截时也放行（保持原有"不叫醒模型"语义）。
+   */
+  async function dispatchStoredIncoming(options) {
+    const { chatKey, kind, id, stored, isSelf, recordOnly = false, backlog = false } = options;
+    const finalize = options.finalize || null;
+    emit('chat-update', chatKey);
+    if (recordOnly && !finalize) return;
+    const ackHandled = async () => {
+      if (finalize) {
+        await options.finalize('handled');
+        return;
+      }
+      // 非延迟路径已经是 pending：命令被消费后必须 ack，否则恢复循环 5 秒内仍会叫醒模型
+      // 让它看到"同意好友申请 fp_xxx"这类命令正文（deferred 路径由 finalize 负责）。
+      try { store.markRead(chatKey, [stored.id]); } catch (error) {
+        log(`[ingest] 管理员命令消息标记已读失败：${error?.message ?? error}`);
+      }
+    };
+    if (!isSelf && kind === 'group' && ((getConfig().blocklist?.[id] || []).map(String).includes(String(stored.senderId)) || await adminServices.handleGroupMessage({ chatKey, kind, id, stored, backlog, onAccepted: ackHandled }))) { await ackHandled(); return; }
+    // 群游戏私聊行动由引擎在入口接管：不回模型、不给插件观察者；解析不了才落回普通链路。
+    if (!isSelf && kind === 'private' && groupGame?.consumePrivateAction
+      && await groupGame.consumePrivateAction(chatKey, stored)) {
+      await ackHandled();
+      return;
+    }
+    if (!isSelf) getIdentityPilot()?.observeMessage(chatKey, stored);
+    if (!isSelf) getSlangPilot()?.observeMessage(chatKey, stored);
+    // 插件只读观察：只给已去重、已过 sanitizeUserText 的正文与最小元信息，不给 media；
+    // 插件改不了内容、也拦不住消息（没有回执通道）。不投自己发的消息，避免自问自答环。
+    if (!isSelf) {
+      pluginRegistry.observe({
+        chatKey, group: kind === 'group',
+        mid: stored.mid, ts: stored.ts,
+        senderId: stored.senderId, senderName: stored.senderName,
+        text: stored.text
+      });
+    }
+    if (!isSelf) {
+      Promise.resolve(stickers.autoCollect?.(chatKey, stored)).catch((error) =>
+        log('[sticker] 自动收藏失败:', error?.message ?? error));
+    }
+    if (
+      !isSelf
+      && (
+        await handleFriendProposalAdminCommand(kind, id, stored.text)
+        || await handleSlangPilotAdminCommand(kind, id, stored.text)
+      )
+    ) {
+      await ackHandled();
+      return;
+    }
+    // 被动采集放在命令/游戏私聊消费之后：管理员批准命令、狼人杀夜间行动这类
+    // "就地消费、不叫醒模型"的消息不该进长期记忆（backlog 补课历史同样跳过）。
+    if (!isSelf && !backlog) livingMemory.captureIncoming?.({ chatKey, message: stored });
+    if (finalize) {
+      const released = await options.finalize('wake');
+      if (released !== 'pending') return;   // 'acked' = 只存档，不触发 wake
+    }
+    if (!isSelf) orchestrator.onIncoming(chatKey, stored);
+    else if (!backlog && !recordOnly && stored?.eventKind !== 'game-secret') {
+      syncExternalSelfEcho({ chatKey, kind, id, stored, segments: options.segments, selfId: onebot.selfId, getConfig, store, heartFlow });
+    }
+  }
+
+  async function ingestMessage(kind, id, event, arrivedInactive = false, backlog = false) {
+    // Catch-up calls this directly, bypassing handleOneBotEvent.
+    if (historyExcludesOneBotEvent(DATA_DIR, event)) return;
+    const cfgNow = getConfig();
+    if (!allowed(kind, id, cfgNow)) return; // 白名单外的聊天完全不记录
+    const chatKey = `${kind}:${id}`;
+
+    const segments = Array.isArray(event.message) ? event.message : null;
+    const senderId = String(event.sender?.user_id ?? event.user_id ?? '');
+    const senderName = String(event.sender?.card || event.sender?.nickname || senderId || '');
+    const isSelf = senderId === onebot.selfId;
+
+    // 屏蔽名单：被屏蔽群员的消息直接丢弃 —— 不存档、不触发会话、不进提示词背景。
+    // 放在最前面：连合并转发展开这种网络请求都不值得为它做。
+    if (kind === 'group' && senderId && (cfgNow.blocklist?.[id] || []).map(String).includes(senderId)) return;
+    const media = segments ? extractMediaFromSegments(segments) : [];
+    const mentionsSelf = Boolean(segments?.some((segment) =>
+      segment?.type === 'at'
+      && String(segment?.data?.qq ?? '') === String(onebot.selfId || '')));
+
+    const replySegment = segments?.find((segment) => segment?.type === 'reply' && segment?.data?.id != null) || null;
+    let text;
+    if (segments) {
+      // 先用不解析引用/@昵称的正文落库：弱网下这一步不做任何网络请求（Issue #85）。
+      // 引用块和 @ 的最终渲染由后台富化补上，超时就保留占位符。
+      text = await segmentsToText(segments, { selfId: String(onebot.selfId || '') });
+    } else {
+      // 协议端以字符串 / CQ 码上报时（message_format=string）正文也要清洗：
+      // 否则这种部署形态下群友文本可以原样伪造段标记
+      text = sanitizeUserText(String(event.raw_message ?? event.message ?? '').trim());
+    }
+    if (isIsolatedSystemSelfNotice({ isSelf, postType: event.post_type, text })) return;
+    if (!isSelf && matchesBlacklistKeyword(text, cfgNow.store?.blacklistKeywords)) {
+      log(`[ingest] ${chatKey} 命中消息关键词黑名单，已丢弃`);
+      return;
+    }
+
+    // 合并转发：占位符 → 展开真实内容（模型要读懂、看懂转发的聊天记录）
+    // 优先使用当前转发卡片的资源 id，兼容仅支持 message_id 的旧适配器。
+    // 媒体里的 url 此时是新鲜的，一并收进 media（取图/金句都能用）。
+    // 展开失败时占位符留在存档里，模型可用 read_forward 工具稍后重试。
+    // 卡片（json 段里的 multimsg）也走同一条路：先从卡片里取资源 id，取不到就只剩摘要
+    //（那是协议端给不给的问题，不是深度问题）。
+    const forwardResId = Array.isArray(segments) ? segments.map(forwardResIdFromSegment).find(Boolean) : null;
+    const looksForward = Boolean(forwardResId)
+      || text.includes('[合并转发') || text.includes('[转发消息') || text.includes('[卡片聊天记录');
+    // 「消息类型」页可以关掉自动展开（一条 20 条的记录展开后是几千字符，还要跟着进存档与
+    // 后续每一轮的上下文）。**被 @ 的那条仍然展开** —— 用户点名要看的东西不该再多花一轮
+    // 工具调用；关掉后正文留占位符，模型需要时自己调 read_forward。
+    const autoExpand = cfgNow.messageTypes?.expandForward !== false || mentionsSelf;
+    if (!isSelf && segments && looksForward && event.message_id != null && !autoExpand) {
+      log('[ingest] 合并转发未自动展开（「消息类型」页关着）：占位符已存档，需要时模型可调 read_forward');
+    }
+    const hasAtName = Boolean(segments?.some((segment) =>
+      segment?.type === 'at' && String(segment?.data?.qq ?? '') !== 'all'));
+    const needsEnrichment = Boolean(
+      segments
+      && (replySegment || hasAtName || (looksForward && event.message_id != null && autoExpand))
+    );
+    const enrichTimeoutMs = Math.max(200, Math.min(15000,
+      Number(cfgNow.messageTypes?.enrichTimeoutMs) || 5000));
+
+    // 自己的回显没有唤醒需求；富化仍按原有语义同步做完（有预算），避免正文退化成占位符。
+    let initialReply = null;
+    if (isSelf && needsEnrichment) {
+      const budget = createTimeBudget(enrichTimeoutMs, { signal: ingestAbort.signal });
+      const enriched = await enrichIncomingMessage({
+        chatKey, kind, id, segments, replySegment, looksForward, autoExpand, forwardResId,
+        event, media, budget, cfgNow
+      });
+      text = enriched.text || text;
+      initialReply = enriched.reply;
+    }
+
+    if (!text && !media.length) return;
+    const recordOnly = arrivedInactive || !isTimeActive(chatKey);
+    const message = {
+      mid: event.message_id,
+      ts: oneBotEventTimeMs(event),
+      senderId,
+      senderName,
+      // 表情包（QQ 标记为动画表情/表情的图）与普通图片分开标注，让模型和存档一眼能分辨
+      text: text || (media.some((m) => m.kind === 'image' && (m.isSticker || /表情/.test(String(m.summary || ''))))
+        ? '[动画表情]' : '[图片]'),
+      reply: initialReply,
+      media,
+      mentionsSelf,
+      // 引擎发的游戏私聊（身份/查验结果/行动回执）标成 game-secret：提示词构建时会过滤掉，
+      // 模型在私聊里不该是上帝视角（2026-09-29 审查 P2）
+      eventKind: isSelf && groupGame?.isSecretSelfMessage?.(chatKey, event.message_id) ? 'game-secret' : 'message'
+    };
+    const deferred = !isSelf && needsEnrichment;
+    const stored = isSelf ? store.appendSelf(chatKey, message) : store.appendIncoming(chatKey, message, {
+      recordOnly,
+      deferred
+    });
+    if (stored.duplicate) return;
+    emit('chat-update', chatKey);
+
+    if (!deferred) {
+      await dispatchStoredIncoming({ chatKey, kind, id, stored, segments, isSelf, recordOnly, backlog });
+      return;
+    }
+
+    let finished = false;
+    let blocked = false;
+    const finalizeDeferred = (reason) => {
+      if (finished) return '';
+      // 群游戏/管理员命令已经消费了这条：必须 ack，不能再放回 pending 让模型看到行动正文。
+      const state = store.finalizeDeferred(chatKey, stored.id,
+        reason === 'handled' ? { state: 'acked' } : undefined);
+      if (!state) return '';
+      finished = true;
+      emit('chat-update', chatKey);
+      return state;
+    };
+    const finishWithFallback = async () => {
+      if (blocked) {
+        // 黑名单删除失败（SQLITE_BUSY/停库）也不能把正文放给模型：先改写为拦截占位再 ack。
+        try {
+          store.updateDeferredMessage(chatKey, stored.id, { text: '[内容已拦截]', reply: null, media: [] });
+          store.finalizeDeferred(chatKey, stored.id, { state: 'acked' });
+          emit('chat-update', chatKey);
+        } catch (error) {
+          log(`[ingest] ${chatKey} 拦截消息收尾失败（留给启动清扫）：${error?.message ?? error}`);
+        }
+        return;
+      }
+      const current = store.getMessage(chatKey, stored.id);
+      if (!current) return;
+      await dispatchStoredIncoming({ chatKey, kind, id, stored: current, isSelf: false, backlog, finalize: finalizeDeferred });
+    };
+    // recordOnly（静默段/重连补课）走单独队列：不能让一大批历史富化把实时消息的
+    // 延迟放行链堵在后面（Issue #85 的同类慢队列问题）。
+    enqueueDeferredIngest(recordOnly ? `${chatKey}#backlog` : chatKey, {
+      run: async () => {
+        // 排队期间可能已被兜底清扫按占位符放行：不要再花一次网络预算去覆盖已放行的正文。
+        if (store.getMessage(chatKey, stored.id)?.state !== 'deferred') return;
+        // 队列可能排了很久才轮到：把年龄从"真正开始富化"重新起算，避免刚出队就被清扫放行。
+        store.touchDeferred(chatKey, stored.id);
+        const budget = createTimeBudget(enrichTimeoutMs, { signal: ingestAbort.signal });
+        let enriched;
+        try {
+          enriched = await enrichIncomingMessage({
+            chatKey, kind, id, segments, replySegment, looksForward, autoExpand, forwardResId,
+            event, media, budget, cfgNow
+          });
+        } catch (error) {
+          log(`[ingest] ${chatKey} 延迟富化异常，按占位符处理：${error?.message ?? error}`);
+          enriched = { text, reply: null, media };
+        }
+        const finalText = enriched.text || text;
+        // 用当前配置而非到达时快照：富化可能等十几秒，期间管理员新增的规则也要生效。
+        if (finalText && matchesBlacklistKeyword(finalText, getConfig().store?.blacklistKeywords)) {
+          blocked = true;
+          const dropped = store.dropDeferredMessage(chatKey, stored.id);
+          if (dropped) {
+            finished = true;
+            emit('chat-update', chatKey);
+            log(`[ingest] ${chatKey} 富化后的正文命中消息关键词黑名单，已丢弃`);
+          }
+          return;
+        }
+        const changed = store.updateDeferredMessage(chatKey, stored.id, {
+          text: finalText,
+          reply: enriched.reply,
+          media: enriched.media
+        });
+        if (!changed) return;
+        const current = store.getMessage(chatKey, stored.id);
+        if (!current) return;
+        await dispatchStoredIncoming({ chatKey, kind, id, stored: current, isSelf: false, backlog, finalize: finalizeDeferred });
+      },
+      fallback: finishWithFallback
+    });
+  }
+
+  // ── 启动/重连补齐 ──
+  // 服务重启或协议端断线时事件会丢：消息根本没进库，也就永远没人回。
+  // 连上以后从协议端拉一次最近历史，把库里没有的消息补进来；去重靠 mid，重复不会脏数据。
+  let lastCatchUpAt = 0;
+  let catchUpTimer = null;
+  function scheduleCatchUp() {
+    if (ingestStopping) return;
+    if (Date.now() - lastCatchUpAt < 60000) return;   // 断线重连可能连续触发，一分钟内只补一次
+    lastCatchUpAt = Date.now();
+    clearTimeout(catchUpTimer);
+    catchUpTimer = setTimeout(() => {
+      catchUpTimer = null;
+      catchUpMissedMessages().catch(() => {});
+    }, 3000);
+    catchUpTimer.unref?.();
+  }
+  async function catchUpMissedMessages() {
+    if (ingestStopping) return;
+    const cfgNow = getConfig();
+    const windowMs = catchupReplyWindowMs(cfgNow);
+    const targetMap = new Map();
+    for (const g of idList(cfgNow.allow?.groups)) targetMap.set(`group:${g}`, { kind: 'group', id: g });
+    for (const p of idList(cfgNow.allow?.private)) targetMap.set(`private:${p}`, { kind: 'private', id: p });
+    // allowAllWhenEmpty 时 allow 名单是空的，旧逻辑一个群都不补；从已入库会话补，
+    // 仍过一遍 chatAllowed（deny / 移出白名单的会话不会被补回来）。
+    if (cfgNow.allowAllWhenEmpty) {
+      for (const chatKey of store.listChats()) {
+        if (!chatAllowed(chatKey, cfgNow)) continue;
+        const m = /^(group|private):(\d+)$/.exec(chatKey);
+        if (m) targetMap.set(chatKey, { kind: m[1], id: m[2] });
+      }
+    }
+    const targets = [...targetMap.values()];
+    const count = Math.max(1, Math.min(500, Number(cfgNow.onebot?.catchupHistoryCount) || 100));
+    for (const { kind, id } of targets) {
+      if (ingestStopping) break;
+      const chatKey = `${kind}:${id}`;
+      try {
+        const data = kind === 'group'
+          ? await onebot.call('get_group_msg_history', { group_id: Number(id), count }, 20000, null)
+          : await onebot.call('get_friend_msg_history', { user_id: Number(id), count }, 20000, null);
+        const list = Array.isArray(data?.messages) ? data.messages : [];
+        if (list.length >= count) {
+          console.log(`[catchup] ${chatKey} 已拉满 ${count} 条，更早的消息可能未补（可调大 onebot.catchupHistoryCount）`);
+        }
+        let added = 0;
+        let recordedOnly = 0;
+        for (const item of list) {
+          if (ingestStopping) break;
+          const mid = item?.message_id;
+          if (mid === undefined || mid === null) continue;
+          if (store.findByMid(chatKey, mid)) continue;         // 库里已有（含自己发的），跳过
+          if (!historyAllowsSourceTime(DATA_DIR, item?.time)) continue;
+          const ts = oneBotEventTimeMs(item);
+          const fresh = isFreshForReply(ts, Date.now(), windowMs);  // 窗口内的按新消息处理，更早的只补记录
+          if (!fresh) recordedOnly += 1;
+          // 第五个参数 backlog：补拉的历史（!fresh）不参与长期记忆的被动采集。
+          await ingestMessage(kind, id, item, !fresh, !fresh);
+          added += 1;
+        }
+        const line = catchupLogLine(chatKey, added, recordedOnly);
+        if (line) console.log(line);
+      } catch (error) {
+        console.log(`[catchup] ${chatKey} 补齐失败：${error?.message ?? error}`);
+      }
+    }
+  }
+
+  async function handleFriendProposalAdminCommand(kind, id, text, quotedText = '') {
+    const cfgNow = getConfig();
+    const identity = cfgNow.identityPilot || {};
+    const settings = identity.friendProposal || {};
+    const incoming = identity.incomingFriendRequest || {};
+    const ownerNow = adminOwnerUin(cfgNow) || String(settings.ownerUin || '');
+    if (kind !== 'private' || !ownerNow || ownerNow !== String(id)) return false;
+
+    if (incoming.enabled === true) {
+      const pending = getIdentityPilot()?.listIncomingFriendRequests?.({ status: 'pending', limit: 50 }) || [];
+      const parsed = parseNaturalFriendDecisionCommand(text, { pendingRequests: pending, quotedText });
+      if (parsed) {
+        let reply;
+        if (parsed.kind === 'ambiguous') {
+          reply = formatAmbiguousFriendPendingReply(parsed.pendingRequests);
+        } else if (parsed.kind === 'not_found') {
+          reply = `没找到 QQ ${parsed.uin} 的待处理好友申请呢（可能已经在手机 QQ 里处理过啦）。`;
+        } else {
+          try {
+            const result = await getIdentityPilot()?.decideIncomingFriendRequest(
+              parsed.requestId,
+              parsed.decision,
+              { decidedBy: String(id), remark: parsed.remark || '' }
+            );
+            if (!result) throw new Error('统一身份库当前不可用');
+            reply = result.note;
+            emit('identity-pilot-update', getIdentityPilot().status());
+          } catch (error) {
+            reply = `好友请求审批失败：${String(error?.message ?? error)}`;
+          }
+        }
+        try { await sendIdentityAdminText(id, reply); } catch (error) {
+          log(`[identity-pilot] 入站好友请求审批结果通知失败：${error?.message ?? error}`);
+        }
+        return true;
+      }
+    }
+    if (settings.enabled !== true) return false;
+    const match = /^\s*\/?(同意|拒绝)好友(?:申请)?\s+(fp_[a-f0-9]{12})\s*$/i.exec(String(text || ''));
+    if (!match) return false;
+    const decision = match[1] === '同意' ? 'approve' : 'reject';
+    let reply;
+    try {
+      const result = await getIdentityPilot()?.decideFriendProposal(match[2], decision, {
+        decidedBy: String(id)
+      });
+      if (!result) throw new Error('统一身份库当前不可用');
+      const proposal = result.proposal;
+      reply = decision === 'approve'
+        ? `已批准 ${proposal.primaryName || proposal.userId}（${proposal.userId}）的好友候选。${result.note}`
+        : `已拒绝 ${proposal.primaryName || proposal.userId}（${proposal.userId}）的好友候选。`;
+      emit('identity-pilot-update', getIdentityPilot().status());
+    } catch (error) {
+      reply = `好友候选审批失败：${String(error?.message ?? error)}`;
+    }
+    try {
+      await sendIdentityAdminText(id, reply);
+    } catch (error) {
+      log(`[identity-pilot] 审批结果通知失败：${error?.message ?? error}`);
+    }
+    return true;
+  }
+
+  async function handleSlangPilotAdminCommand(kind, id, text) {
+    const settings = getConfig().slangPilot || {};
+    if (
+      kind !== 'private'
+      || settings.enabled !== true
+      || String(settings.ownerUin) !== String(id)
+    ) return false;
+    const raw = String(text || '');
+    const researchMatch =
+      /^\s*\/?(研究黑话|拒绝研究)\s+(sr_[a-f0-9]{12})\s*$/i.exec(raw);
+    const admissionMatch =
+      /^\s*\/?(收录黑话|拒绝收录)\s+(sr_[a-f0-9]{12})\s*$/i.exec(raw);
+    const retryMatch = /^\s*\/?重试黑话\s+(sr_[a-f0-9]{12})\s*$/i.exec(raw);
+    if (!researchMatch && !admissionMatch && !retryMatch) return false;
+    let reply;
+    try {
+      if (researchMatch) {
+        const decision = researchMatch[1] === '研究黑话' ? 'approve' : 'reject';
+        const result = getSlangPilot()?.decideResearch(researchMatch[2], decision, {
+          decidedBy: String(id)
+        });
+        if (!result) throw new Error('黑话语料库当前不可用');
+        reply = decision === 'approve'
+          ? `已批准研究“${result.discovery.displayTerm}”，任务已进入队列。`
+          : `已拒绝研究“${result.discovery.displayTerm}”。`;
+      } else if (admissionMatch) {
+        const decision = admissionMatch[1] === '收录黑话' ? 'approve' : 'reject';
+        const result = getSlangPilot()?.decideAdmission(admissionMatch[2], decision, {
+          decidedBy: String(id)
+        });
+        if (!result) throw new Error('黑话语料库当前不可用');
+        reply = decision === 'approve'
+          ? `已将“${result.discovery.displayTerm}”加入黑话候选库。`
+          : `已拒绝收录“${result.discovery.displayTerm}”。`;
+      } else {
+        const result = getSlangPilot()?.retryResearch(retryMatch[1], {
+          decidedBy: String(id)
+        });
+        if (!result) throw new Error('黑话语料库当前不可用');
+        reply = `已重新排队研究“${result.discovery.displayTerm}”。`;
+      }
+      emit('slang-pilot-update', getSlangPilot().status());
+    } catch (error) {
+      reply = `黑话审批失败：${String(error?.message ?? error)}`;
+    }
+    try {
+      await sendIdentityAdminText(id, reply);
+    } catch (error) {
+      log(`[slang-pilot] 审批结果通知失败：${error?.message ?? error}`);
+    }
+    return true;
+  }
+
+  // 拍一拍/贴表情的去重表在 ./notice-dedup.js（notice 没有平台 mid，NULL 不参与唯一约束）。
+  const noticeDedup = createNoticeDedup();
+
+  async function ingestPoke(event, arrivedInactive = false) {
+    // OneBot v11: notice_type=notify, sub_type=poke；群拍 target_id，私聊拍自己
+    const isGroup = event.group_id != null;
+    const id = isGroup ? String(event.group_id) : String(event.user_id);
+    const cfgNow = getConfig();
+    if (!allowed(isGroup ? 'group' : 'private', id, cfgNow)) return;
+
+    const operatorId = String(event.user_id ?? '');
+    // 自己拍的拍（send_poke 的 OneBot 回显）不触发处理——与 message_sent 同理，发送时已留档
+    if (operatorId && operatorId === onebot.selfId) return;
+    // 屏蔽名单对拍一拍同样生效（操作者是被屏蔽群员则丢弃）
+    if (isGroup && operatorId && (cfgNow.blocklist?.[id] || []).map(String).includes(operatorId)) return;
+    const targetId = String(event.target_id ?? event.user_id ?? '');
+    const selfId = onebot.selfId;
+    // 拍一拍也要记下真实群名片：原先这里硬编码"（拍一拍事件）"，
+    // 会覆盖同一 QQ 在普通消息里的真实昵称 —— 记忆整理时取名字会拿到这个占位符，
+    // 导致"<uin> 的名字叫（拍一拍事件）"这种脏数据。
+    const chatKeyNow = `${isGroup ? 'group' : 'private'}:${id}`;
+    if (noticeDedup.alreadySeen(pokeNoticeKey(chatKeyNow, operatorId, targetId, event))) return;
+    // 拍一拍/贴表情也在同一条 ingress 串行链上：成员资料查询必须同样有预算，
+    // 否则一个慢 get_group_member_info 会卡住这个群的后续消息（Issue #85）。
+    const nameBudget = createTimeBudget(
+      Math.max(200, Math.min(15000, Number(cfgNow.messageTypes?.enrichTimeoutMs) || 5000)),
+      { signal: ingestAbort.signal }
+    );
+    let operatorName = isGroup ? ((await nameBudget.run(resolveAtName(id, operatorId), null)) || '') : '';
+    if (!operatorName) {
+      const prior = (store.recent(chatKeyNow, { limit: 500 }) || [])
+        .find((m) => !m.self && String(m.senderId) === operatorId
+          && String(m.senderName || '') && String(m.senderName) !== '（拍一拍事件）');
+      operatorName = prior ? String(prior.senderName) : operatorId;
+    }
+    let text;
+    if (String(targetId) === String(selfId)) {
+      // 明确写出主客体：旧文案“你拍了拍你”容易被模型理解成对方拍自己。
+      text = sanitizeUserText(`[拍一拍] ${operatorName} 轻轻戳了你一下`);
+    } else {
+      const targetName = isGroup ? (await nameBudget.run(resolveAtName(id, targetId), null)) || targetId : targetId;
+      text = operatorId === targetId ? `[拍一拍] ${operatorName} 戳了自己` : `[拍一拍] ${operatorName} 戳了 ${targetName}`;
+      text = sanitizeUserText(text);
+      // 上面这段文案会进消息存档、进而进提示词，昵称同样是 QQ 侧可控内容
+    }
+    store.appendIncoming(chatKeyNow, {
+      mid: null,
+      ts: oneBotEventTimeMs(event),
+      senderId: operatorId,
+      senderName: operatorName,
+      text,
+      media: [],
+      eventKind: 'poke',
+      // 拍机器人 = 直接互动：档位判定与回复纠正据此把这条当"被点名"处理
+      targetUserId: targetId
+    }, { recordOnly: arrivedInactive || !isTimeActive(chatKeyNow) });
+    emit('chat-update', `${isGroup ? 'group' : 'private'}:${id}`);
+    orchestrator.onIncoming(`${isGroup ? 'group' : 'private'}:${id}`);
+  }
+
+  async function ingestEmojiLike(event, arrivedInactive = false) {
+    // OneBot（SnowLuma / NapCat 命名）：notice_type=group_msg_emoji_like、
+    // sub_type=add|remove、likes:[{emoji_id, count}]，message_id 是被贴的那条消息。
+    // 设计取舍：贴的是**机器人自己发的消息**才唤醒本轮（那是对它发言的反馈）；
+    // 群友之间互相贴只落一条记录（acked），进未来运行的上下文，不单独叫醒它 ——
+    // 否则活跃群里每个表情回应都触发一次运行，太吵。
+    const groupId = String(event.group_id ?? '');
+    if (!groupId) return;
+    const cfgNow = getConfig();
+    if (!allowed('group', groupId, cfgNow)) return;
+    const operatorId = String(event.user_id ?? '');
+    if (operatorId && operatorId === onebot.selfId) return;   // 自己贴的自己在发送时不重复记
+    if (operatorId && (cfgNow.blocklist?.[groupId] || []).map(String).includes(operatorId)) return;
+    const chatKeyNow = `group:${groupId}`;
+    if (noticeDedup.alreadySeen(emojiNoticeKey(chatKeyNow, operatorId, event))) return;
+    const nameBudget = createTimeBudget(
+      Math.max(200, Math.min(15000, Number(cfgNow.messageTypes?.enrichTimeoutMs) || 5000)),
+      { signal: ingestAbort.signal }
+    );
+    let operatorName = (await nameBudget.run(resolveAtName(groupId, operatorId), null)) || '';
+    if (!operatorName) {
+      const prior = (store.recent(chatKeyNow, { limit: 500 }) || [])
+        .find((m) => !m.self && String(m.senderId) === operatorId && String(m.senderName || ''));
+      operatorName = prior ? String(prior.senderName) : operatorId;
+    }
+    const likes = Array.isArray(event.likes) ? event.likes : [];
+    const parts = likes.map((like) => {
+      const emojiId = String(like?.emoji_id ?? '');
+      const name = faceNameOf(emojiId);
+      const count = Number(like?.count) || 1;
+      return `${name ? `「${name}」` : ''}${emojiId || '?'}${count > 1 ? `×${count}` : ''}`;
+    }).filter(Boolean).join('、') || '一个表情';
+    let toSelf = false;
+    if (event.message_id != null) {
+      try { toSelf = store.findByMid?.(chatKeyNow, event.message_id)?.self === true; } catch { toSelf = false; }
+    }
+    const verb = event.sub_type === 'remove' ? '撤回了表情回应' : '贴了表情';
+    const text = sanitizeUserText(toSelf
+      ? `[贴表情] ${operatorName} ${verb}：${parts}（贴的是你说的那条）`
+      : `[贴表情] ${operatorName} ${verb}：${parts}`);
+    // 只有"贴"才当唤醒源：撤回表情不是对发言的反馈，把它也当唤醒源会让"某人撤回一个表情"
+    // 也叫醒一轮（2026-10-07 复审 P3）。撤回照旧落记录 —— 但必须 recordOnly：
+    // 唤醒标记（pending）是"要跑一轮"的信号，只记不跑的行留在未读里会永远吊着，
+    // 直到下一个无关事件把它顺手带进上下文。
+    const wakeSelf = toSelf && event.sub_type !== 'remove';
+    store.appendIncoming(chatKeyNow, {
+      mid: null,
+      ts: oneBotEventTimeMs(event),
+      senderId: operatorId,
+      senderName: operatorName,
+      text,
+      media: [],
+      eventKind: 'emoji-like'
+    }, { recordOnly: arrivedInactive || !isTimeActive(chatKeyNow) || !wakeSelf });
+    emit('chat-update', chatKeyNow);
+    if (wakeSelf) orchestrator.onIncoming(chatKeyNow);
+  }
+
+  const ingress = new Map();
+  async function handleOneBotEvent(event) {
+    if (ingestStopping) return Promise.resolve();
+    // Block notices, private administrator commands and plugin observers too:
+    // none may turn the owner's excluded account activity into new memory.
+    if (historyExcludesOneBotEvent(DATA_DIR, event)) return Promise.resolve();
+    const key = event?.group_id ? `group:${event.group_id}` : `private:${event?.user_id}`;
+    const arrivedInactive = !isTimeActive(key);
+    const task = (ingress.get(key) || Promise.resolve()).then(() => ingestOneBotEvent(event, arrivedInactive));
+    const tail = task.catch((error) => log('[ingest]', error?.message ?? error)).finally(() => {
+      if (ingress.get(key) === tail) ingress.delete(key);
+    });
+    ingress.set(key, tail);
+    return task;
+  }
+
+  async function ingestOneBotEvent(event, arrivedInactive) {
+    if (!event || typeof event !== 'object') return;
+    if (event.post_type === 'message' || event.post_type === 'message_sent') {
+      // Echoes are deduplicated by message ID; shared-protocol observe mode also records old-instance replies.
+      if (event.message_type === 'group' && event.group_id != null) return ingestMessage('group', String(event.group_id), event, arrivedInactive);
+      if (event.message_type === 'private' && event.user_id != null) {
+        // message_sent 回显：user_id 可能是「自己」（适配器差异），对端在 target_id。
+        // 认错就会多出一个 private:<机器人自己的号> 的幽灵会话（2026-11-13 实测 308 条）。
+        const selfId = String(event.self_id || '');
+        const peerId = event.post_type === 'message_sent'
+          ? String(event.target_id ?? event.user_id ?? '')
+          : String(event.user_id);
+        if (!peerId || (selfId && peerId === selfId)) return;
+        // 管理员私聊回「同意/拒绝」＝ 批准插件的写操作：这类消息不该再进模型
+        //（模型只会把它当普通聊天内容，批了也白批）。
+        // 只认**真实收到的消息**：message_sent 是机器人自己发出的回显，user_id 恰好是接收方
+        //（管理员），机器人发一句"同意"就会被当成 owner 批准（2026-10-24 审查 P2）。
+        if (event.post_type === 'message') {
+          if (await adminServices.handlePrivateMessage(event)) return;
+          const replySeg = Array.isArray(event.message) ? event.message.find((s) => s?.type === 'reply') : null;
+          const replyMid = replySeg?.data?.id != null ? String(replySeg.data.id) : (/\[CQ:reply,id=(-?\d+)\]/.exec(String(event.raw_message || ''))?.[1] || '');
+          const quotedText = replyMid ? (store.findByMid(`private:${peerId}`, replyMid)?.text || '') : '';
+          const msgText = Array.isArray(event.message)
+            ? event.message.filter((s) => s?.type === 'text').map((s) => String(s?.data?.text || '')).join('')
+            : String(event.raw_message || '');
+          if (await handleFriendProposalAdminCommand('private', peerId, msgText, quotedText)) return;
+          const approval = pluginRegistry?.handleOwnerApprovalText?.(String(event.raw_message || ''), String(event.user_id));
+          if (approval?.handled) {
+            if (approval.reply) {
+              void sender.sendTextBatch(`private:${event.user_id}`, [approval.reply], {}).catch(() => {});
+            }
+            return;
+          }
+        }
+        return ingestMessage('private', peerId, event, arrivedInactive);
+      }
+      return;
+    }
+    if (event.post_type === 'notice' && (event.notice_type === 'group_recall' || event.notice_type === 'friend_recall')) return handleRecallNotice(event, { store, emit, log, dedup: noticeDedup });
+    if (event.post_type === 'notice' && event.notice_type === 'notify' && event.sub_type === 'poke') {
+      return ingestPoke(event, arrivedInactive);
+    }
+    if (event.post_type === 'notice' && event.notice_type === 'group_msg_emoji_like' && event.group_id != null) {
+      return ingestEmojiLike(event, arrivedInactive);
+    }
+    if (
+      event.post_type === 'request'
+      && event.request_type === 'friend'
+      && event.user_id != null
+      && event.flag
+    ) {
+      const result = await getIdentityPilot()?.receiveIncomingFriendRequest({
+        userId: String(event.user_id),
+        flag: String(event.flag),
+        comment: String(event.comment || '')
+      });
+      if (result && !result.ignored) emit('identity-pilot-update', getIdentityPilot().status());
+      return;
+    }
+    if (event.post_type === 'notice' && event.notice_type === 'friend_add' && event.user_id != null) {
+      const changed = await getIdentityPilot()?.markFriendAdded(String(event.user_id)) || 0;
+      if (changed) emit('identity-pilot-update', getIdentityPilot().status());
+      return;
+    }
+    // meta/心跳等事件忽略
+  }
+
+  function resumeIngress() {
+    if (ingestAbort.signal.aborted) ingestAbort = new AbortController();
+    ingestStopping = false;
+  }
+
+  function stopIngress() {
+    // 先关闭入站入口，再 abort：否则停服过程中到达的事件会在等待快照之后
+    // 再入队，store.close() 时撞上已关闭的数据库。
+    ingestStopping = true;
+    // 先中止入站富化：还在等协议端下载的后台任务应立即按占位符收尾，
+    // 否则 stop 会陪它们等完整个预算（Issue #85）。
+    ingestAbort.abort();
+  }
+
+  function clearCatchUp() {
+    clearTimeout(catchUpTimer);
+    catchUpTimer = null;
+  }
+
+  const isStopping = () => ingestStopping;
+
+  return {
+    deferredIngestTasks, ingress, scheduleCatchUp, handleOneBotEvent, resumeIngress, stopIngress,
+    clearCatchUp, isStopping
+  };
+}
+
+export {
+  createIngress
+};

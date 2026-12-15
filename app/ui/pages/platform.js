@@ -74,7 +74,7 @@ function gateRowHtml(key, label) {
     : key === 'privateFileSend' ? `<div class="plat-tools-empty" id="${id}-note">仅向当前私聊发送本轮文字，正文上限按下方设置（默认 64 KiB，硬上限 256 KiB），支持 TXT/MD/CSV/JSON；不读取本机资料或下载网址内容。投递结果未知时需人工核对，不自动重试。</div>
             <div class="plat-sub">
               <label for="cfg-platform-privatefilemaxkib">正文大小上限（KiB）</label>
-              <input type="number" id="cfg-platform-privatefilemaxkib" min="1" max="256" step="1" value="${privateFileMaxKiBValue(state.config?.platform?.privateFileMaxKiB)}" aria-describedby="${id}-note" style="width:90px;min-width:0" />
+              <input type="number" id="cfg-platform-privatefilemaxkib" min="1" max="256" step="1" value="${privateFileMaxKiBValue(state.config?.platform?.privateFileMaxKiB)}" aria-describedby="${id}-note" class="platform-limit" />
             </div>` : '';
   const describedBy = key === 'privateFileSend' ? ` aria-describedby="${id}-note"` : '';
   return `        <div class="plat-row">
@@ -92,11 +92,11 @@ function voiceSelectRowHtml() {
   const voiceChar = String(state.config?.platform?.qqVoiceCharacter ?? '').trim();
   return `<div class="plat-sub">
               <label for="cfg-platform-voicechar">语音音色</label>
-              <select class="plat-select" id="cfg-platform-voicechar" style="min-width:200px">
+              <select class="plat-select platform-picker" id="cfg-platform-voicechar">
                 <option value="">不固定（让它自己挑）</option>
                 ${voiceChar ? `<option value="${esc(voiceChar)}" selected>${esc(voiceChar)}</option>` : ''}
               </select>
-              <span class="hint muted" id="cfg-platform-voicechar-note" style="margin:0">正在拉取音色列表…</span>
+              <span class="hint muted u-m-0" id="cfg-platform-voicechar-note">正在拉取音色列表…</span>
             </div>`;
 }
 
@@ -174,7 +174,7 @@ ${QUOTA_ROWS.map(([key, label, dflt]) => `          <tr>
           </tr>`).join('\n')}
         </tbody>
       </table>
-      <div class="hint" style="margin:2px 0 10px">留空或用 0 / 非法值 = 回到默认（这是刹车，不是"不限量"开关）；上限硬顶 200。</div>
+      <div class="hint platform-note">留空或用 0 / 非法值 = 回到默认（这是刹车，不是"不限量"开关）；上限硬顶 200。</div>
     </section>
 
     <section class="plat-card">
@@ -186,14 +186,14 @@ ${QUOTA_ROWS.map(([key, label, dflt]) => `          <tr>
       <div class="plat-panel">
         <div class="plat-panel-head">
           <label for="pergroup-group">选择群</label>
-          <select class="plat-select" id="pergroup-group" style="min-width:200px">${groups.map((g) => `<option value="${esc(g)}">${esc(g)}${allowGroups.includes(g) ? '' : '（已不在白名单）'}</option>`).join('')}</select>
+          <select class="plat-select platform-picker" id="pergroup-group">${groups.map((g) => `<option value="${esc(g)}">${esc(g)}${allowGroups.includes(g) ? '' : '（已不在白名单）'}</option>`).join('')}</select>
           <button type="button" class="btn btn-small" id="pergroup-clear">清除本群覆盖</button>
-          <span class="hint muted" id="pergroup-note" style="margin:0"></span>
+          <span class="hint muted u-m-0" id="pergroup-note"></span>
         </div>
         <div class="plat-grid" id="pergroup-rows">${'<!-- 逐项三态选择由 hydrate / 切群时渲染 -->'}</div>
       </div>
-      <div class="hint" style="margin:8px 0 10px">默认所有群都用上面的全局设置；这里只改选中的那个群，其余群照旧。选「跟随全局」= 不覆盖。</div>`
-      : '<div class="hint" style="margin-bottom:10px">白名单里还没有群 —— 先在「聊天白名单」加群，再回来按群覆盖。</div>'}
+      <div class="hint platform-summary">默认所有群都用上面的全局设置；这里只改选中的那个群，其余群照旧。选「跟随全局」= 不覆盖。</div>`
+      : '<div class="hint u-mb-10">白名单里还没有群 —— 先在「聊天白名单」加群，再回来按群覆盖。</div>'}
     </section>
 
     <section class="plat-card">
@@ -225,7 +225,7 @@ ${QUOTA_ROWS.map(([key, label, dflt]) => `          <tr>
         更严格的权限隔离（<code>plugins.requireIsolation</code>）保持配置默认的 fail-closed，不在界面开放关闭。</div>
     </section>
 
-    <div class="hint" style="margin-top:2px">
+    <div class="hint u-mt-2">
       这些能力来自协议端 SnowLuma。关掉的项不只是"不显示"：对应工具会从模型的工具表里摘除，
       模型不会再调用它们，也不会在提示词里看到用法。<br>
       协议端版本决定能力是否完整（低于 1.14.20 时表情包在 QQ 里会显示成图片）——

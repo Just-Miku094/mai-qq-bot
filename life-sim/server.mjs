@@ -1,3 +1,5 @@
+import { enoshimaProvider } from './enoshima-weather.mjs';
+import { cabinReader } from './atmosphere.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -151,6 +153,13 @@ function syncFromDiaryWish(now = Date.now()) {
   }
 }
 
+const weatherMode = process.env.CABIN_WEATHER_MODE || (process.env.CABIN_WEATHER_FILE ? 'file' : 'enoshima');
+const readAtmosphere = cabinReader({
+  provider: weatherMode === 'enoshima' ? enoshimaProvider() : null,
+  botDir: process.env.CABIN_BOT_DATA_DIR || path.dirname(botConfigPath),
+  weatherFile: weatherMode === 'off' ? null : process.env.CABIN_WEATHER_FILE || path.join(data, 'weather.json')
+});
+
 function snapshot() {
   const now = Date.now();
   syncFromDiaryWish(now);
@@ -175,7 +184,7 @@ function snapshot() {
     fs.renameSync(`${p}.tmp`, p);
     lastContextBody = nextBody;
   }
-  return s;
+  return { ...s, atmosphere: readAtmosphere(now, s.activity === 'sleep') };
 }
 
 let lastContextBody = '';
@@ -221,6 +230,7 @@ const ROUTE_MAP = {
   '/3d': 'room3d.html',
   '/room3d.css': 'room3d.css',
   '/room3d.js': 'room3d.js',
+  '/weather-label.js': 'weather-label.js',
   '/three.module.js': 'three.module.js',
   '/navigation.js': 'navigation.js',
   '/voice-widget.js': 'voice-widget.js',

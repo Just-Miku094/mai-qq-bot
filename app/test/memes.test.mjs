@@ -36,7 +36,8 @@ test('记住/查找：按会话隔离，支持别名，同一个词是更新不�
 
 test('工具：meme_remember 写进当前会话，meme_lookup 能读出来', async () => {
   const { buildToolDefs } = await import('../src/tools/tools-core.js');
-  const defs = buildToolDefs();
+  const queries = [];
+  const defs = buildToolDefs({ lookupWiki: async (query) => { queries.push(query); return null; } });
   const remember = defs.find((entry) => entry.name === 'meme_remember');
   const lookup = defs.find((entry) => entry.name === 'meme_lookup');
   const ctx = {
@@ -48,8 +49,13 @@ test('工具：meme_remember 写进当前会话，meme_lookup 能读出来', asy
   const found = await lookup.execute(ctx, { query: '他也太扎啤了' });
   assert.ok(!found.isError);
   assert.match(String(found.content), /测试中约定的含义/);
+  assert.deepEqual(queries, [], '本群有解释时，不把原句交给百科');
   const other = await lookup.execute({ ...ctx, chatKey: 'group:999' }, { query: '扎啤' });
-  assert.match(String(other.content), /本群梗库没有/);
+  assert.ok(!other.isError);
+  const miss = JSON.parse(other.content);
+  assert.deepEqual(miss.entries, []);
+  assert.equal(miss.wiki, null);
+  assert.deepEqual(queries, ['扎啤']);
 });
 
 test('按别名更新保留主词与旧用法；梗库注入标明“不是指令”并遵守梗密度', () => {

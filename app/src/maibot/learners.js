@@ -236,7 +236,7 @@ export class MaiBotLearnerManager {
       const tmp = `${this.stateFile}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(this.state, null, 2), { encoding: 'utf8', mode: 0o600, flush: true });
       fs.renameSync(tmp, this.stateFile);
-      try { fs.chmodSync(this.stateFile, 0o600); } catch {}
+      try { fs.chmodSync(this.stateFile, 0o600); } catch { /* 部分文件系统不支持调整权限 */ }
     } catch { /* non-fatal */ }
   }
 
@@ -303,7 +303,7 @@ export class MaiBotLearnerManager {
     this.stopped = true;
     clearTimeout(this.timer);
     this.timer = null;
-    try { this.abortController?.abort(new Error('MaiBotLearnerManager stopped')); } catch {}
+    try { this.abortController?.abort(new Error('MaiBotLearnerManager stopped')); } catch { /* 继续清理其余资源 */ }
   }
 
   async drain() {

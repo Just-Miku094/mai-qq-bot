@@ -228,14 +228,14 @@ import { api } from './core/api.js';
     panel.dataset.globalAdminSettings = 'true';
     panel.className = 'settings-card';
     panel.innerHTML = `
-      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <div class="feature-header">
         <div>
-          <h3 style="margin:0 0 4px;color:var(--text);font-size:var(--fs-lg);font-weight:650;letter-spacing:.2px">全局管理员 QQ</h3>
+          <h3 class="feature-title">全局管理员 QQ</h3>
           <div class="hint">好友审批、异常告警、自动更新等所有管理员能力统一使用此 QQ。保存后会自动加入私聊白名单。</div>
         </div>
         <button type="button" class="btn btn-primary btn-small" data-global-admin-save>保存管理员</button>
       </div>
-      <div class="field-row" style="margin-top:12px">
+      <div class="field-row u-mt-12">
         <div class="field">
           <label for="cfg-global-admin-owner">管理员 QQ</label>
           <input type="text" id="cfg-global-admin-owner" inputmode="numeric" autocomplete="off" placeholder="5 到 15 位 QQ 号" />

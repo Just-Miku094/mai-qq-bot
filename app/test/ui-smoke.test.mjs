@@ -195,7 +195,7 @@ test('真实 DOM 冒烟：用量页「按模型」>20 行时「展开全部」�
     const doc = window.document;
     const btn = doc.getElementById('models-expand');
     assert.ok(btn, '用量页要有 #models-expand 按钮');
-    assert.notEqual(btn.style.display, 'none', '模型数 25 > 20，按钮应可见');
+    assert.equal(btn.hidden, false, '模型数 25 > 20，按钮应可见');
     const tbody = doc.querySelector('[data-table="models"] tbody');
     assert.ok(tbody, '要有按模型表');
     const countRows = () => tbody.querySelectorAll('tr[data-key]').length;

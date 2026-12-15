@@ -1,6 +1,7 @@
 // 表情包体系（移植自原版 sticker-lib.js）：本地表情知识库 + 搜索 + 提示词摘要。
 // QQ 收藏表情（SnowLuma fetch_custom_face_detail）是"源"，本地库是 AI 认知层。
 import fs from 'node:fs';
+import { relevantStickers } from './sticker-reactions.js';
 import path from 'node:path';
 import { DATA_DIR } from '../core/config.js';
 import { sanitizeUserText } from '../core/util.js';
@@ -311,7 +312,7 @@ function hashRotationSeed(seed) {
   return h >>> 0;
 }
 
-export function buildStickerContext(entries, max = 10, { vision = true, rotationSeed = '', now = 0 } = {}) {
+export function buildStickerContext(entries, max = 10, { vision = true, rotationSeed = '', now = 0, reaction = '', continuation = false } = {}) {
   const all = (Array.isArray(entries) ? entries : [])
     .map(normalizeStickerEntry)
     .filter((entry) => entry && !entry.hidden);
@@ -365,7 +366,10 @@ export function buildStickerContext(entries, max = 10, { vision = true, rotation
   } else {
     rotation = rotationPool.slice(0, need);
   }
-  const top = [...familiar, ...rotation];
+  const relevant = relevantStickers(list, reaction, { limit, now, seed, hash: hashRotationSeed });
+  if (continuation && !relevant.length) return '';
+  const priority = new Set(relevant.map(e => e.id));
+  const top = [...relevant, ...[...familiar, ...rotation].filter(e => !priority.has(e.id))].slice(0, limit);
   const lines = top.map((e) => {
     // 备注/标签由模型按群友暗示写入（sticker_note 工具可写），最终拼进**系统提示**的
     // 【可用表情包】段 —— 不过清洗就是一个可持久化的注入位（写了每轮都在）。
@@ -385,7 +389,14 @@ export function buildStickerContext(entries, max = 10, { vision = true, rotation
   const topUsed = top.filter((e) => (e.useCount || 0) > 0).length;
   // 抬头只看"清单里到底有什么"，别按 rotation 是否为空下结论 —— 那两个边界（清单只有一个、
   // 或全库都用过）原来会和逐行的（没用过）标记打架（2026-09-26 审查 P2）
-  const scope = topUsed === 0
+  // ACP 会省略静态清单。把本轮最相关的两条单独成段，续聊无需重发完整库存。
+  const count = Math.min(2, relevant.length);
+  const dynamic = count ? '【本轮表情候选】贴合语境才用，优先少用的；不合适就不发。\n'
+    + lines.splice(0, count).join('\n') : '';
+  if (continuation || !lines.length) return dynamic;
+  const scope = count
+    ? '下方是其余候选'
+    : topUsed === 0
     ? `这 ${top.length} 个都还没用过（用掉一张，下一张会自动顶上来）`
     : (unusedTotal > 0
       ? `前 ${familiar.filter((e) => (e.useCount || 0) > 0).length} 个是常用的，后 ${top.length - familiar.filter((e) => (e.useCount || 0) > 0).length} 个是没用过/很久没用的`
@@ -395,7 +406,7 @@ export function buildStickerContext(entries, max = 10, { vision = true, rotation
   const tail = vision
     ? '，完整列表可用 list_stickers 查询；没用过的可以先 get_sticker_image 看一眼再用'
     : '，完整列表可用 list_stickers 查询';
-  return `【可用表情包】你的表情库里有 ${list.length} 个表情包（${scope}${tail}）。`
+  return (dynamic ? dynamic + '\n\n' : '') + `【可用表情包】你的表情库里有 ${list.length} 个表情包（${scope}${tail}）。`
     + '标〔QQ收藏表情〕的发出去是表情，标〔本地图库〕的是一张图片（QQ 里显示为图片）——'
     + `群里要"发表情"时优先挑前者：\n${lines.join('\n')}`;
 }

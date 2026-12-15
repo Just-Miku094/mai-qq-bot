@@ -89,7 +89,9 @@ test('示例的分条说明与平台口径一致：用 send_message 数组，不
 });
 
 test('角色卡不引用旧架构指令，提到的工具都真实存在', () => {
-  const toolsSource = fs.readFileSync(path.join(repoRoot, 'src/tools/tools-core.js'), 'utf8');
+  const toolsSource = fs.readdirSync(path.join(repoRoot, 'src/tools'))
+    .filter((f) => /^tools?-.*\.js$/.test(f))
+    .map((f) => fs.readFileSync(path.join(repoRoot, 'src/tools', f), 'utf8')).join('\n');
   const tools = new Set([...toolsSource.matchAll(/name: '([a-z][a-z0-9_]*)'/g)].map((m) => m[1]));
   // 解析兜底：工具名解析规则变了就报错，别让这条用例静默变成"永远通过"
   assert.ok(tools.has('send_message') && tools.has('send_sticker'), '工具名解析失败');

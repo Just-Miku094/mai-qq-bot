@@ -7,7 +7,7 @@ import { test } from 'node:test';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-sticker-vision-'));
 process.env.QQ_AGENT_DATA_DIR = dataDir;
 process.on('exit', () => {
-  try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
+  try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* 退出时临时目录可能仍有打开的句柄 */ }
 });
 
 const { DEFAULT_CONFIG, updateConfig } = await import('../src/core/config.js');
@@ -104,4 +104,42 @@ test('buildSystemPrompt：card 模式下包含动画表情反解说与免引用�
   assert.match(prompt, /【看图先读情绪，别描述画面】/);
   assert.match(prompt, /不是请你当解说员/);
   assert.match(prompt, /严禁为了“证明看懂了图”而专门引用纯表情包去解说画面/);
+});
+
+test('看图只给加载成功的素材附备注，失败表情不能改变截图语义', async () => {
+  const tool = buildToolDefs().find((t) => t.name === 'get_message_images');
+  const invalid = { kind: 'image', file: 'missing.png', isSticker: true, url: 'invalid-media' };
+  const photo = { kind: 'image', file: 'shot.png', url: 'base64://' + TINY_PNG_B64 };
+  const seen = [];
+  const read = (media, extra = {}) => tool.execute({
+    chatKey: 'group:1',
+    store: { findByMid: () => ({ mid: '51', text: '帮我看一下截图', media }) },
+    stickers: { find: async (key) => {
+      seen.push(key);
+      return key === invalid.file ? { localNote: '不可见的备注' } : null;
+    } },
+    ...extra
+  }, { messageId: '51' });
+  const mixed = await read([invalid, photo]);
+  assert.equal(mixed.content.filter((p) => p.type === 'image_url').length, 1);
+  assert.match(textOf(mixed), /图片内容.*第1项.*失败/);
+  assert.doesNotMatch(textOf(mixed), /不可见的备注|的表情包\/动画表情/);
+  assert.ok(!seen.includes(invalid.file));
+  const pair = await read([photo, { ...photo, isSticker: true, file: invalid.file }]);
+  assert.match(textOf(pair), /图片内容/);
+  assert.doesNotMatch(textOf(pair), /不可见的备注/);
+  const stale = await read([invalid], { onebot: { getMsg: async () => ({
+    message: [{ type: 'image', data: { file: 'fresh.png', url: photo.url } }]
+  }) } });
+  assert.match(textOf(stale), /图片内容/);
+  assert.doesNotMatch(textOf(stale), /不可见的备注/);
+  const capped = await read([photo, photo, photo, photo, invalid]);
+  assert.match(textOf(capped), /最多.*4/);
+  assert.doesNotMatch(textOf(capped), /不可见的备注/);
+  const failed = await read([invalid]);
+  assert.equal(failed.isError, true);
+  assert.match(textOf(failed), /未看到/);
+  assert.doesNotMatch(textOf(failed), /invalid-media/);
+  const empty = await read([]);
+  assert.match(textOf(empty), /没有可查看的图片.*未看到/);
 });

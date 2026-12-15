@@ -23,7 +23,6 @@ export const EXPERIMENTAL_READ_ONLY_TOOLS = new Set([
   'get_user_info',          // 陌生人资料（只读）
   'translate_text',         // 翻译（只读）
   'knowledge_search',       // 本地知识库只读检索
-  'meme_lookup',            // 本地梗库只读检索
   'admin_inbox',            // 管理员收件箱只读聚合
   'admin_status'            // 管理员只读状态
 ]);
@@ -37,6 +36,10 @@ export const EXPERIMENTAL_READ_ONLY_TOOLS = new Set([
 // 且结果（条目 id）直接决定下一步（要拿它去 send_sticker）—— 与"同轮 finish"是两个互斥的错，
 // 这一档的语义（串行、等结果、别提前 finish）正好对上。
 export const EXPERIMENTAL_ORDERED_READ_TOOLS = new Set([
+  'meme_lookup',             // 未命中时可能访问百科并更新本地缓存
+  'qzone_peek',
+  'social_footprint',
+  'capture_media_snapshot',  // 结果写入截图目录，后续操作需要其 id
   'list_stickers',
   'get_sticker_image',
   'read_forward',
@@ -60,6 +63,9 @@ export const EXPERIMENTAL_TERMINAL_TOOL = 'finish';
 export const EXPERIMENTAL_SAME_ROUND_ACTION_TOOLS = new Set([
   'send_message',
   'send_sticker',
+  'qzone_react',
+  'qzone_post_moment',
+  'send_media_snapshot',
   'send_memory_image',
   'send_face',
   'send_poke',

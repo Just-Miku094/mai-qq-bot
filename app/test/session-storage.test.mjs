@@ -149,7 +149,13 @@ test('总量预算：超限按最旧优先删，运行中/等待中的会话保�
   const running = reg.create({ chatKey: 'group:1', trigger: 'message' });
   running.messages.push({ role: 'user', content: big });
   reg.update(running.id);              // 触发一次落盘
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  // create 时已生成小文件。等包含大消息的异步快照真正替换它，再按三份文件核算预算。
+  const deadline = performance.now() + 3000;
+  while (fs.statSync(sessionFile(running.id)).size < big.length && performance.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(readSessionFile(sessionFile(running.id))?.messages?.[0]?.content?.length, big.length,
+    '运行中会话的大消息应先落盘');
 
   const result = reg.pruneSessions(90);
   assert.ok(result.removed >= 1, '超过 1MB 预算要删最旧的已完成会话');

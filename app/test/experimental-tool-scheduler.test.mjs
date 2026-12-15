@@ -43,6 +43,12 @@ test('current base tool inventory has an explicit scheduler classification', () 
   assert.deepEqual(unclassified, []);
 
   // 聊天最终动作：保持宿主顺序，但可在动作已确定时与 finish 同轮提交。
+  for (const name of ['qzone_peek', 'social_footprint', 'capture_media_snapshot', 'meme_lookup']) {
+    assert.equal(classes.get(name), 'ordered-read', name);
+  }
+  for (const name of ['qzone_react', 'qzone_post_moment', 'send_media_snapshot']) {
+    assert.equal(classes.get(name), 'ordered-action', name);
+  }
   assert.equal(classes.get('send_message'), 'ordered-action');
   assert.equal(classes.get('send_sticker'), 'ordered-action');
   assert.equal(classes.get('send_poke'), 'ordered-action');

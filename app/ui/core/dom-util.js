@@ -81,7 +81,7 @@ function askForConfirmation(message) {
     let settled = false;
     const overlay = modelModalShell({
       head: '确认操作',
-      body: `<div style="white-space:pre-wrap">${esc(message)}</div>`,
+      body: `<div class="u-pre-wrap">${esc(message)}</div>`,
       foot: '<button type="button" class="btn" data-confirm-cancel>取消</button>'
         + '<button type="button" class="btn btn-danger" data-confirm-accept>确认</button>',
       danger: true
@@ -112,7 +112,7 @@ function askConfigConflict(conflict = {}) {
     const backup = String(conflict?.backupPath || '').trim();
     const overlay = modelModalShell({
       head: '配置文件已被外部修改',
-      body: `<div style="white-space:pre-wrap">检测到 config.json 在进程运行期间被外部修改。${backup ? `\n磁盘版本已备份到：${esc(backup)}` : ''}\n\n重新加载会丢弃当前页面尚未保存的修改；覆盖会把当前页面配置写回磁盘（旧磁盘版本已备份）。</div>`,
+      body: `<div class="u-pre-wrap">检测到 config.json 在进程运行期间被外部修改。${backup ? `\n磁盘版本已备份到：${esc(backup)}` : ''}\n\n重新加载会丢弃当前页面尚未保存的修改；覆盖会把当前页面配置写回磁盘（旧磁盘版本已备份）。</div>`,
       foot: '<button type="button" class="btn" data-conflict-cancel>取消</button>'
         + '<button type="button" class="btn" data-conflict-reload>重新加载磁盘配置</button>'
         + '<button type="button" class="btn btn-danger" data-conflict-overwrite>用当前页面覆盖</button>'
@@ -192,7 +192,7 @@ async function pollUntilReady() {
 //   · key 相同但 HTML 变了 → 只替换这一行
 //   · key 不存在 → 插入新节点；多余的 key → 删除
 /**
- * 列表行退场动画的等待时长（ms）—— 必须与 ui/style.css 里 `@keyframes rowOut` 那条
+ * 列表行退场动画的等待时长（ms）—— 必须与 ui/styles/glass-themes.css 里 `@keyframes rowOut` 那条
  * `var(--dur-slow)`（260ms）一致：这里等的就是那条动画。改一处必须改两处。
  */
 const LEAVE_MS = 260;
@@ -267,7 +267,7 @@ function patchKeyedList(container, entries, keyAttr = 'data-key', { exit = false
     // 不具备时直接 remove()，语义与原来一模一样。
     //
     // 2026-10-09 审查两处修正：
-    //   · 判据从”=== 'off'”放宽到”有值即关”：style.css 对 reduced 也是 animation:none
+    //   · 判据从”=== 'off'”放宽到”有值即关”：styles/glass-themes.css 对 reduced 也是 animation:none
     //     （html[data-motion='reduced'] * 规则），只认 off 会让 reduced 下这一行先静止
     //     260ms 再消失 —— 正是”减少动效”想消掉的那一跳。
     //   · 先把该量的高度量完、再统一写：原来”逐行读 offsetHeight → 立即 remove”是读写交替，
@@ -736,7 +736,7 @@ function splitThinkingRowsHtml(c) {
   return {
     rows,
     note: stops.includes('off') ? ''
-      : '<div class="hint" style="margin:2px 0 0">该渠道不提供「关闭」：原先的「关闭」设置会显示并发送为最低档（同一个值，等价）。</div>'
+      : '<div class="hint u-caption">该渠道不提供「关闭」：原先的「关闭」设置会显示并发送为最低档（同一个值，等价）。</div>'
   };
 }
 
@@ -744,7 +744,7 @@ function splitThinkingRowsHtml(c) {
 function splitRowsHtml(c) {
   const { rows, note } = splitThinkingRowsHtml(c);
   return {
-    inner: rows.map((r) => `<div style="display:flex;align-items:center;gap:8px;margin-top:4px"><span class="muted" style="font-size: var(--fs-sm);white-space:nowrap;min-width:64px">${esc(r.label)}</span><div style="flex:1;min-width:0" id="thinking-seg-slot-${r.key}">${r.html}</div></div>`).join(''),
+    inner: rows.map((r) => `<div class="form-range"><span class="muted form-range-label">${esc(r.label)}</span><div class="u-flex-fit" id="thinking-seg-slot-${r.key}">${r.html}</div></div>`).join(''),
     note
   };
 }

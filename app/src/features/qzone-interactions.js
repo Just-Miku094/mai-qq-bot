@@ -527,7 +527,6 @@ export class QzoneInteractionManager {
       return;
     }
     const feedIntervalMs = this.#nextPollDelayMs('feed', cfg);
-    const replyIntervalMs = this.#nextPollDelayMs('reply', cfg);
     const hasFeedRange = cfg.feedIntervalMinMinutes != null && cfg.feedIntervalMaxMinutes != null;
     const hasReplyRange = cfg.replyIntervalMinMinutes != null && cfg.replyIntervalMaxMinutes != null;
     let feedDue = hasFeedRange && this.state.nextFeedPollAt

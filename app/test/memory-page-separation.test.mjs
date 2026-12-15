@@ -1,3 +1,4 @@
+import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
@@ -34,10 +35,11 @@ test('global person memory renders only inside the dedicated people page', () =>
 });
 
 test('session memory page suppresses person-memory controls and keeps handoff visible', () => {
-  assert.match(session, /#view-memory #mem-add-imp-btn/);
-  assert.match(session, /#view-memory #mem-consolidate-btn/);
-  assert.match(session, /#view-memory #mem-load-members-btn/);
-  assert.match(session, /\.collapsible:not\(\.memory-handoff\)/);
+  const css = readConsoleCss();
+  assert.match(css, /#view-memory #mem-add-imp-btn/);
+  assert.match(css, /#view-memory #mem-consolidate-btn/);
+  assert.match(css, /#view-memory #mem-load-members-btn/);
+  assert.match(css, /\.collapsible:not\(\.memory-handoff\)/);
   assert.match(session, /人物长期记忆已独立到“人物记忆”页/);
   assert.match(session, /会话级 handoff \/ 工作状态/);
   assert.match(session, /正在整理/, '整理中的行不能被改写成「暂无会话交接」');

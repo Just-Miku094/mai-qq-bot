@@ -21,6 +21,7 @@ import {
   setLoadingStatus, syncGraduatedFeatureNavigation
 } from './core/dom-util.js';
 import { $, $$, esc } from './core/dom.js';
+import { initStyleValues } from './core/style-values.js';
 import {
   clampInt, fmtTime, formatElapsed, formatReleaseNotes, formatRevision, hostOfUrl, legacyServiceDeployed,
   onebotIssueText, serviceTileState, serviceUrl, uiServiceOfUrl, versionWithRevision
@@ -230,6 +231,8 @@ function cycleTheme(ev) {
 async function bootLoop() {
   for (let i = 0; i < 90; i++) {
     if (await pollUntilReady()) break;
+    // 未登录时服务已经可达。登录成功会刷新页面，此前无需继续探测。
+    if ($('#console-login')?.open) return false;
     // 头 3 秒用短间隔（服务通常立刻可用，短间隔能让首屏更快进入），之后退回 1 秒避免空转
     await new Promise((r) => setTimeout(r, i < 12 ? 250 : 1000));
   }
@@ -397,13 +400,13 @@ function renderControlHub(data = {}) {
         <div><h3>QQ 登录</h3><span class="muted">扫码在 SnowLuma 远程桌面里完成</span></div>
         <a class="btn btn-primary btn-small" href="${esc(serviceUrl(6081))}" target="_blank" rel="noreferrer">打开扫码登录</a>
       </div>
-      <div class="control-service-copy" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <div class="control-service-copy u-row-wrap">
         <span id="control-qq-state" class="chip">检测中…</span>
         <span class="muted">打开远程桌面 → 扫码登录 QQ → 回到这里看到「OneBot 已连接」。</span>
       </div>
-      <details class="hint" style="margin-top:8px">
+      <details class="hint u-mt-8">
         <summary>扫码失败 / 登录后还是未连接？</summary>
-        <ul style="margin:6px 0 0 18px;padding:0;line-height:1.7">
+        <ul class="overview-issues">
           <li>二维码过期：刷新远程桌面页面重新扫码。</li>
           <li>提示设备或风控验证：在远程桌面里按提示完成，不要频繁重复登录。</li>
           <li>登录成功但 OneBot 未连接：检查「设置 → OneBot」的地址与令牌，或重启协议端。</li>
@@ -428,7 +431,7 @@ function renderControlHub(data = {}) {
     <section class="settings-card">
       <div class="control-section-title">
         <div><h3>数据备份</h3><span class="muted">只显示备份与校验；真正恢复需 SSH 执行命令</span></div>
-        <div class="settings-actions" style="margin:0">
+        <div class="settings-actions u-m-0">
           <button type="button" class="btn btn-small" id="control-backup-refresh">刷新</button>
           <button type="button" class="btn btn-primary btn-small" id="control-backup-run">立即备份</button>
         </div>
@@ -448,7 +451,7 @@ function renderControlHub(data = {}) {
         <div><h3>群策略总览</h3><span class="muted">只读；修改仍走各自设置页</span></div>
         <button type="button" class="btn btn-small" id="control-group-policy-refresh">刷新</button>
       </div>
-      <div class="table-wrap" id="control-group-policy"><div class="muted" style="padding:8px">点「刷新」加载已入库群的策略。</div></div>
+      <div class="table-wrap" id="control-group-policy"><div class="muted u-p-8">点「刷新」加载已入库群的策略。</div></div>
     </section>
     <section class="settings-card">
       <div class="control-section-title">
@@ -461,7 +464,7 @@ function renderControlHub(data = {}) {
         <div><span>上次检查</span><strong data-hub-deploy="lastCheck">${update.lastCheckAt ? esc(fmtTime(update.lastCheckAt)) : '-'}</strong></div>
         <div><span>下次检查</span><strong data-hub-deploy="nextCheck">${update.nextCheckAt ? esc(fmtTime(update.nextCheckAt)) : '-'}</strong></div>
       </div>
-      <div class="muted" data-hub-update-check style="margin-top:6px;font-size: var(--fs-sm);line-height:1.5">${renderUpdateCheckNote(update)}</div>
+      <div class="muted overview-explanation" data-hub-update-check>${renderUpdateCheckNote(update)}</div>
       <div class="update-deploy-progress${progressLine ? '' : ' hidden'}" id="hub-deploy-progress">
         <span class="loading-spinner" aria-hidden="true"></span>
         <span class="update-deploy-progress-text" id="hub-deploy-progress-text" role="status" aria-live="polite">${esc(updateProgressStage(update))}</span>
@@ -473,13 +476,13 @@ function renderControlHub(data = {}) {
              现在从一开始就是"提示 + hidden 镜像"：DOM 不再变化，保存路径（读 #auto-update-owner 的值）
              与既有的 syncAdminInputs 同步逻辑照旧。 -->
         <label><span>告警管理员 QQ</span>
-          <span class="hint" style="margin:0">统一在「设置 → 模型 API → 全局管理员 QQ」里配置
+          <span class="hint u-m-0">统一在「设置 → 模型 API → 全局管理员 QQ」里配置
             <button type="button" class="link-btn" data-open-settings="api">去设置</button></span>
           <input type="hidden" id="auto-update-owner" data-global-admin-mirror="true" value="${esc(update.ownerUin || '')}" />
         </label>
         <label><span>检查间隔（小时）</span><input type="number" id="auto-update-interval" min="1" max="168" value="${esc(update.intervalHours || 6)}" /></label>
       </div>
-      <div class="control-result error hidden" id="hub-deploy-error" style="margin-top:8px"></div>
+      <div class="control-result error hidden u-mt-8" id="hub-deploy-error"></div>
       <div class="settings-actions">
         <button type="button" class="btn btn-small" id="auto-update-save" ${update.busy ? 'disabled' : ''}>保存设置</button>
         <button type="button" class="btn btn-primary btn-small" id="auto-update-run" ${!update.installed || update.busy ? 'disabled' : ''}>↻ 手动更新</button>
@@ -648,7 +651,7 @@ async function loadControlObservability() {
         <div><span>磁盘已用</span><strong>${disk.usedPercent == null ? '不可用' : `${esc(disk.usedPercent)}%`}</strong></div>
         <div><span>OneBot</span><strong>${metrics.onebot?.connected ? '已连接' : '未连接'}</strong></div>
       </div>
-      <div class="table-wrap" style="margin-top:10px"><table class="usage-table">
+      <div class="table-wrap u-mt-10"><table class="usage-table">
         <thead><tr><th>时间</th><th>操作</th><th>目标</th><th>结果</th></tr></thead>
         <tbody>${entries.length ? entries.map((entry) => `<tr>
           <td>${esc(fmtTime(entry.ts))}</td>
@@ -677,19 +680,19 @@ async function loadBackupStatus() {
     box.className = 'control-result';
     box.innerHTML = `
       <div class="muted">目录：${esc(data.dir || '-')} · 密钥：${data.keyExists ? '已找到' : '未找到'}</div>
-      <div class="table-wrap" style="margin-top:8px"><table class="usage-table">
+      <div class="table-wrap u-mt-8"><table class="usage-table">
         <thead><tr><th>备份文件</th><th>大小</th><th>时间</th><th></th></tr></thead>
         <tbody>${files.length ? files.map((file) => `<tr>
           <td>${esc(file.name)}</td>
           <td>${esc(mb(file.bytes))}</td>
           <td>${esc(fmtTime(file.mtime))}</td>
-          <td><div class="settings-actions" style="margin:0">
+          <td><div class="settings-actions u-m-0">
             <button type="button" class="btn btn-small" data-backup-verify="${esc(file.name)}">校验</button>
             <button type="button" class="btn btn-small btn-danger" data-backup-restore="${esc(file.name)}">恢复</button>
           </div></td>
         </tr>`).join('') : '<tr><td colspan="4" class="muted">还没有备份文件</td></tr>'}</tbody>
       </table></div>
-      ${data.restoreCli ? `<div class="hint" style="margin-top:8px">恢复（SSH）：<code>${esc(data.restoreCli)}</code></div>` : ''}`;
+      ${data.restoreCli ? `<div class="hint u-mt-8">恢复（SSH）：<code>${esc(data.restoreCli)}</code></div>` : ''}`;
     box.querySelectorAll('[data-backup-verify]').forEach((button) => {
       button.addEventListener('click', async () => {
         button.disabled = true;
@@ -782,7 +785,7 @@ async function runStorageCompress() {
 async function loadGroupPolicy() {
   const box = $('#control-group-policy');
   if (!box) return;
-  box.innerHTML = '<div class="muted" style="padding:8px">正在读取群策略…</div>';
+  box.innerHTML = '<div class="muted u-p-8">正在读取群策略…</div>';
   try {
     const data = await api('/api/group-policy');
     const rows = Array.isArray(data.rows) ? data.rows : [];
@@ -798,7 +801,7 @@ async function loadGroupPolicy() {
           <td>${row.dailyMoments ? '开' : '关'}</td>
         </tr>`).join('')}
       </tbody></table>`
-      : '<div class="muted" style="padding:8px">还没有已入库的群。</div>';
+      : '<div class="muted u-p-8">还没有已入库的群。</div>';
   } catch (error) {
     box.innerHTML = `<div class="control-result error">群策略读取失败：${esc(error.message)}</div>`;
   }
@@ -1614,6 +1617,7 @@ document.querySelector('[data-pending-badge]')?.addEventListener('click', (event
 
 // ── 启动 ──
 async function init() {
+  initStyleValues();
   // 先在配置就绪之前把轮询跑起来（兜底间隔，见下面 startListPoller 的注释）——
   // 放到这里而不是模块顶层，是因为模块求值期读 state 会踩 TDZ。
   startListPoller();
@@ -1699,7 +1703,7 @@ async function init() {
   // 启动 loading：先等 HTTP 服务可用（页面可能先于服务打开）
   setLoadingStatus('正在启动 QQ Agent 服务…');
   revealLoadingIfSlow();
-  await bootLoop();
+  if (await bootLoop() === false) return;
 
   // 主题：以后端配置为准（跨设备同步），仅当后端确实存过才覆盖本地
   try {

@@ -4,6 +4,7 @@
 // 才测得到 —— 把 child_process 换成桩，等于把被测的东西一起换掉了（本项目 2026-10 的既有教训：
 // "测试自洽性"要求禁止读真实机器状态，但也不能把被测对象本身换成假货）。
 // 隔离是否可用取决于本机 Node 有没有权限模型：这一条会在用例里显式断言，而不是默默跳过。
+import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -435,7 +436,7 @@ test('周期任务：宿主定时器真的会把到点的任务推给插件，�
 // 入站投递点接在 **落库之后、唤醒之前**（锚点：这段在 console 的事件处理里，单测拿不到 ——
 // 与 settings 那批接线用例同一套做法：能锚的锚住，别让"接线掉了"全靠人眼）。
 test('入站投递的接线：位置在唤醒之前、只投别人的消息、内容是最小集', () => {
-  const app = fs.readFileSync(path.join(process.cwd(), 'src', 'console', 'app.js'), 'utf8');
+  const app = fs.readFileSync(path.join(process.cwd(), 'src', 'console', 'ingress.js'), 'utf8');
   const observeAt = app.indexOf('pluginRegistry.observe({');
   assert.ok(observeAt > 0, '入站要把消息投给插件');
   const wakeAt = app.indexOf('orchestrator.onIncoming(chatKey, stored)');
@@ -540,7 +541,7 @@ test('控制台接线：路由的守卫与设置页的分区都在（锚点）',
   // 详情页整块被挤成 190px 宽，2026-10-16 用户实测"内容全挤一块"就是这个）。
   assert.ok(page.includes("classList.add('is-detail')") && page.includes("classList.remove('is-detail')"),
     '打开详情要切单列、关掉要切回来');
-  const css = fs.readFileSync(path.join(process.cwd(), 'ui', 'style.css'), 'utf8');
+  const css = readConsoleCss();
   assert.ok(/\.plugin-layout\.is-detail\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/.test(css),
     'CSS 要有单列态（否则切了类也没用）');
   assert.ok(page.includes('id="plugins-file"'), '要有从本地文件安装的入口（别人发我一个包怎么装）');

@@ -172,7 +172,7 @@ async function generateImageOnce({
   if (!body) throw new Error('生图提示词为空');
 
   const auth = resolveImageGenAuth({ imageGen: g, api: apiCfg, apiKey });
-  if (!auth.ok) throw new Error(auth.error);
+  if (!auth.ok) throw Object.assign(new Error(auth.error), { code: 'IMAGE_AUTH_HOST_MISMATCH' });
 
   const size = String(g.size || '').trim();
   // response_format 默认**不发送**：新版 OpenAI（gpt-image-1）会因未知参数直接 400，

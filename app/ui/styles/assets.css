@@ -1,0 +1,472 @@
+/* ── 用量/成本看板 ── */
+.usage-pane { flex: 1; overflow-y: auto; padding: 22px 26px 40px; }
+
+/* ── 服务与访问控制 ── */
+.control-pane {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 22px 26px 40px;
+  /* 与好友管理/人物印象/异常处理同一条 1180 内容列：功能块各自成卡，整块居中。 */
+  display: grid;
+  grid-template-columns: minmax(0, 1180px);
+  justify-content: center;
+  align-content: start;
+}
+.control-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.control-head h2 { margin: 0 0 3px; font-size: var(--fs-xl); }
+.control-head span { font-size: var(--fs-xs); }
+.control-service-grid {
+  display: grid;
+  /* auto-fit + 220：1180 内容列里 5 个入口正好排满一行；auto-fill 会留一个空轨道，
+     第五张卡被挤到第二行，右半边空一大块。 */
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 9px;
+  margin-bottom: 16px;
+}
+.control-service {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 66px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  /* 卡片角色（同一页的 .update-deploy-summary 也是卡片）：用 --r-card，别落回 --r-sm。
+     --r-sm 是"小件"档，卡片用它会和下面对照表差 4px 圆角。 */
+  border-radius: var(--r-card);
+  background: var(--bg-2);
+  color: var(--text);
+  text-decoration: none;
+}
+.control-service:hover { border-color: var(--accent); background: var(--bg-3); }
+.control-service-mark {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-3);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+.control-service-copy { display: grid; min-width: 0; }
+.control-service-copy strong,
+.control-service-copy small { overflow-wrap: anywhere; }
+.control-service-copy strong { font-size: var(--fs-md); }
+.control-service-copy small { margin-top: 3px; color: var(--muted); font-size: var(--fs-2xs); }
+.control-service-state { font-size: var(--fs-2xs); white-space: nowrap; }
+.control-service-state.online { color: var(--green); }
+.control-service-state.offline { color: var(--red); }
+/* 旧架构服务没部署（不是故障）：走灰色，不再报警色 */
+.control-service-state.idle { color: var(--muted); }
+.control-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+/* 资产页已改用 .settings-card（见「设置卡片化」）：每个功能块自带 18px 内边距，
+   不再需要给扁平 control-section 补 12px 的左内缩。 */
+.control-section h3 { margin: 0 0 10px; font-size: var(--fs-md); }
+.control-section-title {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.control-section-title h3 { margin-bottom: 3px; }
+.control-section-title span { display: block; font-size: var(--fs-xs); }
+.control-key-list {
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  overflow: hidden;
+  background: var(--bg-2);
+}
+.control-key-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  width: 100%;
+  min-height: 54px;
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+}
+.control-key-row:last-child { border-bottom: 0; }
+.control-key-row:hover { background: var(--bg-3); }
+.control-key-row > span { display: grid; min-width: 0; }
+.control-key-row strong { font-size: var(--fs-sm); }
+.control-key-row small { margin-top: 2px; color: var(--muted); font-size: var(--fs-2xs); }
+.control-key-row b { color: var(--accent); font-size: var(--fs-xs); font-weight: 500; }
+.control-password-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: end;
+  gap: 9px;
+  margin-top: 12px;
+}
+.control-password-form label { display: grid; gap: 5px; min-width: 0; }
+.control-password-form label > span { color: var(--muted); font-size: var(--fs-sm); font-weight: 600; letter-spacing: .2px; }
+.control-password-form input { min-width: 0; }
+.control-password-form .btn { min-height: 34px; white-space: nowrap; }
+.control-result { min-height: 18px; margin-top: 8px; font-size: var(--fs-xs); }
+.control-result.success { color: var(--green); }
+.control-result.error { color: var(--red); }
+.update-deploy-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  /* 四格各自有 --bg-2 底色：不给外层圆角就是一条方角白条，与旁边的圆角卡片同屏很扎眼 */
+  border-radius: var(--r-card);
+  overflow: hidden;
+}
+.update-deploy-summary > div { min-width: 0; padding: 12px 14px; }
+.update-deploy-summary > div + div { border-left: 1px solid var(--border); }
+.update-deploy-summary span,
+.update-deploy-summary strong { display: block; overflow-wrap: anywhere; }
+.update-deploy-summary span { color: var(--muted); font-size: var(--fs-2xs); }
+.update-deploy-summary strong { margin-top: 4px; font-family: var(--mono); font-size: var(--fs-xs); }
+/* 更新进度行：更新在跑时显示当前阶段与已耗时，避免"点了立即更新没反应"的观感 */
+.update-deploy-progress {
+  display: flex; align-items: center; gap: 8px;
+  margin-top: 8px; padding: 8px 10px;
+  border: 1px solid var(--border); border-radius: var(--r-sm);
+  background: var(--hover);
+  font-size: var(--fs-sm); line-height: 1.5;
+}
+.update-deploy-progress .loading-spinner { width: 14px; height: 14px; border-width: 2px; flex: none; }
+.update-deploy-progress-text { min-width: 0; overflow-wrap: anywhere; }
+.update-deploy-progress-elapsed { color: var(--muted); flex: none; }
+.update-deploy-settings {
+  display: grid;
+  /* auto-fill：字段铺满整行宽度，不留右侧空带（此前 1fr/.5fr/auto 的组合
+     加上数字字段的 220px 限宽，整个表单挤在左半边） */
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  align-items: end;
+  gap: 9px;
+  margin-top: 12px;
+}
+.update-deploy-settings label { display: grid; gap: 5px; min-width: 0; }
+.update-deploy-settings label > span { color: var(--muted); font-size: var(--fs-xs); }
+.update-deploy-settings input { min-width: 0; width: 100%; }
+
+@media (max-width: 600px) {
+  .control-pane { padding: 16px; }
+  .control-service-grid { grid-template-columns: 1fr; }
+  .control-password-form { grid-template-columns: 1fr; }
+  .update-deploy-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .update-deploy-summary > div:nth-child(3) { border-left: 0; border-top: 1px solid var(--border); }
+  .update-deploy-summary > div:nth-child(4) { border-top: 1px solid var(--border); }
+  .update-deploy-settings { grid-template-columns: 1fr; }
+  .control-section-title {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .control-section-title .btn { align-self: flex-start; }
+}
+
+/* ── AI 资产观测 ── */
+.asset-pane {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 22px 26px 40px;
+}
+/* 资产页卡片跟内容区同宽，不再受设置页 1180 上限约束。 */
+.asset-pane .settings-card { max-width: none; }
+/* 好友管理 / 人物印象 / 异常处理整块居中，内容宽度取和插件目录相近的 1180：
+   标题、摘要、卡片左右留白一致，不贴内容区左缘。 */
+#friend-page,
+#identity-page,
+#incident-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1180px);
+  justify-content: center;
+  align-content: start;
+}
+.asset-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.asset-head h2 { margin: 0 0 3px; font-size: var(--fs-xl); }
+.asset-head > div > span { font-size: var(--fs-xs); }
+.asset-head-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.asset-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+/* 资产页的卡片与摘要卡之间留出与设置页一致的间隔；保存结果为空时不占高度。 */
+.asset-summary + .settings-card,
+.friend-save-result + .settings-card { margin-top: 14px; }
+.friend-save-result { margin: 8px 0 0; }
+.friend-save-result:empty { display: none; }
+.asset-summary-item {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  background: var(--bg-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.asset-summary-item:hover { border-color: var(--accent); background: var(--bg-3); }
+.asset-summary-item span,
+.asset-summary-item small { display: block; color: var(--muted); font-size: var(--fs-2xs); }
+.asset-summary-item strong { display: block; margin: 3px 0; font-size: var(--fs-xl); }
+.asset-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 16px 0 12px;
+}
+.asset-toolbar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.asset-toolbar-actions .asset-search { flex: 1; }
+.asset-toolbar-actions > .btn { flex: 0 0 auto; }
+.asset-kinds {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  /* 分段控件：外壳圆角 + 裁掉子按钮的方角（否则选中块会在两端戳出直角） */
+  border-radius: var(--r-sm);
+  overflow: hidden;
+}
+.asset-kinds button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 6px 11px;
+  cursor: pointer;
+}
+.asset-kinds button.active { background: var(--active); color: var(--accent); }
+.asset-search { display: flex; gap: 6px; min-width: 0; }
+.asset-search input { width: min(240px, 32vw); }
+.sticker-batch-list { display: grid; gap: 12px; max-height: 58vh; overflow: auto; margin-top: 12px; }
+.sticker-batch-progress { display: grid; gap: 6px; position: sticky; top: 0; z-index: 2; padding: 8px 0; background: var(--bg-2); }
+.sticker-batch-progress progress, .sticker-bulk-toolbar progress { width: 100%; min-height: 10px; accent-color: var(--accent); }
+.sticker-bulk-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px; margin: 10px 0; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-2); }
+.asset-sticker.selected { outline: 2px solid var(--accent); }
+.asset-sticker-select { position: absolute; z-index: 1; top: 8px; left: 8px; display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--r-input); background: var(--bg-2); box-shadow: 0 1px 5px #0003; }
+.sticker-batch-row { display: grid; grid-template-columns: minmax(96px, 160px) minmax(0, 1fr); gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-sm); }
+.sticker-batch-row > img { width: 100%; max-height: 180px; object-fit: contain; background: var(--bg-3); border-radius: var(--r-input); }
+.sticker-batch-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.sticker-batch-fields > label { display: grid; gap: 4px; }
+.sticker-batch-fields > label:first-child { display: flex; align-items: center; }
+.sticker-batch-fields input:not([type="checkbox"]), .sticker-batch-fields textarea { width: 100%; min-width: 0; }
+.sticker-batch-fields small { color: var(--muted); }
+@media (max-width: 640px) { .sticker-batch-row { grid-template-columns: 1fr; } .sticker-batch-row > img { max-height: 140px; } .sticker-batch-fields { grid-template-columns: 1fr; } }
+
+.asset-sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+.asset-sticker {
+  position: relative;
+  min-width: 0;
+  /* 卡片的动作区必须贴在底边：同一行里描述有长有短，flex 列 + margin-top:auto 才能让
+     「编辑/删除」在整行对齐（原来按内容自然流排，描述一行和五行差出一整行按钮的高度）。 */
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  background: var(--bg-2);
+}
+.asset-sticker-media {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  overflow: hidden;
+  background: var(--bg-3);
+  flex: 0 0 auto;
+}
+.asset-sticker-media img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.asset-sticker-body { padding: 8px; flex: 1; display: flex; flex-direction: column; }
+.asset-sticker-body strong,
+.asset-sticker-body > span,
+.asset-sticker-body small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+/* 标题与描述各最多两行：卡片高度不再由"最长的那条备注"决定（超出的全文仍在 title 里）。 */
+.asset-sticker-body strong {
+  font-size: var(--fs-sm);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.asset-sticker-body > span {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.asset-sticker-body small { margin-top: 6px; color: var(--faint); font-size: var(--fs-2xs); }
+.asset-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+  white-space: nowrap;
+}
+/* 贴底：描述短的卡片也把按钮压到与邻卡同一高度。 */
+.asset-sticker-body > .asset-actions { margin-top: auto; padding-top: 8px; }
+.asset-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.asset-tags span {
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+}
+/* 异常处理页的表格外壳。原来 markup 里写了 class="table-wrap" 但 **CSS 里根本没有这条规则** ——
+   于是它既不裁也不滚：820px 窗口下实测表格 1016px 撑出 758px 的卡片外面 258px
+   （虽然外层 .asset-pane 能横滚，但表格明显越出卡片边界，看着就是坏的）。
+   与 .asset-table-wrap / .usage-table-scroll 同一口径：外壳负责横向滚动。 */
+.table-wrap { overflow-x: auto; }
+
+.asset-table-wrap {
+  max-height: calc(100vh - 330px);
+  overflow: auto;
+  border: 1px solid var(--border);
+}
+.asset-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-xs);
+}
+.asset-table th,
+.asset-table td {
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.asset-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-3);
+  color: var(--muted);
+  font-weight: 500;
+}
+.asset-table td small { display: block; margin-top: 3px; color: var(--faint); }
+.asset-table .r { text-align: right; }
+/* 操作列：桌面端与 .asset-actions(flex-end) 右缘对齐；窄屏按钮改 flex-start，表头同步靠左。 */
+.asset-table th.actions-col { text-align: right; }
+@media (max-width: 600px) { .asset-table th.actions-col { text-align: left; } }
+.asset-table tr:last-child td { border-bottom: 0; }
+
+@media (max-width: 600px) {
+  .asset-head { flex-wrap: wrap; }
+  .asset-head-actions { width: 100%; }
+  .asset-toolbar-actions { width: 100%; align-items: stretch; flex-direction: column; }
+  .asset-toolbar-actions .asset-search { width: 100%; }
+  .asset-actions { justify-content: flex-start; }
+}
+
+.usage-wrap { max-width: 940px; margin: 0 auto; }
+.usage-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; gap: 12px; flex-wrap: wrap; }
+.usage-head h2 { font-size: var(--fs-xl); font-weight: 600; }
+.usage-days { display: flex; gap: 6px; }
+/* 五张统计卡片固定一行排开（估算成本 / 调用 / 搜索 / 输入 / 缓存命中率）。
+   minmax(0,1fr) 防止长数字把列撑爆；曾经第一张跨两列、五张卡占两行，
+   空间利用率低，已按需求改为一行。 */
+.usage-cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+/* 窗口太窄时退回自动换行，不把卡片压成纸条 */
+@media (max-width: 860px) {
+  .usage-cards { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
+}
+.usage-card { background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--r-input); padding: 14px 16px; min-width: 0; }
+.usage-card.accent { border-color: rgba(91,140,255,.45); background: rgba(91,140,255,.07); }
+.uc-label { font-size: var(--fs-sm); color: var(--muted); margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.uc-value { font-size: var(--fs-2xl); font-weight: 600; font-family: var(--mono); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 主指标（估算成本）靠 accent 描边/底色突出 —— 一行五列的布局里各卡同宽，
+   不再靠放大字号做视觉重心（大数字在长金额下会溢出卡片）。 */
+.uc-sub { font-size: var(--fs-xs); color: var(--muted); margin-top: 6px; }
+.usage-bar { height: 5px; background: var(--bg-3); border-radius: var(--r-pill); overflow: hidden; margin-top: 8px; }
+.usage-bar-fill { height: 100%; border-radius: var(--r-pill); background: var(--accent); }
+.usage-bar-fill.ok { background: var(--green); }
+.usage-note { font-size: var(--fs-sm); color: var(--muted); background: var(--bg-2); border: 1px solid var(--border);
+  border-radius: var(--r-sm); padding: 10px 12px; margin-bottom: 20px; line-height: 1.6; }
+.usage-h3 { font-size: var(--fs-md); font-weight: 600; margin: 22px 0 8px; color: var(--muted); }
+/* 表格基础：统一一份（此前有两处定义、padding 还不一致，合并后取更舒适的行高） */
+.usage-table {
+  width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--fs-sm);
+  background: var(--bg-2);
+  border: 1px solid var(--border); border-radius: var(--r-card); overflow: hidden;
+}
+/* border-collapse: collapse 时 border-radius 不生效（表头底色仍是方的，四个角会戳出白角）。
+   改成 separate + 0 间距后，把四角交给首末行/列单元格 —— 视觉与 collapse 一致，圆角才是圆的。
+   单元格的角比外框少 1px：外框有 1px 描边，内层用同一个值会在描边内侧多出一点白边。 */
+.usage-table > thead > tr:first-child > th:first-child,
+.usage-table > tr:first-child > :first-child { border-top-left-radius: calc(var(--r-card) - 1px); }
+.usage-table > thead > tr:first-child > th:last-child,
+.usage-table > tr:first-child > :last-child { border-top-right-radius: calc(var(--r-card) - 1px); }
+.usage-table > tbody > tr:last-child > :first-child,
+.usage-table > tr:last-child > :first-child { border-bottom-left-radius: calc(var(--r-card) - 1px); }
+.usage-table > tbody > tr:last-child > :last-child,
+.usage-table > tr:last-child > :last-child { border-bottom-right-radius: calc(var(--r-card) - 1px); }
+/* 设置页的模型表同样是"圆角面板里一张方角白表" */
+.model-rows-table { border-collapse: separate; border-spacing: 0; border-radius: var(--r-sm); overflow: hidden; }
+.model-rows-table > thead > tr:first-child > th:first-child { border-top-left-radius: calc(var(--r-sm) - 1px); }
+.model-rows-table > thead > tr:first-child > th:last-child { border-top-right-radius: calc(var(--r-sm) - 1px); }
+.model-rows-table > tbody > tr:last-child > :first-child { border-bottom-left-radius: calc(var(--r-sm) - 1px); }
+.model-rows-table > tbody > tr:last-child > :last-child { border-bottom-right-radius: calc(var(--r-sm) - 1px); }
+.usage-table th, .usage-table td {
+  padding: 8px 12px; text-align: left;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.usage-table th { color: var(--muted); font-weight: 500; background: var(--bg-3); }
+.usage-table tr:last-child td { border-bottom: none; }
+.usage-table .r, .usage-table th.r { text-align: right; font-family: var(--mono); }
+/* 名称列允许换行，其余列不换行 —— 长模型名不会撑爆布局，也不会被挤成竖排 */
+.usage-table td:first-child,
+.usage-table th:first-child {
+  white-space: normal; overflow-wrap: anywhere; min-width: 120px; max-width: 260px;
+}
+.usage-table td:not(:first-child):not(.r) { overflow: hidden; text-overflow: ellipsis; }
+/* 表头吸顶：长表格滚动时始终能看到列名 */
+.usage-table thead th { position: sticky; top: 0; z-index: 1; background: var(--bg-3); }

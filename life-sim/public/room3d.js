@@ -1,3 +1,4 @@
+import { showWeather } from './weather-label.js';
 import * as T from './three.module.js';
 import { RoomEnvironment } from './addons/RoomEnvironment.js';
 import { RoundedBoxGeometry } from './addons/RoundedBoxGeometry.js';
@@ -370,11 +371,20 @@ async function sync() {
     label.textContent = `${state.activityLabel}（心境：${state.moodTag || '温柔'}）` + (paused ? ' · 生活暂停' : '');
     markSubButtons(activeKey);
     if (following && desired !== activeKey) go(activeKey);
-    const isNight = state.period === 'night';
-    sun.intensity = isNight ? 0.65 : 2.55;
-    hemi.intensity = isNight ? 0.55 : 1.05;
-    warmLampBed.intensity = isNight ? 2.2 : 1.15;
-    warmLampDesk.intensity = isNight ? 1.9 : 1.05;
+    const air = state.atmosphere;
+    const day = air?.daylight ?? (state.period === 'night' ? 0 : 1);
+    const light = air?.light ?? 1;
+    const angle = ((air?.solarHour ?? air?.hour ?? 12) - 6) * Math.PI / 12;
+    sun.position.set(-6.5 * Math.cos(angle), 3 + 6.2 * day, 5.5);
+    sun.color.set(day < 0.1 ? 0x9cbcff : day < 0.65 ? 0xffbd8f : 0xfff1db);
+    vistaBackdrop.material.color.set(day < 0.1 ? 0x334363 : day < 0.65 ? 0xffb991 : 0xffffff)
+      .multiplyScalar(0.46 + 0.54 * light);
+    foamStrip.material.opacity = 0.14 + day * light * 0.58;
+    sun.intensity = (0.52 + day * 2.03) * light;
+    hemi.intensity = 0.55 + 0.5 * day * Math.sqrt(light);
+    warmLampBed.intensity = 2.2 - day * light * 1.05;
+    warmLampDesk.intensity = 1.9 - day * light * 0.85;
+    showWeather(label, air);
   } catch {
     label.textContent = '状态连接中断 · 保留当前场景';
   }
@@ -402,6 +412,7 @@ for (const b of document.querySelectorAll('[data-sub]')) {
         state = await r.json();
         const k = state.subActivity || b.dataset.sub;
         label.textContent = `${state.activityLabel}（心境：${state.moodTag || '温柔'}）`;
+        showWeather(label, state.atmosphere);
         markSubButtons(k);
         go(k);
         return;

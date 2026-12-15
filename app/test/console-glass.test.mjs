@@ -4,6 +4,7 @@
 // 这些效果靠 CSS 规则生效，而 happy-dom 既不跑 backdrop-filter、不跑 ::details-content，
 // 也不跑 color-mix，真正会出的事故是「这段 CSS 被删了 / 被后面的规则架空了 / 两处实现漂了」，
 // 那正好是文本层面能钉住的东西。
+import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,7 +12,7 @@ import { test } from 'node:test';
 
 const UI = path.resolve('ui');
 // 剥掉注释再断言：注释里为了讲清来龙去脉会原样引用被禁的写法（本仓库踩过这个坑）
-const CSS = fs.readFileSync(path.join(UI, 'style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const CSS = readConsoleCss().replace(/\/\*[\s\S]*?\*\//g, '');
 const DOM_UTIL = fs.readFileSync(path.join(UI, 'core', 'dom-util.js'), 'utf8');
 const PANEL = fs.readFileSync(path.join(UI, 'pages', 'settings-appearance.js'), 'utf8');
 const BOOT = fs.readFileSync(path.join(UI, 'index.html'), 'utf8');
@@ -128,7 +129,7 @@ test('CSS：禁止回去用“透明 border + background-clip: border-box 的渐
   assert.equal(/linear-gradient\(180deg, var\(--glass-edge/.test(rule), false,
     '描边不许再做成渐变层，厚度由三条 inset 高光承担');
   assert.ok(/background-clip:\s*padding-box;/.test(rule), '背景层只 clip 到 padding-box');
-  assert.ok(/那个技法只在填充不透明时成立/.test(fs.readFileSync(path.join(UI, 'style.css'), 'utf8')),
+  assert.ok(/那个技法只在填充不透明时成立/.test(readConsoleCss()),
     '表面规则附近要留下这个坑的说明，否则下一个人会当成“少了渐变描边”再加回去');
 });
 
@@ -226,7 +227,7 @@ test('CSS：玻璃表面清单只收最外层，绝不同时收父子两层', ()
     '.kpi 现在是 .kpi-grid 里面的分格：两层都玻璃会踩嵌套 backdrop-filter');
   assert.equal(head.includes('.collapsible'), false,
     '.collapsible 常在 .panel 里面，同上');
-  assert.ok(/嵌套是这里最容易踩的坑/.test(fs.readFileSync(path.join(UI, 'style.css'), 'utf8')),
+  assert.ok(/嵌套是这里最容易踩的坑/.test(readConsoleCss()),
     '表面规则上方要保留"不许嵌套"的说明，否则下一个人会再加回去');
 });
 
@@ -290,7 +291,7 @@ test('CSS ↔ JS：列表行退场的时长必须两处一致', () => {
   const m = DOM_UTIL.match(/const LEAVE_MS = (\d+);/);
   assert.ok(m, 'ui/core/dom-util.js 里找不到 LEAVE_MS');
   const durSlow = CSS.match(/--dur-slow: (\d+)ms/);
-  assert.ok(durSlow, 'style.css 里找不到 --dur-slow');
+  assert.ok(durSlow, '控制台样式表 里找不到 --dur-slow');
   assert.equal(Number(m[1]), Number(durSlow[1]),
     `LEAVE_MS(${m[1]}) 与 --dur-slow(${durSlow[1]}ms) 不一致：JS 等的就是那条动画，`
     + '短了会看到行被切一半，长了会看到一行卡着不动');

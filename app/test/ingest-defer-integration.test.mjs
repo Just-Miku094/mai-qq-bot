@@ -216,7 +216,7 @@ test('转发展开超时：保留占位符并放行，不永久卡住', async ()
 });
 
 test('handled 收尾必须 ack（源码锚点，防止群游戏/管理员命令又回 pending）', () => {
-  const source = fs.readFileSync(new URL('../src/console/app.js', import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL('../src/console/ingress.js', import.meta.url), 'utf8');
   assert.match(source, /reason === 'handled' \? \{ state: 'acked' \}/);
   assert.match(source, /recordOnly \? `\$\{chatKey\}#backlog` : chatKey/);
   assert.match(source, /ingestStopping\) return Promise\.resolve\(\)/);

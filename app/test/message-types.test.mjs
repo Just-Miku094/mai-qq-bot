@@ -161,7 +161,7 @@ test('提示词：表情包总开关关闭时不再教 send_sticker / list_stick
 });
 
 test('入站：自动展开受开关控制，被 @ 时强制展开（锚点：这段在 console 的事件处理里，单测拿不到）', () => {
-  const app = src('src/console/app.js');
+  const app = src('src/console/ingress.js');
   assert.ok(app.includes('const autoExpand = cfgNow.messageTypes?.expandForward !== false || mentionsSelf;'),
     '入站判定要同时看配置与"是否被 @"');
   assert.ok(app.includes('if (segments && looksForward && event.message_id != null && autoExpand) {'),

@@ -1,0 +1,275 @@
+/* ══════════════════════════════════════════════════════════════
+   「平台能力」页（2026-10-07 重塑）
+   ══════════════════════════════════════════════════════════════
+   结构：能力卡片（分组）→ 卡片内逐项（checkbox + 标签 + 工具 chip）→ 配额表 → 按群覆盖面板。
+   要解决的问题（用户："这个平台能力控制台做的好丑"）：
+     - 工具名原来塞在标签行括号里，一长串把标签挤没了 → 改成单独一行 mono chip，标签行只留一句话；
+     - 配额/按群覆盖原来用内联样式排的行，列对不齐 → 改成表格 / 网格，标签列左对齐；
+     - 整页没有分组边界，十五行开关连成一片 → 每组一张卡片（.plat-card）。
+   用色与圆角沿用全局 token，不再新增颜色；"默认关"复用 .chip.warn。
+*/
+.plat-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r-card);
+  background: var(--bg-2);
+  padding: 2px 14px 6px;
+  margin: 0 0 14px;
+}
+.plat-card-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 10px 0 2px;
+}
+.plat-card-title { font-size: var(--fs-md); font-weight: 600; margin: 0; color: var(--text); }
+.plat-card-note { font-size: var(--fs-xs); color: var(--faint); }
+
+.plat-row {
+  display: grid;
+  /* 第一列原来是写死的 18px（给老的原生复选框留的宽）。开关变成 44px 之后那一列会"溢出"，
+     标签被挤到紧贴开关 —— 改成 auto，由控件自己决定列宽。 */
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 12px;
+  align-items: start;
+  padding: 8px 0;
+  border-top: 1px dashed var(--border);
+}
+/* 卡片里第一行紧跟在标题后面：去掉它顶上那条虚线（nth-of-type 数的是元素类型，会数到标题上） */
+.plat-card-head + .plat-row { border-top: 0; }
+.plat-row input[type="checkbox"] { margin: 2px 0 0; }
+.plat-row-main { min-width: 0; }
+.plat-label { font-size: var(--fs-md); color: var(--text); cursor: pointer; }
+.plat-tools { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; min-height: 18px; }
+.plat-tool {
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  line-height: 1.75;
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.plat-tools-empty { font-size: var(--fs-xs); color: var(--faint); }
+.plat-sub { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 7px; }
+.plat-sub > label { font-size: var(--fs-sm); color: var(--muted); }
+.plat-select {
+  padding: 4px 8px;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  outline: none;
+}
+.plat-select:focus { border-color: var(--accent); }
+
+.plat-quota-table { width: 100%; border-collapse: collapse; margin: 4px 0 2px; }
+.plat-quota-table th {
+  text-align: left;
+  font-size: var(--fs-xs);
+  font-weight: 500;
+  color: var(--faint);
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.plat-quota-table td {
+  padding: 6px 8px;
+  border-bottom: 1px dashed var(--border);
+  font-size: var(--fs-sm);
+  vertical-align: middle;
+}
+.plat-quota-table tr:last-child td { border-bottom: 0; }
+.plat-quota-table input[type="number"] { width: 84px; padding: 4px 8px; font-size: var(--fs-sm); }
+.plat-quota-used { font-family: var(--mono); font-size: var(--fs-xs); color: var(--muted); }
+
+.plat-panel { border: 1px solid var(--border); border-radius: var(--r-input); background: var(--bg); padding: 10px 12px 6px; }
+.plat-panel-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.plat-panel-head > label { font-size: var(--fs-sm); color: var(--muted); }
+.plat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 22px; margin-top: 6px; }
+.plat-grid-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 0;
+  border-top: 1px dashed var(--border);
+  min-width: 0;
+}
+.plat-grid-row:nth-child(1), .plat-grid-row:nth-child(2) { border-top: 0; }
+.plat-grid-row > label {
+  font-size: var(--fs-sm);
+  color: var(--text);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 窄屏：网格塌成一列，第一行的虚线也要回来 */
+@media (max-width: 760px) {
+  .plat-grid { grid-template-columns: minmax(0, 1fr); }
+  .plat-grid-row:nth-child(2) { border-top: 1px dashed var(--border); }
+}
+
+/* ══════════════════════════════════════════════════════════════
+   「总览」页 + 通用卡片系统（2026-10-08）
+   ══════════════════════════════════════════════════════════════
+   设计口径（对齐参照物 SnowLuma 控制台，但不照搬）：
+     · 一屏三层：KPI 卡（数字）→ 两栏面板（连接 / 最近异常）→ 面板（用量走势 / 主机资源）；
+     · 卡片统一 12px 圆角 + 1px 边框 + 极轻阴影；悬浮只做 1px 位移，不做发光；
+     · 数字用等宽字体（--mono）并放大，标签小字灰色 —— 一眼能读出"多少"；
+     · 强调色只用在：选中态、关键 chip、图表柱；其余一律中性灰。
+   这些类（.panel/.kpi/.stat/.meter/.feed/.bars）不只总览页用，后续页面统一往这套上靠。
+*/
+/* 与「控制 / 资产 / 用量 / 插件」同一套内边距：这几页是并列的一级页签，切页时标题与
+   卡片如果各差 4px，看起来就是整列内容在左右跳。（2026-10-19 实测：总览 20/22，其余 22/26） */
+.overview-pane { flex: 1; min-width: 0; overflow-y: auto; padding: 22px 26px 40px; }
+
+.pane-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.pane-head h2 { margin: 0; font-size: var(--fs-xl); font-weight: 650; letter-spacing: .01em; }
+.pane-sub { margin-top: 4px; font-size: var(--fs-sm); color: var(--muted); }
+.pane-head .btn { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ── 值班台：一页只留两级表面 + 细线（2026-10-09）────────────────
+   原来每个内容块都套一张卡（描边 + 圆角 + 底色）—— 那是 SaaS 卡片套件的默认款：
+   一屏十张同款卡片，扫起来没有层级，只有重复。改成：
+     · 表面只两级：底（--bg）与浮起（--bg-2）；KPI 那一行整体**算一块**浮起表面。
+     · 块与块之间用 1px 细线分层，而不是各自描边 + 各自圆角。
+   细线用“格子自己的左/上投影”画进 1px 的缝里，**不是**把容器底色当线：后者在 auto-fit
+   换行时，最后一行没铺满的那半格会露出一块线色的空白（2026-10-09 窄窗口实测）。
+   只画左/上、不画右/下：右/下边就是容器描边，再画一层会叠成双线。 */
+.kpi-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 1px; margin-bottom: 16px;
+  background: var(--bg-2);            /* 空出来的格子也是"表面"，不是线色 */
+  border: 1px solid var(--border); border-radius: var(--r-card);
+  overflow: hidden;                    /* 让圆角把四角裁干净 */
+}
+.kpi {
+  background: var(--bg-2); padding: 13px 15px 14px; min-width: 0;
+  box-shadow: -1px 0 0 var(--border), 0 -1px 0 var(--border);
+  transition: background-color var(--dur-interaction) var(--ease-in-out);
+}
+.kpi-head { display: flex; align-items: center; gap: 7px; color: var(--muted); }
+.kpi-ico { display: inline-flex; color: var(--accent); }
+/* "机器人"那张卡的图标走冷青 —— 它是这张台面上"那个会说话的东西"的身份证，与 --voice 同口径 */
+#kpi-bot .kpi-ico { color: var(--voice); }
+.kpi-label { font-size: var(--fs-sm); }
+.kpi-value { margin-top: 7px; font-family: var(--mono); font-size: var(--fs-2xl); font-weight: 650; line-height: 1.15; display: flex; align-items: center; gap: 6px; }
+.kpi-unit { font-size: var(--fs-sm); font-weight: 500; color: var(--muted); }
+.kpi-sub { margin-top: 6px; font-size: var(--fs-xs); color: var(--muted); line-height: 1.5; }
+
+/* min(320px, 100%)：窄屏（内容宽度 <320px）时不让固定最小值把网格撑出容器 12px */
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 14px; margin-bottom: 14px; }
+.grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; }
+
+/* 内容块＝细线分节（不再是"每块一张卡"）。横向内边距归零、只留纵向节奏；
+   因此密度档位对 .panel 也只改纵向（见下面 [data-density] 那两条）。 */
+.panel { border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; padding: 14px 18px 15px; margin-bottom: 0; }
+.grid-2 > .panel { margin-bottom: 0; }
+.panel-head { display: flex; align-items: flex-start; gap: 9px; margin-bottom: 11px; }
+/* 带图标的标题：图标占 16px + 9px 间距，正文再缩进 25px 就和标题左缘对齐（此前正文是贴边的）。 */
+.panel:has(.panel-ico) .panel-body { padding-left: 25px; }
+.panel-ico { display: inline-flex; color: var(--muted); margin-top: 1px; }
+.panel-titles { min-width: 0; flex: 1; }
+.panel-titles h3 { margin: 0; font-size: var(--fs-md); font-weight: 600; }
+.panel-sub { margin-top: 3px; font-size: var(--fs-xs); color: var(--muted); }
+.panel-actions { flex-shrink: 0; font-size: var(--fs-sm); }
+.panel-link { color: var(--accent); text-decoration: none; }
+/* 行内文字按钮：用在提示句子里（"统一在…里配置 去设置"），不带边框与内边距 */
+.link-btn { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); cursor: pointer; }
+.link-btn:hover { text-decoration: underline; }
+.panel-link:hover { text-decoration: underline; }
+.panel-body { min-width: 0; }
+
+/* 首启体检：一行一项，完成项只换标记颜色，不整行变绿（避免把注意力从"还没做的"上带走） */
+.setup-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.setup-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 12px; border-radius: var(--r-md);
+  border: 1px solid color-mix(in srgb, var(--muted) 20%, transparent);
+  background: color-mix(in srgb, var(--bg-2) 76%, transparent);
+}
+.setup-row .setup-mark {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; flex: 0 0 auto; border-radius: 50%;
+  color: var(--muted); background: color-mix(in srgb, var(--muted) 12%, transparent);
+}
+.setup-row.is-done .setup-mark { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
+.setup-row .setup-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.setup-row .setup-label { font-size: var(--fs-sm); font-weight: 600; }
+.setup-row .setup-detail { font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
+.setup-row .setup-action { flex: 0 0 auto; }
+.setup-row .setup-action .btn { white-space: nowrap; }
+
+.kv { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 7px 10px; margin: 0; font-size: var(--fs-sm); }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.kv a { color: var(--accent); text-decoration: none; }
+.kv a:hover { text-decoration: underline; }
+
+.feed { list-style: none; margin: 0; padding: 0; font-size: var(--fs-sm); }
+.feed li { display: flex; align-items: baseline; gap: 8px; padding: 6px 0; border-top: 1px dashed var(--border); }
+.feed li:first-child { border-top: 0; padding-top: 0; }
+.feed-time { font-family: var(--mono); font-size: var(--fs-xs); color: var(--muted); flex-shrink: 0; }
+.feed-text { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.meter { height: 6px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--text) 12%, var(--bg-3)); overflow: hidden; margin-top: 8px; }
+.meter-fill { height: 100%; border-radius: var(--r-pill); background: var(--accent); transition: width var(--dur-slow) var(--ease-out-quart); }
+.meter.warn .meter-fill { background: var(--orange); }
+.meter.bad .meter-fill { background: var(--red); }
+
+.stat { min-width: 0; }
+.stat-label { font-size: var(--fs-xs); color: var(--muted); }
+.stat-value { margin-top: 5px; font-family: var(--mono); font-size: var(--fs-xl); font-weight: 600; }
+.stat-sub { margin-top: 6px; font-size: var(--fs-xs); color: var(--muted); }
+
+.bars { display: flex; align-items: flex-end; gap: 10px; height: 96px; padding-top: 4px; }
+.bars-col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; }
+.bars-bar { width: 100%; max-width: 46px; border-radius: var(--r-sm) var(--r-sm) 2px 2px; background: color-mix(in srgb, var(--text) 12%, var(--bg-3)); border: 1px solid color-mix(in srgb, var(--text) 16%, var(--border)); transition: background var(--dur-interaction) var(--ease-in-out); }
+.bars-bar.on { background: var(--accent-border); border-color: var(--accent-border); }
+.bars-x { margin-top: 6px; font-family: var(--mono); font-size: var(--fs-2xs); color: var(--faint); white-space: nowrap; }
+
+.chip.bad { color: var(--red); border-color: rgba(255, 107, 107, .45); background: rgba(255, 107, 107, .08); }
+
+/* 设置侧栏分组标题（2026-10-08）：17 个分区平铺太劝退，按组归位。
+   这一层保留分组标题：它是一页之内的二级导航，项多、且不带说明行，标题是它唯一的结构。 */
+.settings-menu-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 16px 0 5px;
+  padding: 11px 10px 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  letter-spacing: .08em;
+  color: var(--muted);
+  text-transform: none;
+  user-select: none;
+}
+.settings-menu-group::before {
+  content: '';
+  width: 3px;
+  height: 10px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  opacity: .7;
+  flex: none;
+}
+.settings-menu-group:first-child { margin-top: 2px; padding-top: 0; border-top: 0; }
+
+:root .chat-actions { margin-top: 8px; display: flex; gap: 8px; align-items: center; }
+:root .chat-row { display: flex; gap: 8px; align-items: flex-start; }
+:root .chat-toolbar { margin: 0 0 8px; flex-wrap: wrap; }
+:root .chat-weight-large { flex: 30; }
+:root .chat-weight-medium { flex: 28; }
+:root .chat-weight-small { flex: 12; }
+:root .feature-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+:root .feature-long-text { min-height: 160px; }
+:root .feature-title { margin: 0 0 4px; color: var(--text); font-size: var(--fs-lg); font-weight: 650; letter-spacing: .2px; }
+:root .moment-actions { display: flex; gap: 8px; margin-top: 6px; }
+:root .moment-caption { margin: 6px 0 10px; font-size: var(--fs-sm); }
+:root .moment-edit-area { display: block; width: 100%; }

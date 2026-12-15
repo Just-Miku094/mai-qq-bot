@@ -12,7 +12,7 @@
 //
 // 我们不用动画库：一个绝对定位的 .side-pill 同时承载底块与左缘条，换项时用
 // translateY/height 过渡滑过去。曲线取那条 spring 的立方贝塞尔近似
-// （ζ = 32 / (2·√380) ≈ 0.82 → 约 4% 过冲、~0.42s 落定），token 见 style.css 的 --ease-side-spring。
+// （ζ = 32 / (2·√380) ≈ 0.82 → 约 4% 过冲、~0.42s 落定），token 见 styles/navigation.css 的 --ease-side-spring。
 //
 // 关闭动效（外观面板的"关闭全部动效"/"减少动效"）时，CSS 里那两条过渡会被关掉，滑块直接落位。
 'use strict';

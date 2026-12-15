@@ -160,8 +160,8 @@ function archive(src, rel) {
 const DEFAULT_MAX_IMPRESSIONS = 50;
 const DEFAULT_RETENTION_DAYS = 0;
 
-export function memoryLimits() {
-  const cfg = getConfig().memory || {};
+export function memoryLimits(config = getConfig()) {
+  const cfg = config.memory || {};
   const max = Math.max(5, Math.min(200, Math.round(Number(cfg.maxImpressionsPerPerson) || DEFAULT_MAX_IMPRESSIONS)));
   const days = Math.max(0, Math.min(3650, Math.round(Number(cfg.impressionRetentionDays ?? DEFAULT_RETENTION_DAYS) || 0)));
   return { max, days };

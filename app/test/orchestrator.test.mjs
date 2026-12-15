@@ -1038,6 +1038,30 @@ describe('Orchestrator', () => {
     assert.equal([...user.matchAll(/stickerId：/g)].length, 10, '条数按配置取满');
   });
 
+  it('同一群友临时要求打字时撤下语音工具，明确改口后恢复', async (t) => {
+    const { cfg, runner, store } = fixture(t);
+    cfg.tts = { enabled: true, provider: 'openai', baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'test', model: 'tts-1', voice: 'alloy' };
+    setRuntimeConfig(cfg);
+    let body;
+    globalThis.fetch = async (_url, options) => {
+      body = JSON.parse(options.body);
+      return Response.json({ choices: [{ message: { content: 'done' } }], usage: { total_tokens: 10 } });
+    };
+    let mid = 0;
+    for (const [text, enabled] of [['先只打字，我在开会', false], ['我回来了', false], ['现在想听你的声音', true]]) {
+      body = null;
+      store.appendIncoming('group:1', { mid: ++mid, text, senderId: '42', mentionsSelf: true });
+      await runner.wake('group:1');
+      assert.ok(body?.tools, text);
+      const names = body.tools.map(t => t.function?.name);
+      assert.equal(names.includes('send_voice'), enabled, text);
+      if (!enabled) {
+        assert.ok(!names.includes('send_qq_voice'));
+        assert.match(JSON.stringify(body.messages), /本轮如需回应请用文字/);
+      }
+    }
+  });
+
   it('语音回复/提醒关掉时：工具表与提示词同步撤（send_voice 必失败、remind 不会被派发）', async (t) => {
     const { cfg, runner, append } = fixture(t);
     cfg.tts = { ...(cfg.tts || {}), enabled: false };       // 语音回复关（出厂默认就是关）
@@ -2399,11 +2423,12 @@ it('换卡后 24 小时内，历史与交接口径会说明"旧口癖不作数"'
   });
 
   it('锚点（2026-10-10 反馈）：提醒走"逐字"框架，话术真源在 reminders.buildReminderNote', () => {
-    const orch = fs.readFileSync(new URL('../src/core/orchestrator.js', import.meta.url), 'utf8');
+    const orch = fs.readFileSync(new URL('../src/core/turn-executor.js', import.meta.url), 'utf8');
     assert.ok(orch.includes("const isReminderNote = String(wakeNote).startsWith('【定时提醒】');"), '要有提醒专用分支');
     assert.ok(orch.includes('? `${safeSlice(String(wakeNote), 600)}\\n`'), '提醒 note 要逐字进入（不套"给自己留过话"框架）');
     assert.ok(orch.includes('把提醒自然地说出来即可；说完就结束'), '提醒分支要有自己的收尾语');
-    assert.ok(orch.includes('buildReminderNote(batch.map((pair) => pair.it), { now })') && orch.includes('reminderNoteCost(item)'),
+    const runner = fs.readFileSync(new URL('../src/core/proactive-runner.js', import.meta.url), 'utf8');
+    assert.ok(runner.includes('buildReminderNote(batch.map((pair) => pair.it), { now })') && runner.includes('reminderNoteCost(item)'),
       '话术与预算要共用 reminders 的唯一实现');
     assert.ok(orch.includes('triggerEntries: (triggerEntries || []).map'),
       '工具 ctx 要带本轮触发消息（remind 的 from 兜底要用）');
@@ -2732,7 +2757,7 @@ describe('proactiveCandidates（冷场开话题挑会话）', () => {
   });
 
   it('生产路径把 canWake 接到 canRun，候选选择不绕过白名单', () => {
-    const src = fs.readFileSync(new URL('../src/core/orchestrator.js', import.meta.url), 'utf8');
+    const src = fs.readFileSync(new URL('../src/core/proactive-runner.js', import.meta.url), 'utf8');
     assert.match(src, /canWake: \(chatKey\) => canRun\(chatKey\)/);
   });
 

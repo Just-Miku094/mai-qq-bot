@@ -199,6 +199,9 @@ test('守卫：地址指向别家却只填了模型 Key → 拒绝并说明原�
     const res = await tool('generate_image').execute(f.ctx, { prompt: 'x' });
     assert.equal(res.isError, true);
     assert.match(res.content, /不是同一家/);
+    assert.equal(res.code, 'IMAGE_AUTH_HOST_MISMATCH');
+    assert.doesNotMatch(res.content, /model-key|elsewhere\.example|gateway\.example/);
+    assert.deepEqual(f.sends, []);
     assert.equal(called, false, '守卫必须在发请求之前拦住');
   } finally {
     globalThis.fetch = realFetch;

@@ -10,6 +10,7 @@
 // 行为规则全部移植自 qq-bridge 的二代仿真 preset（qq-chat-v2），去掉了
 // 沉睡/唤醒/等待机制（由编排器的"已读/未读驱动"取代）。
 
+import { turnContinuity } from './turn-continuity.js';
 import { readFileSync } from 'node:fs';
 import { asrAvailable, getConfig, imageGenAvailable } from '../core/config.js';
 import { platformGateAllowed, platformQuotaLimit, privateFileMaxKiB } from '../core/platform-gates.js';
@@ -34,6 +35,7 @@ import { formatFullTime, formatShortTime, quotePrefixFor, safeSlice, sanitizeUse
 import { filterBlockedHistory } from '../core/blocklist.js';
 import { displayNameOf } from '../core/display-name.js';
 import { voiceForPersona } from '../personas.js';
+import { reactionText } from '../onebot/sticker-reactions.js';
 import { buildStickerContext, buildStickerStrategyHint } from '../onebot/stickers.js';
 
 // ── 系统提示 ─────────────────────────────────────────────────────────────
@@ -187,9 +189,9 @@ function notModerator(grounded = false) {
   ].join('\n');
 }
 
-function quoteAndAt(cardFirst = false) {
+function quoteAndAt() {
   return [
-        '【引用回复：该引就引】',
+    '【引用回复：该引就引】',
     '- 你回的是聊天记录里某条具体消息（不是紧跟最新一条）时，**必须**在 send_message 里带 replyToMessageId，值就是那条消息前面的 #数字。隔了几条才接话、接的是更早那句、群里同时在聊两三个话题，都算。',
     '- 只有在这些情况可以不带：①你要回的就是最后一条、中间没人插话；②你在顺着自己刚说的话继续往下讲；③对方明确 @ 了你或引用了你，指向已经很清楚。',
     '- 连发几条分别回不同的人/不同的话时，每条各带它对应的 replyToMessageId（灰条只显示在第一条气泡上，后面几条跟着走，不用重复传）。',
@@ -288,7 +290,7 @@ function runGuidance(cardFirst = false) {
   ].join('\n');
 }
 
-function qqSceneRules(grounded = false, platform = null, chatKey = '', cardFirst = false) {
+function qqSceneRules(grounded = false, platform = null, chatKey = '', cardFirst = false, textOnly = false) {
   const cfg = getConfig();
   const vision = visionEnabled(cfg);
   // 视频画面还能再被「消息类型」页单独关掉（省一次抽帧 + 一次视觉调用）。
@@ -366,7 +368,7 @@ function qqSceneRules(grounded = false, platform = null, chatKey = '', cardFirst
         : '- 想表达情绪时可以用 send_face 发 QQ 系统表情（如 微笑 / 得意 / 流泪 / 玫瑰 / 汪汪）；一条只能一个表情、不能带文字。接梗、被逗笑、吐槽、无语、自嘲时，优先想一下有没有贴切的表情，该用就用，别连着刷。');
     }
     if (collectOn && canViewImages) {
-      stickerBits.push(`- 图库可以自己攒：别人发的表情包会自动进库（不用你操心）；你也可以主动存——看到有意思、能当表情用的图，先 get_message_images 看一眼，确认好玩就用 collect_sticker 存进去（顺手写一句备注）。${canViewStickers ? '库里没备注的图，用 list_stickers 找、get_sticker_image 看，再用 sticker_note 补一句备注，以后用 send_sticker 发更准。' : '看不到图的条目不会出现在清单里，也先不要给它编备注；按已有备注名挑选即可。'}挑真的会用的存，别什么都收。`);
+      stickerBits.push(`- 图库可以自己攒：只考虑这个会话里反复出现、以后真能接话的表情。主动收藏前先用 get_message_images 看清，再用 collect_sticker 提交；多图需明确 imageIndex。未成功就别说已收藏，也别催人重发。${canViewStickers ? '库里没备注的图，用 list_stickers 找、get_sticker_image 看，再用 sticker_note 补一句备注，以后用 send_sticker 发更准。' : '看不到图的条目不会出现在清单里，也先不要给它编备注；按已有备注名挑选即可。'}挑真的会用的存，别什么都收。`);
     } else if (stickerOn && canViewStickers) {
       stickerBits.push('- 图库里的表情可以挑着用：list_stickers 找、get_sticker_image 看、sticker_note 补备注，发的时候 send_sticker 传备注名。');
     } else if (stickerOn) {
@@ -402,7 +404,7 @@ function qqSceneRules(grounded = false, platform = null, chatKey = '', cardFirst
   {
     const bits = [];
     if (gate('ocr')) bits.push('图上文字优先直接视觉看图读懂；仅在视觉关闭或超糊字需核对时再用 read_image_text 兜底');
-    if (!isPrivate && gate('qqVoice')) {
+    if (!textOnly && !isPrivate && gate('qqVoice')) {
       // 音色被控制台固定时不再教"先拿角色列表"那一步（模型只需要给 text；
       // 教了反而会多一次没必要的列表调用、还可能自作主张换音色）。
       // 两条语音路都在时补一条择一规则：审计发现两处分开教、没有规则，模型只能自己猜
@@ -664,8 +666,8 @@ function adminIdentityLine(cfg, cardFirst = false, hasRoleText = true) {
   return lines.join('\n');
 }
 
-function stickerPromptBlock(entries, { chatKey = '', now = 0 } = {}) {
-  if (!Array.isArray(entries) || !entries.length) return '';
+function stickerPromptBlock(entries, { chatKey = '', now = 0, reaction = '', continuation = false } = {}) {
+  if (!Array.isArray(entries) || !entries.length || (continuation && !reaction)) return '';
   // 省 Token 模式下调小清单条数（关闭时上限为 null，取用户设置）；
   // 非正数/坏值按默认 3 处理（Issue #86：每轮只给 3–5 个候选，完整清单用 list_stickers）。
   const stickerCap = tokenSaverCapsOf(getConfig())?.promptMaxStickers;
@@ -675,7 +677,7 @@ function stickerPromptBlock(entries, { chatKey = '', now = 0 } = {}) {
     entries,
     cappedByTokenSaver(wantStickers > 0 ? wantStickers : 3, stickerCap),
     // 这里必须读 getConfig()：调用方可能只传了 persona（没有 api / sticker 字段）。
-    { vision: stickerVisionEnabled(), rotationSeed, now }
+    { vision: stickerVisionEnabled(), rotationSeed, now, reaction, continuation }
   ) || '';
 }
 
@@ -688,6 +690,7 @@ export function buildSystemPrompt({
   // 平台能力门控：orchestrator 传**本次会话**的平台配置与 chatKey（按群覆盖要和工具表同判），
   // 不传时按全局配置、无会话（旧调用方/测试仍然能用）。
   platform: platformOverride = null,
+  textOnly = false,
   chatKey = ''
 } = {}) {
   const cfg = persona ?? getConfig().persona;
@@ -744,13 +747,13 @@ export function buildSystemPrompt({
     ...(voice ? ['', voice] : []),
     ...(cardFirst ? [] : ['', notAQueue(), '', humanRhythm(), ...(isPrivate ? [] : ['', notModerator(grounded)])]),
     '',
-    quoteAndAt(cardFirst),
+    quoteAndAt(),
     '',
     memoryRules(identityPilotAvailable, friendProposalAvailable),
     '',
     stickerRules(grounded, cardFirst),
     '',
-    qqSceneRules(grounded, platformOverride, chatKey, cardFirst),
+    qqSceneRules(grounded, platformOverride, chatKey, cardFirst, textOnly),
     '',
     reportBan(),
     '',
@@ -782,7 +785,7 @@ export function buildSystemPrompt({
       gameLines.push('- 群友说「提醒我 / 到点叫我 / 明天 9 点提醒 X」时，用 remind 落一条（时间用 HH:MM 或多少分钟后；这是持久化承诺，重启也不丢）。到点你会被唤醒、用你的口吻说出来；改主意用 remind cancel。是「A 让你提醒 B」时（"12 点提醒他吃饭"），to 填 B、from 填 A —— 到点才说得清是谁请你提醒谁，别让被提醒的人以为是自己设的。');
     }
     gameLines.push('- 群友让你"以后叫他 X / 别喊群名片、喊 X"时，用 set_member_note 记下（QQ 号 + 称呼；不确定号码先 get_group_member_list 查）——之后你在聊天记录、成员列表里看到的这个人都会用这个称呼，群名片改了它也不变。');
-    if (ttsConfigured(cfgNow)) {
+    if (!textOnly && ttsConfigured(cfgNow)) {
       gameLines.push(cardFirst
         ? '- 发语音用 send_voice（是否用语音完全由你自主决定：声音比纯打字更能传递温度与灵气——真心鼓励或安慰正受挫/默默努力的朋友、和熟人幽默互怼开玩笑、深夜耳语哄睡或轻哼小调、或对方想听你声音时，都很适合亲口发条短语音；正经排错/查资料仍利落打字）。默认说纯正日语、自称ボク（对方指定中文时切中文，平时打字用中文）；说日语时顺手填 meaning 记下简短中文大意（不发到 QQ、专防自己忘），平时别生硬自配字幕，若朋友听完夸好听却说听不懂日语，就温柔或俏皮把刚才那句心意讲给他听。emotion 可选 encouraging/teasing/humming/whisper/soft/playful，防风控铁律单条纯口语严格 ≤80 字（1~2 句），绝不念长段。'
         : `- 发语音用 send_voice（是否用语音由你自主看心情决定，默认说自然日语口语，文字聊天照旧用中文）；防风控硬上限单条 ≤80 字（1~2 句短口语），无论自己想说还是别人给的文本都绝不念长文段。`);
@@ -1271,12 +1274,11 @@ export function buildUserPrompt(ctx) {
     if (drift) parts.push(drift);
   } catch { /* 统计失败绝不影响本轮 */ }
 
-  // 表情候选是清单，lifecycle 续接不重复；游戏状态是实时状态，必须每轮更新
-  //（否则 lifecycle 中途开局的局，模型直到翻篇都不知道）。
-  if (!lifecycleContinuation) {
-    const stickerCtx = stickerPromptBlock(ctx.stickerEntries, { chatKey: ctx.chatKey, now });
-    if (stickerCtx) parts.push(stickerCtx);
-  }
+  // 续接只提示本轮匹配的表情，游戏状态仍每轮更新。
+  const stickerCtx = stickerPromptBlock(ctx.stickerEntries, {
+    chatKey: ctx.chatKey, now, reaction: reactionText(ctx), continuation: lifecycleContinuation
+  });
+  if (stickerCtx) parts.push(stickerCtx);
   if (ctx.gameContext) parts.push(String(ctx.gameContext));
 
   // 技能只给"有哪几套方法"，具体流程由 skill_use 返回；不把整份 SKILL.md 常驻提示词。
@@ -1342,6 +1344,13 @@ export function buildUserPrompt(ctx) {
   else if (checkpointText) parts.push(stalePrefix + checkpointText);
 
   parts.push(`【当前时间】${formatFullTime(now)}`);
+
+  const continuity = turnContinuity(ctx, past.messages, {
+    now, personaChangedAt, labelsFor: (entry) => triggerLabels(entry, ctx),
+    allowCare: cfg.proactive?.privateEnabled === true && cfg.proactive?.followUpEnabled !== false
+  });
+  if (ctx.voiceHint) parts.push(String(ctx.voiceHint));
+  if (continuity) parts.push(continuity);
 
   // 最新消息始终位于动态输入末端，兼顾注意力与前缀缓存。
   const triggerBlock = buildTriggerBlock(ctx.triggerEntries, ctx);

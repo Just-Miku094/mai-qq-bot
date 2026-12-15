@@ -1,0 +1,611 @@
+/* ── 模型添加弹窗：搜索 + 双列（中转站常有几百个模型）── */
+.ma-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-shrink: 0; }
+.ma-toolbar input[type=text] {
+  flex: 1; min-width: 0; padding: 7px 10px; font-size: var(--fs-md);
+  background: var(--bg-3); border: 1px solid var(--border);
+  border-radius: var(--r-sm); color: var(--text); outline: none;
+}
+.ma-toolbar input[type=text]:focus { border-color: var(--accent); }
+/* 限高：中转站可能返回上千个模型，不限高会把弹窗撑出屏幕。
+   两列各自滚动，搜索框和底部按钮始终可见。 */
+.ma-body {
+  display: flex; gap: 10px; min-height: 0; flex: 1; overflow: hidden;
+  max-height: min(56vh, 460px);
+}
+.ma-body .model-modal-left,
+.ma-body .model-modal-right { overflow-y: auto; min-height: 120px; }
+.ma-body.single .model-modal-right { border-left: none; }
+.ma-body.dual .model-modal-left { width: 190px; }
+.mm-model-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-model input[type=checkbox] { flex-shrink: 0; accent-color: var(--accent); }
+
+/* ── 峰谷拆分（仅 DeepSeek 等分时段计价的厂商会显示）── */
+.usage-peak {
+  background: var(--bg-2); border: 1px solid var(--border);
+  border-radius: var(--r-sm); padding: 12px 14px; margin-bottom: 20px;
+}
+.up-title { font-size: var(--fs-sm); color: var(--muted); margin-bottom: 10px; }
+.up-row { display: flex; align-items: center; gap: 10px; font-size: var(--fs-sm); margin-bottom: 7px; }
+.up-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.up-dot.peak { background: var(--orange, #ffb454); }
+.up-dot.off { background: var(--green, #3fce7a); }
+.up-label { width: 62px; flex-shrink: 0; color: var(--muted); }
+.up-val { width: 78px; flex-shrink: 0; font-family: var(--mono); }
+.up-bar { flex: 1; min-width: 40px; height: 5px; background: var(--bg-3); border-radius: var(--r-pill); overflow: hidden; }
+.up-bar i { display: block; height: 100%; background: var(--orange, #ffb454); }
+.up-bar i.off { background: var(--green, #3fce7a); }
+.up-pct { width: 78px; flex-shrink: 0; text-align: right; color: var(--muted); font-size: var(--fs-xs); }
+.up-hint { font-size: var(--fs-xs); color: var(--muted); line-height: 1.6; margin-top: 8px; opacity: .85; }
+
+/* ── 用量页：可点击表格行 + 模态框内页签 ── */
+.usage-hint { font-size: var(--fs-xs); color: var(--muted); font-weight: 400; margin-left: 6px; }
+.usage-table.clickable tbody tr { cursor: pointer; }
+.usage-table.clickable tbody tr:hover { background: var(--bg-3); }
+
+/* 弹窗内的表格：可点击行 + 页签换行（弹窗比页面窄，页签要能折行） */
+.ub-tabs { display: flex; gap: 8px; flex-shrink: 0; flex-wrap: wrap; }
+.ub-tabs .btn-small { white-space: nowrap; }
+/* 弹窗里的峰谷块不需要页面版那么大的下边距 */
+.usage-peak { margin-bottom: 12px; }
+
+/* ── 模型单价卡片 + 批量编辑 ── */
+.price-card {
+  background: var(--bg-2); border: 1px solid var(--border);
+  border-radius: var(--r-sm); padding: 12px 14px; margin-top: 8px;
+}
+.price-card.locked { opacity: .82; border-style: dashed; }
+.pc-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.pc-title { font-size: var(--fs-sm); color: var(--muted); }
+.pc-model { font-size: var(--fs-md); font-family: var(--mono); color: var(--accent); word-break: break-all; }
+.pc-rows { display: flex; gap: 16px; flex-wrap: wrap; }
+.pc-row { display: flex; align-items: center; gap: 6px; }
+.pc-label { font-size: var(--fs-sm); color: var(--muted); width: 52px; }
+.pc-row input[type=number] {
+  width: 82px; padding: 5px 8px; font-size: var(--fs-sm); font-family: var(--mono);
+  background: var(--bg-3); border: 1px solid var(--border);
+  border-radius: var(--r-sm); color: var(--text); outline: none;
+}
+.pc-row input[type=number]:focus { border-color: var(--accent); }
+.pc-row input[type=number]:disabled { opacity: .6; cursor: not-allowed; }
+.pc-unit { font-size: var(--fs-xs); color: var(--muted); }
+/* 生效价：只读展示（与下面可编辑的「自填单价」是两组控件） */
+.pc-effective { font-size: var(--fs-md); font-family: var(--mono); color: var(--text); }
+.pc-subhead { font-size: var(--fs-xs); color: var(--muted); margin: 12px 0 6px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.pc-note { font-size: var(--fs-xs); color: var(--muted); line-height: 1.6; margin-top: 10px; }
+.bp-del {
+  border: 1px solid var(--border); background: none; color: var(--muted);
+  border-radius: var(--r-sm); padding: 2px 8px; cursor: pointer; font-size: var(--fs-xs);
+}
+.bp-del:hover { color: var(--red); border-color: rgba(255,107,107,.5); }
+.bp-in, .bp-out, .bp-cached {
+  width: 74px; padding: 4px 6px; font-size: var(--fs-sm); font-family: var(--mono);
+  background: var(--bg-3); border: 1px solid var(--border);
+  border-radius: var(--r-sm); color: var(--text); outline: none;
+}
+.bp-in:focus, .bp-out:focus, .bp-cached:focus { border-color: var(--accent); }
+
+/* ── 下钻明细弹窗 ── */
+/* 表格外层可滚动，避免行多时撑破弹窗 */
+.model-modal .usage-table { display: table; }
+.model-modal > table.usage-table { display: block; overflow-y: auto; min-height: 0; }
+.model-modal > table.usage-table thead,
+.model-modal > table.usage-table tbody { display: table; width: 100%; }
+.model-modal > table.usage-table thead th {
+  position: sticky; top: 0; z-index: 1;
+  background: var(--bg-2);
+}
+/* 页签下方的说明文字（峰谷提示等）不参与压缩 */
+.model-modal .hint,
+.model-modal .up-hint { flex-shrink: 0; }
+.model-modal #ub-peak { flex-shrink: 0; }
+
+/* 下钻弹窗：整体纵向布局，表格区独占滚动 */
+.ub-wrap {
+  display: flex; flex-direction: column;
+  min-height: 0; flex: 1; gap: 10px;
+}
+.ub-scroll {
+  flex: 1; min-height: 120px; overflow-y: auto;
+  border: 1px solid var(--border); border-radius: var(--r-sm);
+}
+.ub-scroll .usage-table { width: 100%; }
+.ub-scroll thead th {
+  position: sticky; top: 0; z-index: 1; background: var(--bg-2);
+}
+
+/* ── 读取历史档位：长条按钮 + 参数区 ── */
+.tier-bar {
+  display: flex; gap: 6px; margin: 8px 0 4px;
+  background: var(--bg-3); border: 1px solid var(--border);
+  border-radius: var(--r-sm); padding: 4px;
+}
+.tier-btn {
+  flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 8px 4px; border: none; border-radius: var(--r-sm);
+  background: transparent; color: var(--muted); cursor: pointer;
+  font-size: var(--fs-sm); transition: background var(--dur-interaction) var(--ease-in-out), color var(--dur-interaction) var(--ease-in-out);
+  min-width: 0;
+}
+.tier-btn:hover { background: var(--hover); }
+.tier-btn.on {
+  background: var(--accent); color: #fff;
+}
+.tier-num { font-size: var(--fs-lg); font-weight: 700; line-height: 1; }
+.tier-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+.tier-params { margin-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+.tier-param {
+  background: var(--bg-3); border: 1px solid var(--border);
+  border-radius: var(--r-sm); padding: 10px 12px;
+}
+.tier-param.dim { opacity: .42; }
+.tier-param label { display: block; font-size: var(--fs-sm); margin-bottom: 4px; }
+.tier-param input[type=number] {
+  width: 68px; padding: 3px 6px; font-family: var(--mono);
+  background: var(--bg-2); border: 1px solid var(--border);
+  border-radius: var(--r-sm); color: var(--text); outline: none;
+}
+.tier-param input[type=number]:focus { border-color: var(--accent); }
+.tier-param textarea {
+  width: 100%; margin-top: 4px; padding: 6px 8px;
+  background: var(--bg-2); border: 1px solid var(--border);
+  border-radius: var(--r-sm); color: var(--text); font-size: var(--fs-sm);
+  font-family: var(--mono); resize: vertical; outline: none;
+}
+.tier-param textarea:focus { border-color: var(--accent); }
+
+/* ══════════════════════════════════════════════════════════════
+   UI 优化：通用控件
+   ══════════════════════════════════════════════════════════════ */
+
+/* 图标按钮（顶栏主题切换用）：方正规整，hover 有反馈，键盘可达 */
+.icon-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 0;
+  background: transparent; color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--r-sm);
+  cursor: pointer; font-size: var(--fs-md); line-height: 1;
+  transition: background var(--dur-interaction) var(--ease-in-out), border-color var(--dur-interaction) var(--ease-in-out);
+}
+.icon-btn:hover { background: var(--hover); border-color: var(--accent); }
+.icon-btn:active { background: var(--active); }
+
+/* 键盘可达性：焦点环统一到文件末尾那一条（"交互反馈 v3"）—— 这里原来是第二份实现，
+   border-radius 与那边不一致，留着只会让下一个改的人分不清哪条生效。 */
+
+/* 主题选择卡片已并入「设置 → 外观 → 显示模式」（分段控件），.theme-picker / .theme-option
+   不再有任何标记生成它，相关样式一并删掉 —— 留着死样式最坏的情况是下一个改外观的人
+   以为"改这里就改了外观"。 */
+
+/* 滚动条样式统一到文件末尾「交互反馈 v3」那一条 —— 这里原先是最早的一版（thumb 描了
+   2px 的背景色边），后面又叠了两版，四份规则叠在一起谁也说不清哪条生效。 */
+
+/* 过渡：颜色变化时平滑，避免切换主题时"咔"一下 */
+body, .btn, .tab, .model-modal, .price-card, .tier-btn, .icon-btn {
+  transition: background-color var(--dur-interaction) var(--ease-in-out), color var(--dur-interaction) var(--ease-in-out), border-color var(--dur-interaction) var(--ease-in-out);
+}
+
+/* 列表底部的分页提示（滚动加载更多） */
+.list-more {
+  padding: 10px 14px;
+  font-size: var(--fs-xs);
+  text-align: center;
+  border-top: 1px solid var(--border);
+  min-height: 1px;
+}
+.list-more:empty { border-top: none; padding: 0; }
+
+/* ── 骨架屏（用量页加载占位）──
+   用微光扫过表示"正在加载"，比一行静态文字更能传达进度感。
+   颜色用 --hover / --border，自动适配明暗主题。 */
+.skeleton { pointer-events: none; }
+.sk-line, .sk-row {
+  display: block;
+  border-radius: var(--r-sm);
+  background: var(--hover);
+  position: relative;
+  overflow: hidden;
+}
+.sk-line { height: 13px; margin: 8px 0; width: 70%; }
+.sk-line.short { width: 42%; }
+.sk-row { height: 26px; margin: 6px 0; }
+.sk-block { margin-top: 18px; }
+
+/* 微光扫过：用 transform 而非 background-position（GPU 友好） */
+.sk-line::after, .sk-row::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, var(--active), transparent);
+  animation: shimmer 1.4s var(--ease-in-out) infinite;
+}
+
+/* ── 响应档位滑条 ── */
+.tier-slider-wrap { margin: 12px 0 4px; }
+.tier-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: var(--r-pill);
+  /* 已填充部分用强调色，未填充用中性色；--pos 由 JS 实时写入（用 calc 对齐滑块球心，
+     见 settings-bind.js 的 sliderFillPos —— 纯百分比在低值时会露出"球和条没连上"的缝）。
+     ⚠️ 这里**不能**给 background 加 transition：两个线性渐变之间无法插值，浏览器会在
+     过渡结束时整段离散切换 —— 拖动时填充色一格一格追着滑块跳，看起来"一卡一卡"
+     （2026-10-02 用户反馈）。实时跟随才顺滑。 */
+  background: linear-gradient(90deg,
+    var(--accent) 0 var(--pos, 100%),
+    var(--border) var(--pos, 100%) 100%);
+  outline: none;
+  cursor: pointer;
+}
+/* 滑条实时读数（1~60 这类整数滑条标签里的数字）：等宽数字 + 固定宽度，
+   拖动时文字宽度不跳，避免小抖动 */
+.slider-now {
+  display: inline-block;
+  min-width: 2ch;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+/* 滑块 */
+.tier-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px; height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg-2);
+  box-shadow: var(--shadow-sm);
+  cursor: grab;
+  transition: transform var(--dur-fast) var(--ease-out-quart), box-shadow var(--dur-base) var(--ease-out-quart);
+}
+.tier-slider::-webkit-slider-thumb:hover { transform: scale(1.15); }
+.tier-slider::-webkit-slider-thumb:active { cursor: grabbing; transform: scale(1.05); }
+.tier-slider:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px rgba(91,140,255,.25); }
+.tier-slider::-moz-range-thumb {
+  width: 18px; height: 18px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg-2);
+  box-shadow: var(--shadow-sm);
+  cursor: grab;
+}
+
+/* 四段刻度：宽度按各段占比（inline flex 由 JS 给出），视觉上对齐滑条 */
+.tier-scale { display: flex; gap: 2px; margin-top: 8px; }
+.tier-seg {
+  font-size: var(--fs-2xs);
+  color: var(--faint);
+  text-align: center;
+  padding: 3px 2px;
+  border-top: 2px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color var(--dur-base) var(--ease-in-out), border-color var(--dur-base) var(--ease-in-out);
+  min-width: 0;
+}
+/* 未选中的段：弱化（细线用中性色） */
+.tier-seg.seg4 { border-top-color: var(--border); }
+
+/* ── 选中态：滑到哪一档，那一档的标签 + 上边线一起变色 ──
+   ⚠️ 之前颜色是按 .s1/.s4 写死的静态样式（s1 永远亮、s4 永远橙），
+      跟滑条完全无关，所以拖动时刻度毫无反应。
+      现在统一由 JS 加/去 .on 类驱动，各档用不同语义色：
+      越往右越"话痨"，颜色也从冷到暖，扫一眼就知道当前激进度。 */
+.tier-seg.on {
+  color: var(--text);
+  font-weight: 600;
+}
+.tier-seg.seg1.on { border-top-color: var(--accent); }
+.tier-seg.seg2.on { border-top-color: var(--green); }
+.tier-seg.seg3.on { border-top-color: var(--accent); }
+.tier-seg.seg4.on { border-top-color: var(--orange); }
+
+/* 选中段的标签给一点底色，让"当前档"更明确 */
+.tier-seg.on {
+  background: linear-gradient(180deg, transparent, var(--hover));
+  border-radius: 0 0 var(--r-sm) var(--r-sm);
+}
+
+/* ── 用量卡片：可点击 / 小标签 ── */
+.usage-card.clickable { cursor: pointer; }
+.usage-card.clickable:hover { border-color: var(--accent); }
+.uc-label { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* "明细 ›" 提示：默认很淡，悬浮才显现，避免干扰读数 */
+.uc-more {
+  font-size: var(--fs-2xs);
+  color: var(--accent);
+  opacity: .55;
+  transition: opacity var(--dur-base) var(--ease-in-out);
+}
+.usage-card.clickable:hover .uc-more { opacity: 1; }
+/* "不计入成本" 小标签：明确告诉用户这数字不进钱 */
+.uc-tag {
+  font-size: var(--fs-2xs);
+  padding: 1px 5px;
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text) 16%, var(--border));
+  font-weight: 400;
+}
+
+/* ── 价格徽标：未定价 / 别名 / 近似 ──
+   挂在成本单元格或模型名后面。未定价用橙色：这些调用没算钱，
+   不能和"免费"混为一谈；别名/近似是中性提示。 */
+.uc-chip {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: var(--fs-2xs);
+  padding: 1px 5px;
+  border-radius: var(--r-sm);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text) 16%, var(--border));
+  font-weight: 400;
+  white-space: nowrap;
+}
+.uc-chip.warn {
+  color: var(--orange, #f7b955);
+  border-color: rgba(247, 185, 85, .45);
+  background: rgba(247, 185, 85, .10);
+}
+/* 实付：这个价是用户自己填的（渠道价/自定义价），不是官方价估算 */
+.uc-chip.ok {
+  color: var(--green, #2fd07a);
+  border-color: rgba(47, 208, 122, .45);
+  background: rgba(47, 208, 122, .10);
+}
+
+/* ── 用量页顶部的"未定价"提示条 ── */
+.usage-unpriced {
+  margin: 0 0 14px;
+  padding: 11px 14px;
+  border: 1px solid rgba(247, 185, 85, .40);
+  background: rgba(247, 185, 85, .07);
+  border-radius: var(--r-input);
+  line-height: 1.6;
+}
+.uu-head { display: flex; align-items: center; gap: 8px; font-size: var(--fs-md); font-weight: 600; }
+.uu-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: #201705;
+  background: var(--orange, #f7b955);
+}
+.uu-list { margin-top: 7px; display: flex; flex-wrap: wrap; gap: 6px; }
+.uu-chip {
+  font-size: var(--fs-xs);
+  padding: 2px 7px;
+  border-radius: var(--r-sm);
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+/* 未定价清单里的每一项都是"给这个模型定价"的按钮 */
+button.uu-chip { cursor: pointer; font-family: inherit; }
+button.uu-chip:hover { border-color: var(--accent); color: var(--text); }
+.uu-chip b { margin-left: 5px; color: var(--orange, #f7b955); font-weight: 600; }
+.uu-chip i { margin-left: 6px; font-style: normal; color: var(--accent); }
+.uu-chip.muted { color: var(--muted); }
+.uu-hint { margin-top: 7px; font-size: var(--fs-xs); color: var(--muted); }
+.uu-hint b { color: var(--text); }
+
+/* ── 渠道价目表 / 探测结果 ── */
+.hint.success { color: var(--green, #2fd07a); }
+.hint.error { color: var(--red, #ff6b6b); }
+
+/* ── 成本口径三选一（设置页）── */
+.radio-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-2);
+  margin-bottom: 6px;
+  font-size: var(--fs-md);
+  line-height: 1.5;
+}
+.radio-row:hover { border-color: var(--accent); }
+.radio-row input[type="radio"] { flex: none; }
+.radio-row > span { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+/* 高级折叠区：和 .collapsible 一致，但内部是正常排版的表单（不是代码块） */
+.settings-advanced > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--muted); padding: 8px 12px; }
+.settings-advanced[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 10px; }
+.settings-advanced > *:not(summary) { padding-left: 12px; padding-right: 12px; }
+#cost-mode-status { font-size: var(--fs-xs); color: var(--muted); }
+
+/* ── 用量页首次引导卡（成本口径三选一） ── */
+.usage-guide {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  /* 面板角色 → --r-card；原先用 --r-input(10)，与同页的 .usage-card(12) 相差 2px。 */
+  border-radius: var(--r-card);
+}
+.ug-title { font-size: var(--fs-md); font-weight: 600; margin-bottom: 8px; }
+.ug-options { display: flex; flex-direction: column; gap: 6px; }
+.ug-options .radio-row { margin-bottom: 0; background: var(--bg); }
+.cf-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg-2);
+  margin-bottom: 6px;
+}
+.cf-main { display: flex; flex-direction: column; min-width: 180px; flex: 1; font-size: var(--fs-sm); }
+.cf-main span { font-size: var(--fs-xs); word-break: break-all; }
+.cf-state { font-size: var(--fs-xs); color: var(--muted); flex: 2; min-width: 160px; }
+.cf-state.ok { color: var(--green, #2fd07a); }
+.cf-state.bad { color: var(--orange, #f7b955); }
+.cf-actions { display: flex; gap: 6px; }
+#probe-result .usage-table { width: 100%; }
+
+/* ── 「给模型定价」弹窗 ── */#price-dialog {
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  padding: 20px 22px;
+  background: var(--bg-2);
+  box-shadow: var(--shadow-lg);
+  width: min(460px, 92vw);
+}
+#price-dialog::backdrop { background: var(--overlay); backdrop-filter: blur(3px); }
+#price-dialog h2 { font-size: var(--fs-xl); margin-bottom: 4px; }
+.pd-rows { margin: 12px 0 6px; display: flex; flex-direction: column; gap: 8px; }
+.pd-row { display: flex; align-items: center; gap: 10px; font-size: var(--fs-md); }
+.pd-row > span:first-child { width: 64px; flex: none; color: var(--muted); }
+.pd-row input, .pd-row select {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  padding: 6px 9px;
+  font-family: inherit;
+  font-size: var(--fs-md);
+}
+.pd-unit { font-size: var(--fs-sm); color: var(--muted); flex: none; }
+#price-dialog-hint { font-size: var(--fs-xs); line-height: 1.6; margin-top: 6px; }
+#price-dialog-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+
+/* ── 调用明细弹窗 ── */
+/* 弹窗宽度只有 ~318px 时，380px 的 min-width 会把整个对话框撑出屏幕；
+   条形本身有 40px 底线，这里允许收缩，并在窄屏隐藏代码列。 */
+.tool-breakdown { min-width: 0; }
+.tb-lead {
+  font-size: var(--fs-sm);
+  color: var(--text);
+  background: var(--bg-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 9px 12px;
+  margin-bottom: 14px;
+  line-height: 1.6;
+}
+.tb-cat { margin-bottom: 14px; }
+.tb-cat-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  font-weight: 600;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 6px;
+}
+.tb-cat-sum { font-weight: 400; color: var(--faint); font-size: var(--fs-2xs); }
+.tb-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 0;
+  font-size: var(--fs-sm);
+}
+.tb-icon { width: 16px; text-align: center; flex: none; }
+.tb-name { width: 74px; flex: none; color: var(--text); }
+.tb-code {
+  width: 118px;
+  flex: none;
+  font-family: var(--mono);
+  font-size: var(--fs-2xs);
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 560px) {
+  /* 390px 窄屏：代码列让位给条形与次数，避免把弹窗横向撑开。 */
+  .tb-code { display: none; }
+}
+/* 条形：宽度按最大次数归一，视觉上能立刻看出谁是主力 */
+.tb-bar {
+  flex: 1;
+  height: 5px;
+  background: var(--hover);
+  border-radius: var(--r-pill);
+  overflow: hidden;
+  min-width: 40px;
+}
+.tb-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: var(--r-pill);
+  /* 入场时从 0 展开，比直接画出来更有"生长感" */
+  animation: barGrow var(--dur-slower) var(--ease-out-quart);
+}
+@keyframes barGrow { from { width: 0 !important; } }
+.tb-n {
+  width: 34px;
+  flex: none;
+  text-align: right;
+  font-family: var(--mono);
+  color: var(--text);
+}
+
+
+#console-login {
+  width: min(360px, calc(100vw - 32px));
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg, #fff);
+  color: var(--text, #202020);
+  padding: 24px;
+}
+#console-login::backdrop { background: #0008; }
+#console-login-form { display: grid; gap: 12px; }
+#console-login-form h2 { font-size: var(--fs-xl); margin: 0 0 8px; }
+#console-token { width: 100%; min-width: 0; box-sizing: border-box; }
+#console-login-error { color: #d64848; margin: 0; }
+#runtime-mode { width: 84px; padding: 5px; }
+@media (max-width: 760px) {
+  #topbar, .top-status { flex-wrap: wrap; height: auto; gap: 8px; }
+  #model-label { max-width: 220px; overflow-wrap: anywhere; }
+  #tabs { flex-wrap: nowrap; height: auto; }
+  .session-mode-band {
+    grid-template-columns: minmax(100px, 1fr) minmax(120px, 1fr);
+  }
+  .session-mode-detail,
+  .session-mode-ref { grid-column: 1 / -1; }
+  .thread-timeline-head { display: block; }
+  .thread-timeline-head > span { margin-top: 5px; white-space: normal; }
+  .context-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .context-tabs { gap: 12px; overflow-x: auto; }
+  .context-tabs button { flex: 0 0 auto; }
+  .context-layout { max-width: 56%; }
+  .conversation-mode-switch { grid-template-columns: 1fr; }
+  .conversation-mode-stage { min-height: 0; }
+  .conversation-mode-facts { grid-template-columns: 1fr; gap: 10px; }
+  .conversation-mode-flow { flex-wrap: wrap; }
+  .conversation-mode-flow i { flex-basis: 14px; }
+  .conversation-scope-heading { display: block; }
+  .conversation-scope-heading span { display: block; margin-top: 4px; text-align: left; }
+  .conversation-scope-actions { align-items: flex-start; flex-direction: column; }
+}
+
+:root .model-share-column { width: 44%; }
+:root .model-share-value { width: 56px; text-align: right; }
+:root .price-period { max-width: 110px; }
+:root .usage-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+:root .usage-footnote { font-size: var(--fs-sm); margin-top: 4px; }
+:root .usage-input-small { width: 72px; }
+:root .usage-input-wide { width: 84px; }
+:root .usage-provider { width: 180px; }

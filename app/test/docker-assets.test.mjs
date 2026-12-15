@@ -116,7 +116,7 @@ test('容器启动不再把旧部署标记误报成"部署中断"', () => {
 });
 
 test('ops 的宿主部署命令在容器里明确拒绝', () => {
-  const ops = read('src/ops.js');
+  const ops = ['deploy', 'timers', 'maintenance'].map((name) => read('src/ops/' + name + '.js')).join('\n');
   for (const fn of ['cmdDeploy', 'cmdInstallTimers', 'cmdGuard']) {
     assert.match(ops, new RegExp(`function ${fn}\\([^)]*\\)\\s*\\{[\\s\\S]{0,200}?isContainerRuntime\\(\\)`));
   }

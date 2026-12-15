@@ -157,6 +157,12 @@
   },
   {
     "method": "POST",
+    "path": "/api/social-topology/diary",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
     "path": "/api/social-topology/config",
     "auth": true,
     "keyEndpoint": false
@@ -692,6 +698,30 @@
   {
     "method": "POST",
     "path": "/api/skills/state",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-hub/health",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-hub/search",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-hub/timeline",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory-hub/choose",
     "auth": true,
     "keyEndpoint": false
   },

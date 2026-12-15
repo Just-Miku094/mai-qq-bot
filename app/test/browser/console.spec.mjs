@@ -6,13 +6,19 @@ import { collectPageErrors, login, switchTo, tabNames } from './helpers.mjs';
 test.describe.configure({ mode: 'serial' });
 
 test('登录：错 Token 留在登录框，对 Token 进入总览，?token= 自动登录后清理 URL', async ({ page }) => {
+  let probes = 0;
+  page.on('request', (req) => { if (new URL(req.url()).pathname === '/api/status') probes += 1; });
+  const startup = page.waitForRequest((req) => new URL(req.url()).pathname === '/api/config');
   await page.goto('/');
+  expect((await startup).headers()['x-console-token']).toBeUndefined();
   await expect(page.locator('#console-login')).toBeVisible();
 
   await page.fill('#console-token', 'definitely-wrong-token');
   await page.click('#console-login-form button[type="submit"]');
   await expect(page.locator('#console-login-error')).toContainText(/Token|不正确/);
 
+  await page.waitForTimeout(650);
+  expect(probes).toBe(1);
   await page.fill('#console-token', E2E_TOKEN);
   await page.click('#console-login-form button[type="submit"]');
   await expect(page.locator('#view-overview')).toHaveClass(/active/);
@@ -88,15 +94,26 @@ test('配置冲突保存：弹出三选一，取消后不写盘', async ({ page 
   await page.unroute('**/api/config');
 });
 
-test('15 个页签逐一切换，且没有 console error / pageerror', async ({ page }) => {
+test('16 个页签逐一切换，且没有 console error / pageerror', async ({ page }) => {
   const errors = collectPageErrors(page);
   await login(page);
   await page.goto('/');
   await expect(page.locator('#view-overview')).toHaveClass(/active/);
 
   const tabs = await tabNames(page);
-  expect(tabs).toHaveLength(15);
+  expect(tabs).toContain('social');
+  expect(new Set(tabs).size).toBe(16);
 
+  const fold = page.locator('#pc7-nav-fold-btn');
+  // 展开后文案不再随异步载入的模块数量变化。
+  await fold.click();
+  await expect(fold).toHaveAttribute('aria-expanded', 'true');
+  // 空闲时重复重建标签会触发下一次 DOM 观察回调，使侧栏一直重绘。
+  const stable = await fold.locator('span').evaluate(async (node) => {
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    return node.isConnected;
+  });
+  expect(stable).toBe(true);
   for (const tab of tabs) {
     await switchTo(page, tab);
     await page.waitForTimeout(80);
@@ -794,12 +811,13 @@ test('窄屏设置：切到屏外分区后当前项仍在可视范围内', async
   expect(visible).toBe(true);
 });
 
-test('窄屏 390×844：15 个页签都没有横向溢出', async ({ page }) => {
+test('窄屏 390×844：16 个页签都没有横向溢出', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page);
   await page.goto('/');
   const tabs = await tabNames(page);
-  expect(tabs).toHaveLength(15);
+  expect(tabs).toContain('social');
+  expect(new Set(tabs).size).toBe(16);
 
   const assertNoOverflow = async (label) => {
     const metrics = await page.evaluate(() => ({

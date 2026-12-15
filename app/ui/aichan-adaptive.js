@@ -595,7 +595,7 @@ function ac6CloseSheets() {
 
 function ac6ExtractItemTitle(el, fallback) {
   if (!el) return fallback;
-  const preferred = el.querySelector('strong, .chat-name, .gm-name, .memory-name, b');
+  const preferred = el.querySelector('strong, .chat-name, .session-chat, .gm-name, .memory-name, b');
   const raw = (preferred?.textContent || el.textContent || '').replace(/\s+/g, ' ').trim();
   if (!raw) return fallback;
   return raw.slice(0, 26);
@@ -651,7 +651,7 @@ function ac6SetupDrillDowns() {
         if (!hit || !container.contains(hit)) return;
         const title = ac6ExtractItemTitle(hit, cfg.fallbackTitle);
         ac6EnterDetail(cfg.viewId, title);
-      });
+      }, { capture: true }); // 行点击会同步重建列表，冒泡时原行已经离开容器。
     };
 
     bindList(cfg.itemsId);

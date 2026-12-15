@@ -265,7 +265,7 @@ async function openManualFriendReviewDialog() {
   const overlay = modelModalShell({
     head: '手动触发好友评分',
     body: `
-      <div class="hint" style="margin-bottom:12px">
+      <div class="hint u-mb-12">
         手动触发不检查概率、最低消息数、活跃天数、直接互动次数、抽签冷却或每日评估额度。
         如果对方已经是好友，仍会完整评分并生成 Session 审计，但不会生成或发送好友申请。
       </div>
@@ -287,7 +287,7 @@ async function openManualFriendReviewDialog() {
         </div>
       </div>
       <div class="hint">来源会话留空时优先使用身份库最近来源；仍没有来源时按 private:&lt;QQ号&gt; 评分。</div>
-      <div id="manual-friend-result" class="control-result muted" style="margin-top:12px" role="status"></div>`,
+      <div id="manual-friend-result" class="control-result muted u-mt-12" role="status"></div>`,
     foot: '<button type="button" class="btn" id="manual-friend-cancel">关闭</button>'
       + '<button type="button" class="btn btn-primary" id="manual-friend-run">开始评分</button>'
   });

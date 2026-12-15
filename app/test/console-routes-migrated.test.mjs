@@ -13,6 +13,7 @@ const ROUTE_DIR = 'src/console/routes';
 
 const targets = [
   'src/console/app.js',
+  'src/console/http-server.js',
   'src/console/storage.js',
   'src/console/manual-friend-review-route.js',
   'src/server.js'
@@ -42,7 +43,7 @@ test('if 链形态的 /api/ 判定已清零（不重复注册：路由只存在�
     const regexExec = [...src.matchAll(/\.exec\(pathname\)/g)].map((m) => m[0]);
     // 前缀分支（startsWith('/api/...')）同样是 if 链路由；旧断言只挡了总闸那一种写法，
     // 在拆出的 routes/*.js 里写 `if (req.url.startsWith('/api/x'))` 会漏检（2026-10-31 审查 P2）。
-    const prefix = [...src.matchAll(/(?:pathname|req\.url|url\.pathname)\.startsWith\(\s*['"]\/api[^'"]*['"]/g)]
+    const prefix = [...src.matchAll(/\b(?:pathname|req\.url|url\.pathname)\.startsWith\(\s*['"]\/api[^'"]*['"]/g)]
       .map((m) => m[0]);
     if (literal.length) offenders.push(`${file}: 字面量 ${literal.join(', ')}`);
     if (regexExec.length) offenders.push(`${file}: 正则 ${regexExec.length} 处`);

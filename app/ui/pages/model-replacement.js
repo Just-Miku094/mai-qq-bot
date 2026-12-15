@@ -30,15 +30,15 @@ function renderModelReplacementSection(config) {
     <div class="hint">当模型接口返回本链已选择的错误条件时，按顺序替换当前模型并重试。空框跳过；切到最后一个有效模型立即关闭该条链，并保留最后的模型。不会循环。四条链独立运行，原有兜底模型保留。每条链使用自己的保存按钮；页面底部“保存设置”不保存或重置替换链。</div>
     <div id="model-replacement-editor">${triggerEditorHtml()}${channels.map(([key, label]) => {
       const c = state.modelReplacementDraft[key];
-      return `<details data-replacement-channel="${key}" ${key === 'chat' ? 'open' : ''} style="margin-top:16px">
-        <summary style="cursor:pointer;font-weight:600">${label}</summary>
-        <fieldset data-replacement-fields="${key}" style="border:0;padding:0;margin:0;min-width:0">
-        <div class="checkbox-row" style="margin-top:10px"><input type="checkbox" id="replacement-${key}-enabled" ${c.enabled ? 'checked' : ''} />
+      return `<details data-replacement-channel="${key}" ${key === 'chat' ? 'open' : ''} class="u-mt-16">
+        <summary class="replacement-summary">${label}</summary>
+        <fieldset data-replacement-fields="${key}" class="replacement-group">
+        <div class="checkbox-row u-mt-10"><input type="checkbox" id="replacement-${key}-enabled" ${c.enabled ? 'checked' : ''} />
           <label for="replacement-${key}-enabled">启用${label}替换链</label></div>
         <div class="hint" data-replacement-progress="${key}">${progressHtml(c, key)}</div>
         <div data-replacement-rows="${key}">${rowsHtml(key)}</div>
         <button type="button" class="btn btn-small" data-replacement-add="${key}">＋ 添加模型</button>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <div class="replacement-actions">
           <button type="button" class="btn btn-primary" data-replacement-save="${key}">保存${label}替换链</button>
           <button type="button" class="btn btn-small" data-replacement-reload="${key}">重新读取此链</button>
         </div>
@@ -52,10 +52,10 @@ function renderModelReplacementSection(config) {
 function rowsHtml(channel) {
   const entries = state.modelReplacementDraft[channel].entries;
   const count = Math.max(3, entries.length);
-  return Array.from({ length: count }, (_, i) => `<div class="field" style="margin:10px 0">
+  return Array.from({ length: count }, (_, i) => `<div class="field replacement-divider">
     <label for="replacement-${channel}-${i}">替换模型 ${i + 1}</label>
-    <div style="display:flex;gap:6px;min-width:0">
-      <input type="text" readonly id="replacement-${channel}-${i}" data-replacement-pick="${i}" value="${esc(entryLabel(entries[i]))}" placeholder="点击选择模型（可留空）" style="flex:1;min-width:0;cursor:pointer" />
+    <div class="replacement-row">
+      <input type="text" readonly id="replacement-${channel}-${i}" data-replacement-pick="${i}" value="${esc(entryLabel(entries[i]))}" placeholder="点击选择模型（可留空）" class="replacement-toggle" />
       <button type="button" class="btn btn-small" data-replacement-clear="${i}" aria-label="清空第 ${i + 1} 个模型">清空</button>
       ${i >= 3 ? `<button type="button" class="btn btn-small" data-replacement-remove="${i}" aria-label="删除第 ${i + 1} 个选择框">−</button>` : ''}
     </div></div>`).join('');
@@ -137,15 +137,15 @@ async function writeOrReloadChain(channel, reload = false) {
 
 // One rule editor, four independent drafts. Its save never includes model rows.
 function triggerEditorHtml() {
-  return `<section id="replacement-trigger-editor" style="margin-top:16px">
+  return `<section id="replacement-trigger-editor" class="u-mt-16">
     <h4>自动替换触发条件</h4>
-    <fieldset id="replacement-trigger-fields" style="border:0;padding:0;margin:0;min-width:0">
+    <fieldset id="replacement-trigger-fields" class="replacement-group">
       <div class="field"><label for="replacement-trigger-channel">选择链路</label>
         <select id="replacement-trigger-channel">${channels.map(([key, label]) => `<option value="${key}" ${state.modelReplacementTriggerChannel === key ? 'selected' : ''}>${label}</option>`).join('')}</select>
       </div>
       ${triggerOptions.map(([key, label]) => `<div class="checkbox-row"><input type="checkbox" id="replacement-trigger-${key}" data-replacement-trigger="${key}" /><label for="replacement-trigger-${key}">${label}</label></div>`).join('')}
       <div class="hint">普通限流、超时和服务端异常不推进链。429 只认明确额度耗尽的结构化错误码，不猜测错误文字。403 不一定是额度耗尽，也可能是权限或访问限制。全部取消后，该链不会自动推进。</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+      <div class="replacement-actions">
         <button type="button" class="btn btn-primary" id="replacement-trigger-save">保存此链触发条件</button>
         <button type="button" class="btn btn-small" id="replacement-trigger-reload">重新读取触发条件</button>
       </div>

@@ -32,7 +32,7 @@ test('analyzeGroupSignal dampens @other cross-talk and lone stickers while boost
 test('VitalityGovernor scales up when rolling 5h quota is abundant, tapers under heavy load, and expires runs older than 5h', () => {
   let clock = 1_800_000_000_000;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-vitality-test-'));
-  process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+  process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 退出时临时目录可能仍有打开的句柄 */ } });
 
   const gov = new VitalityGovernor({ dataDir: dir, now: () => clock });
   const qIdle = gov.quotaSnapshot(clock);
@@ -65,7 +65,7 @@ test('VitalityGovernor scales up when rolling 5h quota is abundant, tapers under
 test('MaiBotHeartFlow drought curiosity lifts open chatter after skipped batches and resets immediately on bot reply', () => {
   let clock = 1_800_100_000_000;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-hf-drought-'));
-  process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+  process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 退出时临时目录可能仍有打开的句柄 */ } });
 
   const hf = new MaiBotHeartFlow({
     dataDir: dir,
@@ -136,7 +136,7 @@ test('analyzeGroupSignal classifies low-signal fillers and closers as lone_stick
 
 test('VitalityGovernor dampens late-night quietHours and replaces always-on abundant nudge with consecutive reply restraint', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-vitality-quiet-'));
-  process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+  process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 退出时临时目录可能仍有打开的句柄 */ } });
 
   const nightMs = Date.parse('2026-12-11T04:30:00+08:00');
   const dayMs = Date.parse('2026-12-11T14:00:00+08:00');

@@ -145,7 +145,7 @@ test('A3/A4 锚点：排程失败收尾后必须 return；无租约失败路径�
   assert.match(orch, /#abortSchedule\(chatKey, error\);\s*return;/, 'scheduleWake 的 catch 收尾后要 return');
   assert.equal((orch.match(/completeRun\(session\.leaseId\)/g) || []).length, 3,
     'completeRun(session.leaseId)：成功、无租约失败、lifecycle 收尾失败补 ack 三处');
-  assert.match(orch, /cfg\.groupGame\?\.enabled !== true && d\.name === 'group_game'/, 'D3：群游戏关掉要摘 group_game 工具');
+  assert.match(src('src/core/turn-executor.js'), /cfg\.groupGame\?\.enabled !== true && d\.name === 'group_game'/, 'D3：群游戏关掉要摘 group_game 工具');
 });
 
 test('C2/C3/C4 锚点：账号不一致走退避；MOMENT_BUSY 保住 deferredDay；槽位用自己的 dayKey', () => {
@@ -169,7 +169,7 @@ test('称呼统一：日报与每日动态的材料都走 displayNameOf（2026-1
   const digest = src('src/features/group-digest.js');
   assert.equal((digest.match(/displayNameOf\(/g) || []).length >= 2, true,
     'digest 的参与者统计与样本行两个入口都要接（卸掉任何一个这条就红）');
-  assert.match(src('src/features/daily-moments.js'),
+  assert.match(src('src/features/moment-snapshot.js'),
     /displayNameOf\(String\(message\.senderId \|\| ''\)/,
     '每日动态材料（图片 label 与 sender 字段）要接');
 });

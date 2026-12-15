@@ -42,7 +42,7 @@ export function consumeAsrQuota(now = Date.now(), cfg = getConfig(), chatKey = '
 }
 
 /** 还没向服务商发出请求就失败（下载/转码/本地超长）：把这次额度退回去，别让用户白扣。 */
-function refundAsrQuota(chatKey, at) {
+export function refundAsrQuota(chatKey, at) {
   if (Number.isFinite(at)) asrQuota.refund(chatKey, at);
 }
 
@@ -378,7 +378,7 @@ export function pacedAudioLimitSeconds(cfg, provider) {
 }
 
 /** 本机转写：whisper.cpp 只吃文件，所以把 PCM 套 WAV 头落盘再调用（fs/path/os 都在文件顶层 import）。 */
-async function localTranscribe(cfg, pcm, signal) {
+export async function localTranscribe(cfg, pcm, signal) {
   const configured = asrLocalBin(cfg);
   const bin = await resolveWhisperBin(configured);
   if (!bin) {

@@ -21,58 +21,7 @@ import { saveMemberNote } from './pages/memory.js';
   };
 
 
-  function ensureStyle() {
-    if (document.getElementById('global-memory-style')) return;
-    const style = document.createElement('style');
-    style.id = 'global-memory-style';
-    style.textContent = `
-      #view-people-memory { min-width:0; }
-      #global-memory-list { display:flex; flex-direction:column; }
-      #global-memory-items { overflow:auto; min-height:0; }
-      .gm-head { display:flex; gap:8px; align-items:center; padding:10px 12px; border-bottom:1px solid var(--border, rgba(128,128,128,.2)); }
-      .gm-head strong { flex:1; }
-      .gm-search { display:flex; gap:6px; padding:8px 12px; align-items:center; border-bottom:1px solid var(--border, rgba(128,128,128,.15)); }
-      .gm-search input { flex:1; min-width:0; }
-      .gm-search-results { padding:0 12px; }
-      .gm-search-result { padding:10px 0; border-bottom:1px solid var(--border, rgba(128,128,128,.12)); }
-      .gm-search-result p { margin:5px 0; white-space:pre-wrap; line-height:1.5; }
-      .gm-search-result small { opacity:.65; }
-      /* 2026-10-09 复核：--border-color / --hover-bg 是写错的名字（全仓无定义）→ 永远走兜底的
-         死灰色、不跟主题；改成真实 token（--border / --hover），兜底保留给脱离控制台的场景。 */
-      .gm-person { display:block; width:100%; border:0; border-bottom:1px solid var(--border, rgba(128,128,128,.15)); background:transparent; color:inherit; text-align:left; padding:11px 12px; cursor:pointer; }
-      .gm-person:hover, .gm-person.active { background:var(--hover, rgba(127,127,127,.10)); }
-      .gm-person-title { display:flex; gap:8px; align-items:center; }
-      .gm-person-title strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .gm-count { margin-left:auto; font-size: var(--fs-sm, 12px); opacity:.7; }
-      .gm-sub { margin-top:4px; font-size: var(--fs-sm, 12px); opacity:.65; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .gm-toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; }
-      .gm-chip { display:inline-block; padding:2px 7px; margin:2px 4px 2px 0; border-radius:var(--r-pill, 999px); font-size: var(--fs-sm, 12px); background:rgba(127,127,127,.12); }
-      .gm-memory { margin:10px 0; padding:12px; border:1px solid var(--border, rgba(128,128,128,.2)); border-radius:var(--r-input, 10px); }
-      .gm-memory-content { white-space:pre-wrap; line-height:1.55; }
-      .gm-memory-meta { margin-top:7px; font-size: var(--fs-sm, 12px); opacity:.65; }
-      .gm-section { margin:16px 0; }
-      .gm-section h3 { margin:0 0 8px; }
-      .gm-note { padding:10px 12px; margin:0 0 12px; border-radius:var(--r-sm, 8px); background:rgba(127,127,127,.08); font-size: var(--fs-md, 13px); line-height:1.5; }
-      .gm-empty { padding:24px 14px; opacity:.6; }
-      .gm-status { font-size: var(--fs-sm, 12px); opacity:.75; }
-      .gm-note-field { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-      .gm-note-field input { flex:1 1 240px; min-width:0; }
-      /* 新建印象那块的来源会话与多行正文：跟输入框同一套外观，各占满一行 */
-      .gm-anynote select, .gm-anynote textarea {
-        flex:1 1 100%; min-width:0; font:inherit; padding:6px 8px; color:inherit;
-        border:1px solid var(--border, rgba(128,128,128,.25)); border-radius:var(--r-input,10px); background:transparent;
-      }
-      .gm-anynote { padding:8px 12px; border-bottom:1px solid var(--border, rgba(128,128,128,.15)); font-size: var(--fs-md, 13px); }
-      .gm-anynote > summary { cursor:pointer; opacity:.8; }
-      .gm-anynote .gm-note-field { margin-top:8px; }
-      /* 列表栏很窄：这一行的两个输入框各占满一行，别挤成两三个字符宽 */
-      .gm-anynote .gm-note-field input { flex:1 1 100%; }
-    `;
-    document.head.appendChild(style);
-  }
-
   function viewParts() {
-    ensureStyle();
     const view = document.getElementById('view-people-memory');
     const list = document.getElementById('global-memory-list');
     const detail = document.getElementById('global-memory-detail');

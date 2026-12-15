@@ -1,33 +1,6 @@
 'use strict';
 
 (function sessionMemoryView() {
-  function ensureStyle() {
-    if (document.getElementById('session-memory-style')) return;
-    const style = document.createElement('style');
-    style.id = 'session-memory-style';
-    style.textContent = `
-      #view-memory #mem-add-imp-btn,
-      #view-memory #mem-consolidate-btn,
-      #view-memory #mem-consolidate-status,
-      #view-memory #mem-load-members-btn,
-      #view-memory #mem-members,
-      #view-memory .memory-members-tools,
-      #view-memory .memory-members-empty,
-      #view-memory #memory-detail > .collapsible:not(.memory-handoff) {
-        display:none !important;
-      }
-      #view-memory .session-memory-note {
-        padding:10px 12px;
-        margin:0 0 12px;
-        border-radius:var(--r-sm);
-        background:rgba(127,127,127,.08);
-        font-size: var(--fs-md);
-        line-height:1.5;
-      }
-    `;
-    document.head.appendChild(style);
-  }
-
   function cleanList() {
     const head = document.querySelector('#memory-list .list-head');
     if (head && head.textContent !== '会话记忆') head.textContent = '会话记忆';
@@ -67,14 +40,14 @@
 
     const memberButton = detail.querySelector('#mem-load-members-btn');
     const memberField = memberButton?.closest('.field');
-    if (memberField) memberField.style.display = 'none';
+    if (memberField) memberField.hidden = true;
 
     const handoff = detail.querySelector('.memory-handoff');
     const header = detail.querySelector('.detail-header');
     if (header && handoff && !detail.querySelector('.session-memory-note')) {
       const note = document.createElement('div');
       note.className = 'session-memory-note';
-      note.textContent = '人物长期记忆已独立到“人物记忆”页；本页只管理当前群聊/私聊自己的会话交接状态。';
+      note.textContent = '人物长期记忆已独立到“人物记忆”页；本页可核对当前会话的记忆和交接状态。';
       header.insertAdjacentElement('afterend', note);
     }
 
@@ -85,7 +58,6 @@
   }
 
   function clean() {
-    ensureStyle();
     cleanList();
     cleanDetail();
   }

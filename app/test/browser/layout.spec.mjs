@@ -32,6 +32,16 @@ test('窄屏/平板 390/700px：设置分区不被长标签/按钮撑出横向�
   const bad = [];
   for (const width of [390, 700]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    await page.locator('.settings-menu-item[data-section="chat"]').click();
+    const dock = page.locator('.ac6-bottom-dock');
+    await expect(dock).toBeVisible();
+    await expect.poll(async () => {
+      const bar = await page.locator('#save-cfg-btn').boundingBox();
+      const nav = await dock.boundingBox();
+      if (!bar || !nav) return false;
+      const gap = nav.y - (bar.y + bar.height);
+      return gap >= 0 && gap <= 32;
+    }, { message: '保存按钮应贴近底部导航上沿，不能悬在表单中间' }).toBe(true);
     for (const section of sections) {
       if (section === 'token-saver') continue; // 明细表本身是可横向滚动的 .table-wrap
       await page.locator(`.settings-menu-item[data-section="${section}"]`).click();

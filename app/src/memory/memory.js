@@ -29,8 +29,10 @@ export class MemoryStore extends BaseMemoryStore {
     if (category && category !== 'memberImpression') return { [category]: [] };
     const vis = memoryVisibilityOf();
     const memberImpression = [];
+    const project = this.hub?.forPrompt(chatKey);
     for (const member of this.people.members()) {
-      for (const entry of member.impressions || []) {
+      const entries = member.impressions || [];
+      for (const entry of project ? project(member.userId, entries) : entries) {
         if (!impressionVisible(entry, chatKey, vis)) continue;
         memberImpression.push({
           userId: String(member.userId || ''),

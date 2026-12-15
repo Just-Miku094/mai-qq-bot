@@ -223,7 +223,7 @@ function monoHtml(item, { lg = false, off = false } = {}) {
   const label = String(item?.name || item?.id || '?').trim().slice(0, 1).toUpperCase() || '?';
   const cls = ['plugin-mono', lg ? 'lg' : '', off ? 'is-off' : ''].filter(Boolean).join(' ');
   // 色相挂在元素上（CSS 用 --tile-h 取），同一个 id 永远同一个颜色
-  const hue = ` style="--tile-h:${tileHue(item?.id || item?.name)}"`;
+  const hue = ` data-tile-hue="${tileHue(item?.id || item?.name)}"`;
   if (/^https?:\/\//i.test(src)) {
     // data-fallback 是"图挂了以后显示什么"：图标地址是第三方给的，404 / 被墙 / 不是图
     // 都很常见，那时浏览器会画一个碎图 —— 比没有图更难看（2026-10-17 压测时 20 个坏地址
@@ -236,7 +236,7 @@ function monoHtml(item, { lg = false, off = false } = {}) {
 /** 作者小头像位（Raycast 那一行是头像 + 数字）：真头像没有，用同名色相的小圆点。 */
 function avatarHtml(name) {
   const label = String(name || '?').trim().slice(0, 1).toUpperCase() || '?';
-  return `<span class="plugin-avatar" style="--tile-h:${tileHue(name)}" aria-hidden="true">${esc(label)}</span>`;
+  return `<span class="plugin-avatar" data-tile-hue="${tileHue(name)}" aria-hidden="true">${esc(label)}</span>`;
 }
 
 /**
@@ -353,14 +353,14 @@ function renderPluginsPage() {
     </div>
 
     <div data-plugin-pane-body="manual" hidden>
-      <div class="hint" style="margin-bottom:7px">填包地址与它的 <code>sha256</code>（打包脚本会打印）。
+      <div class="hint plugin-source-hint">填包地址与它的 <code>sha256</code>（打包脚本会打印）。
         只填地址不行 —— 装的是要执行的代码，至少得有个可核对的内容锚点。</div>
       <div class="gm-row">
         <input type="text" id="plugins-manual-url" placeholder="https://…/my-plugin-1.0.0.tar.gz" aria-label="插件包地址" />
         <input type="text" id="plugins-manual-sha" placeholder="sha256（64 位十六进制）" aria-label="插件包 sha256" />
         <button class="btn btn-small" id="plugins-manual-install" data-plugin-action="install-url">安装</button>
       </div>
-      <div class="hint" style="margin:11px 0 5px">或者直接给一个<b>文件</b>（别人发的包、你自己刚打的包）：</div>
+      <div class="hint plugin-file-hint">或者直接给一个<b>文件</b>（别人发的包、你自己刚打的包）：</div>
       <div class="gm-row" id="plugins-file-drop">
         <input type="file" id="plugins-file" accept=".tar.gz,.tgz,application/gzip,application/x-gzip" aria-label="选择插件包文件" />
         <button class="btn btn-small" id="plugins-file-install" data-plugin-action="install-file" disabled>装这个文件</button>
@@ -740,7 +740,7 @@ function renderPluginDetail(item, installed, skipped) {
         <span class="plugin-crumb-sep">/</span><span class="plugin-crumb is-cur">${esc(itemName(item))}</span>
       </nav>
 
-      <header class="plugin-hero" style="--tile-h:${tileHue(item.id || item.name)}">
+      <header class="plugin-hero" data-tile-hue="${tileHue(item.id || item.name)}">
         ${monoHtml(item, { lg: true, off: Boolean(item.revoked) })}
         <div class="plugin-hero-main">
           <div class="plugin-hero-title">
@@ -800,7 +800,7 @@ function renderPluginDetail(item, installed, skipped) {
           ${item.author ? `<div class="pd-side">
             <div class="pd-side-label">作者</div>
             <div class="plugin-author">
-              <span class="plugin-author-ico" style="--tile-h:${tileHue(item.author)}">${esc(String(item.author || '?').slice(0, 1).toUpperCase())}</span>
+              <span class="plugin-author-ico" data-tile-hue="${tileHue(item.author)}">${esc(String(item.author || '?').slice(0, 1).toUpperCase())}</span>
               <div>
                 <div class="plugin-author-name">${esc(item.author)}</div>
                 <div class="plugin-author-sub">${esc(authorSub)}</div>
@@ -821,7 +821,7 @@ function renderPluginDetail(item, installed, skipped) {
         <div class="plugin-related-grid">${related.map(({ item: other }) => `
           <button type="button" class="plugin-related-item" data-plugin-open="${esc(other.id)}">
             ${monoHtml(other, { off: Boolean(other.revoked) })}
-            <span style="min-width:0">
+            <span class="u-min-0">
               <span class="plugin-related-name">${esc(itemName(other))}</span>
               <span class="plugin-related-desc">${esc(other.description)}</span>
             </span>
@@ -844,7 +844,7 @@ function fileToBase64(file) {
 /** "另外 N 条被跳过"那一行（缺字段 / id 不合法 / 与靠前的来源重名都算）。 */
 function skippedLine(skipped) {
   if (!Array.isArray(skipped) || !skipped.length) return '';
-  return `<div class="hint" style="margin-top:8px">另外 ${skipped.length} 条被跳过（缺字段、id 不合法、或与靠前的来源重名）：${
+  return `<div class="hint u-mt-8">另外 ${skipped.length} 条被跳过（缺字段、id 不合法、或与靠前的来源重名）：${
     skipped.slice(0, 5).map((item) => `${esc(item.id || '(没有 id)')} —— ${esc(item.reason)}${item.source ? `（${esc(item.source)}）` : ''}`).join('；')
   }${skipped.length > 5 ? ' …' : ''}</div>`;
 }
@@ -1039,12 +1039,12 @@ function renderIndex(index, installed) {
   if (detail) {
     // 详情占满主区时，工具栏与分面栏一起收起来：它们此刻点了不会有任何可见变化，
     // 留着反而像"筛选坏了"（分面还会高亮成已选中）
-    if (facetsBox) facetsBox.style.display = 'none';
+    if (facetsBox) facetsBox.hidden = true;
     // ⚠️ **只把分面栏藏起来是不够的**：它是网格的第一个子项，`display:none` 会让它离开网格流，
     // 于是主区落进**第一列**（190px 那一列）—— 详情页只有 190px 宽，里面两栏被算成 122px+0px，
     // 看上去就是"内容全挤一块"（2026-10-16 用户实测）。所以同时把网格切成单列。
     layoutBox?.classList.add('is-detail');
-    if (toolsBox) toolsBox.style.display = 'none';
+    if (toolsBox) toolsBox.hidden = true;
     paintIndexNotes(null);
     box.className = '';                       // 详情不是网格（否则内容宽度会被网格列裁窄）
     box.innerHTML = renderPluginDetail(detail, installed, skipped);
@@ -1056,9 +1056,9 @@ function renderIndex(index, installed) {
     }
     return;
   }
-  if (facetsBox) facetsBox.style.display = '';
+  if (facetsBox) facetsBox.hidden = false;
   layoutBox?.classList.remove('is-detail');
-  if (toolsBox) toolsBox.style.display = '';
+  if (toolsBox) toolsBox.hidden = false;
   box.className = `plugin-grid${pluginFilter.view === 'list' ? ' is-list' : ''}`;
   paintIndexNotes(index);
   renderFacets(all, installed);

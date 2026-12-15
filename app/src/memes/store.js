@@ -47,7 +47,7 @@ function readWikiPool() {
     entries = [...merged.values()];
   } catch {
     for (const name of ['memes-wiki-learned.json', 'memes-wiki-overrides.json']) {
-      try { entries.push(...JSON.parse(fs.readFileSync(path.join(DATA_DIR, name), 'utf8')).entries); } catch {}
+      try { entries.push(...JSON.parse(fs.readFileSync(path.join(DATA_DIR, name), 'utf8')).entries); } catch { /* 独立缓存缺失或损坏时保留其他层 */ }
     }
   }
   // 统计泛词：同一个 keyword 被 >= 8 条词条共用 → 判为泛词

@@ -263,7 +263,7 @@ function renderSessionList() {
         </div>
       </div>`;
   }).map((html, index) => ({ key: String(shown[index].displayKey), html }));
-  // exit: true —— 会话行被筛掉时先塔缩再移除（见 ui/core/dom-util.js 与 style.css 的 rowOut）
+  // exit: true —— 会话行被筛掉时先塔缩再移除（见 ui/core/dom-util.js 与 styles/glass-themes.css 的 rowOut）
   patchKeyedList(box, sessionRows, 'data-display-key', { exit: true });
   // 底部提示：还有多少条没显示 / 已全部显示
   const more = $('#session-more');
@@ -593,7 +593,7 @@ function renderSessionDetail(s, {
     <div class="detail-header">
       <h2>${esc(chatName)} ${statusBadge}
         <button type="button" class="icon-btn session-mobile-back" id="session-mobile-back" title="返回会话列表" aria-label="返回会话列表">←</button>
-        <button class="btn btn-small" id="json-mode-btn" style="margin-left:10px">JSON 模式</button>
+        <button class="btn btn-small u-ml-10" id="json-mode-btn">JSON 模式</button>
       </h2>
       <div class="sub">
         <span>触发方式：${esc(triggerKindLabel(s))}${s.triggerReason ? ` · ${esc(s.triggerReason)}` : ''}</span>
@@ -658,7 +658,7 @@ function renderSessionDetail(s, {
     html.push(`
       <details class="collapsible" open>
         <summary>JSON 模式（模型输入/输出的原始内容）</summary>
-        <div class="coll-body" style="max-height:none">${esc(JSON.stringify(raw, null, 2))}</div>
+        <div class="coll-body session-details">${esc(JSON.stringify(raw, null, 2))}</div>
       </details>`);
   } else {
     html.push(renderSessionContextInspector(s));

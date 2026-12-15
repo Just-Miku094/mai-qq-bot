@@ -8,6 +8,7 @@
 //  - 顺带补上真正的 304：此前只发 ETag/Last-Modified 却不判 If-None-Match，
 //    no-cache 强制回源 + 每次 200 全文（线上实测 core/format.js 带 etag 仍回 200/26740 字节），
 //    等于每开一次控制台就把全部脚本重下一遍。
+import { stylePaths } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -72,8 +73,11 @@ test('下发的 index.html：css/svg/png 带内容哈希令牌，js 一个令牌
   const tokens = [...html.matchAll(/\/(?:style\.css|mark\.svg)\?v=([0-9a-f]{12})/g)].map((m) => m[1]);
   assert.ok(tokens.length >= 2, `css/svg 都应带令牌，实际 ${tokens.length} 个`);
 
+  const styles = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(styles, stylePaths.map((file) => '/' + file + '?v=' + sha12(file)));
+
   // 每个改写后的 URL 都要真的取得到（别把路径改坏）
-  for (const url of [...served, `/style.css?v=${sha12('style.css')}`]) {
+  for (const url of [...served, ...styles]) {
     const r = await raw(url);
     assert.equal(r.status, 200, `${url} 应可取回`);
   }

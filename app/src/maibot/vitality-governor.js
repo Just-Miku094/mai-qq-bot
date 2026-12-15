@@ -1,3 +1,4 @@
+import { traceWeight } from '../core/decision-trace.js';
 // 5-hour rolling quota-aware vitality governor & zero-token group signal router.
 // - Dampens closed peer-to-peer cross-talk (@someone_else) and lone cold stickers so tokens
 //   are not wasted on messages the bot should not interrupt.
@@ -405,6 +406,7 @@ export class VitalityGovernor {
     }
 
     const quietMult = resolveQuietHoursMult(quietHours, now);
+    traceWeight({ signal: sig.signalMult, hook: sig.openHookBonus, drought: droughtBonus, quiet: quietMult, quota: q.quotaMult });
     const effectiveFloor = quietMult < 1
       ? Math.min(minFloor, Math.max(1.5, Math.round(minFloor * quietMult * 10) / 10))
       : minFloor;

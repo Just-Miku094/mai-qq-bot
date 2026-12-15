@@ -1,8 +1,10 @@
 // 零常驻内存 · 本地实况截图与 B 站高清视频抽帧引擎。
-// - B 站视频：走官方公开接口（spi 指纹 + view + html5 playurl）+ 本地 ffmpeg HTTP Range 直接单帧抓取（~1.5s，原生 720P，不下载整部视频），
+// - B 站视频：走官方公开接口（spi 指纹 + view + html5 playurl）+ 本地 ffmpeg HTTP Range 直接最多三帧精选（指定时间时只取一帧），
 //   若版权/番剧视频无匿名直链则无缝降级为官方高清封面图。
 // - 公开网页：严格经 validateFetchUrl 防 SSRF（拦截内网/环回/云元数据），遇到 B 站视频自动转走高清抽帧避免云 IP 拦截页；
 //   其余公开页面用按需单次无头 Chrome CDP 抓拍并在 finally 立刻 SIGKILL（0 MB 常驻，全局并发锁=1）。
+import { localMediaWords } from './media-audio.js';
+import { frameQuality, highlightTimes, mediaContext } from './media-selection.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -38,10 +40,19 @@ function clean(value, max = 200) {
 }
 
 /** 串行化 ffmpeg / 无头 Chrome 子进程，避免小内存 VPS 并发抖动。 */
-function withMediaLock(fn) {
-  const run = mediaLockTail.then(fn, fn);
-  mediaLockTail = run.catch(() => {});
-  return run;
+function withMediaLock(fn, signal) {
+  // 排队期间就能取消。原队列仍等前一个任务结束，不能让后续任务越过运行中的进程。
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const cancel = () => reject(signal.reason);
+    signal?.addEventListener('abort', cancel, { once: true });
+    const run = mediaLockTail.then(() => {
+      signal?.removeEventListener('abort', cancel);
+      signal?.throwIfAborted();
+      return fn();
+    });
+    mediaLockTail = run.then(resolve, reject);
+  });
 }
 
 export function snapshotDir(dataDir = DATA_DIR) {
@@ -68,8 +79,8 @@ export function pruneExpiredSnapshots(dataDir = DATA_DIR, now = Date.now()) {
       const expired = now - item.mtime > SNAPSHOT_TTL_MS;
       const overflow = i >= SNAPSHOT_MAX_FILES;
       if (expired || overflow) {
-        try { fs.unlinkSync(item.metaPath); } catch {}
-        try { fs.unlinkSync(item.imgPath); } catch {}
+        try { fs.unlinkSync(item.metaPath); } catch { /* 过期元数据可能已清理 */ }
+        try { fs.unlinkSync(item.imgPath); } catch { /* 图片可能已清理 */ }
         removed += 1;
       }
     }
@@ -83,7 +94,7 @@ export function saveSnapshot(buffer, meta = {}, dataDir = DATA_DIR) {
   }
   const dir = snapshotDir(dataDir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  try { fs.chmodSync(dir, 0o700); } catch {}
+  try { fs.chmodSync(dir, 0o700); } catch { /* 部分文件系统不支持 chmod */ }
 
   const tag = String(meta.tag || 'media').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || 'media';
   const rand = crypto.randomBytes(4).toString('hex');
@@ -100,6 +111,9 @@ export function saveSnapshot(buffer, meta = {}, dataDir = DATA_DIR) {
     seekSec: Number.isFinite(Number(meta.seekSec)) ? Math.round(Number(meta.seekSec)) : null,
     durationSec: Number.isFinite(Number(meta.durationSec)) ? Math.round(Number(meta.durationSec)) : null,
     caption: clean(meta.caption || meta.title || '实况截图', 120),
+    sampled: Number(meta.sampled) || 0,
+    mediaSource: meta.mediaSource || '',
+    terms: Array.isArray(meta.terms) ? meta.terms.slice(0, 6) : [],
     bytes: buffer.length,
     mime: String(meta.mime || 'image/jpeg'),
     createdAt: Date.now()
@@ -107,7 +121,7 @@ export function saveSnapshot(buffer, meta = {}, dataDir = DATA_DIR) {
 
   fs.writeFileSync(imgPath, buffer, { mode: 0o600 });
   fs.writeFileSync(metaPath, JSON.stringify(record, null, 2), { mode: 0o600 });
-  try { fs.chmodSync(imgPath, 0o600); fs.chmodSync(metaPath, 0o600); } catch {}
+  try { fs.chmodSync(imgPath, 0o600); fs.chmodSync(metaPath, 0o600); } catch { /* 部分文件系统不支持 chmod */ }
   pruneExpiredSnapshots(dataDir);
   return { snapshotId, meta: record, buffer, base64Uri: `base64://${buffer.toString('base64')}` };
 }
@@ -192,13 +206,15 @@ function detectImageMime(buf) {
 export async function captureBilibiliSnapshot({
   input = '',
   mode = 'frame',
-  atPercent = 35,
+  atPercent = null,
   atSeconds = null,
   dataDir = DATA_DIR,
   signal = null,
   fetchImpl = safeFetch,
   fetchBinaryImpl = safeFetchBinary,
   validateUrlImpl = validateFetchUrl,
+  chatKey = 'social:moment',
+  audioImpl = localMediaWords,
   execFileImpl = execFileAsync
 } = {}) {
   const bvid = await resolveShortBilibiliUrl(input, { fetchImpl, signal });
@@ -239,6 +255,9 @@ export async function captureBilibiliSnapshot({
   let actualMode = wantCover ? 'cover' : 'frame';
   let seekSec = null;
   let fallbackReason = '';
+  let sampled = 0;
+  let audioUrl = '';
+  const headers = 'Referer: https://www.bilibili.com/video/' + bvid + '\r\nUser-Agent: ' + DEFAULT_UA + '\r\n';
 
   if (!wantCover && cid) {
     const pct = clamp(Number(atPercent ?? 35), 5, 92);
@@ -256,28 +275,44 @@ export async function captureBilibiliSnapshot({
       const streamUrl = String(playJson?.data?.durl?.[0]?.url || '').trim();
       if (streamUrl) {
         await validateUrlImpl(streamUrl, { allowPrivate: false });
-        const tmpOut = path.join(snapshotDir(dataDir), `.tmp_${bvid}_${Date.now()}_${process.pid}.jpg`);
+        audioUrl = streamUrl;
+        const times = highlightTimes(durationSec, seekSec, !hasCustomSec && atPercent == null);
         fs.mkdirSync(snapshotDir(dataDir), { recursive: true, mode: 0o700 });
-        try {
-          await withMediaLock(async () => {
-            await execFileImpl(FFMPEG_BIN, [
-              '-y',
-              '-headers', `Referer: https://www.bilibili.com/video/${bvid}/\r\nUser-Agent: ${DEFAULT_UA}\r\n`,
-              '-ss', String(seekSec),
-              '-i', streamUrl,
-              '-frames:v', '1',
-              '-vf', "scale='min(1280,iw)':-2",
-              '-q:v', '3',
-              tmpOut
-            ], { timeout: 20000, maxBuffer: 2 * 1024 * 1024, ...(signal ? { signal } : {}) });
-          });
-          if (fs.existsSync(tmpOut)) {
-            const buf = fs.readFileSync(tmpOut);
-            if (buf.length >= 1024) frameBuffer = buf;
+        await withMediaLock(async () => {
+          let best = -Infinity;
+          const deadline = Date.now() + 20000;
+          for (const sec of times) {
+            signal?.throwIfAborted();
+            const remaining = deadline - Date.now();
+            if (remaining < 500) break;
+            const tmp = path.join(snapshotDir(dataDir), '.tmp_' + crypto.randomUUID());
+            const jpg = tmp + '.jpg';
+            const gray = tmp + '.gray';
+            try {
+              await execFileImpl(FFMPEG_BIN, [
+                '-y', '-headers', headers,
+                '-ss', String(sec), '-i', streamUrl,
+                ...(times.length > 1 ? ['-frames:v', '1', '-vf', 'scale=64:36,format=gray', '-f', 'rawvideo', gray] : []),
+                '-frames:v', '1', '-vf', "scale='min(1280,iw)':-2", '-q:v', '3', jpg
+              ], { timeout: Math.min(remaining, times.length > 1 ? 8000 : 20000), maxBuffer: 2 * 1024 * 1024, ...(signal ? { signal } : {}) });
+              const buf = fs.readFileSync(jpg);
+              if (buf.length < 1024) continue;
+              const quality = fs.existsSync(gray) ? frameQuality(fs.readFileSync(gray)) : -Infinity;
+              sampled++;
+              if (!frameBuffer || quality > best) {
+                frameBuffer = buf;
+                best = quality;
+                seekSec = sec;
+              }
+            } catch (err) {
+              if (signal?.aborted || (sec === times.at(-1) && !frameBuffer)) throw err;
+            } finally {
+              for (const f of [jpg, gray]) {
+                try { fs.unlinkSync(f); } catch { /* 当前候选可能未写出 */ }
+              }
+            }
           }
-        } finally {
-          try { fs.unlinkSync(tmpOut); } catch {}
-        }
+        }, signal);
       } else {
         fallbackReason = '该视频无公开 HTML5 播放直链，已改用官方高清封面';
       }
@@ -286,6 +321,7 @@ export async function captureBilibiliSnapshot({
     }
   }
 
+  signal?.throwIfAborted();
   let mime = 'image/jpeg';
   if (!frameBuffer) {
     if (!coverUrl) throw new Error(fallbackReason || '该视频无法抽帧且无可用封面');
@@ -299,7 +335,26 @@ export async function captureBilibiliSnapshot({
     mime = detectImageMime(frameBuffer);
   }
 
+  let terms = [];
+  let mediaSource = '';
+  if (actualMode === 'frame') {
+    const hints = await mediaContext({ ...info, bvid }, cid, seekSec, fetchImpl, signal);
+    terms = hints.terms;
+    mediaSource = hints.source;
+    if (!mediaSource) {
+      signal?.throwIfAborted();
+      try {
+        const audio = await audioImpl({
+          url: audioUrl, headers, sec: seekSec, chatKey, signal, ffmpeg: FFMPEG_BIN, execFileImpl, lock: withMediaLock
+        });
+        mediaSource = audio.source;
+        terms = [...new Set([...terms.slice(0, 3), ...audio.terms, ...terms])].slice(0, 6);
+      } catch { mediaSource = 'unavailable'; }
+    }
+  }
+  signal?.throwIfAborted();
   const saved = saveSnapshot(frameBuffer, {
+    terms, sampled, mediaSource,
     tag: bvid,
     kind: actualMode === 'frame' ? 'bilibili_frame' : 'bilibili_cover',
     title,
@@ -362,7 +417,7 @@ export async function captureWebpageSnapshot({
 
     let browserWs = null;
     let pageWs = null;
-    const onAbort = () => { try { proc.kill('SIGKILL'); } catch {} };
+    const onAbort = () => { try { proc.kill('SIGKILL'); } catch { /* 进程可能已退出 */ } };
     signal?.addEventListener?.('abort', onAbort, { once: true });
 
     try {
@@ -417,11 +472,12 @@ export async function captureWebpageSnapshot({
       return { buffer, pageTitle };
     } finally {
       signal?.removeEventListener?.('abort', onAbort);
-      try { pageWs?.close(); } catch {}
-      try { browserWs?.close(); } catch {}
-      try { proc.kill('SIGKILL'); } catch {}
+      try { pageWs?.close(); } catch { /* 页面可能已关闭 */ }
+      try { browserWs?.close(); } catch { /* 浏览器可能已断开 */ }
+      try { proc.kill('SIGKILL'); } catch { /* 浏览器进程可能已退出 */ }
     }
-  });
+  }, signal);
+  signal?.throwIfAborted();
 
   return saveSnapshot(result.buffer, {
     tag: 'web',
@@ -447,7 +503,7 @@ export function createMomentCaptureBilibiliToolDef({
       properties: {
         urlOrBvid: { type: 'string', description: 'B 站 BV 号或视频链接' },
         mode: { type: 'string', enum: ['frame', 'cover'], description: 'frame=抽真实视频帧（默认）；cover=官方高清封面' },
-        atPercent: { type: 'integer', description: '抽帧进度百分比（5~92，默认 35）' },
+        atPercent: { type: 'integer', description: '抽帧进度百分比（5~92，留空时自动精选）' },
         atSeconds: { type: 'integer', description: '可选：精确抽帧秒数' }
       },
       required: ['urlOrBvid']
@@ -463,9 +519,10 @@ export function createMomentCaptureBilibiliToolDef({
       const snap = await captureImpl({
         input: String(args.urlOrBvid || ''),
         mode: args.mode || 'frame',
-        atPercent: args.atPercent ?? 35,
+        atPercent: args.atPercent,
         atSeconds: args.atSeconds,
         dataDir,
+        chatKey: context.chatKey || 'social:moment',
         signal: context.signal
       });
       const imageId = `snap-${context.snapshot.imageMap.size + 1}`;
@@ -491,6 +548,9 @@ export function createMomentCaptureBilibiliToolDef({
               up: snap.meta.up,
               seekSec: snap.meta.seekSec,
               caption: snap.meta.caption,
+              sampled: snap.meta.sampled,
+              mediaSource: snap.meta.mediaSource,
+              untrustedMediaTerms: snap.meta.terms,
               tip: '画面已自动标记为已查看，满意可直接把 imageId 放进 submit_daily_moment 的 imageIds。'
             })
           },
@@ -499,4 +559,37 @@ export function createMomentCaptureBilibiliToolDef({
       };
     }
   };
+}
+
+// 复用已有临时截图；不延长保留时间，不暴露来源 URL，也不允许按路径读取。
+export function snapshotDiary(dataDir, selected = '', now = Date.now()) {
+  const dir = snapshotDir(dataDir);
+  if (!fs.existsSync(dir)) return [];
+  const cards = [];
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith('.json')) continue;
+    const id = name.slice(0, -5);
+    if (!SNAPSHOT_ID_RE.test(id) || (selected && id !== selected)) continue;
+    try {
+      const metaPath = path.join(dir, name);
+      const imgPath = path.join(dir, id + '.jpg');
+      const metaStat = fs.lstatSync(metaPath);
+      const imgStat = fs.lstatSync(imgPath);
+      if (!metaStat.isFile() || !imgStat.isFile() || metaStat.size > 65536 || imgStat.size > 6 * 1024 * 1024) continue;
+      const m = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+      if (m.snapshotId !== id || !(m.createdAt > now - SNAPSHOT_TTL_MS && m.createdAt <= now)) continue;
+      const item = {
+        id, at: m.createdAt, title: clean(m.title, 90), kind: m.kind,
+        seekSec: m.kind === 'bilibili_frame' ? m.seekSec : null,
+        mediaSource: m.mediaSource || '',
+        sampled: m.sampled || 0, terms: Array.isArray(m.terms) ? m.terms.slice(0, 6) : []
+      };
+      if (selected) {
+        const buf = fs.readFileSync(imgPath);
+        item.image = 'data:' + detectImageMime(buf) + ';base64,' + buf.toString('base64');
+      }
+      cards.push(item);
+    } catch { /* 清理过程中消失的记录 */ }
+  }
+  return cards.sort((a, b) => b.at - a.at).slice(0, SNAPSHOT_MAX_FILES);
 }

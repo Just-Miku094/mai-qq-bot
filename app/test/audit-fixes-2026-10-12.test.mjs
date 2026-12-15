@@ -302,7 +302,7 @@ test('P3：群游戏终局播报重试有退避（窗口内不重复发送）', 
 // ── 触发成本高的：源码锚点（剥注释文化见 review-2026-10-09）──
 
 test('P3 锚点：stagedWake 白名单作废 / abortAll 停提醒循环与唤醒 ticker', () => {
-  const o = src('src/core/orchestrator.js');
+  const o = src('src/core/orchestrator.js') + src('src/core/proactive-runner.js');
   assert.match(o, /if \(!item\.paced && !chatAllowed\(chatKey\)\)/, 'stagedWake 到点要先判 allow 白名单');
   assert.match(o, /this\.stopReminderLoop\(\);\s*\n\s*if \(this\.scheduledWakeTicker\) clearInterval/, 'abortAll 要停提醒循环与唤醒 ticker');
   assert.match(o, /writeProactiveAttempt\(PROACTIVE_STATE_FILE, scope, nowTick\)/, '群聊/私聊各自落盘判定时间');
@@ -368,7 +368,7 @@ test('P3 锚点：save 映射的空档回退与死代码', () => {
 test('P3 锚点：snowluma .env 原子写 / 备份 tar 有超时 / health 单元 env / config tmp 带 pid', () => {
   const su = src('src/core/snowluma-update.js');
   assert.equal((su.match(/writeEnvAtomic\(/g) || []).length, 3, '三处 .env 写入（写/还原/回滚）都要走原子写');
-  const ops = src('src/ops.js');
+  const ops = src('src/ops/timers.js');
   const tar = src('src/core/backup-tar.js');
   assert.ok(tar.includes('{ timeout: 30 * 60 * 1000 }'), 'tar 打包要有界超时（原来是永不超时）');
   assert.ok((ops.match(/Environment="QQ_AGENT_SERVICE=\$\{serviceName\}"/g) || []).length >= 2, 'health 单元也要带 QQ_AGENT_SERVICE');

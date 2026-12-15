@@ -12,6 +12,54 @@ import {
 import { $, esc } from '../core/dom.js';
 import { perChatOptions } from './persona-per-chat.js';
 import { personaDescCache, state } from '../core/state.js';
+/*
+ * 把"正在编辑的小节"落回草稿。分节编辑框不是唯一数据源（#cfg-roletext 才是），
+ * 所以保存、折叠、恢复这些会重画视图的动作之前都得先冲一次，否则刚打的字会消失。
+ * @returns {boolean} 有改动被落回时 true
+ */
+function flushPersonaSectionEdit() {
+  if (state.personaEditingSection < 0) return false;
+  const roleBox = $('#cfg-roletext');
+  const box = document.querySelector(`#persona-card-view .pd-edit-text[data-sec="${state.personaEditingSection}"]`);
+  if (!roleBox || !box) return false;
+  // 输入框内容与"按渲染规则解析出来的正文"逐字一致 → 这一节根本没改过，别写回。
+  // replacePersonaSectionBody 会规范化行尾空白与多余空行：原样写回也会让正文与卡文件不再逐字节相同，
+  // 保存时 currentPersonaId() 按整串比较就把它当成"自定义" → 静默解绑内置卡（用户什么都没改）。
+  if (box.value === personaSectionBody(roleBox.value, state.personaEditingSection)) return false;
+  const next = replacePersonaSectionBody(roleBox.value, state.personaEditingSection, box.value);
+  if (next === roleBox.value) return false;
+  roleBox.value = next;
+  return true;
+}
+
+/*
+ * 用 newBody 替换第 index 节的正文，其余部分原样保留（小节标题不动）。
+ * "按小节编辑"就落在这里：正文全文仍是唯一数据源，只是改哪节拼哪节。
+ * 标题与正文之间的空行、正文与下一节之间的空行，都按原文的样子决定 ——
+ * 这样"原样写回"逐字节不变，编辑别的节也不会把整篇格式弄乱。
+ */
+function replacePersonaSectionBody(text, index, newBody) {
+  const source = String(text || '');
+  const section = parsePersonaCard(source).sections[index];
+  if (!section) return source;
+  const lines = source.split(/\r?\n/);
+  const blankAfterHeader = lines[section.from + 1] !== undefined && !lines[section.from + 1].trim();
+  const blankBeforeNext = section.to < lines.length && !String(lines[section.to - 1] ?? '').trim();
+  const body = String(newBody ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+$/, ''))
+    .join('\n')
+    .replace(/^\n+|\n+$/g, '');
+  const next = lines.slice(0, section.from + 1);   // 含小节标题那行
+  if (body) {
+    if (blankAfterHeader) next.push('');
+    next.push(...body.split('\n'));
+    if (blankBeforeNext) next.push('');
+  }
+  next.push(...lines.slice(section.to));
+  return next.join('\n');
+}
+
 function findPersonaTemplateId(roleText, behaviorProfile = 'legacy', customRules = '') {
   const entries = Object.entries(state.personaTemplates || {});
   const exacts = entries.filter(([, p]) =>
@@ -462,13 +510,13 @@ function renderPersonaLibrary(c) {
           <button class="btn btn-small btn-primary" id="new-persona-btn">＋ 新建自定义卡</button>
         </div>
       </div>
-      <div class="hint" style="margin:2px 0 8px" id="persona-reset-handoff-hint">
+      <div class="hint persona-note" id="persona-reset-handoff-hint">
         换了角色卡之后，它历史里还留着自己上一张卡的发言和"交接"，容易继续用旧口癖（我们实测换卡一天后仍在喵）。
         正文/优先级已经写明"以当前卡为准"，点上面那个按钮可以再彻底一点：清空各群的会话交接与线程状态（<strong>不动聊天记录、不动记忆</strong>）。
       </div>
       <div class="persona-grid" id="persona-grid">${renderPersonaGrid(c)}</div>
     </div>
-    <span id="persona-pick-hint" class="muted" style="font-size: var(--fs-sm)"></span>`;
+    <span id="persona-pick-hint" class="muted u-sm"></span>`;
 }
 
 function renderPersonaSection(c) {
@@ -525,7 +573,7 @@ function renderPersonaSection(c) {
       <div class="pd-tags" id="persona-rule-chips">
         ${PERSONA_RULE_EXAMPLES.map((rule) => `<button type="button" class="pd-tag rule-chip" data-rule="${esc(rule)}">＋ ${esc(rule)}</button>`).join('')}
       </div>
-      <textarea id="cfg-customrules" class="persona-role-text" style="min-height:100px" placeholder="例如：别装傻、别反问，不接话就安静；称呼固定用「老板」；被怼只淡淡带过">${esc(c.persona.customRules || '')}</textarea>
+      <textarea id="cfg-customrules" class="persona-role-text persona-short" placeholder="例如：别装傻、别反问，不接话就安静；称呼固定用「老板」；被怼只淡淡带过">${esc(c.persona.customRules || '')}</textarea>
       <div class="hint">优先级：安全规则始终最高。其余按「交流策略」：原版群友 / 自然可靠下是 这里 &gt; 角色设定 &gt; 平台默认风格；角色卡优先下是 工具/记忆等机制 &gt; 这里 &gt; 角色设定（没有平台默认风格）。角色的口吻/称呼/脾气写在「角色设定」里就行。上面几个例子点一下就加进去，可以再改。</div></div>
     ${renderPersonaPerChat(c)}
     <div class="hint">改完记得点页面最下面那条<strong>「保存设置」</strong>（一直悬在底部）——它保存的就是这一页的人设。</div>`;
@@ -563,11 +611,11 @@ function openPersonaCreateModal() {
   const overlay = modelModalShell({
     head: '添加人设',
     body: `
-      <div class="field" style="flex:1;min-width:0">
+      <div class="field u-flex-fit">
         <label>人设名称</label>
         <input type="text" id="new-persona-name" placeholder="例如：毒舌老哥" />
       </div>
-      <div class="field" style="flex:1;min-width:0">
+      <div class="field u-flex-fit">
         <label>交流策略</label>
         <select id="new-persona-profile">
           <option value="legacy" ${$('#cfg-behavior-profile')?.value !== 'grounded' && $('#cfg-behavior-profile')?.value !== 'card' ? 'selected' : ''}>原版群友</option>
@@ -575,13 +623,13 @@ function openPersonaCreateModal() {
           <option value="card" ${$('#cfg-behavior-profile')?.value === 'card' ? 'selected' : ''}>角色卡优先</option>
         </select>
       </div>
-      <div class="field" style="flex:1;min-width:0">
+      <div class="field u-flex-fit">
         <label>角色设定</label>
-        <textarea id="new-persona-text" class="persona-role-text" style="min-height:220px" placeholder="写一张新角色卡：身份、说话方式、称呼、雷点……"></textarea>
+        <textarea id="new-persona-text" class="persona-role-text persona-long" placeholder="写一张新角色卡：身份、说话方式、称呼、雷点……"></textarea>
       </div>
-      <div class="field" style="flex:1;min-width:0">
+      <div class="field u-flex-fit">
         <label>管理员附加规则（可选）</label>
-        <textarea id="new-persona-rules" style="min-height:90px" placeholder="可选：追加到系统提示的规则"></textarea>
+        <textarea id="new-persona-rules" class="persona-brief" placeholder="可选：追加到系统提示的规则"></textarea>
       </div>`,
     foot: `<button class="btn" id="persona-add-cancel">取消</button>
            <button class="btn btn-primary" id="persona-add-apply">确认添加</button>`
@@ -616,6 +664,7 @@ function openPersonaCreateModal() {
 
 
 export {
-  applyPersonaDraft, currentPersonaId, defaultPersonaFold, openPersonaCreateModal, parsePersonaCard,
+  applyPersonaDraft, currentPersonaId, defaultPersonaFold, flushPersonaSectionEdit, openPersonaCreateModal, parsePersonaCard,
+  replacePersonaSectionBody,
   personaBaseCardId, personaDraftDirty, personaSectionBody, renderPersonaSection, savedPersonaId, syncPersonaButtons
 };

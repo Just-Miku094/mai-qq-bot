@@ -582,10 +582,13 @@ test('⑱ A2/A1：预算闸门不按 manual 豁免 paced；block 下兜底回收
     assert.equal(g[2], 'budgetExempt', `预算闸门不能按 ${g[2]} 判（manual 会把 paced 一起豁免掉）`);
   }
   // block/degrade 都要挡：恢复循环、drainBacklogAfterResume 与提醒派发预检逐会话/逐派发走
-  // #budgetWouldDrop（#budgetHardStop 已删 —— 它被 #budgetWouldDrop 完全覆盖，零调用方）。
-  assert.doesNotMatch(src, /#budgetHardStop\(/, '死代码要删（判据已统一进 #budgetWouldDrop）');
-  assert.ok((src.match(/this\.#budgetWouldDrop\(/g) || []).length >= 3,
-    '兜底回收、恢复后排期、提醒派发三处都要先判「这个唤醒会不会被闸门丢掉」');
+  // budgetWouldDrop。分别检查两个模块，避免同一处重复调用掩盖另一处遗漏。
+  const runner = fs.readFileSync('src/core/proactive-runner.js', 'utf8');
+  const decision = fs.readFileSync('src/core/turn-decision.js', 'utf8');
+  assert.doesNotMatch(src + runner + decision, /\bbudgetHardStop\(/, '判据已统一进 budgetWouldDrop');
+  assert.match(src, /if \(budgetWouldDrop\(this, key\)\) continue;/, '兜底回收要检查预算');
+  assert.match(src, /if \(budgetWouldDrop\(this, chatKey\)\) continue;/, '恢复后排期要检查预算');
+  assert.match(runner, /const budgetDrop = budgetWouldDrop\(agent, chatKey\);/, '提醒派发前要检查预算');
 });
 test('⑲ B1：协议端明确拒绝与结果不确定，走两条不同的记账口径', async () => {
   const { OneBotActionError } = await import('../src/onebot/onebot.js');
@@ -681,7 +684,7 @@ test('㉓ A5：discard 也要清节流时间戳（否则那个 Map 只涨不消�
 });
 
 test('㉔ A3：整理写回前要并回「快照之后新增」的印象', async () => {
-  const src = fs.readFileSync('src/core/orchestrator.js', 'utf8');
+  const src = fs.readFileSync('src/core/memory-consolidation.js', 'utf8');
   assert.ok(src.includes('appendedDuring'), '整理期间新增的印象要被识别出来');
   assert.ok(src.includes('replaceMember(chatKey, mem.userId, mem.name, merged)'),
     '写回要用「并回之后」的列表，而不是模型那份整表覆盖');
@@ -821,13 +824,13 @@ test('㉛ P2：extraBody 清空不受回填影响（用户真要清掉整段）'
 test('㉜ P2：预算闸门不吞到点提醒（markFired 在派发后才跑，必须先在派发前挡住）', async () => {
   // 行为用例在 orchestrator.test.mjs（顺延 + 反向"没超预算照样派发"）。这里防的是
   // 「把预检整段删掉」这类改动：只看 fireDueReminders 的语义点，不钉变量名/写法。
-  const src = fs.readFileSync('src/core/orchestrator.js', 'utf8');
-  const start = src.indexOf('fireDueReminders() {');
+  const src = fs.readFileSync('src/core/proactive-runner.js', 'utf8');
+  const start = src.indexOf('function fireDueReminders(agent, remindersInFlight) {');
   assert.ok(start > 0, '前置条件：找得到 fireDueReminders');
-  let end = src.indexOf('\n  }', start);
-  if (end < 0 || end - start > 8000) end = start + 8000;
+  const end = src.indexOf('\n}', start);
+  assert.ok(end > start, '找不到派发函数结尾');
   const body = src.slice(start, end).replace(/\s+/g, ' ');
-  assert.match(body, /#budgetWouldDrop\(/,
+  assert.match(body, /budgetWouldDrop\(agent, chatKey\)/,
     '派发前要先算「这次唤醒会不会被预算闸门丢掉」（判据在 #budgetWouldDrop）');
   assert.match(body, /reminders\.deferTo\(/,
     '预算挡下的提醒要顺延到点时间，不然 12 小时作废窗口一过就真丢了');
@@ -851,7 +854,7 @@ test('㉝ P2：两个 load 函数的 catch 也要过 token 守卫（过期失败
 });
 
 test('㉞ P3：记忆整理要先给"期间新增的"留配额（否则整批并不进去还虚报日志）', async () => {
-  const src = fs.readFileSync('src/core/orchestrator.js', 'utf8');
+  const src = fs.readFileSync('src/core/memory-consolidation.js', 'utf8');
   // 现在 fixed 还先装了手工印象（issue #55），所以配额基准是 fixed.length 而不是 appendedDuring.length。
   assert.match(src, /const fixed = \[\.\.\.manualContents\];/,
     '手工印象必须先占位，不能被模型输出挤掉');
@@ -918,22 +921,23 @@ test('㊲ P3：#wake 与派发预检的「这批未读里有没有 @」必须用
   //（「@ 落在第 51–100 条未读里时 degrade 不会丢这次唤醒」）；这里防止窗口被改小。
   // 2026-10-06 复审收口：四处判定口统一走 #unreadScanLimit()（= max(100, batchLimit)，
   // 与 claimUnread 的领取窗口对齐）—— batchLimit 调大后窗口跟着走，比固定 100 更强。
-  const src = fs.readFileSync('src/core/orchestrator.js', 'utf8');
+  const src = fs.readFileSync('src/core/orchestrator.js', 'utf8')
+    + fs.readFileSync('src/core/turn-decision.js', 'utf8');
   // ⚠️ 匹配前**必须剥注释**：函数头注释里就写着 `peekUnread(chatKey, 100)`，
   // 不剥的话把代码窗口改成 50、注释不动，这条锚点照样绿（2026-10-05 全审实测的假绿）。
   const stripComments = (text) => text
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/\/\/[^\n]*/g, '');
   const regions = {
-    '派发预检 #budgetWouldDrop': ['#budgetWouldDrop(chatKey) {', 1000],
+    '派发预检 #budgetWouldDrop': ['function budgetWouldDrop(agent, chatKey) {', 1000],
     'degrade 闸门 #wake': ['if (!proactive) {', 500],
-    'pacing 的 @ 例外': ['if (this.#pacingApplies(chatKey)) {', 500],
-    '#predictTier 的未读扫描': ['#predictTier(chatKey, { roll } = {}) {', 500]
+    'pacing 的 @ 例外': ['if (pacingApplies(chatKey)) {', 500],
+    '#predictTier 的未读扫描': ['function predictTier(agent, chatKey, { roll } = {}) {', 500]
   };
   for (const [name, [anchor, span]] of Object.entries(regions)) {
     const at = src.indexOf(anchor);
     assert.ok(at > 0, `前置条件：找得到 ${name}`);
-    assert.match(stripComments(src.slice(at, at + span)), /peekUnread\(chatKey, this\.#unreadScanLimit\(\)\)/,
+    assert.match(stripComments(src.slice(at, at + span)), /peekUnread\(chatKey, unreadScanLimit\(\)\)/,
       `${name} 要走 #unreadScanLimit()（≥ claimUnread 的 batchLimit，看少了会把 @ 漏判）`);
   }
 });

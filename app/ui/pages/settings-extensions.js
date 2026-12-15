@@ -264,7 +264,7 @@ function renderCatalog(box, items) {
       const command = item.config?.command || '';
       return `<article class="mcp-card">
         <div class="mcp-card-head">
-          <span class="mcp-tile" style="--mcp-h:${hueOf(item.id || item.name)}">${esc(initial)}</span>
+          <span class="mcp-tile" data-mcp-hue="${hueOf(item.id || item.name)}">${esc(initial)}</span>
           <div class="mcp-card-title"><strong>${esc(item.title || item.name)}</strong><span>${esc(meta)}</span></div>
           <button type="button" class="btn btn-small mcp-registry-import" data-index="${index}" ${item.unsupported ? 'disabled' : ''}>${item.unsupported ? '仅远程' : '导入'}</button>
         </div>

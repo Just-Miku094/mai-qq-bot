@@ -21,7 +21,8 @@ import {
 } from './moments.js';
 import { renderSessionPicker } from '../core/session-picker.js';
 import {
-  applyPersonaDraft, currentPersonaId, defaultPersonaFold, openPersonaCreateModal, parsePersonaCard,
+  applyPersonaDraft, currentPersonaId, defaultPersonaFold, flushPersonaSectionEdit, openPersonaCreateModal, parsePersonaCard,
+  replacePersonaSectionBody,
   personaBaseCardId, personaDraftDirty, personaSectionBody, savedPersonaId, syncPersonaButtons
 } from './persona.js';
 import { saveConfig } from './settings-save.js';
@@ -39,54 +40,6 @@ import {
   addChannelFeed, onChannelFeedAction, openBatchPriceModal, refreshModelPriceCard, renderChannelFeeds,
   renderPriceFeedStatus, runChannelProbe
 } from './usage.js';
-/**
- * 把"正在编辑的小节"落回草稿。分节编辑框不是唯一数据源（#cfg-roletext 才是），
- * 所以保存、折叠、恢复这些会重画视图的动作之前都得先冲一次，否则刚打的字会消失。
- * @returns {boolean} 有改动被落回时 true
- */
-function flushPersonaSectionEdit() {
-  if (state.personaEditingSection < 0) return false;
-  const roleBox = $('#cfg-roletext');
-  const box = document.querySelector(`#persona-card-view .pd-edit-text[data-sec="${state.personaEditingSection}"]`);
-  if (!roleBox || !box) return false;
-  // 输入框内容与"按渲染规则解析出来的正文"逐字一致 → 这一节根本没改过，别写回。
-  // replacePersonaSectionBody 会规范化行尾空白与多余空行：原样写回也会让正文与卡文件不再逐字节相同，
-  // 保存时 currentPersonaId() 按整串比较就把它当成"自定义" → 静默解绑内置卡（用户什么都没改）。
-  if (box.value === personaSectionBody(roleBox.value, state.personaEditingSection)) return false;
-  const next = replacePersonaSectionBody(roleBox.value, state.personaEditingSection, box.value);
-  if (next === roleBox.value) return false;
-  roleBox.value = next;
-  return true;
-}
-
-/**
- * 用 newBody 替换第 index 节的正文，其余部分原样保留（小节标题不动）。
- * "按小节编辑"就落在这里：正文全文仍是唯一数据源，只是改哪节拼哪节。
- * 标题与正文之间的空行、正文与下一节之间的空行，都按原文的样子决定 ——
- * 这样"原样写回"逐字节不变，编辑别的节也不会把整篇格式弄乱。
- */
-function replacePersonaSectionBody(text, index, newBody) {
-  const source = String(text || '');
-  const section = parsePersonaCard(source).sections[index];
-  if (!section) return source;
-  const lines = source.split(/\r?\n/);
-  const blankAfterHeader = lines[section.from + 1] !== undefined && !lines[section.from + 1].trim();
-  const blankBeforeNext = section.to < lines.length && !String(lines[section.to - 1] ?? '').trim();
-  const body = String(newBody ?? '')
-    .split(/\r?\n/)
-    .map((line) => line.replace(/\s+$/, ''))
-    .join('\n')
-    .replace(/^\n+|\n+$/g, '');
-  const next = lines.slice(0, section.from + 1);   // 含小节标题那行
-  if (body) {
-    if (blankAfterHeader) next.push('');
-    next.push(...body.split('\n'));
-    if (blankBeforeNext) next.push('');
-  }
-  next.push(...lines.slice(section.to));
-  return next.join('\n');
-}
-
 // 跨页控件：群勾选列表与群日报试跑按钮分布在"群游戏 / 每日动态"两个页面上，
 // bindSettingsEvents 里按 settingsSection 分块，只有当前页会执行 —— 放那里会出现
 // "切到该页也一直显示正在读取群列表"（2026-09-28 实测：列表永远不填充）。
@@ -226,7 +179,7 @@ function isSplitThinking(c) {
 // 滑条填充色的终点必须对齐滑块**球心**：range 的球心在轨道两端各内缩半个球宽，
 // 纯百分比渐变在低值时会露出"球和条没连上"的缝（2026-10-02 用户实测：10/60 时差约 6px；
 // 另外两个滑条恰好停在高位、填充多出一两个像素盖住球心，所以看不出来）。用 calc 精确对齐。
-// 18px 与 style.css 里 ::-webkit-slider-thumb 的宽度一致 —— 改样式时这里要同步。
+// 18px 与 styles/usage.css 里 ::-webkit-slider-thumb 的宽度一致 —— 改样式时这里要同步。
 const SLIDER_THUMB_PX = 18;
 function sliderFillPos(ratio) {
   const n = Number(ratio);
@@ -434,12 +387,12 @@ function bindSettingsSaveAndSections() {
       const mode = modeSel ? modeSel.value : 'local';
       const localBox = $('#asr-local-mode');
       const apiBox = $('#asr-api-mode');
-      if (localBox) localBox.style.display = mode === 'local' ? '' : 'none';
-      if (apiBox) apiBox.style.display = mode === 'api' ? '' : 'none';
+      if (localBox) localBox.hidden = mode !== 'local';
+      if (apiBox) apiBox.hidden = mode !== 'api';
       // 地址/模型行按"这家要不要地址"决定（火山/讯飞/腾讯/百度都不要），别再写死供应商名单
       const picked = ASR_SERVICES.find((x) => x.id === (serviceSel ? serviceSel.value : ''));
       const openaiFields = $('#asr-openai-fields');
-      if (openaiFields) openaiFields.style.display = picked?.needsBaseUrl === false ? 'none' : '';
+      if (openaiFields) openaiFields.hidden = picked?.needsBaseUrl === false;
     };
     if (modeSel) modeSel.addEventListener('change', syncAsrFields);
     if (serviceSel) serviceSel.addEventListener('change', () => {
@@ -458,9 +411,9 @@ function bindSettingsSaveAndSections() {
       }
       // 拉过的列表属于上一家，一起收起来
       const pick = $('#cfg-asr-model-pick');
-      if (pick) { pick.style.display = 'none'; pick.innerHTML = ''; }
+      if (pick) { pick.hidden = true; pick.innerHTML = ''; }
       const modelsHint = $('#asr-models-hint');
-      if (modelsHint) modelsHint.style.display = 'none';
+      if (modelsHint) modelsHint.hidden = true;
       // 字段显隐/说明按新服务整体重画：比逐个 toggle 可靠（服务多了以后容易漏）
       // 先把当前草稿落到 state.config 上，重画才不会把它们丢回去
       const draft = state.config || {};
@@ -508,7 +461,7 @@ function bindSettingsSaveAndSections() {
       const wants = (kind) => !item || (item.creds || []).includes(kind);
       const setFieldVisibility = (id, kind) => {
         const el = $(`#${id}`);
-        if (el) el.style.display = wants(kind) ? '' : 'none';
+        if (el) el.hidden = !(wants(kind));
       };
       setFieldVisibility('asr-appid-field', 'appId');
       setFieldVisibility('asr-key-field', 'key');
@@ -517,7 +470,7 @@ function bindSettingsSaveAndSections() {
       const serviceNote = $('#asr-service-note');
       if (serviceNote) serviceNote.textContent = item?.note || '';
       const baseUrlRow = $('#asr-openai-fields');
-      if (baseUrlRow) baseUrlRow.style.display = item && item.needsBaseUrl === false ? 'none' : '';
+      if (baseUrlRow) baseUrlRow.hidden = item && item.needsBaseUrl === false;
       syncAsrFields();
     });
     syncAsrFields();
@@ -548,7 +501,7 @@ function bindSettingsSaveAndSections() {
           const src = `data:audio/${r.format === 'wav' ? 'wav' : 'mpeg'};base64,${r.audio}`;
           if (player) {
             player.src = src;
-            player.style.display = '';
+            player.hidden = false;
             await player.play().catch(() => { /* ignore autoplay policy */ });
           } else {
             const audio = new Audio(src);
@@ -587,7 +540,7 @@ function bindSettingsSaveAndSections() {
         try {
           const r = await api('/api/imagegen/test', { method: 'POST', body: JSON.stringify({}) });
           if (r.ok && r.image) {
-            if (out) out.innerHTML = `画好了（${Math.round((r.bytes || 0) / 1024)} KB，按张计费）<br><img src="${r.image}" alt="试画结果" style="max-width:260px;margin-top:6px;border-radius:var(--r-sm)" />`;
+            if (out) out.innerHTML = `画好了（${Math.round((r.bytes || 0) / 1024)} KB，按张计费）<br><img src="${r.image}" alt="试画结果" class="voice-preview" />`;
           } else if (out) {
             out.textContent = r.error || '画图失败';
           }
@@ -605,14 +558,14 @@ function bindSettingsSaveAndSections() {
       const url = $('#cfg-asr-baseurl')?.value?.trim() || '';
       if (!url) {
         if (hintEl) {
-          hintEl.style.display = '';
+          hintEl.hidden = false;
           hintEl.textContent = '这一家（如火山 Seed-ASR）不用选模型，也就没有列表可拉；'
             + '只有 OpenAI 兼容的服务才需要：先在「服务预设」里选硅基流动 / Groq，或自己填服务地址。';
         }
         return;
       }
       fetchModelsBtn.disabled = true;
-      if (hintEl) { hintEl.style.display = ''; hintEl.textContent = '正在从服务商拉取…'; }
+      if (hintEl) { hintEl.hidden = false; hintEl.textContent = '正在从服务商拉取…'; }
       try {
         const submitted = ($('#cfg-asr-key')?.value || '').trim();
         const res = await api('/api/asr/models', {
@@ -625,7 +578,7 @@ function bindSettingsSaveAndSections() {
           return;
         }
         if (pick) {
-          pick.style.display = '';
+          pick.hidden = false;
           pick.innerHTML = '<option value="">（选择一个模型）</option>'
             + models.map((id) => `<option value="${esc(id)}">${esc(id)}</option>`).join('');
           pick.onchange = () => { const field = $('#cfg-asr-model'); if (field && pick.value) field.value = pick.value; };
@@ -658,7 +611,7 @@ function bindSettingsSaveAndSections() {
       const hint = $('#asr-install-hint');
       const paint = (st) => {
         if (!box) return;
-        box.style.display = '';
+        box.hidden = false;
         if (st.running) {
           const pct = st.percent != null ? ` ${st.percent}%` : '';
           box.textContent = `安装中：${st.phase || '准备中'}${pct}…（日志在下面，装完自动生效）`;
@@ -681,7 +634,7 @@ function bindSettingsSaveAndSections() {
               renderSettings();
               // 重画会把上面那块提示连同节点一起换掉 —— 重画后再写一次（同「保存设置」提示的处理）
               const after = $('#asr-install-progress');
-              if (after) { after.style.display = ''; after.innerHTML = msg; }
+              if (after) { after.hidden = false; after.innerHTML = msg; }
             } else if (box) {
               box.innerHTML = `安装失败：${esc(st.error || '看上面的输出')}<br><span class="muted">${esc((st.log || []).slice(-4).join(' / '))}</span>`;
             }
@@ -691,7 +644,7 @@ function bindSettingsSaveAndSections() {
           await new Promise((r) => setTimeout(r, 2000));
         }
       } catch (error) {
-        if (box) { box.style.display = ''; box.textContent = `启动失败：${String(error?.message ?? error)}`; }
+        if (box) { box.hidden = false; box.textContent = `启动失败：${String(error?.message ?? error)}`; }
       } finally {
         installBtn.disabled = false;
       }
@@ -708,7 +661,7 @@ function bindSettingsSaveAndSections() {
       );
       if (!ok) return;
       uninstallBtn.disabled = true;
-      if (box) { box.style.display = ''; box.textContent = '正在删除…'; }
+      if (box) { box.hidden = false; box.textContent = '正在删除…'; }
       try {
         const res = await api('/api/asr/uninstall', { method: 'POST', body: JSON.stringify({ confirm: true }) });
         const mb = res?.freedBytes ? `，释放 ${(res.freedBytes / 1048576).toFixed(0)}MB` : '';
@@ -719,7 +672,7 @@ function bindSettingsSaveAndSections() {
         await loadSettings().catch(() => {});
         renderSettings();
         const after = $('#asr-install-progress');
-        if (after) { after.style.display = ''; after.innerHTML = msg; }
+        if (after) { after.hidden = false; after.innerHTML = msg; }
       } catch (error) {
         if (box) box.textContent = `删除失败：${String(error?.message ?? error)}`;
       } finally {
@@ -816,10 +769,10 @@ function bindSettingsListsAndGroups(c) {
     for (const [provider, sel] of Object.entries(fields)) {
       const el = $(sel);
       // 自定义项形如 'custom:<id>'，统一按 custom 前缀匹配
-      if (el) el.style.display = provider === v ? '' : 'none';
+      if (el) el.hidden = provider !== v;
     }
     const manage = $('#custom-provider-manage');
-    if (manage) manage.style.display = v.startsWith('custom:') ? '' : 'none';
+    if (manage) manage.hidden = !(v.startsWith('custom:'));
   });
 
   // ── 自定义搜索服务：添加 / 测试 / 删除 ──
@@ -998,14 +951,14 @@ function bindSettingsListsAndGroups(c) {
   syncConversationMode(conversationModeInput?.value);
 
   const ioProfile = $('#cfg-store-ioprofile'), ioCustom = $('#cfg-store-iocustom');
-  const syncIo = () => { if (ioCustom) ioCustom.style.display = ioProfile?.value === 'custom' ? '' : 'none'; };
+  const syncIo = () => { if (ioCustom) ioCustom.hidden = ioProfile?.value !== 'custom'; };
   ioProfile?.addEventListener('change', syncIo); syncIo();
 
   // ── 对话机制：全局默认 + 分群覆盖 ──
   const conversationUnified = $('#cfg-conversation-unified');
   if (conversationUnified) conversationUnified.addEventListener('change', () => {
     const wrap = $('#conversation-pergroup-wrap');
-    if (wrap) wrap.style.display = conversationUnified.checked ? 'none' : '';
+    if (wrap) wrap.hidden = conversationUnified.checked;
   });
   const conversationGroup = $('#conversation-group-select');
   if (conversationGroup) {
@@ -1059,8 +1012,8 @@ function bindSettingsListsAndGroups(c) {
   const unifiedChk = $('#cfg-unifiedtier');
   if (unifiedChk) unifiedChk.addEventListener('change', () => {
     const on = unifiedChk.checked;
-    const uw = $('#tier-unified-wrap'); if (uw) uw.style.display = on ? '' : 'none';
-    const pw = $('#tier-pergroup-wrap'); if (pw) pw.style.display = on ? 'none' : '';
+    const uw = $('#tier-unified-wrap'); if (uw) uw.hidden = !on;
+    const pw = $('#tier-pergroup-wrap'); if (pw) pw.hidden = on;
   });
 
   // ── 分群档位：下拉选群 + 每群一条滑条 ──
@@ -1212,7 +1165,7 @@ function bindSettingsModelsAndKeys(c) {
   const memUseChat = $('#cfg-mem-usechat');
   if (memUseChat) memUseChat.addEventListener('change', () => {
     const box = $('#mem-model-box');
-    if (box) box.style.display = memUseChat.checked ? 'none' : '';
+    if (box) box.hidden = memUseChat.checked;
   });
   const memModelPick = $('#cfg-mem-model-pick');
   if (memModelPick) memModelPick.addEventListener('click', () => openMemoryModelPicker());
@@ -1313,12 +1266,12 @@ function bindSettingsModelsAndKeys(c) {
     if (!box) return;
     box.innerHTML = `
       <table class="model-rows-table">
-        <tr><th style="width:44%">模型 ID</th><th style="width:44%">模型目录显示名</th><th></th></tr>
+        <tr><th class="model-share-column">模型 ID</th><th class="model-share-column">模型目录显示名</th><th></th></tr>
         ${modelRows.map((row, i) => `
           <tr>
             <td><input type="text" class="mr-id" data-i="${i}" placeholder="如 glm-5.3-flash" value="${esc(row.id)}" /></td>
             <td><input type="text" class="mr-name" data-i="${i}" placeholder="如 智谱 GLM 5.3 Flash" value="${esc(row.name)}" /></td>
-            <td style="width:56px;text-align:right"><button class="btn btn-small btn-danger mr-del" data-i="${i}" ${modelRows.length <= 1 ? 'disabled' : ''}>删除</button></td>
+            <td class="model-share-value"><button class="btn btn-small btn-danger mr-del" data-i="${i}" ${modelRows.length <= 1 ? 'disabled' : ''}>删除</button></td>
           </tr>`).join('')}
       </table>`;
     box.querySelectorAll('.mr-id').forEach((el) => {
@@ -1463,9 +1416,9 @@ function bindSettingsModelsAndKeys(c) {
     const out = $('#probe-thinking-result');
     const show = (text) => {
       state.lastProbeNote = text;   // 落到 state：设置页重渲染后结果还在，不再闪一下就没
-      if (out) { out.textContent = text; out.style.display = ''; }
+      if (out) { out.textContent = text; out.hidden = false; }
     };
-    if (out) { out.textContent = '探测中…（发一条最小请求）'; out.style.display = ''; }
+    if (out) { out.textContent = '探测中…（发一条最小请求）'; out.hidden = false; }
     // 快照：探测要几秒钟，响应回来时输入框可能已被改掉——合并与刷新一律用点击时的值
     //（否则"已实测"会标到没测过的地址上，审查 2026-09-28）。
     const urlNow = String(document.querySelector('#cfg-baseurl')?.value || '').trim();
@@ -1576,7 +1529,7 @@ function bindSettingsPersonaAndVision() {
   // 模型目录“支持图片输入/不支持图片输入”徽标开关
   function applyShowVision() {
     const show = state.config?.ui?.showVision !== false;
-    $$('.vbadge').forEach((el) => { el.style.display = show ? '' : 'none'; });
+    $$('.vbadge').forEach((el) => { el.hidden = !show; });
   }
   applyShowVision();
 

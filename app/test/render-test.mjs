@@ -1,6 +1,7 @@
 // 实际执行 ui/app.js 的所有设置分区渲染函数，捕获运行时错误。
 // 目的：像"B 未定义"这类错误，node --check（语法检查）根本查不出来，
 // 只有真正跑一遍渲染才会暴露。
+import { readConsoleCss } from './helpers/console-css.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import vm from 'node:vm';
@@ -992,7 +993,7 @@ try {
     && asrOffHtml.includes('type="number" id="cfg-asr-max"')
     && /id="cfg-asr-max"[^>]*max="200"/.test(asrOffHtml)
     // 这一行要顶端对齐：.field-row 默认 end 对齐，左侧多一行 hint 时右边"识别语言"会往上/下错位
-    && asrOffHtml.includes('<div class="field-row" style="align-items:start">');
+    && asrOffHtml.includes('<div class="field-row u-align-start">');
   asrOffOk ? pass++ : fail++;
   if (!asrOffOk) {
     console.log('    DEBUG ' + JSON.stringify({
@@ -1001,7 +1002,7 @@ try {
       回填3: /id="cfg-asr-max"[^>]*value="3"/.test(asrOffHtml),
       数字框: asrOffHtml.includes('type="number" id="cfg-asr-max"'),
       上限200: /id="cfg-asr-max"[^>]*max="200"/.test(asrOffHtml),
-      顶端对齐: asrOffHtml.includes('<div class="field-row" style="align-items:start">')
+      顶端对齐: asrOffHtml.includes('<div class="field-row u-align-start">')
     }));
   }
   console.log('  ' + (asrOffOk ? 'OK   ' : 'FAIL ') + '设置页：语音转文字开关可关、每小时上限自己填（回填存量值、与识别语言对齐）');
@@ -1022,8 +1023,8 @@ try {
     && /<option value="local"[^>]*>免费 · 本机安装的 Whisper（不联网、不要 Key，较慢）/.test(localHtml)
     && localHtml.includes('推荐优先考虑上面的 API Key 托管服务')
     && apiModeHtml.includes('推荐用这一支')
-    && /id="asr-local-mode" style=""/.test(localHtml) && /id="asr-api-mode" style="display:none"/.test(localHtml)
-    && /id="asr-local-mode" style="display:none"/.test(apiModeHtml) && /id="asr-api-mode" style="/.test(apiModeHtml);
+    && fieldState(localHtml, 'asr-local-mode', false) && fieldState(localHtml, 'asr-api-mode', true)
+    && fieldState(apiModeHtml, 'asr-local-mode', true) && fieldState(apiModeHtml, 'asr-api-mode', false);
   twoModesOk ? pass++ : fail++;
   console.log('  ' + (twoModesOk ? 'OK   ' : 'FAIL ') + '设置页：用哪种方式只有两项（免费本机 Whisper / API Key 托管）');
 
@@ -1043,8 +1044,8 @@ try {
     && /<option value="siliconflow"/.test(apiModeHtml) && /<option value="groq"/.test(apiModeHtml)
     && /<option value="openai"/.test(apiModeHtml) && /<option value="custom"/.test(apiModeHtml)
     && apiModeHtml.includes('id="asr-fetch-models-btn"') && apiModeHtml.includes('从服务商官网拉')
-    && /id="asr-openai-fields" style="align-items:start"/.test(apiModeHtml) // OpenAI 兼容：显示地址与模型（顶端对齐，见下）
-    && /id="asr-openai-fields" style="display:none"/.test(volcModeHtml)  // 火山：走自己的协议，不显示
+    && fieldState(apiModeHtml, 'asr-openai-fields', false, true) // OpenAI 兼容：显示地址与模型（顶端对齐，见下）
+    && fieldState(volcModeHtml, 'asr-openai-fields', true)  // 火山：走自己的协议，不显示
     && apiModeHtml.includes('id="cfg-asr-model-pick"');
   serviceOk ? pass++ : fail++;
   console.log('  ' + (serviceOk ? 'OK   ' : 'FAIL ') + '设置页：服务预设含火山等多家，模型点按钮从官网拉');
@@ -1059,24 +1060,24 @@ try {
     && apiModeHtml.includes('腾讯云一句话识别（每月 5000 次免费）')
     && apiModeHtml.includes('阿里云百炼')
     // 腾讯只要 SecretId/SecretKey（没有 API Key 这一栏），阿里/百度/讯飞各按需
-    && /id="asr-secretid-field" style=""/.test(tencentHtml)
-    && /id="asr-secretkey-field" style=""/.test(tencentHtml)
-    && /id="asr-key-field" style="display:none"/.test(tencentHtml)
-    && /id="asr-appid-field" style="display:none"/.test(tencentHtml)
-    && /id="asr-appid-field" style=""/.test(iflytekHtml)
-    && /id="asr-key-field" style=""/.test(iflytekHtml)
-    && /id="asr-secretkey-field" style=""/.test(iflytekHtml)
+    && fieldState(tencentHtml, 'asr-secretid-field', false)
+    && fieldState(tencentHtml, 'asr-secretkey-field', false)
+    && fieldState(tencentHtml, 'asr-key-field', true)
+    && fieldState(tencentHtml, 'asr-appid-field', true)
+    && fieldState(iflytekHtml, 'asr-appid-field', false)
+    && fieldState(iflytekHtml, 'asr-key-field', false)
+    && fieldState(iflytekHtml, 'asr-secretkey-field', false)
     && iflytekHtml.includes('APISecret（讯飞）')
-    && /id="asr-key-field" style=""/.test(baiduHtml) && /id="asr-secretkey-field" style=""/.test(baiduHtml)
+    && fieldState(baiduHtml, 'asr-key-field', false) && fieldState(baiduHtml, 'asr-secretkey-field', false)
     && baiduHtml.includes('Secret Key（百度老式鉴权才需要）')
     // 阿里：要地址与模型（有默认值），所以模型行与拉取按钮在。
     // align-items:start 是必须的：.field-row 默认 end（底部对齐），模型格拉出列表后
     // 会把左边的服务地址框一起压下去（用户 2026-09-26 反馈的"选模型时地址框往下移"）。
-    && /id="asr-openai-fields" style="align-items:start"/.test(aliyunHtml) && /id="asr-fetch-models-btn"/.test(aliyunHtml)
+    && fieldState(aliyunHtml, 'asr-openai-fields', false, true) && /id="asr-fetch-models-btn"/.test(aliyunHtml)
     // 讯飞/腾讯/百度没有地址与模型
-    && /id="asr-openai-fields" style="display:none"/.test(iflytekHtml)
-    && /id="asr-openai-fields" style="display:none"/.test(tencentHtml)
-    && /id="asr-openai-fields" style="display:none"/.test(baiduHtml);
+    && fieldState(iflytekHtml, 'asr-openai-fields', true)
+    && fieldState(tencentHtml, 'asr-openai-fields', true)
+    && fieldState(baiduHtml, 'asr-openai-fields', true);
   cnOk ? pass++ : fail++;
   console.log('  ' + (cnOk ? 'OK   ' : 'FAIL ') + '设置页：四家国内云在预设里，各自只显示需要的凭据字段');
 
@@ -2236,7 +2237,7 @@ try {
   // 线性渐变之间无法插值，浏览器会在过渡结束才整段切换 —— 拖动时填充追不上滑块、
   // 看起来一格一格跳。钉住 .tier-slider 基础块里没有 background 过渡，
   // 且读数 span 有 .slider-now（等宽数字，拖动时文字宽度不跳）。
-  const cssSrc = fs.readFileSync(path.join(ROOT, 'ui', 'style.css'), 'utf8');
+  const cssSrc = readConsoleCss();
   // 先剥掉注释再查：注释里会同时出现 background / transition 两个词，不剥会误报
   const tierSliderBlock = (/\.tier-slider\s*\{([\s\S]*?)\}/.exec(cssSrc)?.[1] || '')
     .replace(/\/\*[\s\S]*?\*\//g, '');
@@ -4631,3 +4632,11 @@ try {
 
 console.log('\n' + (fail ? 'FAILED ' + fail + ' / passed ' + pass : 'ALL PASSED ' + pass));
 process.exit(fail ? 1 : 0);
+
+
+// 先定位字段本身，再检查显隐，避免把整行缺失误判成隐藏。
+function fieldState(html, id, hidden, alignStart = false) {
+  const tag = html.match(new RegExp('<div\\b[^>]*\\bid="' + id + '"[^>]*>'))?.[0];
+  return Boolean(tag) && /\shidden(?:\s|>)/.test(tag) === hidden
+    && (!alignStart || /\bu-align-start\b/.test(tag));
+}

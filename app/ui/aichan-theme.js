@@ -333,7 +333,7 @@ function renderPopover() {
     const on = item.id === activeId;
     return `
       <button type="button" class="aichan-pick-card${on ? ' is-on' : ''}" data-aichan-pick="${esc(item.id)}" aria-pressed="${on}">
-        <span class="aichan-pick-portrait" style="--ac-swatch:${esc(item.swatch)}">
+        <span class="aichan-pick-portrait" data-persona-swatch="${esc(item.swatch)}">
           <img src="${esc(item.avatar)}" alt="${esc(item.name)}" loading="lazy" />
         </span>
         <span class="aichan-pick-meta">
@@ -514,7 +514,7 @@ function syncOverviewHero() {
       </div>
     </div>
     <button type="button" class="aichan-hero-art" data-hero-poke="1" title="点点和${esc(persona.shortName)}互动" aria-label="和${esc(persona.name)}互动">
-      <div class="aichan-hero-aura" style="--ac-swatch:${esc(persona.swatch)}"></div>
+      <div class="aichan-hero-aura" data-persona-swatch="${esc(persona.swatch)}"></div>
       <img class="aichan-hero-portrait" src="${esc(resolveMoodImage(persona))}" alt="" />
     </button>`;
 }
@@ -553,7 +553,7 @@ function syncAppearanceShowcase() {
     const on = item.id === activeId;
     return `
       <button type="button" class="aichan-stage-tile${on ? ' is-on' : ''}" data-aichan-pick="${esc(item.id)}" aria-pressed="${on}">
-        <span class="aichan-stage-img" style="--ac-swatch:${esc(item.swatch)}">
+        <span class="aichan-stage-img" data-persona-swatch="${esc(item.swatch)}">
           <img src="${esc(item.avatar)}" alt="${esc(item.name)}" loading="lazy" />
         </span>
         <span class="aichan-stage-name">${esc(item.name)}</span>

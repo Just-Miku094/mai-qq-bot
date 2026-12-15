@@ -86,7 +86,8 @@ test('工具出口的显示名走备注：get_group_member_list / get_active_mem
 
 test('锚点：显示名统一走 displayNameOf（防回退到原始群名片）', () => {
   // memberHint 随目标解析一起搬到了 message-target.js：两份源码合起来找锚点。
-  const src = fs.readFileSync(new URL('../src/tools/tools-core.js', import.meta.url), 'utf8')
+  const src = ['tool-common', 'tool-history', 'tool-media']
+    .map((name) => fs.readFileSync(new URL('../src/tools/' + name + '.js', import.meta.url), 'utf8')).join('\n')
     + fs.readFileSync(new URL('../src/tools/message-target.js', import.meta.url), 'utf8');
   const markers = [
     "sender: m.self ? '我' : displayNameOf(m.senderId, m.senderName)",

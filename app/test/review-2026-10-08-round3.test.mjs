@@ -42,9 +42,9 @@ test('未读扫描窗口与 claimUnread 的领取上限必须同一个数（否�
   // 为什么不用行为用例钉：那条路要"闸门穿过 + 档位决定要回"才会露出差别，而"决定不回"的分支
   // 会把已领的批次还原成未读 —— 试过三种断言（模型调用次数 / 消息是否被读 / 未读条数）在变异
   // （把窗口改回 max）下都依然是绿的，属于"绿得没有信息量"的用例，所以这里退成不变量断言。
-  const orch = read('src/core/orchestrator.js');
+  const orch = read('src/core/orchestrator.js') + read('src/core/turn-decision.js');
   const store = read('src/core/store.js');
-  const win = /#unreadScanLimit\(\)\s*\{[\s\S]{0,200}?Math\.min\(100,\s*Math\.max\(1,/.exec(orch);
+  const win = /function unreadScanLimit\(\)\s*\{[\s\S]{0,200}?Math\.min\(100,\s*Math\.max\(1,/.exec(orch);
   assert.ok(win, '#unreadScanLimit 要把窗口夹在 100 以内');
   assert.equal(/Math\.max\(100,\s*Number\(getConfig\(\)\.store\?\.batchLimit\)/.test(orch), false,
     '不许再用 max(100, batchLimit)');

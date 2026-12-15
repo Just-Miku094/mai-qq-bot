@@ -68,6 +68,8 @@ function fixture(patch = {}) {
   const cfg = structuredClone(DEFAULT_CONFIG);
   cfg.runtime.mode = 'active';
   cfg.api.model = 'mock';
+  // 互动测试只消费结构化文本，示例图片仅供解析断言。多模态下载由 gemini-multimodal.test.mjs 单测覆盖。
+  cfg.api.vision = false;
   cfg.api.contextWindowTokens = 1000000;
   cfg.api.maxRunTokens = 160000;
   cfg.persona.roleText = '克制、具体，不说客套话。';

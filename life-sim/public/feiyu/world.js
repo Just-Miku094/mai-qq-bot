@@ -349,7 +349,7 @@ function memoryBoardTexture(lines = []) {
       ctx.fillRect(rnd() * w, rnd() * h, 2, 2);
     }
     const colors = ['#f4e7c9', '#f7d6d0', '#d9e8d2', '#d7e2f2'];
-    const text = lines.length ? lines : ['02 的海边小屋', '松饼要加双倍蜂蜜', '绘本看到第三章啦', '等 Darling 来玩'];
+    const text = lines.length ? lines : ['AI 的海边小屋', '松饼要加双倍蜂蜜', '绘本看到第三章啦', '等 Darling 来玩'];
     text.slice(-4).forEach((t, i) => {
       const x = 44 + (i % 2) * 220;
       const y = 52 + Math.floor(i / 2) * 150;
@@ -383,12 +383,12 @@ function wrapText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
   if (line) ctx.fillText(line, x - maxWidth / 2, y);
 }
 
-function skyTexture(hour) {
+function skyTexture(hour, light = 1) {
   const h = ((hour % 24) + 24) % 24;
   return canvasTex(1024, 512, (ctx, w, hgt) => {
-    const night = h < 5 || h >= 21;
-    const dawn = h >= 5 && h < 7.5;
-    const dusk = h >= 17.5 && h < 21;
+    const night = h < 5.6 || h >= 18.7;
+    const dawn = h >= 5.6 && h < 8;
+    const dusk = h >= 16.8 && h < 18.7;
     let top; let mid; let low;
     if (night) { top = '#050b17'; mid = '#0b1930'; low = '#1a2c44'; }
     else if (dawn) { top = '#3d4f78'; mid = '#a9778f'; low = '#f0b07c'; }
@@ -413,9 +413,12 @@ function skyTexture(hour) {
       const x = rnd() * w;
       ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 8 + rnd() * 40, y); ctx.stroke();
     }
-    // 太阳/月亮
+    // 云层厚时压低天光，避免阴雨天仍显示晴空与星月。
     const t = (h - 6) / 12;
-    if (night) {
+    if (light < 0.7) {
+      ctx.fillStyle = night ? 'rgba(14,25,43,.52)' : 'rgba(104,121,141,.55)';
+      ctx.fillRect(0, 0, w, hgt * 0.62);
+    } else if (night) {
       ctx.fillStyle = 'rgba(235,240,255,.92)';
       ctx.beginPath(); ctx.arc(w * 0.72, hgt * 0.22, 20, 0, TAU); ctx.fill();
       ctx.fillStyle = 'rgba(235,240,255,.12)';
@@ -1779,19 +1782,19 @@ function buildLabels(world, M) {
 }
 
 // ── 时间/灯/屏幕 ──────────────────────────────────────────────────────────
-function updateEnvironment(world, { hour = 14, lamp = true, asleep = false, kind = 'idle' } = {}) {
+function updateEnvironment(world, { hour = 14, light: daylightFactor = 1, lamp = true, asleep = false, kind = 'idle' } = {}) {
   const h = ((hour % 24) + 24) % 24;
-  const night = h < 6.5 || h >= 20.5;
-  const dusk = h >= 16.8 && h < 20.5;
+  const night = h < 5.6 || h >= 18.7;
+  const dusk = h >= 16.8 && h < 18.7;
   const dawn = h >= 5.2 && h < 8;
   const day = !night && !dusk && !dawn;
 
-  const skyKey = `${Math.floor(h * 20)}`;
+  const skyKey = [Math.floor(h * 20), daylightFactor].join(':');
   let shadowDirty = false;
   if (skyKey !== world.lastSkyKey) {
     world.lastSkyKey = skyKey;
     world.textures.sky.dispose();
-    world.textures.sky = skyTexture(h);
+    world.textures.sky = skyTexture(h, daylightFactor);
     world.sky.material.map = world.textures.sky;
     world.sky.material.needsUpdate = true;
     shadowDirty = true;
@@ -1835,6 +1838,8 @@ function updateEnvironment(world, { hour = 14, lamp = true, asleep = false, kind
     world.hemi.intensity = 0.42;
     world.scene.fog.color.set(0xa8c0d2);
   }
+  world.sun.intensity *= daylightFactor;
+  world.hemi.intensity *= Math.sqrt(daylightFactor);
   world.sun.castShadow = !night && world.quality !== 'low';
 
   // 室内灯：白天只留一点，夜里按开关；睡着时全暗。

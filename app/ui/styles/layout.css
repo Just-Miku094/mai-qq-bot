@@ -1,0 +1,186 @@
+/* ══ 外壳：左侧导航 + 右侧工作区 ══
+   结构性重排：原来"横排 11 个页签 + 顶栏塞状态"改成侧栏导航 + 工作区状态条。
+   所有元素 ID / class 保持不变，JS 只按 ID 与 .tab/.view 查找，因此无需改脚本。 */
+#shell {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+}
+
+/* ── 侧栏 ── */
+#sidebar {
+  width: 236px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 12px 12px;
+  background: var(--bg-2);
+  border-right: 1px solid var(--border);
+}
+.side-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 6px 6px;
+}
+.side-head .brand-mark { width: 30px; height: 30px; border-radius: var(--r-input); display: block; }
+.side-title { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
+.side-title strong { font-size: var(--fs-md); font-weight: 650; letter-spacing: .2px; }
+.brand-sub { color: var(--muted); font-size: var(--fs-xs); font-weight: 400; }
+.side-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--border);
+}
+.side-foot .runtime-control { flex: 1 1 0; min-width: 0; display: flex; }
+.side-foot #runtime-mode { width: 100%; }
+/* 三个按钮都不参与收缩：宁可下拉框变窄，也不让图标被挤出去（下拉框内容只有两个字 + 箭头） */
+.side-foot .icon-btn, .side-foot #pause-btn { flex: 0 0 auto; }
+.side-foot .icon-btn { width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; }
+/* 固定按钮：钉住时点亮，未钉住（图标条模式）时把图钉转 45° —— 一眼看出当前是哪种 */
+#side-pin-btn.pinned { color: var(--accent-side); }
+#side-pin-btn:not(.pinned) .ico { transform: rotate(45deg); }
+
+/* ── 导航（垂直）── */
+#tabs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px;
+  overflow-y: auto;
+  background: none;
+  border: 0;
+}
+/* 一级导航不再有分组标题：改成"主名 + 一行说明"两行结构，组与组之间靠空白分隔
+   （十二项各带一行说明之后再叠四个分组标题就太吵了；说明那行已经接住了分组的语义）。 */
+/* ⚠️ .tab 的基础定义**已并入navigation.css 的「一级导航」区块**（那里是唯一权威定义，含 font-family/
+   white-space 这两条独有属性）。这里原来是它的第一份定义，与导航模块在 gap / padding /
+   border / 圆角 / 字号 / 过渡上互相打架 —— 同权重，谁在后面谁赢，于是"改这里等于没改"
+   （2026-10-08 审查发现）。已撤掉，只留指针。 */
+/* 图标：内联 SVG（ui/icons.js 注入 <span class="ico">）。原来这里是
+   content: attr(data-icon) 直接画 emoji —— emoji 自带配色、各系统形状不同，
+   选中/悬停态也没法统一。改成 SVG 后颜色跟随 currentColor。 */
+.ico { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 18px; height: 18px; }
+/* 图标统一"描边 + 跟文字色"。选择器必须同时覆盖 `.ico-svg`（SVG 自带的类）：
+   总览的 KPI/卡片头图标、刷新按钮、顶栏主题按钮都是直接调 iconSvg() 的，没有 .ico 包装 ——
+   只写 `.ico svg` 时它们会退回 SVG 默认的 fill:black，深色下 1.22:1。 */
+.ico svg, .ico-svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.tab .ico { opacity: .85; transition: transform 220ms var(--ease-spring), opacity var(--dur-base) var(--ease-in-out); }
+.tab:hover .ico { opacity: 1; }
+.tab.active .ico { opacity: 1; color: var(--accent); transform: scale(1.08); }
+.tab:active .ico { transform: scale(.94); }
+.tab:not(.active):hover { background: var(--hover); color: var(--text); }
+/* 选中态的底色/左缘条现在归 .side-pill（会滑动，见「一级导航」区块），这里不再重复定义 ——
+   原来这里那一版会与滑块叠成两层色。字重由下面 .tab.active { font-weight: 600 } 负责。 */
+
+/* ── 工作区与状态条 ── */
+#workspace { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+#topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-2) 86%, transparent);
+  backdrop-filter: saturate(160%) blur(10px);
+  flex-shrink: 0;
+}
+.top-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.top-status > .muted {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--bg-3);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+.top-status .sep { display: none; }
+#topbar .dot { margin-left: 2px; }
+
+/* ── 布局 ── */
+#layout { flex: 1; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
+.view { display: none; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+/* 页签切换的入场（2026-10-19，对齐参考实现的 spring 观感）：
+   位移 10px + 轻微缩小，360ms 收尾。display:none → flex 会重启动画，所以每次切页都会跑。
+   动画期间的 transform 会让 position:fixed 的子元素暂时以视图为包含块 —— 时长只有 360ms，
+   且这一层没有常驻 transform（to 帧就是 none），不影响粘性栏/弹窗。 */
+.view.active { display: flex; }
+/* 总览的卡片依次浮起：纯位移、每块错开 45ms。**不加 opacity 从 0 起** ——
+   2026-10-09 实测过：切页后有一段同步渲染，若起始帧是透明，用户会先看到空白。
+   只给直接子元素，避免深层节点一起动。页签本身的入场见下方「视图切换」一节。 */
+.view.active .overview-pane > * { animation: riseIn 420ms var(--ease-out-quart) both; }
+.view.active .overview-pane > *:nth-child(2) { animation-delay: 45ms; }
+.view.active .overview-pane > *:nth-child(3) { animation-delay: 90ms; }
+.view.active .overview-pane > *:nth-child(4) { animation-delay: 135ms; }
+.view.active .overview-pane > *:nth-child(5) { animation-delay: 180ms; }
+@keyframes riseIn {
+  from { transform: translateY(10px); }
+  to { transform: none; }
+}
+html[data-motion] .view.active .overview-pane > * { animation: none; }
+
+.list-pane {
+  width: 320px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border);
+  /* 列表行 hover 时有 translateX(2px)（见glass-themes.css 的外观 v4 动效块）。overflow-y: auto 会把
+     overflow-x 一起算成 auto，于是鼠标划过任意一行，列表底部就冒出一条横向滚动条 ——
+     2026-10-19 在「会话记忆」实测复现。列表本来就不该横向滚，直接裁掉。 */
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: var(--bg-2);
+}
+.list-head:has(> #session-count:empty) { display: none; }
+/* 列表头：字号从 11px 提到 12px 并加字重，此前过小且与正文层级脱节 */
+.list-head {
+  padding: 11px 14px;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  background: var(--bg-2);
+  z-index: 2;
+  /* 父级 .list-pane 是圆角玻璃；sticky 头的方角会从圆角里"戳"出来，留下一个缺口。
+     跟随父级圆角（父级没有圆角时 inherit 也是 0，不改变其他布局）。 */
+  border-top-left-radius: inherit;
+  border-top-right-radius: inherit;
+}
+/* 表头文字要躲开 18px 的圆角弧线；列表行同步到同一左缘，否则表头与内容差 6px。 */
+html[data-glass='liquid'] .list-head { padding-left: 20px; padding-right: 20px; }
+html[data-glass='liquid'] .session-item,
+html[data-glass='liquid'] .chat-item { padding-left: 20px; padding-right: 20px; }
+html[data-glass='liquid'] .session-item.selected,
+html[data-glass='liquid'] .chat-item.selected { padding-left: 17px; }
+
+.detail-pane { flex: 1; min-width: 0; overflow-x: hidden; overflow-y: auto; padding: 22px 26px 40px; }
+/* 空状态：用 flex 居中而非固定 vh 偏移，窗口高度变化时始终居中 */
+.empty-hint {
+  color: var(--muted);
+  text-align: center;
+  padding: 60px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 240px;
+}
+.empty-hint::before {
+  content: '';
+  width: 40px; height: 40px;
+  border: 2px dashed var(--border);
+  border-radius: var(--r-input);
+  opacity: .7;
+}
+
+:root .overview-explanation { margin-top: 6px; font-size: var(--fs-sm); line-height: 1.5; }
+:root .overview-issues { margin: 6px 0 0 18px; padding: 0; line-height: 1.7; }
+:root .overview-loading { padding: 24px; }

@@ -39,7 +39,7 @@ async function hydrateSnowlumaPanel() {
       `（镜像 <code>${esc(st.currentImage || '未读到')}</code>）`,
       ` · 项目基线 <b>${esc(st.targetVersion || '')}</b>`,
       ` · ${versionChip(st)}`
-    ].join('') + `<div class="hint" style="margin-top:4px">${esc(fmtState(st))}</div>`;
+    ].join('') + `<div class="hint u-mt-4">${esc(fmtState(st))}</div>`;
     const updateBtn = document.getElementById('snowluma-update-btn');
     if (updateBtn) {
       // 已经是基线时别承诺"重建"：镜像 tag 没变，compose 不会重启容器（只拉取/校验）

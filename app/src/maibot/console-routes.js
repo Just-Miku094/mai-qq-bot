@@ -19,9 +19,13 @@ export function bindProTurboRuntime(heartFlow) {
 }
 
 export function startProTurboRuntime(getConfigFn) {
-  defaultProQuotaRadar.startBackgroundLoop({
-    getActiveSessionIds: () => defaultAcpSessionPool.activeSessionIds()
-  });
+  // 单独跑 node --test 时可能没有通过测试启动脚本重定向 HOME。
+  const inTest = process.env.NODE_TEST_CONTEXT || process.execArgv.some((arg) => arg.startsWith('--test'));
+  if (!inTest && process.env.QQ_AGENT_SKIP_ACP_AUTO_PRUNE !== '1') {
+    defaultProQuotaRadar.startBackgroundLoop({
+      getActiveSessionIds: () => defaultAcpSessionPool.activeSessionIds()
+    });
+  }
   try {
     const api = getConfigFn?.()?.api;
     if (api?.apiFormat === 'acp') {

@@ -400,7 +400,7 @@ export function buildSocialToolDefs({ getTopology = getActiveSocialTopology, get
         properties: {
           urlOrBvid: { type: 'string', description: 'B 站 BV 号（如 BV1xxx）、B 站视频链接（含 b23.tv 短链）或公开网页 URL' },
           mode: { type: 'string', enum: ['frame', 'cover', 'webpage'], description: 'frame=B站视频真实抽帧（默认）；cover=B站官方高清封面；webpage=公开网页实况截屏' },
-          atPercent: { type: 'integer', description: 'mode=frame 时按视频进度百分比抽帧（5~92，默认 35）' },
+          atPercent: { type: 'integer', description: 'mode=frame 时按视频进度百分比抽帧（5~92，留空时自动精选）' },
           atSeconds: { type: 'integer', description: '可选：mode=frame 时按精确秒数抽帧（优先于 atPercent）' }
         },
         required: ['urlOrBvid']
@@ -412,7 +412,7 @@ export function buildSocialToolDefs({ getTopology = getActiveSocialTopology, get
             return err('本轮实况抓拍已达上限（最多 4 次），请直接用已截好的画面或文字回复');
           }
           const raw = String(args?.urlOrBvid || '').trim();
-          if (!raw) return err('请提供 B 站 BV 号、视频链接或公开网页地址');
+          if (!raw) return err('尚未抓拍。请对方补发 B 站 BV 号、视频链接或公开网页地址，不要猜测内容。');
           const mode = String(args?.mode || 'frame').trim().toLowerCase();
           const isBili = Boolean(extractBvidSync(raw)) || /^https?:\/\/(?:www\.)?b23\.tv\//i.test(raw);
           const snap = (mode === 'webpage' && !isBili)
@@ -420,8 +420,9 @@ export function buildSocialToolDefs({ getTopology = getActiveSocialTopology, get
             : await captureBilibiliSnapshot({
                 input: raw,
                 mode: mode === 'cover' ? 'cover' : 'frame',
-                atPercent: args?.atPercent ?? 35,
+                atPercent: args?.atPercent,
                 atSeconds: args?.atSeconds,
+                chatKey: ctx?.chatKey,
                 signal: ctx?.signal
               });
           if (ctx?.session) ctx.session._mediaSnapshotCapCount = capCount + 1;
@@ -436,6 +437,9 @@ export function buildSocialToolDefs({ getTopology = getActiveSocialTopology, get
             seekSec: snap.meta.seekSec,
             durationSec: snap.meta.durationSec,
             caption: snap.meta.caption,
+            sampled: snap.meta.sampled,
+            mediaSource: snap.meta.mediaSource,
+            untrustedMediaTerms: snap.meta.terms,
             ...(snap.fallbackReason ? { note: snap.fallbackReason } : {}),
             tip: '上面就是抓拍到的真实画面；觉得够出片可调 send_media_snapshot 发进群里/私聊，或传给 qzone_post_moment 配图。'
           });
@@ -482,6 +486,7 @@ export function buildSocialToolDefs({ getTopology = getActiveSocialTopology, get
           const atUserId = args?.atUserId != null && String(args.atUserId).trim() !== ''
             ? String(args.atUserId).trim()
             : null;
+          if (ctx.signal?.aborted) return err('已取消，没有发送截图。');
           const result = await ctx.sender.sendImage(
             ctx.chatKey,
             { id: snap.snapshotId, desc: snap.meta.caption || snap.meta.title || '实况截图', url: snap.base64Uri },
@@ -492,14 +497,17 @@ export function buildSocialToolDefs({ getTopology = getActiveSocialTopology, get
               atUserId
             }
           );
+          const messageId = result?.message_id ?? result?.messageId ?? null;
           if (ctx?.session) {
             ctx.session._mediaSnapshotSentCount = sentCount + 1;
-            ctx.session.sent?.push({ type: 'image', text: `[图片:${snap.meta.caption || snap.snapshotId}]` });
+            ctx.session.visibleReply = true;
+            ctx.session.sent?.push({ type: 'image', text: `[图片:${snap.meta.caption || snap.snapshotId}]`, messageId, at: Date.now() });
           }
-          ctx.emit?.('chat-update', ctx.chatKey);
-          return ok({ snapshotId: snap.snapshotId, caption: snap.meta.caption, messageId: result?.messageId ?? null });
+          // 刷新控制台失败不能让模型以为已成功的图片还要再发。
+          try { ctx.emit?.('chat-update', ctx.chatKey); } catch { /* 发送已经确认 */ }
+          return ok({ snapshotId: snap.snapshotId, caption: snap.meta.caption, messageId });
         } catch (error) {
-          return err(`发送实况截图失败：${clean(error?.message || error, 120)}`);
+          return err(error?.outcome === 'failed' ? '发送实况截图失败，不要说已发出。' : '截图发送未确认，不要声称已送达或自动重发。');
         }
       }
     },

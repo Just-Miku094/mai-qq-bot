@@ -1,3 +1,4 @@
+import { showWeather } from '../weather-label.js';
 import * as T from '../three.module.js';
 import { RoomEnvironment } from '../addons/RoomEnvironment.js';
 import { placeGLTF } from '../addons/model-loader.js';
@@ -192,12 +193,13 @@ async function sync() {
     const targetKey = s.subActivity || s.activity || 'cushion_nap';
     const sp = subSpots[targetKey] || subSpots.cushion_nap;
     label.textContent = `${s.activityLabel}（心境：${s.moodTag || '温柔'}）` + (s.paused ? ' · 暂停' : '');
+    showWeather(label, s.atmosphere);
     markActive(targetKey);
     if (follow && desired !== targetKey) travel(targetKey);
     const now = new Date();
-    const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hour12: false, timeZone: 'Asia/Shanghai' }).format(now)) % 24;
-    world.updateEnvironment({ hour, lamp: true, asleep: s.activity === 'sleep', kind: sp.envKind });
-    world.setClock(hour, now.getMinutes());
+    const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hour12: false, timeZone: 'Asia/Tokyo' }).format(now)) % 24;
+    world.updateEnvironment({ hour: s.atmosphere?.solarHour ?? s.atmosphere?.hour ?? hour, light: s.atmosphere?.light ?? 1, lamp: true, asleep: s.activity === 'sleep', kind: sp.envKind });
+    world.setClock(hour, now.getUTCMinutes());
   } catch {
     label.textContent = '生活状态连接中断';
   }
@@ -226,10 +228,11 @@ for (const b of document.querySelectorAll('[data-sub]')) {
         const k = s.subActivity || b.dataset.sub;
         const sp = subSpots[k] || subSpots.cushion_nap;
         label.textContent = `${s.activityLabel}（心境：${s.moodTag || '温柔'}）`;
+        showWeather(label, s.atmosphere);
         markActive(k);
         const now = new Date();
-        const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hour12: false, timeZone: 'Asia/Shanghai' }).format(now)) % 24;
-        world.updateEnvironment({ hour, lamp: true, asleep: s.activity === 'sleep', kind: sp.envKind });
+        const hour = Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hour12: false, timeZone: 'Asia/Tokyo' }).format(now)) % 24;
+        world.updateEnvironment({ hour: s.atmosphere?.solarHour ?? s.atmosphere?.hour ?? hour, light: s.atmosphere?.light ?? 1, lamp: true, asleep: s.activity === 'sleep', kind: sp.envKind });
         if (desired !== k) travel(k);
         return;
       }

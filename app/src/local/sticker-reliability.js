@@ -29,7 +29,11 @@ export class CollectionReceipts {
     fs.writeFileSync(temp, JSON.stringify({version:1,records:this.records}), {mode:0o600});
     fs.renameSync(temp, this.file);
   }
-  run(key, add, reconcile, finish) {
+  hasIntent(key) {
+    const record = this.records[key];
+    return !!record && record.state !== 'rejected';
+  }
+  run(key, add, reconcile, finish, canSubmit = () => true) {
     const work = async () => {
       let record = this.records[key];
       if (record && ['pending','unknown'].includes(record.state)) {
@@ -38,6 +42,8 @@ export class CollectionReceipts {
         record = {state:'added',emojiId:found}; this.save(key,record);
       }
       if (!record || record.state === 'rejected') {
+        // Check again after waiting in the queue. A cancelled action has no external effect.
+        if (!canSubmit()) return {state:'cancelled'};
         // Persist intent before external write. Crash after submission is never retried blindly.
         this.save(key,{state:'pending'});
         try {

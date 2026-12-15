@@ -9,7 +9,7 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-notice-isolation-'));
 process.env.QQ_AGENT_DATA_DIR = root;
 process.env.QQ_AGENT_SKIP_INDEX_WARM = '1';
 process.env.QQ_AGENT_SKIP_NETWORK_PROBES = '1';
-process.on('exit', () => { try { fs.rmSync(root, { recursive: true, force: true }); } catch {} });
+process.on('exit', () => { try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* 退出时临时目录可能仍有打开的句柄 */ } });
 
 const { DEFAULT_CONFIG, updateConfig } = await import('../src/core/config.js');
 const { createApp } = await import('../src/console/app.js');
@@ -35,7 +35,7 @@ app.orchestrator.onIncoming = (chatKey) => wakes.push(chatKey);
 let mid = 5000;
 test.after(async () => {
   await app.stop().catch(() => {});
-  try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
+  try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* 退出时临时目录可能仍有打开的句柄 */ }
 });
 
 test('isIsolatedSystemSelfNotice 仅拦截机器人自发的监测告警前缀', () => {

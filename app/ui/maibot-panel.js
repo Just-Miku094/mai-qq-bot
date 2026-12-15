@@ -58,19 +58,19 @@ import { esc } from './core/dom.js';
     const tierBadge = q.tierName ? esc(q.tierName) : 'Google AI Pro';
     const paceLabel = q.pace?.label ? `${esc(q.pace.label)}（${Number(q.pace.quotaMult) || 1}×）` : '等待配额遥测';
     const wk = q.weekly || {};
-    const bar = (name, tank, color, customNote = '', shieldMark = false) => {
+    const bar = (name, tank, tone, customNote = '', shieldMark = false) => {
       if (!tank || tank.remainingPct == null) {
-        return `<div style="flex:1;min-width:190px;padding:8px 10px;border:1px solid var(--line);border-radius:10px"><div class="hint">${esc(name)}：暂未获取</div></div>`;
+        return `<div class="quota-tank"><div class="hint">${esc(name)}：暂未获取</div></div>`;
       }
       const pct = Math.max(0, Math.min(100, Number(tank.remainingPct) || 0));
       const resetNote = customNote || (tank.resetCountdown ? `${tank.resetCountdown}后重置` : (Number.isFinite(tank.minutesToReset) ? `${tank.minutesToReset} 分钟后重置` : '重置时间未知'));
-      return `<div style="flex:1;min-width:190px;padding:8px 10px;border:1px solid var(--line);border-radius:10px">
-        <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px"><span>${esc(name)}</span><b>${pct.toFixed(1)}%</b></div>
-        <div style="position:relative;height:6px;border-radius:999px;background:rgba(148,163,184,0.22);overflow:hidden">
-          <div style="height:100%;width:${pct}%;background:${color};border-radius:999px"></div>
-          ${shieldMark ? '<div title="22% 周应急护盾线" style="position:absolute;left:22%;top:0;bottom:0;width:2px;background:rgba(245,158,11,0.85)"></div>' : ''}
+      return `<div class="quota-tank">
+        <div class="quota-label"><span>${esc(name)}</span><b>${pct.toFixed(1)}%</b></div>
+        <div class="quota-track">
+          <div class="quota-fill" data-meter-pct="${pct}" data-tank="${tone}"></div>
+          ${shieldMark ? '<div title="22% 周应急护盾线" class="quota-reserve"></div>' : ''}
         </div>
-        <div class="hint" style="margin-top:4px">${esc(resetNote)}</div>
+        <div class="hint u-mt-4">${esc(resetNote)}</div>
       </div>`;
     };
     const gWkOfficial = wk.gemini?.source === 'google_official' && wk.gemini.remainingPct != null;
@@ -84,24 +84,24 @@ import { esc } from './core/dom.js';
       : '';
     const mib = Number.isFinite(Number(disk.ephemeralMiB)) ? `${Number(disk.ephemeralMiB).toFixed(1)} MiB` : '—';
     return `
-      <div id="maibot-pro-turbo-box" style="margin-top:10px;padding:11px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2,rgba(148,163,184,0.06))">
-        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
-          <strong style="font-size:13px">双擎星涡 · ${tierBadge} 双周期算力调度舱（5h × 7d）</strong>
+      <div id="maibot-pro-turbo-box" class="quota-overview">
+        <div class="quota-header">
+          <strong class="quota-name">双擎星涡 · ${tierBadge} 双周期算力调度舱（5h × 7d）</strong>
           <span class="hint">活力档位：${paceLabel}</span>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px;margin-bottom:8px">
-          ${bar('Gemini 4 主油箱 · 5h 实时', q.gemini, 'linear-gradient(90deg,#38bdf8,#6366f1)')}
-          ${bar(gWkOfficial ? 'Gemini 4 · 官方总周限额' : 'Gemini 4 周视界 · 本地观测', wk.gemini, 'linear-gradient(90deg,#22d3ee,#38bdf8)', gWkNote, gWkOfficial)}
-          ${bar('Claude 5.5 副油箱 · 5h 实时', q.claude, 'linear-gradient(90deg,#c084fc,#ec4899)')}
-          ${bar('Claude & GPT · 官方总周限额', wk.claude, 'linear-gradient(90deg,#a855f7,#6366f1)', cWkNote, true)}
+        <div class="quota-grid">
+          ${bar('Gemini 4 主油箱 · 5h 实时', q.gemini, 'gemini')}
+          ${bar(gWkOfficial ? 'Gemini 4 · 官方总周限额' : 'Gemini 4 周视界 · 本地观测', wk.gemini, 'gemini-week', gWkNote, gWkOfficial)}
+          ${bar('Claude 5.5 副油箱 · 5h 实时', q.claude, 'claude')}
+          ${bar('Claude & GPT · 官方总周限额', wk.claude, 'claude-week', cWkNote, true)}
         </div>
-        <div class="hint" style="line-height:1.6">
+        <div class="hint quota-note">
           温驻进程池：${wp.activeSlot ? '热机待命中' : '休眠 0MB'}（命中 ${Number(wp.warmHits) || 0} / 冷启 ${Number(wp.coldSpawns) || 0}） ·
           四阶分流：主对话 H ${Number(r.chatHydrogen) || 0} / 空间 C ${Number(r.qzoneCarbon) || 0} / 副油箱后台 ${Number(r.judgeClaudeTank) || 0} / Neon ${Number(r.judgeNeon) || 0}${Number(r.failoverClaude) ? ` / 兜底切源 ${Number(r.failoverClaude)}` : ''} ·
           92k 防膨胀换窗 ${Number(sp.evictedHardHeavy) || 0} 次 ·
           ACP 缓存占用 ${esc(mib)}
         </div>
-        <div class="settings-actions" style="margin-top:8px">
+        <div class="settings-actions u-mt-8">
           <button type="button" class="btn btn-small" id="maibot-pro-refresh">刷新真实配额</button>
           <button type="button" class="btn btn-small" id="maibot-pro-prune">清理过期 ACP 缓存</button>
           <span class="muted" id="maibot-pro-note"></span>
@@ -114,11 +114,11 @@ import { esc } from './core/dom.js';
     const channel = s.active ? 'ACP（官方 agy 直连）' : 'HTTP（OpenAI / Anthropic 兼容）';
     const login = s.loggedIn ? `已登录${s.account ? `：${esc(s.account)}` : ''}` : '未检测到 agy 登录';
     return `
-      <div class="field" style="margin-top:14px">
+      <div class="field u-mt-14">
         <label>MaiBot ACP 通道（官方 agy acp · 双擎星涡调度）</label>
         <div class="hint" id="maibot-acp-state">当前通道：${esc(channel)} · ${login} · agy ${s.commandExists ? '存在' : '未找到'}${!s.freshSession && s.sessionPool ? ` · 活跃专属会话 ${Number(s.sessionPool.activeSessions) || 0} 个（续聊 ${Number(s.sessionPool.totalResumes) || 0} 次${Number(s.sessionPool.coldHeavyRollovers) ? `，冷场减负 ${Number(s.sessionPool.coldHeavyRollovers)} 次` : ''}）` : ''}</div>
         ${proTurboBoxHtml(status)}
-        <div class="field-row" style="margin-top:8px">
+        <div class="field-row u-mt-8">
           <label class="field"><span>agy 路径</span><input id="cfg-acp-command" type="text" value="${esc(s.command || '')}" /></label>
           <label class="field"><span>模型</span><input id="cfg-acp-model" type="text" list="cfg-acp-model-list" value="${esc(s.model || 'gemini-4-hydrogen')}" />
             <datalist id="cfg-acp-model-list">${ACP_MODELS.map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist></label>
@@ -287,19 +287,19 @@ import { esc } from './core/dom.js';
 
   function heartflowRowHtml() {
     return `
-      <span style="min-width:300px;flex:1">
+      <span class="maibot-column">
         <strong>心流与注意力漂移（MaiSaka）</strong>
         <small id="experiment-maibot-hf-state">读取中…</small>
         <small>按各群专注度动态调制随机回复概率（冷场淡出、聊嗨连回、连发疲劳）；被 @、拍一拍、引用与关键词命中仍必回。</small>
-        <div class="field-row" style="margin-top:8px">
+        <div class="field-row u-mt-8">
           <label class="field"><span>漂移档位</span><select id="cfg-maibot-hf-level">${options(DRIFT_LEVELS, 'active')}</select></label>
           <label class="field"><span>回钩策略</span><select id="cfg-maibot-hf-anchor">${options(ANCHOR_POLICIES, 'balanced')}</select></label>
           <label class="field"><span>短反应风格</span><select id="cfg-maibot-hf-reaction">${options(REACTION_STYLES, 'natural')}</select></label>
         </div>
         <label class="checkbox-row"><input type="checkbox" id="cfg-maibot-hf-drift" /><span>向提示词注入注意力漂移风格</span></label>
       </span>
-      <span class="settings-actions" style="margin:0;align-items:center">
-        <label class="checkbox-row" style="margin:0"><input type="checkbox" id="cfg-maibot-hf-enabled" /><span>启用</span></label>
+      <span class="settings-actions u-label-row">
+        <label class="checkbox-row u-m-0"><input type="checkbox" id="cfg-maibot-hf-enabled" /><span>启用</span></label>
       </span>`;
   }
 
@@ -366,13 +366,13 @@ import { esc } from './core/dom.js';
 
   function learnersRowHtml() {
     return `
-      <span style="min-width:300px;flex:1">
+      <span class="maibot-column">
         <strong>表达学习与群黑话（MaiBot）</strong>
         <small id="experiment-maibot-ln-state">读取中…</small>
         <small>只在活跃时段、按随机间隔学习；自带 02 人设护栏（拦截发嗲、波浪号、脏话、客服腔与注入），黑话仅在当前话题命中时才注入提示词。</small>
-        <details style="margin-top:6px">
-          <summary class="muted" style="cursor:pointer">学习参数</summary>
-          <div class="field-row" style="margin-top:8px">
+        <details class="u-mt-6">
+          <summary class="muted u-pointer">学习参数</summary>
+          <div class="field-row u-mt-8">
             <label class="field"><span>模式</span><select id="cfg-maibot-ln-mode">${options([['active', '生效'], ['shadow', '只学不用'], ['off', '关闭']], 'active')}</select></label>
             <label class="field"><span>活跃开始</span><input id="cfg-maibot-ln-start" type="time" /></label>
             <label class="field"><span>活跃结束</span><input id="cfg-maibot-ln-end" type="time" /></label>
@@ -383,18 +383,18 @@ import { esc } from './core/dom.js';
           <label class="checkbox-row"><input type="checkbox" id="cfg-maibot-ln-expr" /><span>学习表达方式</span></label>
           <label class="checkbox-row"><input type="checkbox" id="cfg-maibot-ln-jargon" /><span>挖掘群黑话</span></label>
         </details>
-        <details style="margin-top:6px">
-          <summary class="muted" style="cursor:pointer">已学内容</summary>
+        <details class="u-mt-6">
+          <summary class="muted u-pointer">已学内容</summary>
           <div id="maibot-ln-peek"></div>
         </details>
-        <div class="settings-actions" style="margin-top:6px">
+        <div class="settings-actions u-mt-6">
           <button type="button" class="btn btn-small" id="maibot-ln-run">立即学习</button>
           <button type="button" class="btn btn-small" id="maibot-ln-reset">清空已学内容</button>
           <span class="muted" id="maibot-ln-result"></span>
         </div>
       </span>
-      <span class="settings-actions" style="margin:0;align-items:center">
-        <label class="checkbox-row" style="margin:0"><input type="checkbox" id="cfg-maibot-ln-enabled" /><span>启用</span></label>
+      <span class="settings-actions u-label-row">
+        <label class="checkbox-row u-m-0"><input type="checkbox" id="cfg-maibot-ln-enabled" /><span>启用</span></label>
       </span>`;
   }
 
@@ -415,13 +415,13 @@ import { esc } from './core/dom.js';
 
   function factRowHtml() {
     return `
-      <span style="min-width:300px;flex:1">
+      <span class="maibot-column">
         <strong>人物事实核验</strong>
         <small id="experiment-maibot-fact-state">读取中…</small>
         <small>写入人物长期印象前先核验：拦截临时安排、玩梗调侃、疑问句、提示词注入与第三方主语错归。</small>
       </span>
-      <span class="settings-actions" style="margin:0;align-items:center">
-        <label class="checkbox-row" style="margin:0"><input type="checkbox" id="cfg-maibot-fact-enabled" /><span>启用</span></label>
+      <span class="settings-actions u-label-row">
+        <label class="checkbox-row u-m-0"><input type="checkbox" id="cfg-maibot-fact-enabled" /><span>启用</span></label>
       </span>`;
   }
 

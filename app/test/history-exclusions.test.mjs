@@ -11,7 +11,7 @@ import {
 const cutoff = 1795704240000;
 const resumedAt = cutoff + 300_000;
 const event = (ms) => ({ time: ms / 1000, message_id: `test-${ms}` });
-const appSource = fs.readFileSync(new URL('../src/console/app.js', import.meta.url), 'utf8');
+const appSource = fs.readFileSync(new URL('../src/console/app.js', import.meta.url), 'utf8') + fs.readFileSync(new URL('../src/console/ingress.js', import.meta.url), 'utf8');
 const orchSource = fs.readFileSync(new URL('../src/core/orchestrator.js', import.meta.url), 'utf8');
 
 function fixture(t, state = { version: 1, intervals: [{ afterExclusiveMs: cutoff, throughInclusiveMs: null }] }) {

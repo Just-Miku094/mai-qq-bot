@@ -63,8 +63,8 @@ import { api } from './core/api.js';
           <small id="experiment-multimodal-context-state">读取中…</small>
           <small>图片/表情仍由当前视觉请求直接查看；跨 Session 不保存 base64，而以检查点摘要和可重新取图的 QQ 消息 ID 续接，避免仅因图片清空生命周期前缀缓存。</small>
         </span>
-        <span class="settings-actions" style="margin:0;align-items:center">
-          <label class="checkbox-row" style="margin:0">
+        <span class="settings-actions u-label-row">
+          <label class="checkbox-row u-m-0">
             <input type="checkbox" id="cfg-multimodal-context-pilot-enabled" />
             <span>启用</span>
           </label>

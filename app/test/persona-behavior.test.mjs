@@ -160,7 +160,7 @@ test('角色卡优先档：只留安全与机制，语气/节奏交给角色卡�
   assert.ok(prompt.includes('开口频率参考'));
   assert.ok(prompt.includes('【表情包策略】'), 'card 档保留表情包的工具/边界，只去掉真人感');
   // 工具描述也不能在 card 档里替平台规定"更像自然聊天"
-  const toolsSrc = fs.readFileSync(new URL('../src/tools/tools-core.js', import.meta.url), 'utf8');
+  const toolsSrc = fs.readFileSync(new URL('../src/tools/tool-reminders.js', import.meta.url), 'utf8');
   assert.equal(toolsSrc.includes('更像自然聊天'), false);
   assert.equal(toolsSrc.includes('必须写成口语'), false, '语音工具描述不能替 card 档规定语气');
   // 空角色正文：card 档不能没有任何身份段（否则模型回落到通用助手/客服口径）

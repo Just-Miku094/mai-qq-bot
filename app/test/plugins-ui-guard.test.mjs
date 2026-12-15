@@ -5,6 +5,7 @@
 //     堆在卡片上方（实测 railDisplay=flex、gridTop=988）。行为层面在浏览器里量过，
 //     这条只防"下一个人把选择器改回去"。
 //   · 发布页是"左三步 + 右结构"两栏，窄了收成一列。
+import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
@@ -34,7 +35,7 @@ function mediaBlock(css, query, needle = '') {
 }
 
 test('窄屏筛选：收起规则的选择器要压过基础规则（否则窄屏照样堆在卡片上方）', () => {
-  const css = read('ui/style.css');
+  const css = readConsoleCss();
   const block = mediaBlock(css, '(max-width: 900px)', '.plugin-facets');
   assert.ok(block, '找不到 900px 的媒体查询');
   assert.ok(/\.plugin-layout \.plugin-facets\s*\{\s*display:\s*none/.test(block),
@@ -63,7 +64,7 @@ test('窄屏筛选：按钮在骨架里、点得动、选完自动收起', () =>
 
 test('发布页：两栏（左三步 / 右结构），窄了收成一列', () => {
   const js = read('ui/pages/plugins.js');
-  const css = read('ui/style.css');
+  const css = readConsoleCss();
   assert.ok(/class="plugin-publish-grid"/.test(js), '步骤与右栏要在同一个两栏容器里');
   assert.ok(/plugin-publish-side/.test(js) && /plugin-publish-tree|plugin-tree/.test(js),
     '右栏要给出"生成的结构"');
@@ -74,7 +75,7 @@ test('发布页：两栏（左三步 / 右结构），窄了收成一列', () =>
 });
 
 test('整页限宽居中：页头/页签/卡片同一条内容列（宽屏不能贴左边）', () => {
-  const css = read('ui/style.css');
+  const css = readConsoleCss();
   // 1920 屏上原来整页贴左、右边空 750px —— 用户 2026-10-17 的「内容全堆在左侧」。
   assert.ok(/\.plugins-pane > \*\s*\{[^}]*max-width:\s*1200px[^}]*margin-inline:\s*auto/.test(css),
     '插件页的每个直接子块都要限宽 1200 并居中（与「用量」页 .usage-wrap 同一套口径）');
@@ -84,7 +85,7 @@ test('整页限宽居中：页头/页签/卡片同一条内容列（宽屏不能
 });
 
 test('极端宽度：320px 下页签整块换行、Hero 收成两列（不拆词、不横向滚动）', () => {
-  const css = read('ui/style.css');
+  const css = readConsoleCss();
   const js = read('ui/pages/plugins.js');
   // 页签行必须允许换行：`white-space: nowrap`（不拆词）之后不配 wrap，flex 不会收缩 —— 实测
   // 320px 时整页横向滚动
@@ -136,7 +137,7 @@ test('插件页 history：别的页签按后退时 popstate 不处理（否则�
 });
 
 test('列表视图窄屏可折行（320px 下不横向溢出）', () => {
-  const css = read('ui/style.css');
+  const css = readConsoleCss();
   const block = mediaBlock(css, '(max-width: 760px)', '.plugin-grid.is-list .plugin-card');
   assert.ok(block, '760px 媒体查询里要有列表档的窄屏规则');
   assert.match(block, /\.plugin-grid\.is-list \.plugin-card \{[^}]*flex-wrap:\s*wrap/,

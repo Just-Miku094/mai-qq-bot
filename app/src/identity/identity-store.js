@@ -1,13 +1,17 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import crypto from 'node:crypto';
-import { openDatabase } from '../core/sqlite.js';
 import { DATA_DIR } from '../core/config.js';
+import { openDatabase } from '../core/sqlite.js';
+import { isIdentityAssetDeleted as hasIdentityAssetTombstone } from './identity-asset-deletion.js';
+import { deleteIdentityAsset, isIdentityAssetDeleted, upsertIdentityAsset } from './identity-assets.js';
+import { initializeIdentitySchema } from './identity-schema.js';
 import {
-  cancelOpenFriendArtifacts,
-  ensureCancelReasonColumn,
-  isIdentityAssetDeleted as hasIdentityAssetTombstone
-} from './identity-asset-deletion.js';
+  cleanMemory, cleanName, friendOpportunityView, identityPersonView, incomingRequestView, normalizeUin,
+  parseJsonObject, proposalView
+} from './identity-views.js';
+
+export { readLegacyIdentityMemories } from './identity-legacy.js';
 
 const DB_NAME = 'identity-pilot.sqlite';
 const FRIEND_PROPOSAL_REASONS = new Set(['interest', 'frequent', 'banter']);
@@ -29,238 +33,8 @@ const OPEN_INCOMING_REQUEST_STATES = new Set([
   'held_unknown'
 ]);
 
-function ensureColumn(db, table, name, definition) {
-  const columns = db.prepare(`PRAGMA table_info(${table})`).all();
-  if (columns.some((column) => column.name === name)) return;
-  db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
-}
-
-function normalizeUin(value) {
-  const uin = String(value ?? '').trim();
-  return /^\d{1,15}$/.test(uin) && Number(uin) > 0 ? uin : '';
-}
-
-function cleanName(value) {
-  return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 60);
-}
-
-function cleanMemory(value) {
-  return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
-}
-
-function proposalView(row) {
-  if (!row) return null;
-  return {
-    id: String(row.id),
-    userId: String(row.uin),
-    primaryName: String(row.primary_name || ''),
-    sourceChatKey: String(row.source_chat_key || ''),
-    reasonCode: String(row.reason_code || ''),
-    reason: String(row.reason || ''),
-    verificationMessage: String(row.verification_message || ''),
-    status: String(row.status || ''),
-    createdAt: Number(row.created_at) || 0,
-    decidedAt: Number(row.decided_at) || 0,
-    decidedBy: String(row.decided_by || ''),
-    notifiedAt: Number(row.notified_at) || 0,
-    notifyError: String(row.notify_error || ''),
-    cooldownUntil: Number(row.cooldown_until) || 0,
-    dispatchAttemptId: String(row.dispatch_attempt_id || ''),
-    dispatchStartedAt: Number(row.dispatch_started_at) || 0,
-    dispatchedAt: Number(row.dispatched_at) || 0,
-    dispatchError: String(row.dispatch_error || ''),
-    opportunityId: String(row.opportunity_id || ''),
-    updatedAt: Number(row.updated_at) || 0
-  };
-}
-
-function incomingRequestView(row) {
-  if (!row) return null;
-  return {
-    id: String(row.id),
-    userId: String(row.uin),
-    primaryName: String(row.primary_name || ''),
-    comment: String(row.comment || ''),
-    status: String(row.status || ''),
-    decision: String(row.decision || ''),
-    cancelReason: String(row.cancel_reason || ''),
-    createdAt: Number(row.created_at) || 0,
-    decidedAt: Number(row.decided_at) || 0,
-    decidedBy: String(row.decided_by || ''),
-    notifiedAt: Number(row.notified_at) || 0,
-    notifyError: String(row.notify_error || ''),
-    actionAttemptId: String(row.action_attempt_id || ''),
-    actionStartedAt: Number(row.action_started_at) || 0,
-    actionCompletedAt: Number(row.action_completed_at) || 0,
-    actionError: String(row.action_error || ''),
-    whitelistApplied: Boolean(row.whitelist_applied),
-    whitelistError: String(row.whitelist_error || ''),
-    updatedAt: Number(row.updated_at) || 0
-  };
-}
-
-function parseJsonObject(value, fallback = {}) {
-  try {
-    const parsed = JSON.parse(String(value || ''));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? parsed
-      : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function parseJsonArray(value) {
-  try {
-    const parsed = JSON.parse(String(value || ''));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function friendOpportunityView(row) {
-  if (!row) return null;
-  return {
-    id: String(row.id),
-    accountUin: String(row.account_uin || ''),
-    userId: String(row.uin),
-    primaryName: String(row.primary_name || ''),
-    sourceChatKey: String(row.source_chat_key || ''),
-    parentSessionId: String(row.parent_session_id || ''),
-    triggerKey: String(row.trigger_key || ''),
-    triggerMessageIds: parseJsonArray(row.trigger_message_ids),
-    triggerReason: String(row.trigger_reason || ''),
-    status: String(row.status || ''),
-    reason: String(row.reason || ''),
-    probability: Number(row.probability) || 0,
-    randomValue: Number(row.random_value) || 0,
-    eligibility: parseJsonObject(row.eligibility_json),
-    config: parseJsonObject(row.config_json),
-    review: parseJsonObject(row.review_json),
-    usage: parseJsonObject(row.usage_json),
-    model: String(row.model || ''),
-    proposalId: String(row.proposal_id || ''),
-    createdAt: Number(row.created_at) || 0,
-    startedAt: Number(row.started_at) || 0,
-    completedAt: Number(row.completed_at) || 0,
-    updatedAt: Number(row.updated_at) || 0
-  };
-}
-
-function identityPersonView(row, aliases = []) {
-  if (!row) return null;
-  let profile = {};
-  try {
-    const value = JSON.parse(row.profile_json || '{}');
-    if (value && typeof value === 'object' && !Array.isArray(value)) profile = value;
-  } catch { /* keep empty */ }
-  return {
-    userId: String(row.uin),
-    primaryName: String(row.primary_name || ''),
-    firstSeenAt: Number(row.first_seen_at) || 0,
-    lastSeenAt: Number(row.last_seen_at) || 0,
-    messageCount: Number(row.message_count) || 0,
-    chatCount: Number(row.chat_count) || 0,
-    isFriend: Boolean(row.is_friend),
-    manuallyManaged: Boolean(row.manually_managed),
-    sourceChatKey: String(row.manual_source_chat_key || ''),
-    legacyMemoryCount: Number(row.legacy_memory_count) || 0,
-    safeProfile: profile,
-    aliases: aliases.map((alias) => ({
-      ...alias,
-      seenCount: Number(alias.seenCount) || 0,
-      firstSeenAt: Number(alias.firstSeenAt) || 0,
-      lastSeenAt: Number(alias.lastSeenAt) || 0
-    }))
-  };
-}
-
-function readJson(file) {
-  try {
-    let text = fs.readFileSync(file, 'utf8');
-    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
-    const value = JSON.parse(text);
-    return value && typeof value === 'object' ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-function chatKeyFromName(name) {
-  const match = /^(group|private)_(\d+)$/.exec(String(name || ''));
-  return match ? `${match[1]}:${match[2]}` : '';
-}
-
 export function identityDatabasePath(dataDir = DATA_DIR) {
   return path.join(dataDir, DB_NAME);
-}
-
-/**
- * 只读扫描旧版会话内印象。不会调用 MemoryStore，因其加载过程可能执行历史迁移。
- */
-export function readLegacyIdentityMemories(
-  dataDir = DATA_DIR,
-  { allowSource = () => true } = {}
-) {
-  const memoryDir = path.join(dataDir, 'memory');
-  const rows = [];
-  let names = [];
-  try { names = fs.readdirSync(memoryDir); } catch { return rows; }
-
-  const add = (chatKey, userId, content, createdAt, sourceFile) => {
-    const uin = normalizeUin(userId);
-    const text = cleanMemory(content);
-    if (!uin || !text || !allowSource(chatKey, uin)) return;
-    rows.push({
-      userId: uin,
-      chatKey,
-      content: text,
-      observedAt: Number(createdAt) || 0,
-      sourceFile: path.relative(dataDir, sourceFile)
-    });
-  };
-
-  for (const name of names) {
-    const full = path.join(memoryDir, name);
-    let stat;
-    try { stat = fs.statSync(full); } catch { continue; }
-
-    if (stat.isDirectory()) {
-      const chatKey = chatKeyFromName(name);
-      if (!chatKey) continue;
-      let files = [];
-      try { files = fs.readdirSync(full); } catch { continue; }
-      for (const filename of files) {
-        if (!/^\d{1,15}\.json$/.test(filename)) continue;
-        const file = path.join(full, filename);
-        const raw = readJson(file);
-        if (!raw) continue;
-        const userId = normalizeUin(raw.userId) || filename.slice(0, -5);
-        for (const impression of Array.isArray(raw.impressions) ? raw.impressions : []) {
-          add(chatKey, userId, impression?.content, impression?.createdAt, file);
-        }
-      }
-      continue;
-    }
-
-    const legacyMatch = /^(group|private)_(\d+)\.json$/.exec(name);
-    if (!legacyMatch) continue;
-    const chatKey = `${legacyMatch[1]}:${legacyMatch[2]}`;
-    const raw = readJson(full);
-    for (const impression of Array.isArray(raw?.memberImpression) ? raw.memberImpression : []) {
-      add(
-        chatKey,
-        impression?.userId || (/^\d{1,15}$/.test(String(impression?.target || ''))
-          ? impression.target
-          : ''),
-        impression?.content,
-        impression?.createdAt,
-        full
-      );
-    }
-  }
-  return rows;
 }
 
 export class IdentityStore {
@@ -269,204 +43,7 @@ export class IdentityStore {
     fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
     this.db = openDatabase(filename);
     try { fs.chmodSync(filename, 0o600); } catch { /* best effort */ }
-    // journal_mode/synchronous 是本库既有持久化口径；busy_timeout/foreign_keys 由 core/sqlite.js 统一设置
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS people (
-        uin TEXT PRIMARY KEY,
-        primary_name TEXT NOT NULL DEFAULT '',
-        first_seen_at INTEGER NOT NULL DEFAULT 0,
-        last_seen_at INTEGER NOT NULL DEFAULT 0,
-        message_count INTEGER NOT NULL DEFAULT 0,
-        chat_count INTEGER NOT NULL DEFAULT 0,
-        is_friend INTEGER NOT NULL DEFAULT 0,
-        legacy_memory_count INTEGER NOT NULL DEFAULT 0,
-        profile_json TEXT NOT NULL DEFAULT '{}',
-        profile_updated_at INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS identity_sources (
-        uin TEXT NOT NULL,
-        chat_key TEXT NOT NULL,
-        message_count INTEGER NOT NULL DEFAULT 0,
-        first_seen_at INTEGER NOT NULL DEFAULT 0,
-        last_seen_at INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (uin, chat_key),
-        FOREIGN KEY (uin) REFERENCES people(uin) ON DELETE CASCADE
-      );
-      CREATE TABLE IF NOT EXISTS identity_aliases (
-        uin TEXT NOT NULL,
-        chat_key TEXT NOT NULL,
-        alias TEXT NOT NULL,
-        seen_count INTEGER NOT NULL DEFAULT 0,
-        first_seen_at INTEGER NOT NULL DEFAULT 0,
-        last_seen_at INTEGER NOT NULL DEFAULT 0,
-        PRIMARY KEY (uin, chat_key, alias),
-        FOREIGN KEY (uin) REFERENCES people(uin) ON DELETE CASCADE
-      );
-      CREATE TABLE IF NOT EXISTS legacy_memory_refs (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        uin TEXT NOT NULL,
-        chat_key TEXT NOT NULL,
-        content TEXT NOT NULL,
-        observed_at INTEGER NOT NULL DEFAULT 0,
-        source_file TEXT NOT NULL DEFAULT '',
-        UNIQUE (uin, chat_key, content),
-        FOREIGN KEY (uin) REFERENCES people(uin) ON DELETE CASCADE
-      );
-      CREATE TABLE IF NOT EXISTS identity_meta (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS identity_asset_overrides (
-        uin TEXT PRIMARY KEY,
-        primary_name TEXT NOT NULL DEFAULT '',
-        profile_json TEXT NOT NULL DEFAULT '{}',
-        is_friend INTEGER,
-        source_chat_key TEXT NOT NULL DEFAULT '',
-        deleted INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS friend_proposals (
-        id TEXT PRIMARY KEY,
-        uin TEXT NOT NULL,
-        source_chat_key TEXT NOT NULL,
-        reason_code TEXT NOT NULL,
-        reason TEXT NOT NULL,
-        verification_message TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'pending',
-        created_at INTEGER NOT NULL,
-        decided_at INTEGER NOT NULL DEFAULT 0,
-        decided_by TEXT NOT NULL DEFAULT '',
-        notified_at INTEGER NOT NULL DEFAULT 0,
-        notify_error TEXT NOT NULL DEFAULT '',
-        cooldown_until INTEGER NOT NULL DEFAULT 0,
-        updated_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS incoming_friend_requests (
-        id TEXT PRIMARY KEY,
-        request_flag TEXT NOT NULL UNIQUE,
-        uin TEXT NOT NULL,
-        comment TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'pending',
-        decision TEXT NOT NULL DEFAULT '',
-        created_at INTEGER NOT NULL,
-        decided_at INTEGER NOT NULL DEFAULT 0,
-        decided_by TEXT NOT NULL DEFAULT '',
-        notified_at INTEGER NOT NULL DEFAULT 0,
-        notify_error TEXT NOT NULL DEFAULT '',
-        action_attempt_id TEXT NOT NULL DEFAULT '',
-        action_started_at INTEGER NOT NULL DEFAULT 0,
-        action_completed_at INTEGER NOT NULL DEFAULT 0,
-        action_error TEXT NOT NULL DEFAULT '',
-        whitelist_applied INTEGER NOT NULL DEFAULT 0,
-        whitelist_error TEXT NOT NULL DEFAULT '',
-        updated_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS friend_opportunities (
-        id TEXT PRIMARY KEY,
-        account_uin TEXT NOT NULL,
-        uin TEXT NOT NULL,
-        source_chat_key TEXT NOT NULL,
-        parent_session_id TEXT NOT NULL DEFAULT '',
-        trigger_key TEXT NOT NULL UNIQUE,
-        trigger_message_ids TEXT NOT NULL DEFAULT '[]',
-        trigger_reason TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL,
-        reason TEXT NOT NULL DEFAULT '',
-        probability REAL NOT NULL DEFAULT 0,
-        random_value REAL NOT NULL DEFAULT 0,
-        eligibility_json TEXT NOT NULL DEFAULT '{}',
-        config_json TEXT NOT NULL DEFAULT '{}',
-        review_json TEXT NOT NULL DEFAULT '{}',
-        usage_json TEXT NOT NULL DEFAULT '{}',
-        model TEXT NOT NULL DEFAULT '',
-        proposal_id TEXT NOT NULL DEFAULT '',
-        created_at INTEGER NOT NULL,
-        started_at INTEGER NOT NULL DEFAULT 0,
-        completed_at INTEGER NOT NULL DEFAULT 0,
-        updated_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS identity_people_recent ON people(last_seen_at DESC);
-      CREATE INDEX IF NOT EXISTS identity_sources_chat ON identity_sources(chat_key, last_seen_at DESC);
-      CREATE INDEX IF NOT EXISTS identity_memories_person ON legacy_memory_refs(uin, observed_at DESC);
-      CREATE INDEX IF NOT EXISTS friend_proposals_recent
-        ON friend_proposals(status, created_at DESC);
-      CREATE INDEX IF NOT EXISTS friend_proposals_person
-        ON friend_proposals(uin, created_at DESC);
-      CREATE INDEX IF NOT EXISTS incoming_friend_requests_recent
-        ON incoming_friend_requests(status, created_at DESC);
-      CREATE INDEX IF NOT EXISTS friend_opportunities_recent
-        ON friend_opportunities(created_at DESC);
-      CREATE INDEX IF NOT EXISTS friend_opportunities_person
-        ON friend_opportunities(account_uin, uin, created_at DESC);
-      CREATE INDEX IF NOT EXISTS friend_opportunities_status
-        ON friend_opportunities(status, created_at DESC);
-    `);
-    ensureColumn(
-      this.db,
-      'friend_proposals',
-      'dispatch_attempt_id',
-      "TEXT NOT NULL DEFAULT ''"
-    );
-    ensureColumn(
-      this.db,
-      'friend_proposals',
-      'dispatch_started_at',
-      'INTEGER NOT NULL DEFAULT 0'
-    );
-    ensureColumn(
-      this.db,
-      'friend_proposals',
-      'dispatched_at',
-      'INTEGER NOT NULL DEFAULT 0'
-    );
-    ensureColumn(
-      this.db,
-      'friend_proposals',
-      'dispatch_error',
-      "TEXT NOT NULL DEFAULT ''"
-    );
-    ensureColumn(
-      this.db,
-      'friend_proposals',
-      'opportunity_id',
-      "TEXT NOT NULL DEFAULT ''"
-    );
-    ensureCancelReasonColumn(this.db);
-    const now = Date.now();
-    this.db.prepare(`
-      UPDATE friend_proposals
-      SET status='held_unknown',
-        dispatch_error=CASE
-          WHEN dispatch_error='' THEN '服务在发送结果确认前重启'
-          ELSE dispatch_error
-        END,
-        updated_at=?
-      WHERE status='dispatching'
-    `).run(now);
-    this.db.prepare(`
-      UPDATE incoming_friend_requests
-      SET status='held_unknown',
-        action_error=CASE
-          WHEN action_error='' THEN '服务在好友请求处理结果确认前重启'
-          ELSE action_error
-        END,
-        updated_at=?
-      WHERE status='deciding'
-    `).run(now);
-    this.db.prepare(`
-      UPDATE friend_opportunities
-      SET status='interrupted',
-        reason=CASE
-          WHEN reason='' THEN '服务在好友评估完成前重启'
-          ELSE reason
-        END,
-        completed_at=?,
-        updated_at=?
-      WHERE status IN ('queued','reviewing')
-    `).run(now, now);
+    initializeIdentitySchema(this.db);
     // 每次进程启动清一次台账（见 pruneLedgers）：这三张表只增不删会一直涨
     try { this.pruneLedgers(); } catch { /* 清理失败不影响启动 */ }
   }
@@ -838,6 +415,14 @@ export class IdentityStore {
       sources: Number(sources.count) || 0,
       lastIndexedAt: Number(indexed?.value) || 0
     };
+  }
+
+  // 中枢只接受当前会话的证据，不暴露其他群别名或跨会话档案。
+  hubImpressions(chatKey) {
+    return this.db.prepare(`
+      SELECT chat_key AS chatKey, uin AS userId, content, observed_at AS observedAt
+      FROM legacy_memory_refs WHERE chat_key=? ORDER BY observed_at DESC, id DESC LIMIT 501
+    `).all(chatKey);
   }
 
   listPeople(limit = 100) {
@@ -1328,137 +913,16 @@ export class IdentityStore {
     ]));
   }
 
-  upsertIdentityAsset({
-    userId,
-    primaryName = '',
-    chatKey = '',
-    isFriend = false,
-    profileNote = '',
-    now = Date.now()
-  }) {
-    const uin = normalizeUin(userId);
-    const name = cleanName(primaryName);
-    if (!uin) throw new Error('人物 QQ 号必须为正整数');
-    if (!name) throw new Error('人物名称不能为空');
-    if (hasIdentityAssetTombstone(this.db, uin)) throw new Error('这个人物已被管理员删除，不能再编辑或重建');
-    const existing = this.db.prepare(
-      'SELECT profile_json FROM people WHERE uin=?'
-    ).get(uin);
-    const existingSource = this.db.prepare(`
-      SELECT chat_key FROM identity_sources
-      WHERE uin=? ORDER BY last_seen_at DESC LIMIT 1
-    `).get(uin);
-    const source = String(chatKey || existingSource?.chat_key || '').trim();
-    if (source && !/^(group|private):\d+$/.test(source)) {
-      throw new Error('来源会话格式必须为 group:<群号> 或 private:<QQ号>');
-    }
-    if (!existing && !source) throw new Error('新增人物必须指定来源会话');
-    let profile = {};
-    try {
-      const parsed = JSON.parse(existing?.profile_json || '{}');
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) profile = parsed;
-    } catch { /* replace malformed profile with a clean object */ }
-    const note = cleanMemory(profileNote);
-    if (note) profile.note = note;
-    else delete profile.note;
-    const profileJson = JSON.stringify(profile);
-
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      this.db.prepare(`
-        INSERT INTO identity_asset_overrides (
-          uin, primary_name, profile_json, is_friend, source_chat_key,
-          deleted, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 0, ?, ?)
-        ON CONFLICT(uin) DO UPDATE SET
-          primary_name=excluded.primary_name,
-          profile_json=excluded.profile_json,
-          is_friend=excluded.is_friend,
-          source_chat_key=excluded.source_chat_key,
-          deleted=0,
-          updated_at=excluded.updated_at
-      `).run(uin, name, profileJson, isFriend ? 1 : 0, source, now, now);
-      this.db.prepare(`
-        INSERT INTO people (
-          uin, primary_name, first_seen_at, last_seen_at, message_count, chat_count,
-          is_friend, legacy_memory_count, profile_json, profile_updated_at,
-          created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 0, 0, ?, 0, ?, ?, ?, ?)
-        ON CONFLICT(uin) DO UPDATE SET
-          primary_name=excluded.primary_name,
-          is_friend=excluded.is_friend,
-          profile_json=excluded.profile_json,
-          profile_updated_at=excluded.profile_updated_at,
-          updated_at=excluded.updated_at
-      `).run(uin, name, now, now, isFriend ? 1 : 0, profileJson, now, now, now);
-      if (source) {
-        this.db.prepare(`
-          INSERT INTO identity_sources (
-            uin, chat_key, message_count, first_seen_at, last_seen_at
-          ) VALUES (?, ?, 0, ?, ?)
-          ON CONFLICT(uin, chat_key) DO NOTHING
-        `).run(uin, source, now, now);
-        this.db.prepare(`
-          UPDATE people SET chat_count=(
-            SELECT COUNT(*) FROM identity_sources WHERE identity_sources.uin=people.uin
-          ) WHERE uin=?
-        `).run(uin);
-      }
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
-    const row = this.db.prepare(`
-      SELECT p.*,
-        1 AS manually_managed,
-        COALESCE(o.source_chat_key, '') AS manual_source_chat_key
-      FROM people p
-      JOIN identity_asset_overrides o ON o.uin=p.uin AND o.deleted=0
-      WHERE p.uin=?
-    `).get(uin);
-    const aliases = this.db.prepare(`
-      SELECT alias, chat_key AS chatKey, seen_count AS seenCount,
-        first_seen_at AS firstSeenAt, last_seen_at AS lastSeenAt
-      FROM identity_aliases WHERE uin=?
-      ORDER BY last_seen_at DESC, seen_count DESC
-    `).all(uin);
-    return identityPersonView(row, aliases);
+  upsertIdentityAsset(input) {
+    return upsertIdentityAsset(this.db, input);
   }
 
   isIdentityAssetDeleted(userId) {
-    const uin = normalizeUin(userId);
-    return uin ? hasIdentityAssetTombstone(this.db, uin) : false;
+    return isIdentityAssetDeleted(this.db, userId);
   }
 
   deleteIdentityAsset(userId, now = Date.now()) {
-    const uin = normalizeUin(userId);
-    if (!uin) throw new Error('人物 QQ 号必须为正整数');
-    const existing = this.db.prepare('SELECT 1 FROM people WHERE uin=?').get(uin);
-    if (!existing) return false;
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
-      // 墓碑先落库：同一个事务里后续的取消/删除都基于它，避免并发链路
-      // （friend_add 事件、启动重排）在事务提交前又把人加回白名单。
-      this.db.prepare(`
-        INSERT INTO identity_asset_overrides (
-          uin, primary_name, profile_json, is_friend, source_chat_key,
-          deleted, created_at, updated_at
-        ) VALUES (?, '', '{}', NULL, '', 1, ?, ?)
-        ON CONFLICT(uin) DO UPDATE SET
-          deleted=1,
-          updated_at=excluded.updated_at
-      `).run(uin, now, now);
-      // 留下现有 allow.private（删人物 ≠ 拉黑），但终止待批请求，防止批准后又被自动加白。
-      cancelOpenFriendArtifacts(this.db, uin, now);
-      this.db.prepare('DELETE FROM friend_proposals WHERE uin=?').run(uin);
-      this.db.prepare('DELETE FROM people WHERE uin=?').run(uin);
-      this.db.exec('COMMIT');
-      return true;
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+    return deleteIdentityAsset(this.db, userId, now);
   }
 
   createIncomingFriendRequest({

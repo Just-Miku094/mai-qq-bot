@@ -6,11 +6,10 @@ import { describe, it } from 'node:test';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-usage-acct-test-'));
 process.env.QQ_AGENT_DATA_DIR = tmpDir;
-process.on('exit', () => { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} });
+process.on('exit', () => { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* 退出时临时目录可能仍有打开的句柄 */ } });
 
 const {
   isSharedGenerationDrainUsage,
-  accumulateUsage,
   effectiveRunBudgetTokens,
   estimateNextBudgetIncrement,
   buildCallUsageEntry

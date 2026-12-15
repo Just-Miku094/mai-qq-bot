@@ -43,7 +43,7 @@ function renderAppearanceBlock(c) {
   const accentSwatches = ACCENTS.map((a) => {
     const on = !cur.customAccent && cur.accentPreset === a.id;
     return `<button type="button" class="swatch${on ? ' on' : ''}" data-preset="${esc(a.id)}" title="${esc(a.label)} ${esc(a.hex)}"
-        style="background:${esc(a.hex)}" aria-pressed="${on}" aria-label="${esc(a.label)}">${on ? '<span class="ico" data-icon="check" data-icon-size="16"></span>' : ''}</button>`;
+        data-paint="${esc(a.hex)}" aria-pressed="${on}" aria-label="${esc(a.label)}">${on ? '<span class="ico" data-icon="check" data-icon-size="16"></span>' : ''}</button>`;
   }).join('');
 
   const tweaks = TWEAK_VARS.map((v) => {
@@ -53,7 +53,7 @@ function renderAppearanceBlock(c) {
     // 去掉之后一行只剩：名称 + 色块（当前生效色）+ 色值（没改过就写"默认"）+ 重置（2026-10-08 审查）。
     return `<div class="tweak-row">
         <div class="tweak-name">${esc(v.label)} <span class="tweak-var">${esc(v.key)}</span></div>
-        <label class="tweak-swatch" title="选择 ${esc(v.label)}" style="background:var(${esc(v.key)})">
+        <label class="tweak-swatch" title="选择 ${esc(v.label)}" data-tweak-key="${esc(v.key)}">
           <input type="color" data-tweak="${esc(v.key)}"${saved ? ' data-dirty="1"' : ''} value="${esc(saved || '#888888')}" aria-label="${esc(v.label)}颜色" />
         </label>
         <span class="tweak-hex" data-tweak-hex="${esc(v.key)}">${saved ? esc(saved) : '默认'}</span>
@@ -63,7 +63,7 @@ function renderAppearanceBlock(c) {
 
   return `
     <h3 id="settings-appearance">外观</h3>
-    <p class="hint" style="margin:-4px 0 12px">所有改动立即生效；点页面底部「保存设置」后写入服务器，换设备也带着走。</p>
+    <p class="hint appearance-intro">所有改动立即生效；点页面底部「保存设置」后写入服务器，换设备也带着走。</p>
 
     <div class="opt-card">
       <div class="opt-head"><span class="ico" data-icon="palette"></span><h4>主题</h4></div>
@@ -82,25 +82,25 @@ function renderAppearanceBlock(c) {
         </div>
         <div class="opt-row-ctrl">${seg('appearance-darkintensity', DARK_INTENSITIES, cur.darkIntensity, '深色强度')}</div>
       </div>
-      <div class="opt-row" style="display:block">
+      <div class="opt-row u-block">
         <div class="opt-row-title">配色方案</div>
         <div class="opt-row-sub">每格是它在当前明暗下的样子：外框是页面底色，中间那块是卡片色，圆点是强调色。</div>
-        <div class="scheme-row" id="appearance-schemes" style="margin-top:10px">${schemeCards}</div>
+        <div class="scheme-row u-mt-10" id="appearance-schemes">${schemeCards}</div>
       </div>
     </div>
 
     <div class="opt-card">
       <div class="opt-head"><span class="ico" data-icon="sparkles"></span><h4>强调色</h4></div>
       <p class="opt-desc">按钮、链接、选中态与图表使用的主色。</p>
-      <div class="opt-row" style="display:block">
+      <div class="opt-row u-block">
         <div class="opt-row-title">预设色</div>
-        <div class="swatch-row" id="appearance-presets" data-current="${esc(cur.accentPreset)}" style="margin-top:10px">
+        <div class="swatch-row u-mt-10" id="appearance-presets" data-current="${esc(cur.accentPreset)}">
           ${accentSwatches}
-          <label class="swatch swatch-custom${cur.customAccent ? ' on' : ''}" title="自定义颜色" style="background:${esc(cur.customAccent ? cur.accent : 'conic-gradient(from .25turn, #f472b6, #f7b955, #2fd07a, #38bdf8, #a78bfa, #f472b6)')}">
+          <label class="swatch swatch-custom${cur.customAccent ? ' on' : ''}" title="自定义颜色" ${cur.customAccent ? `data-paint="${esc(cur.accent)}"` : ''}>
             <input type="color" id="cfg-accent-custom" value="${esc(cur.accent)}" aria-label="自定义强调色" />
           </label>
         </div>
-        <div class="hint" style="margin:8px 0 0">选预设会清掉自定义色；点最右边那个彩环自己挑一个。</div>
+        <div class="hint appearance-instructions">选预设会清掉自定义色；点最右边那个彩环自己挑一个。</div>
       </div>
       <div class="opt-row">
         <div class="opt-row-main">
@@ -112,7 +112,7 @@ function renderAppearanceBlock(c) {
                否则"改了没保存 → 切走再切回"，这个框会被已保存值清空，而 readUI 又从这个框读 ——
                下一次动任何外观轴就把用户的自定义色悄悄丢回预设（2026-10-08 审查）。
                注意：这是 HTML 注释，会被原样插进 DOM，所以不能用 markdown 星号强调（有源码守卫盯着）。 -->
-          <input type="text" id="cfg-accent" placeholder="#4c8dff" value="${esc(cur.customAccent ? cur.accent : '')}" style="width:104px" spellcheck="false" />
+          <input type="text" id="cfg-accent" placeholder="#4c8dff" value="${esc(cur.customAccent ? cur.accent : '')}" class="appearance-hex" spellcheck="false" />
         </div>
       </div>
       <div class="opt-row">
@@ -145,19 +145,19 @@ function renderAppearanceBlock(c) {
         <div class="opt-row-main"><div class="opt-row-title">背景类型</div></div>
         <div class="opt-row-ctrl">${seg('appearance-bg', BACKGROUNDS, cur.background, '背景类型')}</div>
       </div>
-      <div class="opt-row" id="appearance-bg-detail" style="display:${cur.background === 'none' ? 'none' : 'flex'}">
-        <div class="opt-row-main" id="appearance-bg-solid" style="display:${cur.background === 'solid' ? 'block' : 'none'}">
+      <div class="opt-row u-flex-row" id="appearance-bg-detail" ${cur.background === 'hidden' ? 'none' : ''}>
+        <div class="opt-row-main u-block" id="appearance-bg-solid" ${cur.background === 'solid' ? '' : 'hidden'}>
           <div class="opt-row-title">背景色</div>
           <div class="opt-row-sub">整页铺这个颜色。</div>
         </div>
-        <div class="opt-row-main" id="appearance-bg-gradient" style="display:${cur.background === 'gradient' ? 'flex' : 'none'};align-items:center;gap:10px;flex-wrap:wrap">
-          <label class="tweak-swatch" title="起始色" style="background:${esc(cur.bgFrom)}"><input type="color" id="cfg-bgfrom" value="${esc(cur.bgFrom)}" aria-label="渐变起始色" /></label>
-          <label class="tweak-swatch" title="结束色" style="background:${esc(cur.bgTo)}"><input type="color" id="cfg-bgto" value="${esc(cur.bgTo)}" aria-label="渐变结束色" /></label>
+        <div class="opt-row-main appearance-gradient" id="appearance-bg-gradient" ${cur.background === 'gradient' ? '' : 'hidden'}>
+          <label class="tweak-swatch" title="起始色" data-paint="${esc(cur.bgFrom)}"><input type="color" id="cfg-bgfrom" value="${esc(cur.bgFrom)}" aria-label="渐变起始色" /></label>
+          <label class="tweak-swatch" title="结束色" data-paint="${esc(cur.bgTo)}"><input type="color" id="cfg-bgto" value="${esc(cur.bgTo)}" aria-label="渐变结束色" /></label>
           <span class="range-row"><input type="range" id="cfg-bgangle" min="0" max="360" step="5" value="${cur.bgAngle}" />
             <span class="range-value" id="appearance-bgangle-now">${cur.bgAngle}°</span></span>
         </div>
-        <div class="opt-row-ctrl" id="appearance-bg-colorwrap" style="display:${cur.background === 'solid' ? 'flex' : 'none'}">
-          <label class="tweak-swatch" title="背景色" style="background:${esc(cur.bgColor)}"><input type="color" id="cfg-bgcolor" value="${esc(cur.bgColor)}" aria-label="背景色" /></label>
+        <div class="opt-row-ctrl u-flex-row" id="appearance-bg-colorwrap" ${cur.background === 'solid' ? '' : 'hidden'}>
+          <label class="tweak-swatch" title="背景色" data-paint="${esc(cur.bgColor)}"><input type="color" id="cfg-bgcolor" value="${esc(cur.bgColor)}" aria-label="背景色" /></label>
         </div>
       </div>
     </div>
@@ -183,7 +183,7 @@ function renderAppearanceBlock(c) {
         </div>
         <div class="opt-row-ctrl"><input type="checkbox" id="cfg-refract" ${cur.refract ? 'checked' : ''} ${cur.glass === 'off' ? 'disabled' : ''} /></div>
       </div>
-      <div class="hint" style="margin:-2px 0 0">浏览器不支持背景模糊时自动退回实心表面（宁可不玻璃，也不让文字糊掉）。</div>
+      <div class="hint appearance-note">浏览器不支持背景模糊时自动退回实心表面（宁可不玻璃，也不让文字糊掉）。</div>
     </div>
 
     <div class="opt-card">
@@ -361,7 +361,12 @@ function bindAppearanceControls() {
       //（模块侧的判据本来就要求 data-glass 在，见 glass-refract.js 的 refractShouldRun）。
       refract.closest('.opt-row')?.setAttribute('data-inert', off ? '1' : '');
     }
-    document.querySelector('.swatch-custom')?.classList.toggle('on', cur.customAccent);
+    const custom = document.querySelector('.swatch-custom');
+    if (custom) {
+      custom.classList.toggle('on', cur.customAccent);
+      if (cur.customAccent) custom.dataset.paint = cur.accent;
+      else delete custom.dataset.paint;
+    }
     // 主题微调：显示了当前值就把"重置"点亮的条件也对上
     for (const btn of document.querySelectorAll('#appearance-tweaks [data-tweak-reset]')) {
       const key = btn.dataset.tweakReset;
@@ -460,7 +465,7 @@ function bindAppearanceControls() {
     if (!input) continue;
     input.addEventListener('input', (ev) => {
       const sw = input.closest('.tweak-swatch');
-      if (sw) sw.style.background = input.value;
+      if (sw) sw.dataset.paint = input.value;
       apply(ev, false);
     });
   }
@@ -471,8 +476,6 @@ function bindAppearanceControls() {
     const input = ev.target.closest('[data-tweak]');
     if (!input) return;
     input.dataset.dirty = '1';   // 用户真的动过它 —— 从这一刻起它才是一个"覆盖"
-    const sw = input.closest('.tweak-swatch');
-    if (sw) sw.style.background = input.value;
     apply(ev, false);
   });
   tweakBox?.addEventListener('click', (ev) => {
@@ -480,11 +483,9 @@ function bindAppearanceControls() {
     if (!btn || btn.disabled) return;
     const key = btn.dataset.tweakReset;
     const input = tweakBox.querySelector(`[data-tweak="${key}"]`);
-    const sw = input?.closest('.tweak-swatch');
     // 重置 = 抹掉"动过"的标记并清空色值框 → readUI 不再收它 → 变量值为 null → 内联属性被摘掉，
     // 控制权还给色板（不必再手工 delete 一次 map）
     if (input) { input.value = '#888888'; delete input.dataset.dirty; }
-    if (sw) sw.style.background = `var(${key})`;
     apply(ev, false);
   });
 
@@ -496,13 +497,13 @@ function bindAppearanceControls() {
   /** 背景类型切到"无"时把细节行收起来，别留一行空控件。 */
   function toggleBgDetail(type) {
     const detail = el('appearance-bg-detail');
-    if (detail) detail.style.display = type === 'none' ? 'none' : 'flex';
+    if (detail) detail.hidden = type === 'none';
     const solid = el('appearance-bg-solid');
-    if (solid) solid.style.display = type === 'solid' ? 'block' : 'none';
+    if (solid) solid.hidden = type !== 'solid';
     const grad = el('appearance-bg-gradient');
-    if (grad) grad.style.display = type === 'gradient' ? 'flex' : 'none';
+    if (grad) grad.hidden = type !== 'gradient';
     const cw = el('appearance-bg-colorwrap');
-    if (cw) cw.style.display = type === 'solid' ? 'flex' : 'none';
+    if (cw) cw.hidden = type !== 'solid';
   }
 
   // 色板预览卡里的"底色"要按当前明暗画，所以每次绑定时对着当前主题刷一遍内联色
@@ -537,13 +538,13 @@ function bindAppearanceListener() {
 
 /**
  * 给色板预览卡上色：外框 = 该色板在**当前明暗**下的页面底色，中间那块 = 卡片色，圆点 = 当前强调色。
- * 颜色值写死在 ui/style.css 的 [data-scheme][data-theme] 块里，这里只取预览要用的那两份 ——
+ * 颜色值写死在 ui/styles/appearance.css 的 [data-scheme][data-theme] 块里，这里只取预览要用的那两份 ——
  * 用一张表而不是 getComputedStyle 逐个探，是因为预览卡要显示"没选中的那几套"长什么样，
  * 而计算样式只拿得到当前生效的那一套。
  */
 const SCHEME_PREVIEW = {
   dark: {
-    // 默认色板＝ style.css 的基础主题块。这条表与 CSS 的一致性由
+    // 默认色板＝ tokens.css 的基础主题块。这条表与 CSS 的一致性由
     // test/appearance-schemes.test.mjs 盯着，改了一边不改另一边会直接红。
     default: { bg: '#0b1220', card: '#111b2d' },
     slate: { bg: '#191d24', card: '#20252e' },
@@ -570,11 +571,11 @@ function paintSchemePreviews(app = currentAppearance()) {
   for (const prev of document.querySelectorAll('#appearance-schemes [data-prev]')) {
     const p = table[prev.dataset.prev];
     if (!p) continue;
-    prev.style.background = p.bg;
-    prev.innerHTML = `<span class="sc-dots" style="background:${esc(p.card)}">
-        <i style="background:${esc(accent)}"></i>
-        <i style="background:${esc(p.bg)}"></i>
-        <i style="background:var(--muted)"></i>
+    prev.dataset.paint = p.bg;
+    prev.innerHTML = `<span class="sc-dots" data-paint="${esc(p.card)}">
+        <i data-paint="${esc(accent)}"></i>
+        <i data-paint="${esc(p.bg)}"></i>
+        <i class="swatch-muted"></i>
       </span>`;
   }
 }

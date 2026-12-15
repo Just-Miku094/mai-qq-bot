@@ -9,6 +9,7 @@ process.env.QQ_AGENT_DATA_DIR = tmpDir;
 
 const {
   ProQuotaRadar,
+  defaultProQuotaRadar,
   computeQuotaPace,
   inspectAgyDiskUsage,
   pruneStaleAgyArtifacts
@@ -22,7 +23,6 @@ const {
 } = await import('../src/maibot/cognitive-router.js');
 const { VitalityGovernor } = await import('../src/maibot/vitality-governor.js');
 const { AcpSessionPool } = await import('../src/maibot/acp-session-pool.js');
-const { AcpWarmWorkerPool } = await import('../src/maibot/acp-warm-pool.js');
 const { acpChatCompletion } = await import('../src/maibot/acp-client.js');
 const { fetchBilibiliSearch, resetBuvidCacheForTest } = await import('../src/features/life-feed-source-bilibili.js');
 
@@ -510,7 +510,7 @@ test('ProQuotaRadar startBackgroundLoop runs zero periodic quota timer and maybe
   let clock = 1_800_000_000_000;
   let fetchCount = 0;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-radar-lazy-'));
-  process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
+  process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 退出时临时目录可能仍有打开的句柄 */ } });
   fs.mkdirSync(path.join(dir, '.gemini', 'antigravity-cli'), { recursive: true });
   fs.writeFileSync(path.join(dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ access_token: 'mock-tok' }));
 
@@ -672,4 +672,19 @@ test('ProQuotaRadar & ProWeeklyLedger handle official gemini-weekly + gemini-5h,
     record: false
   });
   assert.equal(failoverOnWeekly.tier, 'failover-claude');
+});
+
+test('测试进程启动控制台时不注册宿主 ACP 清理任务', async (t) => {
+  const { startProTurboRuntime, stopProTurboRuntime } = await import('../src/maibot/console-routes.js');
+  t.after(stopProTurboRuntime);
+  const previous = process.env.QQ_AGENT_SKIP_ACP_AUTO_PRUNE;
+  try {
+    // 直接执行 node --test 时没有套件注入的环境变量。
+    delete process.env.QQ_AGENT_SKIP_ACP_AUTO_PRUNE;
+    startProTurboRuntime(() => ({}));
+    assert.equal(defaultProQuotaRadar.startupHygieneTimer, null);
+    assert.equal(defaultProQuotaRadar.hygieneTimer, null);
+  } finally {
+    if (previous !== undefined) process.env.QQ_AGENT_SKIP_ACP_AUTO_PRUNE = previous;
+  }
 });

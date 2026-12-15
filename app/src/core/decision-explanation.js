@@ -1,3 +1,4 @@
+import { decisionTrace } from './decision-trace.js';
 // 回复决策快照 + 有界持久化。
 // 目的：控制台能回答“这轮为什么回/不回”，而不是只有一条内存里的百分比。
 import fs from 'node:fs';
@@ -34,6 +35,7 @@ export function buildDecisionSnapshot({
   const self = String(selfId || '');
   const burst = burstMeta(entries);
   return {
+    ...decisionTrace(),
     at: now,
     chatKey: String(chatKey || ''),
     outcome,

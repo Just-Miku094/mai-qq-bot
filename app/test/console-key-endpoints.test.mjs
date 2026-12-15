@@ -108,7 +108,7 @@ test('GET /api/onebot-key：未知字段 400；非本机来源读不到令牌', 
   // /api/search-key 同款）。合法配置下构造不出"该被 keyEndpoint 拒却放行"的请求 ——
   // 带令牌一律放行（令牌即完全管理凭据），不带令牌则先被鉴权层 401 挡掉，
   // 所以只能这样钉（与 test/imagegen-api.test.mjs 里那条同一约定）。
-  const src = fs.readFileSync(path.resolve('src/console/app.js'), 'utf8');
+  const src = fs.readFileSync(path.resolve('src/console/routes/system.js'), 'utf8');
   const at = src.indexOf("router.add('GET', '/api/onebot-key'");
   assert.ok(at > 0, '路由必须存在');
   assert.match(src.slice(at, at + 900), /keyEndpoint: true/, '必须走明文密钥端点的守卫');

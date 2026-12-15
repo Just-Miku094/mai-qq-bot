@@ -76,7 +76,7 @@ test('buildVoiceResonanceHint respects ttsEnabled=false, warmth, 12m cooldown, t
   // Warm comfort for familiar friend
   const comfort = buildVoiceResonanceHint({
     chatKey: 'group:900100100',
-    triggerEntries: [{ self: false, senderId: '200200200', text: '今天诸事不顺，考砸了要补考' }],
+    triggerEntries: [{ self: false, mentionsSelf: true, senderId: '200200200', text: '今天诸事不顺，考砸了要补考' }],
     memory: warmMemory,
     ttsEnabled: true,
     now
@@ -86,7 +86,7 @@ test('buildVoiceResonanceHint respects ttsEnabled=false, warmth, 12m cooldown, t
   // Stranger in group (low warmth & interactions) -> stay quiet
   assert.equal(buildVoiceResonanceHint({
     chatKey: 'group:900100100',
-    triggerEntries: [{ self: false, senderId: '300300300', text: '好烦啊累死了' }],
+    triggerEntries: [{ self: false, mentionsSelf: true, senderId: '300300300', text: '好烦啊累死了' }],
     memory: warmMemory,
     ttsEnabled: true,
     now
@@ -105,7 +105,7 @@ test('buildVoiceResonanceHint respects ttsEnabled=false, warmth, 12m cooldown, t
   // Playful banter
   const banter = buildVoiceResonanceHint({
     chatKey: 'group:900100100',
-    triggerEntries: [{ self: false, senderId: '200200200', text: '不许发这个表情包' }],
+    triggerEntries: [{ self: false, mentionsSelf: true, senderId: '200200200', text: '不许发这个表情包' }],
     memory: warmMemory,
     ttsEnabled: true,
     now
@@ -213,4 +213,94 @@ test('send_voice tool records clean full label + meaning, optional followText, t
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test('语音请求与拒绝分开处理，明确索要仍遵守真实动作冷却', () => {
+  const now = Date.now();
+  const hint = (text, options = {}) => buildVoiceResonanceHint({
+    chatKey: 'private:111', triggerEntries: [{ text, senderId: '111' }], now,
+    ttsEnabled: true, voiceCooldownMs: 90000, ...options
+  });
+  for (const text of ['想听你的声音', '能不能发条语音', '可不可以发一句语音', '给我发一条日语语音', '用语音说“晚安”', '想听你用日语说晚安']) {
+    assert.match(hint(text), /优先用 send_voice/);
+  }
+  for (const text of ['别发语音，我好烦', '不能发语音', '可不可以不要发语音', '不许发语音', '我在开会，晚安', '只用文字，今天考砸了',
+    '我想听你说话，算了先别回', '怎么发语音', '她说想听你的声音', '用语音读报错代码']) {
+    assert.equal(hint(text), '', text);
+  }
+  assert.equal(hint('发语音', { ttsEnabled: false }), '');
+  assert.equal(hint('我没被选上'), '');
+  assert.match(hint('刚才没听懂', { lastVoiceAt: now - 2000 }), /中文文字/);
+  assert.equal(hint('发语音', { lastVoiceAt: now - 89999 }), '');
+  assert.match(hint('发语音', { lastVoiceAt: now - 90000 }), /send_voice/);
+  assert.equal(hint('我通过了', { lastVoiceAt: now - 100000 }), '');
+  assert.match(hint('我通过了', { lastVoiceAt: now - 720000 }), /祝贺/);
+  assert.equal(hint('发语音', { chatKey: 'private:222' }), '');
+});
+
+test('群聊语音只提示直接点名或回复自己，混聊、他人引用和跨会话不触发', () => {
+  const mine = { text: '想听你的声音', senderId: '111', mentionsSelf: true };
+  const hint = (...triggerEntries) => buildVoiceResonanceHint({
+    chatKey: 'group:123', ttsEnabled: true, selfId: '999', triggerEntries,
+    memory: { getPerson: () => ({ relationship: { warmth: 60 } }) }
+  });
+  assert.match(hint(mine), /send_voice/);
+  assert.match(hint({ ...mine, mentionsSelf: false, reply: { senderId: '999' } }), /send_voice/);
+  assert.equal(hint({ ...mine, mentionsSelf: false, text: '我好烦' }), '');
+  assert.equal(hint({ ...mine, reply: { senderId: '222' } }), '');
+  assert.equal(hint(mine, { ...mine, senderId: '222' }), '');
+  assert.equal(hint({ ...mine, chatKey: 'group:222' }), '');
+  assert.equal(hint({ ...mine, eventKind: 'game-secret' }), '');
+});
+
+test('send_voice：语音与附言回执独立，未知结果不重试或自动结束', async () => {
+  loadConfig();
+  updateConfig({
+    tts: { enabled: true, provider: 'openai', baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'test-key', model: 'tts-1', voice: 'alloy' },
+    humanize: { actions: { enabled: false } }
+  });
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => new Response(Buffer.alloc(96000), { status: 200 });
+  try {
+    for (const mode of ['voice-error', 'text-error', 'empty', 'partial', 'success', 'cancel-after-voice']) {
+      const ctrl = new AbortController();
+      let voices = 0, texts = 0;
+      const ctx = {
+        chatKey: 'private:801', kind: 'private', session: { sent: [] }, signal: ctrl.signal,
+        sender: {
+          voice: async () => {
+            voices++;
+            if (mode === 'voice-error') throw new Error('delivery unknown');
+            if (mode === 'cancel-after-voice') ctrl.abort();
+            return { message_id: '71' };
+          },
+          sendTextBatch: async () => {
+            texts++;
+            if (mode === 'text-error') throw new Error('timeout');
+            return {
+              sent: mode === 'empty' ? [] : [{ text: '附言', messageId: '72' }],
+              failed: mode === 'partial' ? [{ error: 'failed' }] : []
+            };
+          }
+        }
+      };
+      const result = await buildToolDefs().find((d) => d.name === 'send_voice').execute(ctx, {
+        text: '晚安', followText: '附言', done: true
+      });
+      assert.equal(voices, 1, mode);
+      assert.equal(texts, ['voice-error', 'cancel-after-voice'].includes(mode) ? 0 : 1);
+      if (mode === 'voice-error') {
+        assert.equal(result.isError, true);
+        assert.equal(ctx.session.sent.length, 0);
+        continue;
+      }
+      assert.equal(ctx.session.sent[0].type, 'voice');
+      assert.equal(ctx.session.sent.length, ['partial', 'success'].includes(mode) ? 2 : 1);
+      assert.equal(Boolean(result.autoFinished), mode === 'success');
+      assert.equal(Boolean(result.partialFailure), mode !== 'success');
+      const receipt = JSON.parse(result.content);
+      assert.equal(receipt.sent, true);
+      assert.equal(receipt.followStatus, ({ success: 'sent', partial: 'partial', 'cancel-after-voice': 'cancelled' })[mode] || 'unconfirmed');
+    }
+  } finally { globalThis.fetch = original; }
 });

@@ -23,13 +23,6 @@ function clamp01(v) {
   return Math.max(0, Math.min(1, n));
 }
 
-function parseResetMinutes(resetTime, now) {
-  if (!resetTime || typeof resetTime !== 'string') return null;
-  const ms = Date.parse(resetTime);
-  if (!Number.isFinite(ms)) return null;
-  return Math.max(0, Math.round((ms - now) / 60_000));
-}
-
 function readQuotaInfoFraction(qi) {
   if (!qi || typeof qi !== 'object') return null;
   if (qi.remainingFraction !== undefined && qi.remainingFraction !== null) {

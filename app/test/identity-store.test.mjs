@@ -8,6 +8,7 @@ import { rmDirBestEffort } from './helpers/cleanup.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-identity-store-'));
 process.env.QQ_AGENT_DATA_DIR = root;
+// 等各用例的 after 钩子关闭所有 SQLite 句柄（含重启验证时重新打开的库），再统一清理。
 process.on('exit', () => rmDirBestEffort(root));
 
 const { ChatStore } = await import('../src/core/store.js');
@@ -28,10 +29,7 @@ test('identity pilot is promoted: legacy enabled:false no longer gates it', asyn
   // 留在原始配置里被忽略，不再阻止建库或索引。
   const dir = fs.mkdtempSync(path.join(root, 'promoted-'));
   const store = new ChatStore(0, { dataDir: dir });
-  t.after(() => {
-    store.close();
-    rmDirBestEffort(dir);
-  });
+  t.after(() => store.close());
   let calls = 0;
   const manager = new IdentityPilotManager({
     store,
@@ -40,6 +38,7 @@ test('identity pilot is promoted: legacy enabled:false no longer gates it', asyn
     onebot: { call: async () => { calls += 1; return []; } },
     log: () => {}
   });
+  t.after(() => manager.stop());
   const status = await manager.start();
   assert.equal(status.enabled, true);
   assert.equal(status.active, true);
@@ -50,10 +49,7 @@ test('identity pilot is promoted: legacy enabled:false no longer gates it', asyn
 test('unifies the same QQ across chats and indexes legacy memory without modifying it', async (t) => {
   const dir = fs.mkdtempSync(path.join(root, 'enabled-'));
   const store = new ChatStore(0, { dataDir: dir });
-  t.after(() => {
-    store.close();
-    rmDirBestEffort(dir);
-  });
+  t.after(() => store.close());
   const now = Date.now();
   store.appendIncoming('group:100', {
     mid: 1, ts: now - 3000, senderId: '123456', senderName: '群名片甲', text: '群里消息'
@@ -112,6 +108,7 @@ test('unifies the same QQ across chats and indexes legacy memory without modifyi
     },
     log: () => {}
   });
+  t.after(() => manager.stop());
 
   const status = await manager.start();
   assert.equal(status.active, true);
@@ -154,7 +151,7 @@ test('unifies the same QQ across chats and indexes legacy memory without modifyi
   assert.ok(updated.aliases.some((item) => item.alias === '新群名片'));
 
   cfg.identityPilot.enabled = false;
-  manager.stop();
+  await manager.stop();
   assert.equal(manager.active, false);
   assert.equal(manager.observeMessage('group:100', stored), false);
 });
@@ -241,10 +238,7 @@ test('friend proposals require eligibility, deduplicate, cool down, and close on
     },
     log: () => {}
   });
-  t.after(() => {
-    manager.stop();
-    rmDirBestEffort(dir);
-  });
+  t.after(() => manager.stop());
   await manager.start();
 
   const created = await manager.proposeFriend({
@@ -333,10 +327,7 @@ test('friend proposals require eligibility, deduplicate, cool down, and close on
 test('friend proposal validation enforces message threshold and administrator configuration', async (t) => {
   const dir = fs.mkdtempSync(path.join(root, 'friend-proposal-validation-'));
   const store = new ChatStore(0, { dataDir: dir });
-  t.after(() => {
-    store.close();
-    rmDirBestEffort(dir);
-  });
+  t.after(() => store.close());
   const cfg = {
     identityPilot: {
       enabled: true,
@@ -424,12 +415,9 @@ test('friend proposal is retired: approval is rejected even with legacy enabled 
     },
     log: () => {}
   });
-  // 单钩子保证顺序：先 manager.stop()（关 identity 库句柄）再删目录，
-  // 否则 Windows 上 sqlite 句柄未释放会 EBUSY。
-  t.after(() => {
-    manager.stop();
+  t.after(async () => {
+    await manager.stop();
     store.close();
-    rmDirBestEffort(dir);
   });
   await manager.start();
   // 主动好友候选已退役（Issue #10 + QQ 账号风控）：功能门硬编码关闭，
@@ -548,7 +536,7 @@ test('unknown friend request result is held and a crashed dispatch is recovered 
     'approve',
     { decidedBy: '900001', dispatch: true }
   );
-  manager.stop();
+  await manager.stop();
   const reopened = new IdentityStore({ dataDir: dir });
   t.after(() => reopened.close());
   assert.equal(reopened.getFriendProposal(second.proposal.id).status, 'held_unknown');
@@ -556,16 +544,12 @@ test('unknown friend request result is held and a crashed dispatch is recovered 
     reopened.getFriendProposal(second.proposal.id).dispatchError,
     /结果确认前重启/
   );
-  t.after(() => rmDirBestEffort(dir));
 });
 
 test('incoming friend requests notify once, require approval, and add the private whitelist', async (t) => {
   const dir = fs.mkdtempSync(path.join(root, 'incoming-friend-request-'));
   const store = new ChatStore(0, { dataDir: dir });
-  t.after(() => {
-    store.close();
-    rmDirBestEffort(dir);
-  });
+  t.after(() => store.close());
   const cfg = {
     identityPilot: {
       enabled: true,
@@ -694,10 +678,7 @@ test('incoming friend requests notify once, require approval, and add the privat
 test('incoming friend request keeps an unknown result and never retries automatically', async (t) => {
   const dir = fs.mkdtempSync(path.join(root, 'incoming-friend-request-unknown-'));
   const store = new ChatStore(0, { dataDir: dir });
-  t.after(() => {
-    store.close();
-    rmDirBestEffort(dir);
-  });
+  t.after(() => store.close());
   const cfg = {
     identityPilot: {
       enabled: true,
@@ -763,7 +744,7 @@ test('incoming friend request keeps an unknown result and never retries automati
     'approve',
     { decidedBy: '900001' }
   );
-  manager.stop();
+  await manager.stop();
   const reopened = new IdentityStore({ dataDir: dir });
   t.after(() => reopened.close());
   const recovered = reopened.getIncomingFriendRequest(interrupted.request.id);

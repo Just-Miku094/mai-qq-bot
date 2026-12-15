@@ -1,0 +1,120 @@
+#view-people-memory { min-width:0; }
+#global-memory-list { display:flex; flex-direction:column; }
+#global-memory-items { overflow:auto; min-height:0; }
+.gm-head { display:flex; gap:8px; align-items:center; padding:10px 12px; border-bottom:1px solid var(--border, rgba(128,128,128,.2)); }
+.gm-head strong { flex:1; }
+.gm-search { display:flex; gap:6px; padding:8px 12px; align-items:center; border-bottom:1px solid var(--border, rgba(128,128,128,.15)); }
+.gm-search input { flex:1; min-width:0; }
+.gm-search-results { padding:0 12px; }
+.gm-search-result { padding:10px 0; border-bottom:1px solid var(--border, rgba(128,128,128,.12)); }
+.gm-search-result p { margin:5px 0; white-space:pre-wrap; line-height:1.5; }
+.gm-search-result small { opacity:.65; }
+/* 2026-10-09 复核：--border-color / --hover-bg 是写错的名字（全仓无定义）→ 永远走兜底的
+   死灰色、不跟主题；改成真实 token（--border / --hover），兜底保留给脱离控制台的场景。 */
+.gm-person { display:block; width:100%; border:0; border-bottom:1px solid var(--border, rgba(128,128,128,.15)); background:transparent; color:inherit; text-align:left; padding:11px 12px; cursor:pointer; }
+.gm-person:hover, .gm-person.active { background:var(--hover, rgba(127,127,127,.10)); }
+.gm-person-title { display:flex; gap:8px; align-items:center; }
+.gm-person-title strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gm-count { margin-left:auto; font-size: var(--fs-sm, 12px); opacity:.7; }
+.gm-sub { margin-top:4px; font-size: var(--fs-sm, 12px); opacity:.65; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.gm-toolbar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px; }
+.gm-chip { display:inline-block; padding:2px 7px; margin:2px 4px 2px 0; border-radius:var(--r-pill, 999px); font-size: var(--fs-sm, 12px); background:rgba(127,127,127,.12); }
+.gm-memory { margin:10px 0; padding:12px; border:1px solid var(--border, rgba(128,128,128,.2)); border-radius:var(--r-input, 10px); }
+.gm-memory-content { white-space:pre-wrap; line-height:1.55; }
+.gm-memory-meta { margin-top:7px; font-size: var(--fs-sm, 12px); opacity:.65; }
+.gm-section { margin:16px 0; }
+.gm-section h3 { margin:0 0 8px; }
+.gm-note { padding:10px 12px; margin:0 0 12px; border-radius:var(--r-sm, 8px); background:rgba(127,127,127,.08); font-size: var(--fs-md, 13px); line-height:1.5; }
+.gm-empty { padding:24px 14px; opacity:.6; }
+.gm-status { font-size: var(--fs-sm, 12px); opacity:.75; }
+.gm-note-field { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.gm-note-field input { flex:1 1 240px; min-width:0; }
+/* 新建印象那块的来源会话与多行正文：跟输入框同一套外观，各占满一行 */
+.gm-anynote select, .gm-anynote textarea {
+  flex:1 1 100%; min-width:0; font:inherit; padding:6px 8px; color:inherit;
+  border:1px solid var(--border, rgba(128,128,128,.25)); border-radius:var(--r-input,10px); background:transparent;
+}
+.gm-anynote { padding:8px 12px; border-bottom:1px solid var(--border, rgba(128,128,128,.15)); font-size: var(--fs-md, 13px); }
+.gm-anynote > summary { cursor:pointer; opacity:.8; }
+.gm-anynote .gm-note-field { margin-top:8px; }
+/* 列表栏很窄：这一行的两个输入框各占满一行，别挤成两三个字符宽 */
+.gm-anynote .gm-note-field input { flex:1 1 100%; }
+
+#view-memory #mem-add-imp-btn,
+#view-memory #mem-consolidate-btn,
+#view-memory #mem-consolidate-status,
+#view-memory #mem-load-members-btn,
+#view-memory #mem-members,
+#view-memory .memory-members-tools,
+#view-memory .memory-members-empty,
+#view-memory #memory-detail > .collapsible:not(.memory-handoff) {
+  display:none !important;
+}
+#view-memory .session-memory-note {
+  padding:10px 12px;
+  margin:0 0 12px;
+  border-radius:var(--r-sm);
+  background:rgba(127,127,127,.08);
+  font-size: var(--fs-md);
+  line-height:1.5;
+}
+
+:root .memory-count { width: 90px; text-align: right; }
+:root .memory-section { margin: 8px 0; }
+:root .memory-stats { padding: 6px 12px 0; }
+:root .memory-warning { background: var(--orange); }
+
+/* 会话详情 · 记忆中枢 */
+.memory-hub {
+  container-type: inline-size;
+  padding: 16px; margin: 0 0 16px; min-width: 0;
+  background: var(--bg-2); border: 1px solid var(--border);
+  border-radius: var(--r-card); overflow-wrap: anywhere;
+}
+.memory-hub h3, .memory-hub h4 { margin: 0; color: var(--text); }
+.memory-hub h3 { font-size: var(--fs-lg); }
+.memory-hub h4 { font-size: var(--fs-md); }
+.mh-line, .mh-option, .mh-sources { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mh-line, .mh-option { justify-content: space-between; }
+.memory-hub .hint { margin: 6px 0 0; line-height: 1.6; }
+.mh-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 14px 0 10px; }
+.mh-stats > div { padding: 10px; border-radius: var(--r-md); background: var(--hover); color: var(--muted); font-size: var(--fs-sm); }
+.mh-stats strong { display: block; font-size: var(--fs-lg); color: var(--text); font-variant-numeric: tabular-nums; }
+.mh-sources { font-size: var(--fs-sm); color: var(--muted); }
+.mh-sources b { color: var(--text); }
+.mh-search, .mh-item { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.mh-search label { display: block; margin-bottom: 8px; font-weight: 600; }
+.mh-search input { flex: 1 1 160px; min-width: 0; }
+.mh-search select { min-width: 0; max-width: 100%; }
+.mh-option { margin: 8px 0; }
+.mh-option > div { flex: 1 1 156px; min-width: 0; }
+.mh-item p { margin: 6px 0; white-space: pre-wrap; }
+.mh-item small, .mh-item summary { display: block; font-size: var(--fs-sm); color: var(--muted); line-height: 1.7; }
+.mh-item summary { display: list-item; cursor: pointer; }
+@container (max-width: 450px) {
+  .mh-search input { flex-basis: 100%; }
+  .mh-search select { flex: 1 1 130px; }
+  .mh-stats > div { padding: 7px; }
+}
+.mh-selected { color: var(--accent); font-size: var(--fs-sm); }
+
+.mh-track {
+  list-style: none;
+  margin: 14px 0 6px 6px;
+  padding: 0 0 0 16px;
+  border-left: 1px solid var(--border);
+}
+.mh-milestone { position: relative; padding: 0 0 16px; min-width: 0; }
+.mh-milestone::before {
+  content: "";
+  position: absolute;
+  left: -21px;
+  top: 9px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.mh-milestone .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.mh-milestone blockquote { margin: 6px 0; padding: 8px 12px; background: var(--hover); border-radius: var(--r-md); }
+.mh-change { color: var(--accent); font-size: var(--fs-sm); margin-top: 6px; }

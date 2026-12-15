@@ -60,3 +60,27 @@ body[data-connected="false"] .scene-fx{opacity:.35}
 .voice-btn:hover{background:rgba(186,128,147,.52)}
 .painted-character{cursor:pointer}
 .voice-bubble{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);z-index:12;max-width:86%;padding:9px 16px;border-radius:999px;background:rgba(17,29,51,.88);border:1px solid rgba(233,183,205,.6);color:#f8fafc;font-size:13px;line-height:1.45;backdrop-filter:blur(10px);box-shadow:0 8px 24px rgba(0,0,0,.34);text-align:center;pointer-events:none}
+
+#dormScene { filter: brightness(var(--sea-exposure, 1)); transition: filter 2s ease; }
+.sea-notes { margin-block: 14px; }
+.sea-notes p { margin: 8px 0; line-height: 1.65; font-size: 14px; }
+#seaStatus { font-weight: 650; letter-spacing: .06em; }
+#seaReply:not(:empty) { border-left: 3px solid #f6a1ab; padding-left: 12px; }
+@media (prefers-reduced-motion: reduce) { #dormScene { transition: none; } }
+
+@media (max-width: 900px) {
+  .topbar, .top-actions, .view-nav { flex-wrap: wrap; height: auto; max-width: 100%; }
+  .top-actions { gap: 8px; min-width: 0; }
+}
+@media (max-width: 580px) {
+  .view-nav { flex: 1 0 100%; justify-content: space-around; }
+  .view-pill { white-space: nowrap; }
+}
+
+#seaWeather:not([hidden]) {
+  display: grid; gap: 5px; padding: 12px; margin-block: 10px; border: 1px solid var(--line);
+  background: linear-gradient(120deg, rgba(100,184,218,.13), rgba(156,144,226,.09)); border-radius: 14px;
+}
+#seaWeather strong { font-size: 14px; line-height: 1.45; }
+#seaWeather small { font-size: 12px; color: var(--muted); }
+#seaWeather a { color: inherit; text-underline-offset: 3px; }

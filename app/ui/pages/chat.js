@@ -230,7 +230,7 @@ return `
       </div>
       <div class="checkbox-row"><input type="checkbox" id="cfg-conversation-unified" ${conversation.unifiedMode !== false ? 'checked' : ''} />
         <label for="cfg-conversation-unified">所有群聊统一使用默认模式</label></div>
-      <div id="conversation-pergroup-wrap"${conversation.unifiedMode === false ? '' : ' style="display:none"'}>
+      <div id="conversation-pergroup-wrap"${conversation.unifiedMode === false ? '' : ' hidden'}>
         <div class="field-row">
           <div class="field"><label>选择群聊</label><select id="conversation-group-select"></select></div>
           <div class="field"><label>该群模式</label>
@@ -258,7 +258,7 @@ return `
     </div>
     <details class="collapsible settings-advanced" id="wake-batch-advanced">
       <summary>高级：直接互动与攒批窗口</summary>
-      <div class="field-row" style="margin-top:8px">
+      <div class="field-row u-mt-8">
         <div class="field"><label for="cfg-direct-wake-delay">私聊直接互动窗口（毫秒）</label>
           <input type="number" id="cfg-direct-wake-delay" min="0" max="5000" step="50" value="${esc(c.directWakeDelayMs ?? 300)}" />
           <div class="hint">私聊不再等常规 8–12 秒，只留这点时间合并连发；默认 300，最大 2000。</div></div>
@@ -269,7 +269,7 @@ return `
           <input type="number" id="cfg-max-batch-wait" min="100" max="20000" step="100" value="${esc(c.maxBatchWaitMs ?? 20000)}" />
           <div class="hint">连续来消息时最多等这么久就处理，默认 20000；调小更跟手，调大更容易合并。</div></div>
       </div>
-      <div class="field-row" style="margin-top:8px">
+      <div class="field-row u-mt-8">
         <div class="checkbox-row"><input type="checkbox" id="cfg-burst-merge-enabled" ${c.conversation?.burstMergeEnabled !== false ? 'checked' : ''} />
           <label for="cfg-burst-merge-enabled">把同一发送者的连续消息合并理解，统一回应一次</label></div>
         <div class="checkbox-row"><input type="checkbox" id="cfg-recall-sync-enabled" ${c.conversation?.recallSyncEnabled !== false ? 'checked' : ''} />
@@ -353,7 +353,7 @@ return `
     <h3>所有模式 · 拟人化表达（实验性）</h3>
     <div class="checkbox-row"><input type="checkbox" id="cfg-humanize-enabled" ${humanize.enabled === true ? 'checked' : ''} />
       <label for="cfg-humanize-enabled">启用拟人化表达与助手腔过滤</label>
-      <button type="button" class="btn btn-small" id="humanize-recommend" style="margin-left:10px">推荐配置</button></div>
+      <button type="button" class="btn btn-small u-ml-10" id="humanize-recommend">推荐配置</button></div>
     <div class="field"><label for="cfg-humanize-preset">风格预设</label>
       <select id="cfg-humanize-preset">
         ${[['natural', '自然'], ['active', '活跃'], ['quiet', '安静'], ['companion', '陪聊']].map(([value, label]) =>
@@ -391,7 +391,7 @@ return `
       <label for="cfg-humanize-respect-card">角色卡优先时不覆盖角色语气（推荐）</label></div>
     <details class="collapsible settings-advanced" id="humanize-advanced">
       <summary>高级：作息、气泡与动作冷却</summary>
-      <div class="field-row" style="margin-top:8px">
+      <div class="field-row u-mt-8">
         <div class="field"><label for="cfg-humanize-sleep-start">作息开始（睡觉）</label>
           <input type="time" id="cfg-humanize-sleep-start" value="${esc(humanize.personaState?.sleepStart || '00:00')}" /></div>
         <div class="field"><label for="cfg-humanize-sleep-end">作息结束（起床）</label>
@@ -451,7 +451,7 @@ return `
       <div class="field"><label for="cfg-store-keepsessions">会话审计文件保留条数（0 = 不限）</label>
         <input type="number" id="cfg-store-keepsessions" min="0" max="100000" value="${esc(st.keepSessionFiles ?? 2000)}" /></div>
     </div>
-    <div class="field-row" style="margin-top:12px">
+    <div class="field-row u-mt-12">
       <div class="field"><label for="cfg-store-compressdays">留档压缩（天，0 = 不压缩）</label>
         <input type="number" id="cfg-store-compressdays" min="0" max="3650" value="${esc(st.sessionCompressAfterDays ?? 30)}" /></div>
       <div class="field"><label for="cfg-store-sessionmb">留档总量上限（MB，0 = 不限）</label>
@@ -464,7 +464,7 @@ return `
       总量超过上限时按最旧优先删除已结束的留档，运行中/等待中的永不删。
       当前占用在「总览 → 主机资源」里能看到。
     </div>
-    <div class="field" style="margin-top:12px">
+    <div class="field u-mt-12">
       <label for="cfg-store-ioprofile">磁盘写入策略</label>
       <select id="cfg-store-ioprofile">
         ${(() => {
@@ -479,7 +479,7 @@ return `
         })()}
       </select>
     </div>
-    <div id="cfg-store-iocustom" class="field-row"${ioProfileOf(st) === 'custom' ? '' : ' style="display:none"'}>
+    <div id="cfg-store-iocustom" class="field-row"${ioProfileOf(st) === 'custom' ? '' : ' hidden'}>
       <div class="field"><label for="cfg-store-persistms">运行中会话落盘间隔（毫秒，2000~60000）</label>
         <input type="number" id="cfg-store-persistms" min="2000" max="60000" step="1000" value="${esc(st.sessionPersistMs ?? 10000)}" /></div>
       <div class="field"><label for="cfg-store-sqlitesync">消息库写入同步</label>
@@ -571,24 +571,24 @@ return `
       <label for="cfg-unifiedtier">统一设置响应概率（关掉就能给每个白名单群聊单独拖）</label></div>
 
     <!-- 统一模式：一个滑条管所有会话（原行为） -->
-    <div id="tier-unified-wrap"${st.unifiedTier === false ? ' style="display:none"' : ''}>
+    <div id="tier-unified-wrap"${st.unifiedTier === false ? ' hidden' : ''}>
     <div class="tier-slider-wrap">
       <input type="range" id="ctx-tier-slider" class="tier-slider"
              min="0" max="100" step="0.5" value="${esc(sliderPos)}"
              aria-label="响应概率滑条" />
       <div class="tier-scale" id="tier-scale">
-        <span class="tier-seg seg1${curSeg === 1 ? ' on' : ''}" data-seg="1" style="flex:12">0% · 只回 @/关键词</span>
-        <span class="tier-seg seg2${curSeg === 2 ? ' on' : ''}" data-seg="2" style="flex:30">约 33%</span>
-        <span class="tier-seg seg3${curSeg === 3 ? ' on' : ''}" data-seg="3" style="flex:30">约 66%</span>
-        <span class="tier-seg seg4${curSeg === 4 ? ' on' : ''}" data-seg="4" style="flex:28">100% · 全响应</span>
+        <span class="tier-seg seg1${curSeg === 1 ? ' on' : ''} chat-weight-small" data-seg="1">0% · 只回 @/关键词</span>
+        <span class="tier-seg seg2${curSeg === 2 ? ' on' : ''} chat-weight-large" data-seg="2">约 33%</span>
+        <span class="tier-seg seg3${curSeg === 3 ? ' on' : ''} chat-weight-large" data-seg="3">约 66%</span>
+        <span class="tier-seg seg4${curSeg === 4 ? ' on' : ''} chat-weight-medium" data-seg="4">100% · 全响应</span>
       </div>
     </div>
 
-    <div class="hint" id="ctx-tier-note" style="margin-top:8px">${sliderDesc(sliderPos)}</div>
+    <div class="hint u-mt-8" id="ctx-tier-note">${sliderDesc(sliderPos)}</div>
     </div>
 
     <!-- 分群模式：下拉选群，各拖各的。滑条实时值是 DOM，切换群时先收进隐藏 JSON 再换 -->
-    <div id="tier-pergroup-wrap"${st.unifiedTier === false ? '' : ' style="display:none"'}>
+    <div id="tier-pergroup-wrap"${st.unifiedTier === false ? '' : ' hidden'}>
       <div class="field"><label>选择要单独设置的群聊（来自白名单）</label>
         <select id="tier-group-select"></select>
       </div>
@@ -598,21 +598,21 @@ return `
                min="0" max="100" step="0.5" value="${esc(sliderPos)}"
                aria-label="该群响应概率滑条" />
         <div class="tier-scale" id="tier-scale-g">
-          <span class="tier-seg seg1" data-seg="1" style="flex:12">0% · 只回 @/关键词</span>
-          <span class="tier-seg seg2" data-seg="2" style="flex:30">约 33%</span>
-          <span class="tier-seg seg3" data-seg="3" style="flex:30">约 66%</span>
-          <span class="tier-seg seg4" data-seg="4" style="flex:28">100% · 全响应</span>
+          <span class="tier-seg seg1 chat-weight-small" data-seg="1">0% · 只回 @/关键词</span>
+          <span class="tier-seg seg2 chat-weight-large" data-seg="2">约 33%</span>
+          <span class="tier-seg seg3 chat-weight-large" data-seg="3">约 66%</span>
+          <span class="tier-seg seg4 chat-weight-medium" data-seg="4">100% · 全响应</span>
         </div>
       </div>
-      <div class="hint" id="ctx-tier-note-g" style="margin-top:8px"></div>
-      <div style="margin-top:8px;display:flex;gap:8px;align-items:center">
+      <div class="hint u-mt-8" id="ctx-tier-note-g"></div>
+      <div class="chat-actions">
         <button class="btn btn-small btn-danger" id="tier-group-clear-btn">清除该群的单独设置</button>
-        <span class="hint" style="margin:0">没单独设置过的群聊和所有私聊，跟随上方统一滑条的概率。</span>
+        <span class="hint u-m-0">没单独设置过的群聊和所有私聊，跟随上方统一滑条的概率。</span>
       </div>
     </div>
 
     <div class="tier-params">
-      <div class="hint" style="margin:0 0 8px">
+      <div class="hint u-heading-gap">
         「已读」= 已经被处理过的历史消息（机器人看过、回过，或当时决定不回的）。每次响应发给模型的是
         「这次要处理的新消息（未读）」+ 最近这么多条历史（已读），好让它知道前面在聊什么；
         条数越大上下文越全，每轮的提示词花费也越高。
@@ -639,7 +639,7 @@ return `
         <label>④ 全响应时：发未读 + <input type="number" id="cfg-allcount" min="0" max="500" value="${esc(st.allCount ?? 80)}" /> 条已读</label>
         <div class="hint">滑条拖到 <b>100%</b> 时，任何消息都响应。</div>
       </div>
-      <div class="field" style="margin-top:10px">
+      <div class="field u-mt-10">
         <label for="cfg-pastchars">过去状态最多字符数</label>
         <input type="number" id="cfg-pastchars" min="100" max="100000" step="1000" value="${esc(st.pastStateMaxChars ?? 24000)}" />
         <div class="hint">上限 100000。条数和字符数是两道闸门，先到哪道按哪道截；调大上下文更全，但每轮 token 花费也更高。</div>
@@ -649,7 +649,7 @@ return `
     <h3>屏蔽名单</h3>
     <div class="field">
       <button class="btn btn-small" id="blocklist-btn">管理屏蔽名单</button>
-      <div class="hint" style="margin-top:6px">被屏蔽群员的消息不会存档、不会触发回复，也不会作为聊天背景发给模型。机器人自己的发言不受影响。</div>
+      <div class="hint u-mt-6">被屏蔽群员的消息不会存档、不会触发回复，也不会作为聊天背景发给模型。机器人自己的发言不受影响。</div>
     </div>`;
 }
 
@@ -747,7 +747,7 @@ async function openUnknownOperations(chatKey) {
 
   const overlay = modelModalShell({
     head: `核对未知写入 · ${formatChatTitle(chatKey, chatNameOf(chatKey))}`,
-    body: `<div class="chat-toolbar" style="margin:0 0 8px;flex-wrap:wrap">
+    body: `<div class="chat-toolbar chat-toolbar">
         <label class="muted">只看
           <select data-unknown-age>
             <option value="0">全部</option>
@@ -780,13 +780,13 @@ async function openUnknownOperations(chatKey) {
     }
     listBox.innerHTML = `<div class="control-key-list">${operations.map((operation) => `
       <div class="control-key-row">
-        <span style="display:flex;gap:8px;align-items:flex-start">
+        <span class="chat-row">
           <input type="checkbox" data-unknown-pick value="${esc(operation.id)}" aria-label="选择这条记录" />
           <span><strong>${esc(operation.payload?.type || '外部操作')}</strong>
             <small>${esc(JSON.stringify(operation.payload || {}).slice(0, 180))}</small>
             <small>${esc(operation.error || '结果未知')} · ${esc(unknownAgeLabel(operation.ageMs))}前</small></span>
         </span>
-        <span class="settings-actions" style="margin:0">
+        <span class="settings-actions u-m-0">
           <button type="button" class="btn btn-small" data-unknown-result="sent" data-operation-id="${esc(operation.id)}">确认已发送</button>
           <button type="button" class="btn btn-small" data-unknown-result="failed" data-operation-id="${esc(operation.id)}">确认未发送</button>
         </span>
@@ -919,7 +919,7 @@ function renderChatList() {
   const rows = visibleChats.length
     ? chatRows
     : [{ key: '__empty__', html: `<div class="list-head muted">${state.chats.length ? '没有匹配筛选条件的会话' : '还没有消息存档（等白名单里的群/好友来消息）'}</div>` }];
-  // exit: true —— 行被筛掉/归档时先塔缩再移除（见 ui/core/dom-util.js 与 style.css 的 rowOut）
+  // exit: true —— 行被筛掉/归档时先塔缩再移除（见 ui/core/dom-util.js 与 styles/glass-themes.css 的 rowOut）
   patchKeyedList(box, rows, 'data-key', { exit: true });
   for (const c of state.chats) state.seenChatKeys.add(c.key);
   $$('.chat-item', box).forEach((el) => {
@@ -1080,8 +1080,8 @@ function renderChatMessages() {
       <h2>${esc(name)} ${meta.unread ? `<span class="unread-pill">${meta.unread} 未读</span>` : ''}</h2>
       <div class="sub"><span data-field="chat-msg-count"></span><span>${esc(threadStatus)}</span></div>
       <div id="chat-decision-host">${renderChatDecision(meta.lastDecision)}</div>
-      <details id="chat-decision-history" class="hint" style="margin-top:6px">
-        <summary style="cursor:pointer">最近决策记录</summary>
+      <details id="chat-decision-history" class="hint u-mt-6">
+        <summary class="u-pointer">最近决策记录</summary>
         <div data-chat-decisions><div class="hint">加载中…</div></div>
       </details>
     </div>

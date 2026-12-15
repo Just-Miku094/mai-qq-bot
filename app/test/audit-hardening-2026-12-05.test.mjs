@@ -15,9 +15,11 @@ const { skillBlocksTool } = await import('../src/skills/registry.js');
 
 test('CORE-1/3/10: messages_self_mid 索引存在、heldCount 准确、坏 media JSON 不崩', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-audit-store-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const store = new ChatStore(0, { dataDir: dir });
-  t.after(() => store.close());
+  t.after(() => {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
   const idx = store.db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='messages_self_mid'").get();
   assert.equal(idx?.name, 'messages_self_mid');
   assert.equal(store.heldCount('group:1'), 0);

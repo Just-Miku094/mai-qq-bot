@@ -53,8 +53,8 @@ test('日志行：有只补记录的条数时两个数都写出来；0 条返回
     '全都超窗时说"全部"，不是"其中 5 条"');
 });
 
-test('app.js 的补课路径确实走这三个函数（不是又写死一套）', () => {
-  const source = fs.readFileSync(path.join(repo, 'src/console/app.js'), 'utf8');
+test('ingress.js 的补课路径确实走这三个函数（不是又写死一套）', () => {
+  const source = fs.readFileSync(path.join(repo, 'src/console/ingress.js'), 'utf8');
   const start = source.indexOf('async function catchUpMissedMessages()');
   assert.ok(start > 0, 'catchUpMissedMessages 应还在（结构变了就更新这条用例）');
   const body = source.slice(start, source.indexOf('\n  }', start));
@@ -62,6 +62,6 @@ test('app.js 的补课路径确实走这三个函数（不是又写死一套）'
   assert.match(body, /isFreshForReply\(ts, Date\.now\(\), windowMs\)/);
   assert.match(body, /catchupLogLine\(chatKey, added, recordedOnly\)/);
   assert.doesNotMatch(body, /30 \* 60 \* 1000/, '不许在补课路径里留写死的半小时');
-  const imports = source.slice(0, source.indexOf('const router'));
-  assert.match(imports, /catchupReplyWindowMs, catchupLogLine, isFreshForReply/);
+  const imports = source.slice(0, source.indexOf('function createIngress('));
+  assert.match(imports, /catchupLogLine, catchupReplyWindowMs, isFreshForReply/);
 });

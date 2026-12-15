@@ -101,7 +101,7 @@ function setResult(text, error = false) {
   const node = $('#lifefeed-action-result');
   if (!node) return;
   node.textContent = text;
-  node.style.color = error ? 'var(--danger, #c0392b)' : '';
+  node.classList.toggle('u-error', error);
 }
 
 async function loadStatus() {

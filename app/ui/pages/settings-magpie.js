@@ -43,7 +43,7 @@ function currentMagpieThinking(c, baseUrl) {
   };
 }
 
-export function renderMagpieBridgeCard(c, magpieStatus = null) {
+function renderMagpieBridgeCard(c, magpieStatus = null) {
   const m = c?.magpie || {};
   const enabled = m.enabled === true;
   const quotaAlertEnabled = m.quotaAlertEnabled !== false;
@@ -75,38 +75,38 @@ export function renderMagpieBridgeCard(c, magpieStatus = null) {
       ? `当前为分任务设档：此处快捷调节「聊天/写作」思考档位（后台判断保持 ${THINKING_LABELS[th.judge] || th.judge}；下方「高级：思考模式」可分别细调）。`
       : '当前为统一思考档位：点选即时生效。';
     quickHtml = `
-      <div id="magpie-quick-controls" style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);display:flex;flex-direction:column;gap:8px">
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <span class="muted" style="font-size:var(--fs-sm);min-width:64px">当前模型</span>
-          <select id="magpie-model-select" style="flex:1;min-width:180px">${optionsHtml}</select>
+      <div id="magpie-quick-controls" class="magpie-options">
+        <div class="u-row-wrap">
+          <span class="muted magpie-key-label">当前模型</span>
+          <select id="magpie-model-select" class="magpie-value">${optionsHtml}</select>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <span class="muted" style="font-size:var(--fs-sm);min-width:64px">思考程度</span>
-          <div id="magpie-effort-group" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${buttonsHtml}</div>
+        <div class="u-row-wrap">
+          <span class="muted magpie-key-label">思考程度</span>
+          <div id="magpie-effort-group" class="u-row-compact">${buttonsHtml}</div>
         </div>
-        <div class="hint" id="magpie-effort-hint" style="margin:0">${esc(effortHint)}</div>
+        <div class="hint u-m-0" id="magpie-effort-hint">${esc(effortHint)}</div>
       </div>`;
   }
 
   return `
-    <div class="field" id="magpie-bridge-card" style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-soft, transparent)">
-      <div class="checkbox-row" style="margin-bottom:6px">
+    <div class="field magpie-service" id="magpie-bridge-card">
+      <div class="checkbox-row u-mb-6">
         <input type="checkbox" id="cfg-magpie-enabled" ${enabled ? 'checked' : ''} />
         <label for="cfg-magpie-enabled"><b>接入 Magpie 本地网关</b>（打开后，Magpie 中配置的模型会作为「Magpie 网关」供应商出现在上方模型列表里，也可在此直接选模与调思考档位）</label>
       </div>
-      <div style="display:flex;gap:8px;align-items:center">
-        <input type="text" id="cfg-magpie-url" value="${esc(baseUrl)}" placeholder="http://127.0.0.1:3425/v1" style="flex:1" />
+      <div class="u-row-center">
+        <input type="text" id="cfg-magpie-url" value="${esc(baseUrl)}" placeholder="http://127.0.0.1:3425/v1" class="u-flex" />
         <button type="button" class="btn btn-small" id="magpie-refresh-btn">刷新 Magpie 模型</button>
       </div>
-      <div class="hint" id="magpie-status-hint" style="margin-top:6px">${esc(hint)}</div>${quickHtml}
-      <div class="checkbox-row" style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)">
+      <div class="hint u-mt-6" id="magpie-status-hint">${esc(hint)}</div>${quickHtml}
+      <div class="checkbox-row magpie-separator">
         <input type="checkbox" id="cfg-magpie-quota-alert" ${quotaAlertEnabled ? 'checked' : ''} />
         <label for="cfg-magpie-quota-alert"><b>Antigravity 额度不足私聊提醒</b>（5 小时或周限额任一低于 10% 时自动私聊提醒，每 20 分钟巡检一次）</label>
       </div>
     </div>`;
 }
 
-export function bindMagpieBridgeEvents({ loadSettings }) {
+function bindMagpieBridgeEvents({ loadSettings }) {
   const toggle = $('#cfg-magpie-enabled');
   const quotaAlertToggle = $('#cfg-magpie-quota-alert');
   const urlInput = $('#cfg-magpie-url');
@@ -211,3 +211,5 @@ export function bindMagpieBridgeEvents({ loadSettings }) {
     });
   }
 }
+
+export { renderMagpieBridgeCard, bindMagpieBridgeEvents };

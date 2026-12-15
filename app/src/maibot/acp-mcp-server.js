@@ -211,7 +211,7 @@ export class AcpToolMcpServer {
         }
       };
       this.calls.push(recorded);
-      try { this.onCall?.(recorded); } catch {}
+      try { this.onCall?.(recorded); } catch { /* 观察回调失败不影响工具结果 */ }
       return {
         jsonrpc: '2.0',
         id,
@@ -309,7 +309,7 @@ export class AcpToolMcpServer {
     if (!this.server) return;
     const srv = this.server;
     this.server = null;
-    try { srv.closeAllConnections?.(); } catch {}
+    try { srv.closeAllConnections?.(); } catch { /* 继续关闭监听器 */ }
     await new Promise((resolve) => srv.close(() => resolve()));
   }
 }

@@ -74,7 +74,7 @@ test('A1（行为）：「今天别再花钱」期间，恢复后排期与兜底
   // 2026-10-09 给这个循环补 hasLeasedRun 闸门（附带说明注释）后旧窗口 1100 切不到预算那行了 ——
   // 那种情况下继续缩注释去迁就窗口，就是把「断言看得见这段代码」偷换成「代码别写注释」。
   const body = src.slice(src.indexOf('this.retryTimer = setInterval('), src.indexOf('this.retryTimer = setInterval(') + 1700);
-  assert.match(body, /if \(this\.#budgetWouldDrop\(key\)\) continue;/,
+  assert.match(body, /if \(budgetWouldDrop\(this, key\)\) continue;/,
     '兜底回收循环要逐会话挡（block 与 degrade 的空转都算）；degrade 下提到 @ 的群仍要排');
 
   // 反向对照：预算没超时必须照排一次 —— 否则把 drainBacklogAfterResume 整体改成 no-op，

@@ -5,7 +5,30 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" data-page-node-id="6HjAQtPOvWz7Elp6uKOeUp" />
   <title>QQ Agent Linux</title>
   <link rel="icon" type="image/svg+xml" href="/mark.svg" />
+  <!-- 保持模块顺序。控制台按每个文件的内容生成独立版本号。 -->
+  <link rel="stylesheet" href="/styles/tokens.css" />
   <link rel="stylesheet" href="/style.css" data-page-node-id="x8F6i7W4lVVFQuDLeTBT6x" />
+  <link rel="stylesheet" href="/styles/layout.css" />
+  <link rel="stylesheet" href="/styles/sessions.css" />
+  <link rel="stylesheet" href="/styles/settings.css" />
+  <link rel="stylesheet" href="/styles/controls.css" />
+  <link rel="stylesheet" href="/styles/assets.css" />
+  <link rel="stylesheet" href="/styles/usage.css" />
+  <link rel="stylesheet" href="/styles/forms.css" />
+  <link rel="stylesheet" href="/styles/pages.css" />
+  <link rel="stylesheet" href="/styles/appearance.css" />
+  <link rel="stylesheet" href="/styles/navigation.css" />
+  <link rel="stylesheet" href="/styles/glass-themes.css" />
+  <link rel="stylesheet" href="/styles/plugins.css" />
+  <link rel="stylesheet" href="/styles/memory-skills.css" />
+  <link rel="stylesheet" href="/styles/aichan.css" />
+  <link rel="stylesheet" href="/styles/layout-desktop.css" />
+  <link rel="stylesheet" href="/styles/layout-mobile.css" />
+  <link rel="stylesheet" href="/styles/social-connectome.css" />
+  <link rel="stylesheet" href="/styles/cockpit.css" />
+  <link rel="stylesheet" href="/styles/memory.css" />
+  <link rel="stylesheet" href="/styles/utilities.css" />
+  <link rel="stylesheet" href="/styles/values.css" />
   <script>
     /* 启动提示默认静态隐藏（css: html.boot-silent .loading-overlay{opacity:0}）：
        正常进入时它一秒都不会出现，避免"有个框突然出现一下"。
@@ -139,7 +162,7 @@
         <button class="tab" data-icon="chat" data-tab="sessions" data-group-start data-page-node-id="QA2pcdHYdARJK2APBNKZmC"><span class="tab-label"><b>会话</b><i>逐条对话记录</i></span></button>
         <button class="tab" data-icon="archive" data-tab="chats" data-page-node-id="AdXD0D2NiWH5UBfpPQqzQ2"><span class="tab-label"><b>存档</b><i>分群聊天的长期归档</i></span></button>
         <button class="tab" data-icon="sliders" data-tab="control" data-page-node-id="qcontrolnav"><span class="tab-label"><b>控制</b><i>更新与运行开关</i></span></button>
-        <button class="tab" data-icon="database" data-tab="memory" data-group-start data-page-node-id="vXS9OY6wG4MkJlzQ2aLADZ"><span class="tab-label"><b>会话记忆</b><i>每条会话记了什么</i></span></button>
+        <button class="tab" data-icon="database" data-tab="memory" data-group-start data-page-node-id="vXS9OY6wG4MkJlzQ2aLADZ"><span class="tab-label"><b>会话记忆</b><i>记忆中枢与会话交接</i></span></button>
         <button class="tab" data-icon="users" data-tab="people-memory" data-page-node-id="qpeoplememorynav"><span class="tab-label"><b>人物记忆</b><i>群友的长期画像</i></span></button>
         <button class="tab hidden" data-icon="brain" data-tab="living-memory" data-feature-nav="living-memory"><span class="tab-label"><b>长期记忆</b><i>语义检索与知识图谱</i></span></button>
         <button class="tab" data-icon="idcard" data-tab="identity" data-feature-nav="identity"><span class="tab-label"><b>人物印象</b><i>印象与关系档案</i></span></button>
@@ -152,7 +175,7 @@
              动作点了就生效、没有"保存设置"这一步，藏在设置里会被强制加一条保存条，还得用文案解释
              "不用点下面那个按钮" —— 那是布局错了的信号。位置放在「设置」之前（同为"管"的页面）。 -->
         <button class="tab" data-icon="sparkles" data-tab="skills" title="技能 — 按流程做事" aria-label="技能"><span class="tab-label"><b>技能</b><i>按流程做事</i></span></button>
-        <button class="tab" data-icon="chip" data-tab="plugins"><span class="tab-label"><b>插件</b><i>市场与已装的扩展</i></span><em class="pending-badge" data-pending-badge style="display:none" aria-label="没有插件待批"></em></button>
+        <button class="tab" data-icon="chip" data-tab="plugins"><span class="tab-label"><b>插件</b><i>市场与已装的扩展</i></span><em class="pending-badge" data-pending-badge hidden aria-label="没有插件待批"></em></button>
         <button class="tab" data-icon="gear" data-tab="settings" data-page-node-id="4cXbRBtGmcpcL272eKvHPV"><span class="tab-label"><b>设置</b><i>全部配置</i></span></button>
       </nav>
 
@@ -265,7 +288,7 @@
           <strong>人物记忆</strong>
           <button class="btn btn-small" type="button" id="gm-refresh">刷新</button>
         </div>
-        <div class="gm-status" id="gm-memory-stats" style="padding:6px 12px 0"></div>
+        <div class="gm-status memory-stats" id="gm-memory-stats"></div>
         <div class="gm-search">
           <input type="search" id="gm-search-query" placeholder="找记忆：面馆 / 周会 / 谁提过爬山…" />
           <button class="btn btn-small" type="button" id="gm-search-btn">搜索</button>
@@ -407,9 +430,9 @@
           <option value="flat">包月 / 订阅（固定支出）</option>
           <option value="none">本地 / 不计费</option>
         </select></label>
-        <label class="pd-row" id="price-dialog-flat-row" style="display:none"><span>金额</span>
+        <label class="pd-row" id="price-dialog-flat-row" hidden><span>金额</span>
           <input type="number" id="price-dialog-amount" step="0.01" min="0" />
-          <select id="price-dialog-period" style="max-width:110px">
+          <select id="price-dialog-period" class="price-period">
             <option value="month">元 / 月</option>
             <option value="day">元 / 天</option>
           </select></label>
@@ -429,6 +452,7 @@
   <script type="module" src="/i18n/zh-CN.js"></script>
   <script type="module" src="/core/icons.js"></script>
   <script type="module" src="/core/select-menu.js"></script>
+  <script type="module" src="/core/style-values.js"></script>
   <script type="module" src="/core/appearance.js"></script>
   <script type="module" src="/core/theme-transition.js"></script>
   <script type="module" src="/core/glass-refract.js"></script>
@@ -452,6 +476,7 @@
   <script type="module" src="/pages/sessions.js"></script>
   <script type="module" src="/pages/chat.js"></script>
   <script type="module" src="/pages/chat-decisions.js"></script>
+  <script type="module" src="/pages/memory-hub.js"></script>
   <script type="module" src="/pages/memory.js"></script>
   <script type="module" src="/pages/living-memory.js"></script>
     <script type="module" src="/pages/plugin-settings.js"></script>
@@ -470,6 +495,9 @@
   <script type="module" src="/pages/settings-appearance.js"></script>
   <script type="module" src="/pages/life-feed.js"></script>
   <script type="module" src="/pages/skills.js"></script>
+  <script type="module" src="/pages/social-starmap-graph.js"></script>
+  <script type="module" src="/pages/social-starmap-gl.js"></script>
+  <script type="module" src="/pages/social-starmap-timeline.js"></script>
   <script type="module" src="/pages/social-starmap-engine.js"></script>
   <script type="module" src="/pages/social-topology.js"></script>
   <script type="module" src="/pages/model-replacement.js"></script>

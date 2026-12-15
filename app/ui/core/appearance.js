@@ -94,7 +94,7 @@ const GLASS = [
 
 /**
  * 字体：不引外部字体（离线/内网也要一致），只用各系统都有的族。
- * 具体字体栈写在 ui/style.css 的 html[data-font=...] 里 —— 放在 CSS 有一个实在的好处：
+ * 具体字体栈写在 ui/styles/appearance.css 的 html[data-font=...] 里 —— 放在 CSS 有一个实在的好处：
  * 首屏那段内联脚本只要抄一个 data-font 值就行，不必把字体栈也复制一份（少一处会漂移的地方）。
  */
 const FONTS = [
@@ -147,7 +147,7 @@ const DEFAULTS = {
   // true = 常驻展开。命名与参照实现一致（它的 appearance.sidebarPinned 就是这个意思）。
   sidebarPinned: false,
   background: 'none',
-  // 材质默认液态玻璃：它要透的壁纸随 `background: none` 一起给（见 style.css 的 liquid 衬底）。
+  // 材质默认液态玻璃：它要透的壁纸随 `background: none` 一起给（见 styles/glass-themes.css 的 liquid 衬底）。
   glass: 'liquid',
   // 边缘折射（实验）：默认关。它要按元素尺寸现算位移图并挂 SVG 滤镜，属于「看起来值不值」的功能，
   // 不该默认塞给所有人（原理与三条降级见 ui/core/glass-refract.js 顶部）。
@@ -303,7 +303,7 @@ function radiusTier(radius) {
  *   · --r-scale / --zoom        —— 两个连续量
  *   · --bg-solid/--bg-from/--bg-to/--bg-angle —— 自定义背景的四个数据
  * 强调色的柔和底 / 描边 / 焦点环一律**不进这里**，改由 CSS 的 color-mix 从 --accent 现算
- * （见 ui/style.css「外观 v3」§0）。少写三个变量不是洁癖：首屏那段内联脚本也要抄一份，
+ * （见 ui/styles/appearance.css「外观 v3」§0）。少写三个变量不是洁癖：首屏那段内联脚本也要抄一份，
  * 抄得越少越不会漂；而且换强调色时 CSS 只需要重算一个值。
  *
  * 返回 null 的键表示"要移除这个内联属性"：主题微调的「重置」靠它把控制权还给色板。

@@ -87,7 +87,7 @@ test('发布脱敏脚本：64 位十六进制豁免只对 test/ 生效（别把�
 });
 
 test('发布脱敏脚本：豁免是精确的 —— 换字段名、换目录都要照样报出来', () => {
-  const src = fs.readFileSync(path.join(process.cwd(), 'scripts', 'sanitize-release.mjs'), 'utf8');
+  const src = fs.readFileSync(path.join(process.cwd(), 'scripts', 'sanitize-release.mjs'), 'utf8').replaceAll('\r\n', '\n');
   // 把 allow 谓词抠出来单测：证明这次放宽只覆盖有 sha256/校验和语境的行（这几条要是被一起
   // 放行，闸门就成了摆设）。抠不出来就直接失败，别让用例悄悄空转。
   const match = /allow: \(raw, text, rel\) => \{\n([\s\S]*?)\n    \}/.exec(src);

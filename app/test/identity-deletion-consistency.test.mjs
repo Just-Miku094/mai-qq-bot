@@ -38,10 +38,6 @@ function config() {
 async function fixture(t, { onCall = null } = {}) {
   const dir = fs.mkdtempSync(path.join(root, 'pilot-'));
   const store = new ChatStore(0, { dataDir: dir });
-  t.after(() => {
-    store.close();
-    rmDirBestEffort(dir);
-  });
   const whitelisted = [];
   const manager = new IdentityPilotManager({
     store,
@@ -59,7 +55,11 @@ async function fixture(t, { onCall = null } = {}) {
     allowPrivateUser: async (userId) => { whitelisted.push(userId); },
     log: () => {}
   });
-  t.after(() => manager.stop());
+  t.after(async () => {
+    await manager.stop();
+    store.close();
+    rmDirBestEffort(dir);
+  });
   await manager.start();
   return { manager, store, dir, whitelisted };
 }

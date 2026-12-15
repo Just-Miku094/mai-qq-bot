@@ -23,11 +23,11 @@ function renderExperimentalSettingsSectionImpl(c) {
     <section class="experimental-settings">
       <h3 id="settings-experiments">实验功能</h3>
       <div class="hint">这里只控制实验功能是否运行，以及是否固化为正式入口。固化后，详细设置和业务数据在独立页面维护。</div>
-      <div class="control-key-list" style="margin-top:14px">
+      <div class="control-key-list u-mt-14">
         <div class="control-key-row">
           <span><strong>人物统一印象</strong><small id="experiment-identity-state">${enabled ? '已启用' : '已停用'} · ${c.identityPilot?.graduated === true ? '已固化' : '实验中'}</small></span>
-          <span class="settings-actions" style="margin:0">
-            <label class="checkbox-row" style="margin:0"><input type="checkbox" id="cfg-identity-pilot-enabled" ${enabled ? 'checked' : ''} /><span>启用</span></label>
+          <span class="settings-actions u-m-0">
+            <label class="checkbox-row u-m-0"><input type="checkbox" id="cfg-identity-pilot-enabled" ${enabled ? 'checked' : ''} /><span>启用</span></label>
             <button type="button" class="btn btn-small ${c.identityPilot?.graduated === true ? '' : 'btn-primary'}"
               id="launch-identity-feature" ${c.identityPilot?.graduated === true ? 'disabled' : ''}>
               ${c.identityPilot?.graduated === true ? '已固化' : '固化上线'}
@@ -36,22 +36,22 @@ function renderExperimentalSettingsSectionImpl(c) {
         </div>
         <div class="control-key-row">
           <span><strong>自动好友添加</strong><small id="experiment-auto-friend-state">已退役（Issue #10：协议端不支持且易触发风控）</small></span>
-          <span class="settings-actions" style="margin:0">
-            <label class="checkbox-row" style="margin:0"><input type="checkbox" id="cfg-auto-friend-enabled" disabled /><span>启用</span></label>
+          <span class="settings-actions u-m-0">
+            <label class="checkbox-row u-m-0"><input type="checkbox" id="cfg-auto-friend-enabled" disabled /><span>启用</span></label>
             <button type="button" class="btn btn-small" id="launch-auto-friend-feature" disabled>已退役</button>
           </span>
         </div>
         <div class="control-key-row">
           <span><strong>黑话语料库</strong><small id="slang-pilot-state">已退役（自动发现/研究/审批已下线；旧 slang.json 不再注入）</small></span>
-          <span class="settings-actions" style="margin:0">
-            <label class="checkbox-row" style="margin:0"><input type="checkbox" id="cfg-slang-pilot-enabled" disabled /><span>已退役</span></label>
+          <span class="settings-actions u-m-0">
+            <label class="checkbox-row u-m-0"><input type="checkbox" id="cfg-slang-pilot-enabled" disabled /><span>已退役</span></label>
             <button type="button" class="btn btn-small" id="launch-slang-feature" disabled>已退役</button>
           </span>
         </div>
         <div class="control-key-row">
           <span><strong>异常处理基础设施</strong><small id="incident-pilot-state">${incident.enabled === true ? '已启用' : '已停用'} · ${incident.graduated === true ? '已固化' : '实验中'}</small></span>
-          <span class="settings-actions" style="margin:0">
-            <label class="checkbox-row" style="margin:0"><input type="checkbox" id="cfg-incident-pilot-enabled" ${incident.enabled === true ? 'checked' : ''} /><span>启用</span></label>
+          <span class="settings-actions u-m-0">
+            <label class="checkbox-row u-m-0"><input type="checkbox" id="cfg-incident-pilot-enabled" ${incident.enabled === true ? 'checked' : ''} /><span>启用</span></label>
             <button type="button" class="btn btn-small ${incident.graduated === true ? '' : 'btn-primary'}"
               id="launch-incident-feature" ${incident.graduated === true ? 'disabled' : ''}>
               ${incident.graduated === true ? '已固化' : '固化上线'}
@@ -60,8 +60,8 @@ function renderExperimentalSettingsSectionImpl(c) {
         </div>
         <div class="control-key-row">
           <span><strong>群游戏</strong><small id="experiment-groupgame-state">${c.groupGame?.enabled === true ? '已启用' : '已停用'} · 实验中</small></span>
-          <span class="settings-actions" style="margin:0">
-            <label class="checkbox-row" style="margin:0"><input type="checkbox" id="cfg-game-enabled" ${c.groupGame?.enabled === true ? 'checked' : ''} /><span>启用</span></label>
+          <span class="settings-actions u-m-0">
+            <label class="checkbox-row u-m-0"><input type="checkbox" id="cfg-game-enabled" ${c.groupGame?.enabled === true ? 'checked' : ''} /><span>启用</span></label>
           </span>
         </div>
       </div>
@@ -335,7 +335,7 @@ function renderGroupGameSection(c) {
     <h3 id="settings-groupgame">群游戏</h3>
     <div class="hint">系统负责轮次、计票与判定，模型只负责氛围与解说；卧底的词只走私聊，公开摘要里不含身份。
       默认关、白名单制、每群同时一局。</div>
-    <div class="muted" style="margin:6px 0 10px;font-size: var(--fs-sm)">当前状态：<b>${enabled ? '已启用' : '已停用'}</b>
+    <div class="muted moment-caption">当前状态：<b>${enabled ? '已启用' : '已停用'}</b>
       —— 开关在「实验功能」页（生命周期），这里是详细设置与局面。</div>
     <div class="field-row">
       <div class="field"><label>允许开局的群（勾选机器人已加入的群）</label>
@@ -376,7 +376,7 @@ function renderGroupGameSection(c) {
       <b>② 打开本页的「游戏期间私聊豁免」</b>——只在本局进行中、只发给报名参加的那几个人、只发引擎文本，
       模型自己发消息仍受白名单限制（管理员屏蔽的人永远发不进）。谁是卧底只有发词一条私聊；狼人杀整局都要私聊，
       没有 ① 或 ② 就只有白名单里的人能收到。</div>
-    <h3 style="margin-top:18px">正在进行的局</h3>
+    <h3 class="u-mt-18">正在进行的局</h3>
     <div id="gg-running"><span class="muted">正在读取…</span></div>
     <div class="settings-actions">
       <button class="btn btn-small" id="gg-refresh-btn" type="button">刷新</button>
@@ -391,9 +391,9 @@ function renderRemindersSection(c) {
       限制：单条 ≤200 字、最多设到 30 天后、单会话待触发 10 条 / 全局 50 条、离线导致迟到超 12 小时作废不补发。</div>
     <div class="checkbox-row"><input type="checkbox" id="cfg-reminders-enabled" ${c.reminders?.enabled !== false ? 'checked' : ''} />
       <label for="cfg-reminders-enabled">启用定时提醒（关掉后不再接受新提醒、到点也不派发；已存数据保留，重新打开继续用）</label></div>
-    <h3 style="margin-top:18px">待触发</h3>
+    <h3 class="u-mt-18">待触发</h3>
     <div id="reminders-pending"><span class="muted">正在读取…</span></div>
-    <h3 style="margin-top:18px">最近完成（触发 / 取消 / 过期）</h3>
+    <h3 class="u-mt-18">最近完成（触发 / 取消 / 过期）</h3>
     <div id="reminders-recent"><span class="muted">正在读取…</span></div>
     <div class="settings-actions">
       <button class="btn btn-small" id="reminders-refresh-btn" type="button">刷新</button>
@@ -486,7 +486,7 @@ function renderQzoneInteractionSection(c) {
       <label for="cfg-qzi-catchup">首次启用时处理已有内容</label></div>
     <div class="field-row">
       <div class="field"><label>活跃时段开始 / 结束（北京时间，留空 = 全天）</label>
-        <div style="display:flex;gap:8px">
+        <div class="u-row">
           <input type="time" id="cfg-qzi-active-start" value="${esc(q.activeHours?.start || '')}" />
           <input type="time" id="cfg-qzi-active-end" value="${esc(q.activeHours?.end || '')}" />
         </div>
@@ -499,11 +499,11 @@ function renderQzoneInteractionSection(c) {
     </div>
     <div class="field-row">
       <div class="field"><label>检查间隔随机范围（分钟，留空 = 用固定间隔）</label>
-        <div style="display:flex;gap:8px">
+        <div class="u-row">
           <input type="number" id="cfg-qzi-feed-min" min="5" max="1440" placeholder="好友动态 最短" value="${esc(q.feedIntervalMinMinutes ?? '')}" />
           <input type="number" id="cfg-qzi-feed-max" min="5" max="1440" placeholder="好友动态 最长" value="${esc(q.feedIntervalMaxMinutes ?? '')}" />
         </div>
-        <div style="display:flex;gap:8px;margin-top:6px">
+        <div class="moment-actions">
           <input type="number" id="cfg-qzi-reply-min" min="1" max="1440" placeholder="评论回复 最短" value="${esc(q.replyIntervalMinMinutes ?? '')}" />
           <input type="number" id="cfg-qzi-reply-max" min="1" max="1440" placeholder="评论回复 最长" value="${esc(q.replyIntervalMaxMinutes ?? '')}" />
         </div>
@@ -531,7 +531,7 @@ function renderQzoneInteractionSection(c) {
       <div class="field"><label>评论最长字符</label><input type="number" id="cfg-qzi-comment-chars" min="5" max="200" value="${esc(q.commentMaxChars ?? 60)}" /></div>
       <div class="field"><label>回复最长字符</label><input type="number" id="cfg-qzi-reply-chars" min="5" max="200" value="${esc(q.replyMaxChars ?? 60)}" /></div>
       <div class="field"><label>写操作随机间隔（毫秒）</label>
-        <div style="display:flex;gap:8px">
+        <div class="u-row">
           <input type="number" id="cfg-qzi-delay-min" min="0" max="10000" step="100" value="${esc(q.actionDelayMinMs ?? 700)}" />
           <input type="number" id="cfg-qzi-delay-max" min="0" max="15000" step="100" value="${esc(q.actionDelayMaxMs ?? 1800)}" />
         </div></div>
@@ -601,7 +601,7 @@ async function loadDailyMomentsStatus() {
     const summariesOpen = Boolean(box.querySelector('.moment-summaries')?.open);
     // 编辑态防冲：textarea 打开时轮询重画会冲掉未保存的输入 —— 记住内容与焦点，重建后恢复
     const editArea = box.querySelector('#moment-edit-area');
-    const editingNow = editArea && editArea.style.display !== 'none';
+    const editingNow = editArea && !editArea.hidden;
     const editDraft = editingNow ? editArea.value : '';
     const editFocused = editingNow && document.activeElement === editArea;
     box.innerHTML = `
@@ -613,8 +613,8 @@ async function loadDailyMomentsStatus() {
       ${renderMomentSchedule(status)}
       ${blockingRecord && blockingRecord.id !== latest?.id ? `<div class="hint">有一条「${esc(momentStatusLabel(blockingRecord))}」的记录（${esc(blockingRecord.dayKey || '-')}）正在挡住所有时段的发布；下面的人工确认/核对按钮针对这条记录。</div>` : ''}
       ${latest?.content ? `<div class="field"><label>正文${publishable ? ' <button type="button" class="btn btn-small" id="moment-edit-btn">编辑</button>' : ''}</label>
-        <div class="daily-moments-content" data-moment-view style="display:${editingNow ? 'none' : 'block'}">${esc(latest.content)}</div>
-        ${publishable ? `<textarea id="moment-edit-area" rows="5" maxlength="2000" style="display:${editingNow ? 'block' : 'none'};width:100%">${esc(editingNow ? editDraft : (latest.content || ''))}</textarea>` : ''}</div>` : ''}
+        <div class="daily-moments-content u-block" data-moment-view ${editingNow ? 'hidden' : ''}>${esc(latest.content)}</div>
+        ${publishable ? `<textarea id="moment-edit-area" rows="5" maxlength="2000" class="moment-edit-area" ${editingNow ? '' : 'hidden'}>${esc(editingNow ? editDraft : (latest.content || ''))}</textarea>` : ''}</div>` : ''}
       ${latest?.reason ? `<div class="field"><label>决定理由</label><div>${esc(latest.reason)}</div></div>` : ''}
       ${latest?.error ? `<div class="moment-error" role="alert">${esc(latest.error)}</div>` : ''}
       ${latest?.tid ? `<div class="field"><label>说说 ID</label><code>${esc(latest.tid)}</code></div>` : ''}
@@ -692,9 +692,9 @@ async function loadDailyMomentsStatus() {
       const area = $('#moment-edit-area');
       const view = box.querySelector('[data-moment-view]');
       if (!area || !view) return;
-      const editing = area.style.display !== 'none';
-      area.style.display = editing ? 'none' : 'block';
-      view.style.display = editing ? 'block' : 'none';
+      const editing = !area.hidden;
+      area.hidden = editing;
+      view.hidden = !editing;
       $('#moment-edit-btn').textContent = editing ? '编辑' : '取消编辑';
       if (!editing) area.focus();
     });

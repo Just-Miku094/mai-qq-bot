@@ -4,13 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#080f2c" />
-  <title>02 的海边小屋 · 2D 插画</title>
+  <title>AI 的海边小屋 · 2D 插画</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <main class="app-shell">
     <header class="topbar">
-      <div class="brand"><span class="brand-mark">✦</span><div><strong>02 的小屋</strong><small>海边书房 · 实时生活联动 2.0</small></div></div>
+      <div class="brand"><span class="brand-mark">✦</span><div><strong>AI 的小屋</strong><small>海边书房 · 实时生活联动 2.0</small></div></div>
       <div class="top-actions">
         <nav class="view-nav" aria-label="视图切换">
           <a href="/" class="view-pill active" aria-current="page">2D 插画</a>
@@ -24,12 +24,12 @@
     </header>
     <div class="content-grid">
       <section class="scene-wrap" aria-label="宿舍等距场景">
-        <div class="scene-label"><span class="eyebrow">TODAY'S LITTLE WORLD</span><span id="previewBadge" class="preview-badge" hidden>PREVIEW</span><h1 id="activityTitle">午后，02</h1><p id="activitySubtitle">她把今天交给海风、书页和一小块柔软的云。</p></div>
-        <div id="dormScene" class="painted-scene" role="img" aria-label="02 的海边宿舍">
+        <div class="scene-label"><span class="eyebrow">TODAY'S LITTLE WORLD</span><span id="previewBadge" class="preview-badge" hidden>PREVIEW</span><h1 id="activityTitle">午后，AI</h1><p id="activitySubtitle">她把今天交给海风、书页和一小块柔软的云。</p></div>
+        <div id="dormScene" class="painted-scene" role="img" aria-label="AI 的海边宿舍">
           <img class="painted-room" src="/room.webp" alt="海景窗边的温暖木色宿舍" />
-          <img id="char-sleep" class="painted-character pose-sleep" src="/sleep.png" alt="02 睡在床上" />
-          <img id="char-desk" class="painted-character pose-desk" src="/desk.png" alt="02 坐在书桌前" />
-          <img id="char-rest" class="painted-character pose-rest" src="/rest.png" alt="02 抱枕休息" />
+          <img id="char-sleep" class="painted-character pose-sleep" src="/sleep.png" alt="AI 睡在床上" />
+          <img id="char-desk" class="painted-character pose-desk" src="/desk.png" alt="AI 坐在书桌前" />
+          <img id="char-rest" class="painted-character pose-rest" src="/rest.png" alt="AI 抱枕休息" />
           <div id="voiceBubble" class="voice-bubble" hidden></div>
           <div class="scene-fx" aria-hidden="true">
             <i class="dust dust-a"></i><i class="dust dust-b"></i><i class="dust dust-c"></i><i class="dust dust-d"></i><i class="dust dust-e"></i>
@@ -55,6 +55,18 @@
             <button type="button" data-sub="deep_sleep">窝进被窝</button>
           </div>
         </div>
+        <section class="timeline-card sea-notes" id="seaNotes" hidden>
+          <div class="timeline-head"><div><span class="eyebrow">BY THE SEA</span><h2>海风日记</h2></div>
+            <button type="button" id="seaAsk" class="pause-btn">敲敲窗</button></div>
+          <p id="seaStatus"></p>
+          <div id="seaWeather" hidden>
+            <strong id="weatherNow"></strong>
+            <small id="weatherSun"></small>
+            <small><a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a> · <span id="weatherAt"></span></small>
+          </div>
+          <div id="seaPosts"></div>
+          <p id="seaReply" role="status"></p>
+        </section>
         <div class="timeline-card"><div class="timeline-head"><div><span class="eyebrow">LITTLE MOMENTS</span><h2>今日活动</h2></div><span class="date-chip">今日</span></div><ol id="timeline"><li class="active"><span class="time">14:20</span><span class="event-dot"></span><span class="event-label">回到房间 · 换上柔软家居服</span></li></ol></div>
         <p class="hint"><span>✦</span> 每个柔软的白昼，都值得被记住。</p>
       </aside>

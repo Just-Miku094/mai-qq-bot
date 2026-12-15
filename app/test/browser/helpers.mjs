@@ -35,7 +35,12 @@ export async function switchTo(page, tab) {
   // syncSideNav 会给当前页签写 aria-current，等到它出现再点（不假定一定是总览）。
   await expect(page.locator('#tabs .tab[aria-current="page"]')).toHaveCount(1);
   const button = page.locator(`#tabs .tab[data-tab="${tab}"]`);
-  if (await button.isVisible().catch(() => false)) {
+  if (page.viewportSize().width > 900) {
+    // 配置和侧栏收纳异步生效。先展开再定位，避免点击过程中目标被收起。
+    const fold = page.locator('#pc7-nav-fold-btn');
+    await expect(fold).toBeVisible();
+    if (await fold.getAttribute('aria-expanded') !== 'true') await fold.click();
+    await expect(fold).toHaveAttribute('aria-expanded', 'true');
     await button.click();
   } else {
     // 功能页签的显隐由配置异步同步；首屏 selector 可能还没变成可见，但 click 仍会切页。
@@ -45,4 +50,10 @@ export async function switchTo(page, tab) {
     }, tab);
   }
   await expect(page.locator(`#view-${tab}`)).toHaveClass(/active/);
+  if (tab === 'settings') {
+    // 高级分区默认折叠。通过真实筛选按钮展开，避免直接点击隐藏控件。
+    const all = page.locator('#settings-sidebar [data-pc7-sf="all"]');
+    await all.click();
+    await expect(all).toHaveAttribute('aria-pressed', 'true');
+  }
 }

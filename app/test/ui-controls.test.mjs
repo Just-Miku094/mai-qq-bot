@@ -1,5 +1,6 @@
 // 新增控制台开关的接线守卫：控件 id、渲染端、保存端必须同时存在。
 // 这类缺口只有真机点保存才看得见（界面显示"已保存"、配置却没变），用静态断言兜住。
+import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -148,7 +149,7 @@ test('QQ空间：内容来源与草稿/自动发布接到保存端', () => {
 
 test('插件待批徽标：绝对定位不占行高、带 aria、可点进待批', () => {
   const html = read('ui/index.html');
-  const css = read('ui/style.css');
+  const css = readConsoleCss();
   const pendingUi = read('ui/pages/plugin-pending.js');
   const pluginPage = read('ui/pages/plugins.js');
   // 徽标必须在 .tab-label 外面：放进 flex column 会多出一行，把左侧导航撑高

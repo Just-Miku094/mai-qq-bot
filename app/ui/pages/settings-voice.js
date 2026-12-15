@@ -24,7 +24,7 @@ function renderAsrSection(c) {
   const containerMode = c?.runtime?.container === true;
   // 用户要求：只给两个选项 —— 免费的本机 Whisper，或"用 API Key 的托管服务"（具体哪家由下面的服务预设决定）
   const mode = provider === 'local' ? 'local' : 'api';
-  const hide = (want) => (mode === want ? '' : 'display:none');
+  const hide = (want) => (mode === want ? '' : 'hidden');
   // "已填"要用服务端算的可用性：凭据与"存它时的服务（OpenAI 兼容的还看地址主机）"绑定，
   // 换了家/换了地址就不算数 —— 这时输入框必须显示为空并给出可照做的提示，
   // 而不是显示 ****** 让人以为"这家已经能用了"（2026-09-26 审查，跨服务串用已实测）。
@@ -49,7 +49,7 @@ function renderAsrSection(c) {
   const service = ASR_SERVICES.find((item) => item.id === asrServiceOf(provider, c.asr?.baseUrl)) || ASR_SERVICES[ASR_SERVICES.length - 1];
   const serviceNote = service?.note || '';
   const needsBaseUrl = service?.needsBaseUrl === true;
-  const wants = (kind) => ((service?.creds || []).includes(kind) ? '' : 'display:none');
+  const wants = (kind) => ((service?.creds || []).includes(kind) ? '' : 'hidden');
   // 同理：SecretId / SecretKey 也是按服务绑定的（腾讯的 SecretKey 不能当讯飞的 APISecret 用）
   const hasSecretId = c.asr?.hasSecretId === true && c.asr?.secretIdUsable === true;
   const hasSecretKey = c.asr?.hasSecretKey === true && c.asr?.secretKeyUsable === true;
@@ -77,7 +77,7 @@ function renderAsrSection(c) {
           : '<strong>还没有可用的 Key，这项不会生效</strong>：工具不会注入给模型，也不会产生任何调用与费用 —— 表现与没开这项时一样（提示词会照旧说"听不了语音"）。')));
   return `
     <h3 id="settings-asr">语音转文字</h3>
-    <div class="hint" style="margin-bottom:10px">
+    <div class="hint u-mb-10">
       把消息里的语音、音频文件、视频音轨转成文字再交给聊天模型 —— 与模型是否多模态无关。
       <strong>推荐用 API Key 的托管服务</strong>：更快、不用在本机下模型，免费的也有（硅基流动、Groq）；
       只想完全不注册账号再用免费的本机 Whisper（要下载模型，转写慢一些）。
@@ -95,7 +95,7 @@ function renderAsrSection(c) {
       </select>
     </div>
 
-    <div id="asr-local-mode" style="${hide('local')}">
+    <div id="asr-local-mode" ${hide('local')}>
       <div class="hint">
         <strong>推荐优先考虑上面的 API Key 托管服务</strong>：不用下载 466MB、转写速度也快得多
         （硅基流动有免费模型，注册一下就能用）。下面是"零 Key、离线"的本地方案：
@@ -112,20 +112,20 @@ function renderAsrSection(c) {
         当前会自动用：<code>${esc(c.asr?.localBinResolved || '（还没找到可执行文件）')}</code>
         ＋ <code>${esc(c.asr?.localModelResolved || '（还没找到模型文件）')}</code>
       </div>
-      <div class="field" id="asr-install-field" style="${containerMode ? 'display:none' : ''}">
+      <div class="field" id="asr-install-field" ${containerMode ? 'hidden' : ''}>
         <button class="btn btn-primary btn-small" id="asr-install-btn" type="button">${localInstalled ? '重新安装 / 修复' : '安装本机转写（免费）'}</button>
         ${localRemovable ? '<button class="btn btn-small btn-danger" id="asr-uninstall-btn" type="button">完全卸载（删除模型与程序）</button>' : ''}
         <span id="asr-install-hint" class="muted">${localInstalled
           ? '已装好，无需再装。'
           : '约 466MB（small 模型）+ 几分钟构建；装完自动生效，不用重启。'}</span>
-        <div id="asr-install-progress" class="hint" style="display:none"></div>
+        <div id="asr-install-progress" class="hint" hidden></div>
       </div>
-      <div class="hint" id="asr-container-hint" style="${containerMode ? '' : 'display:none'}">
+      <div class="hint" id="asr-container-hint" ${containerMode ? '' : 'hidden'}>
         容器模式：镜像里没有编译工具，不能在这里安装本机转写。请改用上面的托管服务，或构建包含 whisper.cpp 的自定义镜像。
       </div>
     </div>
 
-    <div id="asr-api-mode" style="${hide('api')}">
+    <div id="asr-api-mode" ${hide('api')}>
       <div class="field">
         <label for="cfg-asr-service">服务预设</label>
         <select id="cfg-asr-service">${asrServiceOptions(provider, c.asr?.baseUrl)}</select>
@@ -135,47 +135,47 @@ function renderAsrSection(c) {
           免费的推荐硅基流动（国内可直连）或 Groq（有免费额度）；火山走它自己的协议。
         </div>
       </div>
-      <div class="field-row" id="asr-openai-fields" style="${needsBaseUrl ? 'align-items:start' : 'display:none'}">
+      <div class="field-row u-align-start" id="asr-openai-fields" ${needsBaseUrl ? '' : 'hidden'}>
         <div class="field"><label for="cfg-asr-baseurl">服务地址（到 /v1 那层）</label>
           <input type="text" id="cfg-asr-baseurl" value="${esc(c.asr?.baseUrl || '')}" placeholder="https://api.siliconflow.cn/v1" /></div>
         <div class="field"><label for="cfg-asr-model">模型</label>
-          <div style="display:flex;gap:8px">
-            <input type="text" id="cfg-asr-model" value="${esc(c.asr?.model || '')}" placeholder="点右侧按钮拉语音模型，或手填" style="flex:1" />
+          <div class="u-row">
+            <input type="text" id="cfg-asr-model" value="${esc(c.asr?.model || '')}" placeholder="点右侧按钮拉语音模型，或手填" class="u-flex" />
             <button class="btn btn-small" id="asr-fetch-models-btn" type="button">获取模型列表</button>
           </div>
-          <select id="cfg-asr-model-pick" style="display:none;margin-top:6px"></select>
-          <div class="hint" id="asr-models-hint" style="display:none"></div>
+          <select id="cfg-asr-model-pick" class="u-mt-6" hidden></select>
+          <div class="hint" id="asr-models-hint" hidden></div>
         </div>
       </div>
       <div class="hint" id="asr-service-note">${esc(serviceNote)}</div>
-      <div class="field" id="asr-appid-field" style="${wants('appId')}">
+      <div class="field" id="asr-appid-field" ${wants('appId')}>
         <label for="cfg-asr-appid">AppID（讯飞）</label>
         <input type="text" id="cfg-asr-appid" value="${esc(c.asr?.appId || '')}" placeholder="讯飞控制台里那个 AppID" />
       </div>
-      <div class="field" id="asr-key-field" style="${wants('key')}">
+      <div class="field" id="asr-key-field" ${wants('key')}>
         <label for="cfg-asr-key">API Key（掩码 = 用这家存过的；这家没存过就留空等填）</label>
-        <div style="display:flex;gap:8px">
-          <input type="password" id="cfg-asr-key" value="${esc(keyReady ? '******' : '')}" placeholder="留空 = 用这家存过的；都没有时回落到环境变量 ASR_API_KEY" autocomplete="new-password" style="flex:1" />
+        <div class="u-row">
+          <input type="password" id="cfg-asr-key" value="${esc(keyReady ? '******' : '')}" placeholder="留空 = 用这家存过的；都没有时回落到环境变量 ASR_API_KEY" autocomplete="new-password" class="u-flex" />
           <button class="btn btn-small" id="cfg-asr-key-toggle" type="button">显示</button>
         </div>
       </div>
-      <div class="field" id="asr-secretid-field" style="${wants('secretId')}">
+      <div class="field" id="asr-secretid-field" ${wants('secretId')}>
         <label for="cfg-asr-secretid">SecretId（腾讯云）</label>
-        <div style="display:flex;gap:8px">
-          <input type="password" id="cfg-asr-secretid" value="${esc(hasSecretId ? '******' : '')}" placeholder="腾讯云访问密钥的 SecretId（留空 = 用这家存过的）" autocomplete="new-password" style="flex:1" />
+        <div class="u-row">
+          <input type="password" id="cfg-asr-secretid" value="${esc(hasSecretId ? '******' : '')}" placeholder="腾讯云访问密钥的 SecretId（留空 = 用这家存过的）" autocomplete="new-password" class="u-flex" />
           <button class="btn btn-small" id="cfg-asr-secretid-toggle" type="button">显示</button>
         </div>
       </div>
-      <div class="field" id="asr-secretkey-field" style="${wants('secretKey')}">
+      <div class="field" id="asr-secretkey-field" ${wants('secretKey')}>
         <label for="cfg-asr-secretkey">${esc(secretKeyLabel)}</label>
-        <div style="display:flex;gap:8px">
-          <input type="password" id="cfg-asr-secretkey" value="${esc(hasSecretKey ? '******' : '')}" placeholder="输入后保存；留空 = 用这家存过的" autocomplete="new-password" style="flex:1" />
+        <div class="u-row">
+          <input type="password" id="cfg-asr-secretkey" value="${esc(hasSecretKey ? '******' : '')}" placeholder="输入后保存；留空 = 用这家存过的" autocomplete="new-password" class="u-flex" />
           <button class="btn btn-small" id="cfg-asr-secretkey-toggle" type="button">显示</button>
         </div>
       </div>
     </div>
 
-    <div class="field-row" style="align-items:start">
+    <div class="field-row u-align-start">
       <div class="field"><label for="cfg-asr-max">每小时最多转写（次）</label>
         <input type="number" id="cfg-asr-max" min="1" max="200" value="${normalizeAsrMax(c.asr?.maxPerHour)}"
           placeholder="1-200，默认 12" />
@@ -199,47 +199,47 @@ function renderAsrSection(c) {
     <div class="field"><label for="cfg-tts-baseurl">服务地址</label>
       <input type="text" id="cfg-tts-baseurl" value="${esc(c.tts?.baseUrl || '')}" placeholder="https://api.siliconflow.cn/v1" /></div>
     <div class="field" id="cfg-tts-model-field"><label for="cfg-tts-model">模型</label>
-      <div style="display:flex;gap:8px">
-        <input type="text" id="cfg-tts-model" value="${esc(c.tts?.model || '')}" placeholder="FunAudioLLM/CosyVoice2-0.5B" style="flex:1" />
+      <div class="u-row">
+        <input type="text" id="cfg-tts-model" value="${esc(c.tts?.model || '')}" placeholder="FunAudioLLM/CosyVoice2-0.5B" class="u-flex" />
         <button class="btn btn-small" id="tts-fetch-models-btn" type="button">获取模型列表</button>
       </div>
-      <select id="cfg-tts-model-pick" style="display:none;margin-top:6px"></select>
-      <div class="hint" id="tts-models-hint" style="display:none"></div></div>
+      <select id="cfg-tts-model-pick" class="u-mt-6" hidden></select>
+      <div class="hint" id="tts-models-hint" hidden></div></div>
     <div class="field"><label for="cfg-tts-voice">音色（voice）</label>
-      <div style="display:flex;gap:8px">
-        <input type="text" id="cfg-tts-voice" value="${esc(c.tts?.voice || '')}" placeholder="FunAudioLLM/CosyVoice2-0.5B:anna" style="flex:1" />
+      <div class="u-row">
+        <input type="text" id="cfg-tts-voice" value="${esc(c.tts?.voice || '')}" placeholder="FunAudioLLM/CosyVoice2-0.5B:anna" class="u-flex" />
         <button class="btn btn-small" id="tts-voice-pick-btn" type="button">候选音色</button>
       </div>
-      <select id="cfg-tts-voice-pick" style="display:none;margin-top:6px"></select>
-      <div class="hint" id="tts-voice-hint" style="display:none"></div></div>
-    <div class="field" id="tts-director-field" style="display:none"><label for="cfg-tts-director">导演指令（MiMo 用，可选）</label>
+      <select id="cfg-tts-voice-pick" class="u-mt-6" hidden></select>
+      <div class="hint" id="tts-voice-hint" hidden></div></div>
+    <div class="field" id="tts-director-field" hidden><label for="cfg-tts-director">导演指令（MiMo 用，可选）</label>
       <textarea id="cfg-tts-director" rows="3" placeholder="例如：你是小鲸鱼，声音软一点，像在群里随口聊天，不要播音腔。">${esc(c.tts?.director || '')}</textarea>
       <div class="hint">MiMo 会把它当作导演提示；模型调用 send_voice 时选的 emotion 会自动追加一行情绪。其他供应商忽略这一栏。</div></div>
-    <div class="field-row" id="tts-volc-fields" style="display:none">
+    <div class="field-row" id="tts-volc-fields" hidden>
       <div class="field"><label for="cfg-tts-appid" id="tts-appid-label">AppID（火山）</label>
         <input type="text" id="cfg-tts-appid" value="${esc(c.tts?.appId || '')}" placeholder="语音技术控制台的 AppID" />
         <div class="hint" id="tts-appid-hint"></div>
-        <div class="hint" id="tts-appid-warn" style="display:none;color:var(--orange)"></div></div>
+        <div class="hint u-warning" id="tts-appid-warn" hidden></div></div>
       <div class="field" id="tts-cluster-field"><label for="cfg-tts-cluster">Cluster（火山 v1 用）</label>
         <input type="text" id="cfg-tts-cluster" value="${esc(c.tts?.cluster || '')}" placeholder="volcano_tts" />
         <div class="hint">填 <code>volcano_tts</code>；这里是「资源分组」不是音色 —— 填音色名会报 3001/3005。复刻音色（S_ 开头）会自动改用 <code>volcano_icl</code>，不用手改。</div>
-        <div class="hint" id="tts-cluster-warn" style="display:none;color:var(--orange)"></div></div>
+        <div class="hint u-warning" id="tts-cluster-warn" hidden></div></div>
       <div class="field" id="tts-resourceid-field"><label for="cfg-tts-resourceid">资源 ID（豆包 2.0 用）</label>
         <input type="text" id="cfg-tts-resourceid" value="${esc(c.tts?.resourceId || '')}" placeholder="seed-tts-2.0" />
         <div class="hint">默认 <code>seed-tts-2.0</code>（大模型语音合成 2.0）。1.0 的音色要换成 <code>seed-tts-1.0</code>，要与音色配套；<b>复刻音色（S_ 开头）会自动改用 <code>seed-icl-2.0</code></b>，不用手改。</div>
-        <div class="hint" id="tts-resourceid-warn" style="display:none;color:var(--orange)"></div></div>
+        <div class="hint u-warning" id="tts-resourceid-warn" hidden></div></div>
     </div>
-    <div class="hint" id="tts-clone-hint" style="display:none">
+    <div class="hint" id="tts-clone-hint" hidden>
       <b>用复刻音色（<code>S_</code> 开头，如 S_xxxxxxxx）时</b>：资源会自动切换（豆包 2.0 → <code>seed-icl-2.0</code>、火山 v1 → <code>volcano_icl</code>），<b>不用手改</b>；
       但账号要先去火山控制台「开通管理」开通<b>「声音复刻2.0字符版」</b> —— <b>后付费音色还要单独开通「后付费音色服务」</b>
       （这是独立的一项），否则首次合成会报 <code>45000030 requested resource not granted</code>，看着就像"没开通"。
       音色 ID 从控制台音色库复制、填到上面的「音色」栏即可。官方投放音色 <code>ICL_uranus_*</code>（首字母大写）不是复刻音色，不用开这项。
     </div>
-    <div class="field" id="tts-minimax-fields" style="display:none"><label for="cfg-tts-groupid">GroupId（MiniMax）</label>
+    <div class="field" id="tts-minimax-fields" hidden><label for="cfg-tts-groupid">GroupId（MiniMax）</label>
       <input type="text" id="cfg-tts-groupid" value="${esc(c.tts?.groupId || '')}" placeholder="账户信息里的 GroupId" /></div>
     <div class="field"><label for="cfg-tts-key" id="tts-key-label">API Key（按供应商分别保存；留空/掩码 = 保持不变）</label>
-      <div style="display:flex;gap:8px">
-        <input type="password" id="cfg-tts-key" value="" placeholder="输入新 Key 可替换" autocomplete="new-password" style="flex:1" />
+      <div class="u-row">
+        <input type="password" id="cfg-tts-key" value="" placeholder="输入新 Key 可替换" autocomplete="new-password" class="u-flex" />
         <button class="btn btn-small" id="tts-reveal-key-btn" type="button">显示</button>
       </div>
       <div class="hint" id="tts-key-hint"></div></div>
@@ -257,9 +257,9 @@ function renderAsrSection(c) {
         <input type="number" id="cfg-tts-max-perchat" min="1" max="200" value="${esc(Number(c.tts?.maxPerHourPerChat) > 0 ? Number(c.tts.maxPerHourPerChat) : 6)}" />
         <div class="hint">防止单个群刷爆全局额度，默认 6。</div></div>
     </div>
-    <div class="hint" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
+    <div class="hint u-row-compact">
       <span>情绪试音台（先保存设置）：</span>
-      <select id="tts-test-emotion" style="width:auto;min-width:110px">
+      <select id="tts-test-emotion" class="voice-model">
         <option value="">默认自然</option>
         <option value="playful">俏皮轻笑</option>
         <option value="whisper">深夜耳语</option>
@@ -268,9 +268,9 @@ function renderAsrSection(c) {
         <option value="happy">开心得意</option>
         <option value="tired">犯困轻叹</option>
       </select>
-      <input type="text" id="tts-test-text" placeholder="自定义试听台词（留空按情绪配词）" style="flex:1;min-width:180px" />
+      <input type="text" id="tts-test-text" placeholder="自定义试听台词（留空按情绪配词）" class="magpie-value" />
       <button class="btn btn-small" id="tts-test-btn" type="button">试听</button>
-      <audio id="tts-test-player" controls style="display:none;height:30px;max-width:240px"></audio>
+      <audio id="tts-test-player" controls class="voice-sample" hidden></audio>
       <span id="tts-test-result" class="muted"></span>
     </div>
     <h3 id="settings-imagegen">图片生成（按张计费）</h3>
@@ -299,7 +299,7 @@ function renderAsrSection(c) {
       <input type="text" id="cfg-img-size" value="${esc(c.imageGen?.size || '')}" placeholder="如 1024x1024；留空用服务商默认" /></div>
     </div>
     <div class="field"><label for="cfg-img-extra-body">自定义请求参数（JSON，可选）</label>
-      <textarea id="cfg-img-extra-body" rows="3" style="width:100%" placeholder='例如 {"output_watermark": {"enabled": false}}。留空 = 不附加。'>${esc(extraBodyText(c.imageGen?.extraBody))}</textarea>
+      <textarea id="cfg-img-extra-body" rows="3" class="u-full" placeholder='例如 {"output_watermark": {"enabled": false}}。留空 = 不附加。'>${esc(extraBodyText(c.imageGen?.extraBody))}</textarea>
       <div class="hint" id="cfg-img-extra-body-hint">会原样合并进生图请求体，适合服务商文档里的 output_watermark、quality 这类参数；同名键会覆盖上面的模型、尺寸和 n。只填 JSON 对象，留空 = 不附加。Moss 示例：{"output_watermark": {"enabled": false}}（官方是嵌套对象）</div>
     </div>
     <div class="field-row">      <div class="field"><label for="cfg-img-max">每小时最多生成（张）</label>
@@ -316,14 +316,14 @@ function renderAsrSection(c) {
         <input type="number" id="cfg-img-timeout" min="10" max="240" step="5" value="${esc(Math.round((Number(c.imageGen?.timeoutMs) > 0 ? Number(c.imageGen.timeoutMs) : 120000) / 1000))}" />
         <div class="hint">生图比对话慢，默认 120 秒；整轮还受「模型 API → 单次运行总超时」限制。</div></div>
       <div class="field"><label for="cfg-img-key" id="cfg-img-key-label">API Key（留空/掩码 = 保持不变）</label>
-        <div style="display:flex;gap:8px">
-          <input type="password" id="cfg-img-key" value="" placeholder="留空 = 与模型同域时复用模型 Key" autocomplete="new-password" style="flex:1" />
+        <div class="u-row">
+          <input type="password" id="cfg-img-key" value="" placeholder="留空 = 与模型同域时复用模型 Key" autocomplete="new-password" class="u-flex" />
           <button class="btn btn-small" id="cfg-img-reveal-key-btn" type="button">显示</button>
         </div>
         <div class="hint" id="cfg-img-key-hint"></div></div>
     </div>
     <div class="hint">改完先「保存设置」再试画一张：
-      <button class="btn btn-small" id="img-test-btn" type="button" style="margin-left:8px">试画一张</button>
+      <button class="btn btn-small u-ml-8" id="img-test-btn" type="button">试画一张</button>
       <span id="img-test-result" class="muted"></span></div>`;
 }
 
@@ -482,7 +482,7 @@ async function bindTtsControls() {
         : entries.map(opt).join('');
     }
     if (voiceHint) {
-      voiceHint.style.display = entries.length ? 'none' : '';
+      voiceHint.hidden = entries.length;
       voiceHint.textContent = entries.length ? '' : '这一家没有内置音色表：按服务商文档填 voice（MiniMax 如 female-shaonv）。';
     }
     return entries.length;
@@ -490,7 +490,7 @@ async function bindTtsControls() {
   const fillModelPick = (ids) => {
     if (!modelPick) return;
     modelPick.innerHTML = ids.map((id) => `<option value="${esc(id)}">${esc(id)}</option>`).join('');
-    modelPick.style.display = ids.length ? '' : 'none';
+    modelPick.hidden = !ids.length;
   };
   // 这家存过 Key 没有：看 keyServices（服务端只下发布尔口径，不下发明文）
   const storedKeyServices = () => {
@@ -513,13 +513,13 @@ async function bindTtsControls() {
     const prov = service?.provider || 'openai';
     const isVolcFamily = prov === 'volc' || prov === 'doubao';
     const volcBox = q('#tts-volc-fields');
-    if (volcBox) volcBox.style.display = isVolcFamily ? '' : 'none';
+    if (volcBox) volcBox.hidden = !isVolcFamily;
     const cloneHint = q('#tts-clone-hint');
-    if (cloneHint) cloneHint.style.display = isVolcFamily ? '' : 'none';
+    if (cloneHint) cloneHint.hidden = !isVolcFamily;
     const clusterField = q('#tts-cluster-field');
-    if (clusterField) clusterField.style.display = prov === 'volc' ? '' : 'none';
+    if (clusterField) clusterField.hidden = prov !== 'volc';
     const resField = q('#tts-resourceid-field');
-    if (resField) resField.style.display = prov === 'doubao' ? '' : 'none';
+    if (resField) resField.hidden = prov !== 'doubao';
     const appidLabel = q('#tts-appid-label');
     if (appidLabel) appidLabel.textContent = prov === 'doubao' ? 'AppID（豆包 2.0：可留空）' : 'AppID（火山 v1 必填）';
     const appidHint = q('#tts-appid-hint');
@@ -547,35 +547,35 @@ async function bindTtsControls() {
         ? `填控制台里的密钥 ${link}：豆包 2.0 走 X-Api-Key 鉴权，不需要填 Cluster。`
           + (volcOnly ? ' 你之前给「火山 v1」存过一把 Key（两套凭据不是同一个，需要重新粘一次）：切到那家点「显示」复制过来即可。' : '')
         : (prov === 'volc' ? `填「应用管理」里的 Access Token ${link} —— 不是 AppID，也不是音色。` : '');
-      keyHint.style.display = keyHint.textContent.trim() ? '' : 'none';
+      keyHint.hidden = !(keyHint.textContent.trim());
     }
     const mmBox = q('#tts-minimax-fields');
-    if (mmBox) mmBox.style.display = prov === 'minimax' ? '' : 'none';
+    if (mmBox) mmBox.hidden = prov !== 'minimax';
     const directorField = q('#tts-director-field');
-    if (directorField) directorField.style.display = prov === 'mimo' ? '' : 'none';
+    if (directorField) directorField.hidden = prov !== 'mimo';
     if (keyLabel && prov === 'mimo') {
       keyLabel.textContent = 'API Key（MiMo token-plan；按供应商分别保存，留空/掩码 = 保持不变）';
     }
     if (keyHint && prov === 'mimo') {
       keyHint.textContent = '填 token-plan 的 API Key（请求头是 api-key，不是 Bearer）。'
         + '模型用 mimo-v2.5-tts，音色先在控制台确认已开通；服务地址填到 /v1 即可。';
-      keyHint.style.display = '';
+      keyHint.hidden = false;
     }
     if (keyLabel && prov === 'fish') {
       keyLabel.textContent = 'API Key（Fish Audio；按供应商分别保存，留空/掩码 = 保持不变）';
     }
     if (keyHint && prov === 'fish') {
       keyHint.textContent = '填 fish.audio 后台的 sk-fish-... 密钥；模型选 s3-pro-free 即走官方免费档（单次超时自动切 s2.1-pro-free 备用，下次仍优先 s3-pro-free），音色填 32 位 reference_id。';
-      keyHint.style.display = '';
+      keyHint.hidden = false;
     }
     // 模型栏：这一家不要模型名就整栏藏掉（火山 v1 / 豆包）；「自定义/自建」虽然 models 为空
     // 但**必须填模型名**（note 里写了），也保留；有内置模型但不支持拉取的（MiniMax）
     // 留输入框 + 内置候选，只把「获取模型列表」按钮藏掉
     const modelField = q('#cfg-tts-model-field');
     const needsModelField = (service?.models || []).length > 0 || service?.id === 'custom';
-    if (modelField) modelField.style.display = needsModelField ? '' : 'none';
+    if (modelField) modelField.hidden = !needsModelField;
     const fetchBtnEl = q('#tts-fetch-models-btn');
-    if (fetchBtnEl) fetchBtnEl.style.display = prov === 'openai' && service?.id !== 'custom' ? '' : 'none';
+    if (fetchBtnEl) fetchBtnEl.hidden = !(prov === 'openai' && service?.id !== 'custom');
   };
   // 实时校验火山的三个框：把"填错位置"当场指出来（用户实测就把资源 ID 填进了 AppID、音色填进了 Cluster）
   const validateVolcFields = () => {
@@ -583,7 +583,7 @@ async function bindTtsControls() {
     const setWarn = (sel, msg) => {
       const node = q(sel);
       if (!node) return;
-      node.style.display = msg ? '' : 'none';
+      node.hidden = !msg;
       node.textContent = msg || '';
     };
     const appid = String(q('#cfg-tts-appid')?.value || '').trim();
@@ -644,7 +644,7 @@ async function bindTtsControls() {
     fillVoicePick(service, model);
     // 提示必须写在 fillVoicePick 之后：那个函数在有候选时会把 hint 清空
     if (voiceNote && voiceHint) {
-      voiceHint.style.display = '';
+      voiceHint.hidden = false;
       voiceHint.textContent = voiceNote;
     }
     if (presetHint) presetHint.textContent = service.note || '';
@@ -681,7 +681,7 @@ async function bindTtsControls() {
   modelPick?.addEventListener('change', () => {
     if (modelInput) modelInput.value = modelPick.value;
     fillVoicePick(currentService(), modelPick.value);
-    if (modelsHint) { modelsHint.style.display = ''; modelsHint.textContent = `已选择：${modelPick.value}`; }
+    if (modelsHint) { modelsHint.hidden = false; modelsHint.textContent = `已选择：${modelPick.value}`; }
   });
   const voicePickBtn = q('#tts-voice-pick-btn');
   // 语音合成 Key 的「显示 / 隐藏」不在这里：与设置页其它密钥同走 ui/pages/key-toggles.js
@@ -692,15 +692,15 @@ async function bindTtsControls() {
     if (!voicePick) return;
     const service = currentService();
     const count = fillVoicePick(service, String(modelInput?.value || '').trim());
-    voicePick.style.display = count ? '' : 'none';
+    voicePick.hidden = !count;
     if (voiceHint) {
       if (count) {
-        voiceHint.style.display = '';
+        voiceHint.hidden = false;
         voiceHint.textContent = `已填入 ${count} 个候选音色，选一个即写进上面的输入框`
           + (service?.provider === 'doubao' ? '（音色要账号已开通，未开通会报 resource not granted）' : '')
           + '。';
       } else {
-        voiceHint.style.display = '';
+        voiceHint.hidden = false;
         voiceHint.textContent = '这一家没有内置音色表：直接手填 voice（MiniMax 如 female-shaonv）。';
       }
     }
@@ -709,7 +709,7 @@ async function bindTtsControls() {
   const modelsHint = q('#tts-models-hint');
   const fetchBtn = q('#tts-fetch-models-btn');
   if (fetchBtn) fetchBtn.addEventListener('click', async () => {
-    if (modelsHint) { modelsHint.style.display = ''; modelsHint.textContent = '拉取中…'; }
+    if (modelsHint) { modelsHint.hidden = false; modelsHint.textContent = '拉取中…'; }
     try {
       const keyNode = q('#cfg-tts-key');
       const rawKey = keyNode?.value?.trim() || '';

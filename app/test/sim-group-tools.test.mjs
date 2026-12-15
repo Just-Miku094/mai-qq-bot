@@ -6,7 +6,7 @@
 // 接上去跑完整链路，断言协议端实际收到的 action 与顺序、库里的落账、记忆与会话的归属。
 //
 // 本文件专挑已有用例没碰的面：一轮多工具、工具报错、未知副作用→held、轮数上限、
-// 双群会话隔离、记忆交接归属、运行中来消息的排队、定时提醒/延后唤醒、配额跨窗口恢复、
+// 双群会话隔离、记忆交接归属、运行中来消息的合并、定时提醒/延后唤醒、配额跨窗口恢复、
 // 超长工具结果截断。
 //
 // 铁律：绝不碰真实 QQ / 真实协议端；每个用例一份独立临时数据目录 + 自己的假服务端。
@@ -448,43 +448,38 @@ it('记忆写回·会话交接：按 chatKey 归属，另一群既不凭空出�
 });
 
 // ═════════════ ⑦ 运行中来消息：排队不交错、不丢 ═════════════
-it('会话隔离·运行中来消息：本轮不交错，消息不丢、下一轮处理', async () => {
+it('会话隔离·运行中来消息：拦下旧回复，合并同群新消息，其他群保持未读', async () => {
   const cfg = baseConfig();
-  cfg.drainDelayMs = 60000;   // 别让 drain 定时器在断言前插一脚
+  cfg.drainDelayMs = 60000;
   setRuntimeConfig(cfg);
-  const dataDir = makeCaseDir();
-  let injected = false;
-  let sends = 0;
-  let storeRef = null;
+  let storeRef;
+  const requests = [];
   await runSim({
-    dataDir,
+    dataDir: makeCaseDir(),
     fetchHandler: (init) => {
-      const body = JSON.parse(init?.body || '{}');
-      const hasTool = (body.messages || []).some((m) => m.role === 'tool');
-      if (hasTool) return replyText('好');
-      sends += 1;
-      // 本轮运行进行中，同一会话又来了新消息
-      if (!injected) {
-        injected = true;
+      requests.push(JSON.parse(init.body).messages);
+      if (requests.length === 1) {
         storeRef.appendIncoming('group:1', { mid: 202, text: '运行中来的第二条', senderId: '43', senderName: '群友乙' });
+        storeRef.appendIncoming('group:2', { mid: 203, text: '别群独有消息', senderId: '44', senderName: '群友丙' });
+        return replyTools([{ id: 'p1', name: 'send_message', args: { messages: '过时的回复' } }]);
       }
-      return replyTools([{ id: `p${sends}`, name: 'send_message', args: { messages: sends === 1 ? '第一条回复' : '第二条回复' } }]);
+      if (requests.length === 2) {
+        return replyTools([{ id: 'p2', name: 'send_message', args: { messages: '结合补充后的回复' } }]);
+      }
+      return replyText('好');
     }
   }, async ({ sim, store, runner }) => {
     storeRef = store;
     store.appendIncoming('group:1', { mid: 201, text: '第一条', senderId: '42', senderName: '群友' });
     await runner.wake('group:1', { manual: true });
-
-    // 本轮只处理了自己的批次：运行中进来的那条没被塞进本轮
-    assert.deepEqual(wireTexts(sim, 1), ['第一条回复']);
-    assert.equal(store.unreadCount('group:1'), 1, '运行中来的消息仍是未读，等着下游处理');
-    assert.equal(store.findByMid('group:1', 202).state, 'pending');
-
-    // 下一轮把它处理掉 —— 没有丢
-    await runner.wake('group:1', { manual: true });
-    assert.deepEqual(wireTexts(sim, 1), ['第一条回复', '第二条回复']);
-    assert.equal(store.findByMid('group:1', 202).state, 'acked');
+    const reconsider = requests[1];
+    assert.ok(reconsider.some((m) => m.role === 'tool' && /发送暂缓/.test(m.content)));
+    assert.match(JSON.stringify(reconsider.filter((m) => m.role === 'user')), /运行中来的第二条/);
+    assert.doesNotMatch(JSON.stringify(requests), /别群独有消息/);
+    assert.deepEqual(wireTexts(sim, 1), ['结合补充后的回复']);
+    for (const mid of [201, 202]) assert.equal(store.findByMid('group:1', mid).state, 'acked');
     assert.equal(store.unreadCount('group:1'), 0);
+    assert.equal(store.findByMid('group:2', 203).state, 'pending');
   });
 });
 

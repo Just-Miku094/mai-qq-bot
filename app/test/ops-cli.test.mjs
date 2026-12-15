@@ -116,3 +116,40 @@ test('ops scan --strict 指向不存在的目录要退出非 0（CI 把关用；
   const loose = spawnSync(process.execPath, ['src/ops.js', 'scan', missing], { encoding: 'utf8' });
   assert.equal(loose.status, 0, '不带 --strict 时只报告、不阻断（保持只读体检的用法）');
 });
+
+test('ops scan 识别拆分模块中的解构、回调参数和方法', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-scan-bindings-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'sample.js'), [
+    'function register({ route: add, config: { getLimit }, log = () => {} }) {',
+    '  const { readBody, reply: json } = getLimit();',
+    '  add(() => json(readBody()));',
+    '  log();',
+    '}',
+    'class Runner {',
+    '  tick(sendBatch) { return sendBatch(); }',
+    '  #check() { return /^qq-agent-tools(?:_x)?$/.test(""); }',
+    '  ready() { return this.#check(); }',
+    '}',
+    'const invoke = cb => cb();'
+  ].join('\n'));
+  const result = runOps(['scan', dir, '--no-ignore', '--strict']);
+  assert.equal(result.code, 0, result.out);
+});
+
+test('ops scan 不把属性名、默认值中的调用或其他函数的回调当作声明', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-scan-missing-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'bad.js'), [
+    'function first({ route: add, handler = missingDefault() }) { add(handler); }',
+    'function second() {',
+    '  add();',
+    '  route();',
+    '}'
+  ].join('\n'));
+  const result = runOps(['scan', dir, '--no-ignore', '--strict']);
+  assert.equal(result.code, 1, result.out);
+  assert.match(result.out, /missingDefault\(第1行\)/);
+  assert.match(result.out, /add\(第3行\)/);
+  assert.match(result.out, /route\(第4行\)/);
+});

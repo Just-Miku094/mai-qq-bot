@@ -56,10 +56,10 @@ import { esc } from './core/dom.js';
       .sort((a, b) => Number(b.relationship?.updatedAt) - Number(a.relationship?.updatedAt))
       .slice(0, 8);
     if (!withState.length) {
-      box.innerHTML = '<div class="muted" style="margin-top:8px">尚无关系状态；产生足够的新互动后才会进行影子评估。</div>';
+      box.innerHTML = '<div class="muted u-mt-8">尚无关系状态；产生足够的新互动后才会进行影子评估。</div>';
       return;
     }
-    box.innerHTML = `<div class="table-wrap" style="margin-top:8px"><table class="usage-table">
+    box.innerHTML = `<div class="table-wrap u-mt-8"><table class="usage-table">
       <thead><tr><th>人物</th><th>熟悉</th><th>亲近倾向</th><th>近期摩擦</th><th>最近事件</th></tr></thead>
       <tbody>${withState.map((person) => {
         const rel = person.relationship || {};
@@ -183,13 +183,13 @@ import { esc } from './core/dom.js';
       row.className = 'control-key-row';
       row.id = 'experiment-relationship-row';
       row.innerHTML = `
-        <span style="min-width:300px;flex:1">
+        <span class="maibot-column">
           <strong>关系状态 / 好感度</strong>
           <small id="experiment-relationship-state">读取中…</small>
           <small>V1 固定 Shadow Mode：只记录 familiarity / affinity / friction 与事件账本，不影响聊天回复。数值仅用于实验观察。</small>
-          <details style="margin-top:6px">
-            <summary class="muted" style="cursor:pointer">评估参数</summary>
-            <div class="field-row" style="margin-top:8px">
+          <details class="u-mt-6">
+            <summary class="muted u-pointer">评估参数</summary>
+            <div class="field-row u-mt-8">
               <label class="field"><span>直接触发条数</span><input id="cfg-relationship-min-new" type="number" min="4" max="50" /></label>
               <label class="field"><span>低频最少条数</span><input id="cfg-relationship-min-batch" type="number" min="2" max="20" /></label>
               <label class="field"><span>低频间隔 / 分钟</span><input id="cfg-relationship-batch-age" type="number" min="30" max="1440" /></label>
@@ -197,14 +197,14 @@ import { esc } from './core/dom.js';
               <label class="field"><span>摩擦半衰期 / 小时</span><input id="cfg-relationship-friction-half-life" type="number" min="6" max="720" /></label>
             </div>
           </details>
-          <details style="margin-top:6px">
-            <summary class="muted" style="cursor:pointer">观察样本（最近更新）</summary>
+          <details class="u-mt-6">
+            <summary class="muted u-pointer">观察样本（最近更新）</summary>
             <div id="relationship-shadow-preview"></div>
           </details>
         </span>
-        <span class="settings-actions" style="margin:0;align-items:center">
+        <span class="settings-actions u-label-row">
           <span class="muted">Shadow</span>
-          <label class="checkbox-row" style="margin:0">
+          <label class="checkbox-row u-m-0">
             <input type="checkbox" id="cfg-relationship-pilot-enabled" />
             <span>启用</span>
           </label>

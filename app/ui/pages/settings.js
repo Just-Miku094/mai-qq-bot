@@ -392,14 +392,14 @@ function renderApiSection(c) {
   return `
     <h3 id="settings-api">模型 API</h3>
     <div class="field"><label>当前模型（点击切换）</label>
-      <div style="display:flex;gap:8px">
-        <input type="text" id="cfg-model-pick" readonly placeholder="点击选择模型" value="${esc(currentModelDisplay || '')}" style="flex:1;cursor:pointer" />
+      <div class="u-row">
+        <input type="text" id="cfg-model-pick" readonly placeholder="点击选择模型" value="${esc(currentModelDisplay || '')}" class="u-flex-action" />
         <button class="btn btn-small" id="test-provider-btn">测试连通性</button>
-        <span id="provider-test-result" class="muted" style="align-self:center"></span>
+        <span id="provider-test-result" class="muted u-self-center"></span>
       </div>
       <div class="hint" id="provider-hint">${currentProvider ? `当前：${esc(currentProvider.displayName)} · ${esc(c.api.model || '未选模型')} @ ${esc(currentProvider.baseURL)}${currentProvider.hasKey ? ' · 已保存 API Key（不显示）' : ' · 未保存 API Key'}` : '尚未选择模型'}</div>
-      <div class="hint" id="model-vision-hint" style="margin-top:6px"></div>
-      <div style="margin-top:6px"><button type="button" class="btn btn-small" id="vision-scan-btn">扫描图片能力</button><span id="vision-scan-result" class="muted" style="margin-left:8px"></span></div>
+      <div class="hint u-mt-6" id="model-vision-hint"></div>
+      <div class="u-mt-6"><button type="button" class="btn btn-small" id="vision-scan-btn">扫描图片能力</button><span id="vision-scan-result" class="muted u-ml-8"></span></div>
       <input type="hidden" id="cfg-provider" value="${esc(c.api.provider || '')}" />
       <input type="hidden" id="cfg-model" value="${esc(c.api.model || '')}" />
     </div>${renderMagpieBridgeCard(c, state.magpieStatus)}
@@ -409,20 +409,20 @@ function renderApiSection(c) {
     </div>
     <div class="field-row">
       <div class="field"><label>Base URL（可改）</label>
-        <div style="display:flex;gap:8px">
-          <input type="text" id="cfg-baseurl" placeholder="例如 https://api.deepseek.com/v1 或自建网关" value="${esc(c.api.baseUrl)}" style="flex:1" />
+        <div class="u-row">
+          <input type="text" id="cfg-baseurl" placeholder="例如 https://api.deepseek.com/v1 或自建网关" value="${esc(c.api.baseUrl)}" class="u-flex" />
           <button class="btn btn-small" id="fetch-current-models-btn">获取列表</button>
         </div></div>
       <div class="field"><label>API Key</label>
-        <div style="display:flex;gap:8px">
-          <input type="password" id="cfg-apikey" value="${esc((currentProvider?.hasKey || c.api.apiKey) ? '******' : '')}" placeholder="输入新 Key 可替换；留空/掩码 = 保持原 Key" autocomplete="new-password" style="flex:1" />
+        <div class="u-row">
+          <input type="password" id="cfg-apikey" value="${esc((currentProvider?.hasKey || c.api.apiKey) ? '******' : '')}" placeholder="输入新 Key 可替换；留空/掩码 = 保持原 Key" autocomplete="new-password" class="u-flex" />
           <button class="btn btn-small" id="cfg-apikey-toggle" type="button">显示</button>
         </div></div>
     </div>
     <div class="hint" id="model-fetch-note">有的服务需要先填好这家的 API Key，「获取列表」才拉得到（换服务后请填这家的 Key）；如果填了 Key 仍拉不到，就是该服务不提供模型列表，直接在下面「模型 id」手填一行或多行，点「确认添加 / 保存」即可。</div>
     <div class="field"><label>模型 id（拉不到列表时手填；已有的模型用上面「当前模型」切换）</label>
       <div id="model-rows"></div>
-      <div style="display:flex;gap:8px;margin-top:6px">
+      <div class="moment-actions">
         <button class="btn btn-small" id="add-model-row-btn">＋ 添加一行</button>
       </div>
       <div class="hint">先点「获取列表」从服务商官网拉；拉不到（或清单里没有想要的）就在这里手填一行或多行，点「确认添加 / 保存」加进当前服务的模型列表。</div></div>
@@ -446,8 +446,8 @@ function renderApiSection(c) {
         <input type="text" id="cfg-fallback-model" placeholder="例如 mimo-v2.6-flash" value="${esc(fb.model || '')}" /></div>
     </div>
     <div class="field"><label>API Key</label>
-      <div style="display:flex;gap:8px">
-        <input type="password" id="cfg-fallback-apikey" value="${fbHasKey ? '******' : ''}" placeholder="跨服务商时必填；留空/掩码 = 保持原 Key" autocomplete="new-password" style="flex:1" />
+      <div class="u-row">
+        <input type="password" id="cfg-fallback-apikey" value="${fbHasKey ? '******' : ''}" placeholder="跨服务商时必填；留空/掩码 = 保持原 Key" autocomplete="new-password" class="u-flex" />
         <button class="btn btn-small" id="cfg-fallback-apikey-toggle" type="button">显示</button>
       </div>
       <div class="hint">小米 MiMo 当前可用对话模型为 <code>mimo-v2.6-flash</code> / <code>mimo-v2.6-pro</code>；<code>mimo-v2.5</code> 对话模型已下线，继续填会在兜底时收到 400。</div>
@@ -469,36 +469,36 @@ function renderApiSection(c) {
     </div>
     <div class="checkbox-row"><input type="checkbox" id="cfg-vision" ${c.api.vision !== false ? 'checked' : ''} />
       <label for="cfg-vision">图片输入（关闭则移除看图工具，模型只会看到 [图片] 占位符）</label>
-      <span id="vision-switch-hint" class="muted" style="font-size: var(--fs-sm);align-self:center"></span></div>
+      <span id="vision-switch-hint" class="muted u-small-center"></span></div>
     <details class="collapsible settings-advanced" id="thinking-advanced">
       <summary>高级：思考模式${esc(thinkingAdvancedSummary(c))}</summary>
-      <div style="padding-top:8px">
+      <div class="u-pt-8">
         <div class="field" id="thinking-controls">
           <label>思考模式</label>
           <div id="thinking-seg-slot">${isSplitThinking(c) ? splitRowsHtml(c).inner : thinkingSegHtml(c)}</div>
           <div id="thinking-split-note">${isSplitThinking(c) ? splitRowsHtml(c).note : ''}</div>
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:6px;flex-wrap:wrap">
-            <label style="display:flex;align-items:center;gap:6px;font-size: var(--fs-md);font-weight:normal">
+          <div class="thinking-header">
+            <label class="thinking-option">
               <input class="sw" type="checkbox" id="cfg-thinking-split" ${isSplitThinking(c) ? 'checked' : ''} />
               <span>按任务分别设档（聊天 / 判断总结 / 写作 / 其他）</span>
             </label>
-            <label id="cfg-thinking-default-row" style="display:${isSplitThinking(c) ? 'none' : 'flex'};align-items:center;gap:6px;font-size: var(--fs-md);font-weight:normal">
+            <label id="cfg-thinking-default-row" class="thinking-option" ${isSplitThinking(c) ? 'hidden' : ''}>
               <input class="sw" type="checkbox" id="cfg-thinking-default" ${thinkingIsDefault(c) ? 'checked' : ''} />
               <span>跟随服务商默认（不干预）</span>
             </label>
-            <button class="btn btn-small" id="probe-thinking-btn" type="button" style="flex:none">测试思考能力</button>
+            <button class="btn btn-small u-flex-none" id="probe-thinking-btn" type="button">测试思考能力</button>
           </div>
           <div class="hint" id="thinking-hint">${esc(thinkingHintText(c))}</div>
-          <div class="hint" id="probe-thinking-result" style="${state.lastProbeNote ? '' : 'display:none'}">${esc(state.lastProbeNote || '')}</div>
+          <div class="hint" id="probe-thinking-result" ${state.lastProbeNote ? '' : 'hidden'}>${esc(state.lastProbeNote || '')}</div>
         </div>
         <div class="field">
           <label>自定义档位映射（JSON，表外/自定义渠道用）</label>
-          <textarea id="cfg-thinking-params" rows="3" style="width:100%" placeholder='例如 {"low":{"reasoning_effort":"low"},"high":{"reasoning_effort":"high"}}。填了这里，档位条就会按这些键出现（仅对表外/自定义渠道生效）。'>${esc(extraBodyText(c.api?.thinkingParams))}</textarea>
+          <textarea id="cfg-thinking-params" rows="3" class="u-full" placeholder='例如 {"low":{"reasoning_effort":"low"},"high":{"reasoning_effort":"high"}}。填了这里，档位条就会按这些键出现（仅对表外/自定义渠道生效）。'>${esc(extraBodyText(c.api?.thinkingParams))}</textarea>
           <div class="hint" id="cfg-thinking-params-hint">键是档位（off/low/medium/high/max），值是请求里要带的字段；内置预设渠道走内置形状，不受这里影响。　<strong>密钥类字段（如 authorization）在下面显示为 hasXxx 占位，明文不下发；不改这两个框＝原样保留，动了就会按你看到的存。</strong></div>
         </div>
         <div class="field">
           <label>额外请求参数（JSON）</label>
-          <textarea id="cfg-extra-body" rows="3" style="width:100%" placeholder='例如 {"reasoning":{"enabled":false}}。留空 = 不附加。'>${esc(extraBodyText(c.api?.extraBody))}</textarea>
+          <textarea id="cfg-extra-body" rows="3" class="u-full" placeholder='例如 {"reasoning":{"enabled":false}}。留空 = 不附加。'>${esc(extraBodyText(c.api?.extraBody))}</textarea>
           <div class="hint" id="cfg-extra-body-hint">填了就以最高优先级合并进每次请求（JSON 对象）；服务商文档里的怪参数都填这里，不用等适配。注意 stream 会被强制回非流式；model / messages / tools 会整段替换对应字段，排查异常时先清空这里。　<strong>密钥类字段（如 authorization）在下面显示为 hasXxx 占位，明文不下发；不改这两个框＝原样保留，动了就会按你看到的存。</strong></div>
         </div>
       </div>
@@ -512,7 +512,7 @@ function renderApiSection(c) {
     </div>
     <div class="field-row">
       <div class="field"><label>每日上限（元）</label>
-        <input type="number" id="cfg-budget-daily" min="0" step="1" value="${esc(c.api?.budget?.dailyYuan ?? 20)}" style="width:120px" /></div>
+        <input type="number" id="cfg-budget-daily" min="0" step="1" value="${esc(c.api?.budget?.dailyYuan ?? 20)}" class="u-w-120" /></div>
       <div class="field"><label>超限后</label>
         <select id="cfg-budget-onexceed">
           <option value="degrade" ${(c.api?.budget?.onExceed || 'degrade') === 'degrade' ? 'selected' : ''}>降级：只回应 @（私聊与手动唤醒不受限）</option>
@@ -526,7 +526,7 @@ function renderApiSection(c) {
     <div class="settings-divider"></div>
 
     <h3>成本怎么算</h3>
-    <div class="hint" style="margin-bottom:8px">选一个就行，不用逐个模型配。默认第一项。</div>
+    <div class="hint u-mb-8">选一个就行，不用逐个模型配。默认第一项。</div>
     <div id="cost-mode-block">
       <label class="radio-row"><input type="radio" name="cost-mode" value="official"
         ${(!c.api.costMode || c.api.costMode === 'official') ? 'checked' : ''} />
@@ -534,31 +534,31 @@ function renderApiSection(c) {
       <label class="radio-row"><input type="radio" name="cost-mode" value="multiplier"
         ${c.api.costMode === 'multiplier' ? 'checked' : ''} />
         <span>我按渠道价：官方价 ×
-          <input type="number" id="cfg-cost-multiplier" step="0.01" min="0" value="${esc(c.api.costMultiplier ?? 1)}" style="width:80px" />
+          <input type="number" id="cfg-cost-multiplier" step="0.01" min="0" value="${esc(c.api.costMultiplier ?? 1)}" class="u-w-80" />
           （例如 0.5 = 打五折；中转站常用；填 0 = 这个渠道不花钱）</span></label>
       <label class="radio-row"><input type="radio" name="cost-mode" value="subscription"
         ${c.api.costMode === 'subscription' ? 'checked' : ''} />
         <span>我按月付 ¥
-          <input type="number" id="cfg-cost-monthly" step="1" min="0" value="${esc(c.api.costMonthlyFee ?? 0)}" style="width:90px" />
+          <input type="number" id="cfg-cost-monthly" step="1" min="0" value="${esc(c.api.costMonthlyFee ?? 0)}" class="u-w-90" />
           /月（订阅套餐、本地自建；不按 token 算）</span></label>
-      <label class="checkbox-row" style="margin-top:6px"><input type="checkbox" id="cfg-fallback-current"
+      <label class="checkbox-row u-mt-6"><input type="checkbox" id="cfg-fallback-current"
         ${c.api.fallbackToCurrentModel !== false ? 'checked' : ''} />
         <label for="cfg-fallback-current">没有价格的模型按「当前模型」的价估算（推荐：避免出现"未定价"）</label></label>
-      <div class="hint" id="cost-mode-status" style="margin-top:4px"></div>
+      <div class="hint u-mt-4" id="cost-mode-status"></div>
     </div>
 
     <details class="collapsible settings-advanced" id="price-advanced">
       <summary>高级：逐模型定价 / 渠道价目表 / 远程价格表</summary>
-      <div class="checkbox-row" style="margin-top:8px"><input type="checkbox" id="cfg-useofficialprice" ${c.api.useOfficialPrice !== false ? 'checked' : ''} />
+      <div class="checkbox-row u-mt-8"><input type="checkbox" id="cfg-useofficialprice" ${c.api.useOfficialPrice !== false ? 'checked' : ''} />
         <label for="cfg-useofficialprice">用内置官方价格表估算（按模型 id 自动匹配；走中转站请关掉）</label></div>
 
-      <div class="field" style="margin-top:6px"><label>远程价格表 URL</label>
-        <div style="display:flex;gap:8px">
-          <input type="text" id="cfg-price-remote-url" placeholder="留空 = 项目默认价格表；none = 关闭" value="${esc(c.api.priceRemoteUrl || '')}" style="flex:1" />
+      <div class="field u-mt-6"><label>远程价格表 URL</label>
+        <div class="u-row">
+          <input type="text" id="cfg-price-remote-url" placeholder="留空 = 项目默认价格表；none = 关闭" value="${esc(c.api.priceRemoteUrl || '')}" class="u-flex" />
           <button class="btn btn-small" id="price-feed-refresh-btn" title="不等定时，立即拉一次">立即拉取</button>
         </div>
-        <div class="hint" id="price-feed-status" style="margin-top:4px"></div>
-        <div class="hint" style="margin-top:2px">内网/自建价目表默认会被 SSRF 防护拦截；确需拉取请在 config.json 设置 <code>security.allowPrivatePriceHosts: true</code> 后重载配置。</div>
+        <div class="hint u-mt-4" id="price-feed-status"></div>
+        <div class="hint u-mt-2">内网/自建价目表默认会被 SSRF 防护拦截；确需拉取请在 config.json 设置 <code>security.allowPrivatePriceHosts: true</code> 后重载配置。</div>
       </div>
 
       <!-- 从渠道自动拉价（探测）：把中转站/自建渠道公布的价格拉下来，写成"渠道价" -->
@@ -566,25 +566,25 @@ function renderApiSection(c) {
       <h3>从渠道自动拉价</h3>
     <div class="field">
       <label>渠道地址（默认使用上方 Base URL；one-api / new-api 会读取该地址的 /api/pricing 倍率）</label>
-      <div style="display:flex;gap:8px">
+      <div class="u-row">
         <input type="text" id="probe-url" placeholder="https://api.example.com/provider/v1"
-          value="${esc(c.api.baseUrl || '')}" style="flex:1" />
+          value="${esc(c.api.baseUrl || '')}" class="u-flex" />
         <button class="btn btn-small" id="probe-btn">探测</button>
       </div>
-      <div class="hint" id="probe-status" style="margin-top:4px">探测只做预览，不会改动任何配置；确认后才写成"渠道价"。</div>
-      <div class="hint" style="margin-top:2px">内网渠道默认会被 SSRF 防护拦截（见上方 <code>security.allowPrivatePriceHosts</code>）。</div>
-      <div id="probe-result" class="hidden" style="margin-top:8px"></div>
+      <div class="hint u-mt-4" id="probe-status">探测只做预览，不会改动任何配置；确认后才写成"渠道价"。</div>
+      <div class="hint u-mt-2">内网渠道默认会被 SSRF 防护拦截（见上方 <code>security.allowPrivatePriceHosts</code>）。</div>
+      <div id="probe-result" class="hidden u-mt-8"></div>
     </div>
 
     <!-- 渠道价目表：每个渠道一份，自动拉取（配置里的 channelPriceFeeds） -->
-    <div class="field" style="margin-top:10px"><label>渠道价目表（每个渠道一份，启动时自动刷新）</label>
+    <div class="field u-mt-10"><label>渠道价目表（每个渠道一份，启动时自动刷新）</label>
       <div id="channel-feeds"></div>
-      <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
-        <input type="text" id="channel-feed-vendor" placeholder="渠道名（留空用当前渠道）" style="flex:1;min-width:160px" />
-        <input type="text" id="channel-feed-url" placeholder="价目表 URL（http(s)://…/pricing.json）" style="flex:2;min-width:200px" />
+      <div class="provider-actions">
+        <input type="text" id="channel-feed-vendor" placeholder="渠道名（留空用当前渠道）" class="provider-key" />
+        <input type="text" id="channel-feed-url" placeholder="价目表 URL（http(s)://…/pricing.json）" class="provider-endpoint" />
         <button class="btn btn-small" id="channel-feed-add">添加并拉取</button>
       </div>
-      <div class="hint" id="channel-feed-hint" style="margin-top:4px">拉到的价只在该渠道的调用上生效；手填的价仍然优先。</div>
+      <div class="hint u-mt-4" id="channel-feed-hint">拉到的价只在该渠道的调用上生效；手填的价仍然优先。</div>
     </div>
 
     <!-- 当前模型的价格卡片：切换模型时内容跟着变 -->
@@ -610,10 +610,10 @@ function renderApiSection(c) {
       <div class="pc-note" id="pc-input-note"></div>
     </div>
 
-    <div style="display:flex;gap:8px;margin:8px 0">
+    <div class="search-options">
       <button class="btn btn-small" id="pc-price-btn">给这个模型定价</button>
       <button class="btn btn-small" id="batch-price-btn">批量自定义价格编辑</button>
-      <span class="muted" style="font-size: var(--fs-sm);align-self:center">填你的渠道实付价（覆盖官方价）；也可为多个模型分别设定</span>
+      <span class="muted u-small-center">填你的渠道实付价（覆盖官方价）；也可为多个模型分别设定</span>
     </div>
     </details>
 
@@ -674,26 +674,26 @@ function renderSearchSection(c) {
     </div>
     <div class="field">
       <label for="cfg-search-test-query">测试搜索（普通查询或梗词都行，看实际走了哪些源）</label>
-      <div style="display:flex;gap:8px;align-items:center">
-        <input type="text" id="cfg-search-test-query" placeholder="例如：上海天气 / 某个梗" style="flex:1" maxlength="120" />
+      <div class="u-row-center">
+        <input type="text" id="cfg-search-test-query" placeholder="例如：上海天气 / 某个梗" class="u-flex" maxlength="120" />
         <button class="btn btn-small" id="cfg-search-test-btn" type="button">测试</button>
       </div>
-      <div class="checkbox-row" style="margin-top:6px"><input type="checkbox" id="cfg-search-test-meme" checked />
+      <div class="checkbox-row u-mt-6"><input type="checkbox" id="cfg-search-test-meme" checked />
         <label for="cfg-search-test-meme">按梗查询强制补充（即使查询里没有“梗/抖音”也走 B 站/搜狗/站内限定）</label></div>
       <div class="hint" id="cfg-search-test-result">还没有测试。</div>
     </div>
-    <div class="field" id="custom-provider-manage" style="${prov.startsWith('custom:') ? '' : 'display:none'}">
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <div class="field" id="custom-provider-manage" ${prov.startsWith('custom:') ? '' : 'hidden'}>
+      <div class="u-row-wrap">
         <button class="btn btn-small" id="test-search-provider-btn">测试这个搜索服务</button>
         <button class="btn btn-small btn-danger" id="del-search-provider-btn">删除这个搜索服务</button>
-        <span id="search-provider-action-hint" class="muted" style="font-size: var(--fs-sm)"></span>
+        <span id="search-provider-action-hint" class="muted u-sm"></span>
       </div>
     </div>
-    <div class="field" id="bing-search-fields" style="${prov === 'bing' ? '' : 'display:none'}"><label>搜索地址（高级：可替换为兼容 Bing 结果格式的引擎）</label><input type="text" id="cfg-searchurl" value="${esc(c.webSearch?.searchUrl || 'https://cn.bing.com/search')}" /></div>
-    <div class="field-row" id="deepseek-search-fields" style="${prov === 'deepseek' ? '' : 'display:none'}">
+    <div class="field" id="bing-search-fields" ${prov === 'bing' ? '' : 'hidden'}><label>搜索地址（高级：可替换为兼容 Bing 结果格式的引擎）</label><input type="text" id="cfg-searchurl" value="${esc(c.webSearch?.searchUrl || 'https://cn.bing.com/search')}" /></div>
+    <div class="field-row" id="deepseek-search-fields" ${prov === 'deepseek' ? '' : 'hidden'}>
       <div class="field"><label>DeepSeek 搜索 API Key（留空用环境变量 DEEPSEEK_API_KEY）</label>
-        <div style="display:flex;gap:8px">
-          <input type="password" id="cfg-ds-searchkey" value="${esc(c.webSearch?.deepseek?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" style="flex:1" />
+        <div class="u-row">
+          <input type="password" id="cfg-ds-searchkey" value="${esc(c.webSearch?.deepseek?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" class="u-flex" />
           <button class="btn btn-small" id="cfg-ds-searchkey-toggle" type="button">显示</button>
         </div></div>
       <div class="field"><label>模型（旧 Responses 兜底用）</label><input type="text" id="cfg-ds-searchmodel" value="${esc(c.webSearch?.deepseek?.model || 'deepseek-v4-flash')}" /></div>
@@ -701,10 +701,10 @@ function renderSearchSection(c) {
       <div class="field"><label class="checkbox-row"><input type="checkbox" id="cfg-ds-needcontent" ${c.webSearch?.deepseek?.needContent === true ? 'checked' : ''} />
         <span>额外返回正文 content（更费 token）</span></label></div>
     </div>
-    <div class="field-row" id="zhipu-search-fields" style="${prov === 'zhipu' ? '' : 'display:none'}">
+    <div class="field-row" id="zhipu-search-fields" ${prov === 'zhipu' ? '' : 'hidden'}>
       <div class="field"><label>智谱 API Key（留空用环境变量 ZHIPU_API_KEY）</label>
-        <div style="display:flex;gap:8px">
-          <input type="password" id="cfg-zhipu-key" value="${esc(c.webSearch?.zhipu?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" style="flex:1" />
+        <div class="u-row">
+          <input type="password" id="cfg-zhipu-key" value="${esc(c.webSearch?.zhipu?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" class="u-flex" />
           <button class="btn btn-small" id="cfg-zhipu-key-toggle" type="button">显示</button>
         </div></div>
       <div class="field"><label>搜索引擎</label>
@@ -715,46 +715,46 @@ function renderSearchSection(c) {
           <option value="search_pro_quark" ${c.webSearch?.zhipu?.engine === 'search_pro_quark' ? 'selected' : ''}>夸克版 ¥0.05/次</option>
         </select></div>
     </div>
-    <div class="field" id="bocha-search-fields" style="${prov === 'bocha' ? '' : 'display:none'}">
+    <div class="field" id="bocha-search-fields" ${prov === 'bocha' ? '' : 'hidden'}>
       <label>博查 API Key</label>
-      <div style="display:flex;gap:8px">
-        <input type="password" id="cfg-bocha-key" value="${esc(c.webSearch?.bocha?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" style="flex:1" />
+      <div class="u-row">
+        <input type="password" id="cfg-bocha-key" value="${esc(c.webSearch?.bocha?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" class="u-flex" />
         <button class="btn btn-small" id="cfg-bocha-key-toggle" type="button">显示</button>
       </div></div>
-    <div class="field" id="baidu-search-fields" style="${prov === 'baidu' ? '' : 'display:none'}">
+    <div class="field" id="baidu-search-fields" ${prov === 'baidu' ? '' : 'hidden'}>
       <label>百度千帆 API Key（留空用环境变量 BAIDU_SEARCH_API_KEY）</label>
-      <div style="display:flex;gap:8px">
-        <input type="password" id="cfg-baidu-key" value="${esc(c.webSearch?.baidu?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" style="flex:1" />
+      <div class="u-row">
+        <input type="password" id="cfg-baidu-key" value="${esc(c.webSearch?.baidu?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" class="u-flex" />
         <button class="btn btn-small" id="cfg-baidu-key-toggle" type="button">显示</button>
       </div></div>
-    <div class="field" id="metaso-search-fields" style="${prov === 'metaso' ? '' : 'display:none'}">
+    <div class="field" id="metaso-search-fields" ${prov === 'metaso' ? '' : 'hidden'}>
       <label>秘塔 API Key（可选，留空用官方免费额度 / 环境变量 METASO_API_KEY）</label>
-      <div style="display:flex;gap:8px">
-        <input type="password" id="cfg-metaso-key" value="${esc(c.webSearch?.metaso?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" style="flex:1" />
+      <div class="u-row">
+        <input type="password" id="cfg-metaso-key" value="${esc(c.webSearch?.metaso?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" class="u-flex" />
         <button class="btn btn-small" id="cfg-metaso-key-toggle" type="button">显示</button>
       </div></div>
-    <div class="field" id="doubao-search-fields" style="${prov === 'doubao' ? '' : 'display:none'}">
+    <div class="field" id="doubao-search-fields" ${prov === 'doubao' ? '' : 'hidden'}>
       <label>豆包搜索 API Key（火山 Agent Plan 搜索服务 Key / 环境变量 DOUBAO_SEARCH_API_KEY）</label>
-      <div style="display:flex;gap:8px">
-        <input type="password" id="cfg-doubao-key" value="${esc(c.webSearch?.doubao?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" style="flex:1" />
+      <div class="u-row">
+        <input type="password" id="cfg-doubao-key" value="${esc(c.webSearch?.doubao?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" class="u-flex" />
         <button class="btn btn-small" id="cfg-doubao-key-toggle" type="button">显示</button>
       </div></div>
-    <div class="field" id="tavily-search-fields" style="${prov === 'tavily' ? '' : 'display:none'}">
+    <div class="field" id="tavily-search-fields" ${prov === 'tavily' ? '' : 'hidden'}>
       <label>Tavily API Key（免费档 1000 次/月 / 环境变量 TAVILY_API_KEY）</label>
-      <div style="display:flex;gap:8px">
-        <input type="password" id="cfg-tavily-key" value="${esc(c.webSearch?.tavily?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" style="flex:1" />
+      <div class="u-row">
+        <input type="password" id="cfg-tavily-key" value="${esc(c.webSearch?.tavily?.hasApiKey ? '******' : '')}" placeholder="输入新 Key 可替换；留空保持不变" autocomplete="new-password" class="u-flex" />
         <button class="btn btn-small" id="cfg-tavily-key-toggle" type="button">显示</button>
       </div>
-      <div class="field" style="margin-top:8px"><label>搜索深度</label>
+      <div class="field u-mt-8"><label>搜索深度</label>
         <select id="cfg-tavily-depth">
           <option value="basic" ${(c.webSearch?.tavily?.searchDepth || 'basic') === 'basic' ? 'selected' : ''}>basic（快、便宜）</option>
           <option value="advanced" ${c.webSearch?.tavily?.searchDepth === 'advanced' ? 'selected' : ''}>advanced（更深、更贵）</option>
         </select></div></div>
-    <div class="field" id="aggregate-search-fields" style="${prov === 'aggregate' ? '' : 'display:none'}">
+    <div class="field" id="aggregate-search-fields" ${prov === 'aggregate' ? '' : 'hidden'}>
       <label>聚合源列表（逗号分隔，按优先级排序；可选 tavily / doubao / bing / so360 / sogou / bilibili / baidu / zhipu / bocha / metaso，选中的源需已配好 Key，so360/sogou/bilibili/bing 不需要）</label>
-      <input type="text" id="cfg-aggregate-sources" value="${esc((c.webSearch?.aggregate?.sources || ['tavily', 'doubao', 'bing']).join(','))}" placeholder="tavily,doubao,bing" style="flex:1" />
+      <input type="text" id="cfg-aggregate-sources" value="${esc((c.webSearch?.aggregate?.sources || ['tavily', 'doubao', 'bing']).join(','))}" placeholder="tavily,doubao,bing" class="u-flex" />
       <label>每源结果条数（2~6）</label>
-      <input type="number" id="cfg-aggregate-count" min="2" max="6" value="${esc(c.webSearch?.aggregate?.count || 4)}" style="width:100px" />
+      <input type="number" id="cfg-aggregate-count" min="2" max="6" value="${esc(c.webSearch?.aggregate?.count || 4)}" class="u-w-100" />
     </div>
 
     <h3>添加自定义搜索服务</h3>
@@ -768,19 +768,19 @@ function renderSearchSection(c) {
         </select></div>
     </div>
     <div class="field"><label>接口地址 / 搜索页地址</label>
-      <input type="text" id="new-sp-baseurl" placeholder="JSON 类型：https://your-search.example.com/search；网页类型：https://your-searx.example.com/search" style="width:100%" /></div>
+      <input type="text" id="new-sp-baseurl" placeholder="JSON 类型：https://your-search.example.com/search；网页类型：https://your-searx.example.com/search" class="u-full" /></div>
     <div class="field-row">
       <div class="field"><label>API Key（可选）</label>
-        <div style="display:flex;gap:8px">
-          <input type="password" id="new-sp-apikey" placeholder="多数自建服务留空即可" autocomplete="new-password" style="flex:1" />
+        <div class="u-row">
+          <input type="password" id="new-sp-apikey" placeholder="多数自建服务留空即可" autocomplete="new-password" class="u-flex" />
           <button class="btn btn-small" id="new-sp-apikey-peek" type="button">显示</button>
         </div></div>
       <div class="field"><label>模型名（可选）</label>
         <input type="text" id="new-sp-model" placeholder="Responses API 风格才需要" /></div>
     </div>
-    <div style="display:flex;gap:8px;align-items:center;margin:8px 0">
+    <div class="search-inline">
       <button class="btn btn-small" id="add-search-provider-btn">＋ 添加并选中</button>
-      <span id="add-search-provider-hint" class="muted" style="font-size: var(--fs-sm)"></span>
+      <span id="add-search-provider-hint" class="muted u-sm"></span>
     </div>
   `;
 }
@@ -804,10 +804,10 @@ function renderMemorySettingsSection(c) {
     </div>
     <div class="checkbox-row"><input type="checkbox" id="cfg-mem-usechat" ${useChat ? 'checked' : ''} />
       <label for="cfg-mem-usechat">使用与聊天机器人相同的模型</label></div>
-    <div id="mem-model-box" style="${useChat ? 'display:none' : ''}">
+    <div id="mem-model-box" ${useChat ? 'hidden' : ''}>
       <div class="field"><label>记忆整理模型（点击选择）</label>
-        <div style="display:flex;gap:8px">
-          <input type="text" id="cfg-mem-model-pick" readonly placeholder="点击选择模型" value="${esc(currentDisplay)}" style="flex:1;cursor:pointer" />
+        <div class="u-row">
+          <input type="text" id="cfg-mem-model-pick" readonly placeholder="点击选择模型" value="${esc(currentDisplay)}" class="u-flex-action" />
         </div>
         <div class="hint" id="mem-model-hint">${selP ? `当前：${esc(selP.displayName)} @ ${esc(selP.baseURL)}` : '尚未选择专用模型'}</div>
         <input type="hidden" id="cfg-mem-provider" value="${esc(mem.provider || '')}" />
@@ -816,7 +816,7 @@ function renderMemorySettingsSection(c) {
     </div>
     <div class="field"><label>整理冷却时间（毫秒）</label><input type="number" id="cfg-mem-interval" min="1800000" step="600000" value="${esc(mem.consolidateMinIntervalMs ?? 21600000)}" /></div>
     <div class="hint">条数超过阈值且距上次整理超过该冷却时间后，才会在运行结束后后台整理。默认 6 小时（21600000 毫秒）。</div>
-    <div class="field-row" style="align-items:start">
+    <div class="field-row u-align-start">
       <div class="field"><label>发现新人的最少发言条数</label>
         <input type="number" id="cfg-mem-discover-min" min="1" max="500" value="${esc(mem.discoverMinMessages ?? 20)}" /></div>
       <div class="field"><label>单次最多发现几人</label>
@@ -838,7 +838,7 @@ function renderMemorySettingsSection(c) {
     <div class="checkbox-row"><input type="checkbox" id="cfg-mem-cross-scope-shared" ${mem.crossScopeSharedContext === true ? 'checked' : ''} />
       <label for="cfg-mem-cross-scope-shared">群聊与私聊共用最近上下文（默认关）</label></div>
     <div class="hint">打开后，机器人在任意群或私聊里都能看到其他群/好友的最近消息与最多 3 份交接（消息会标「群 &lt;群号&gt;」或「与 &lt;QQ&gt;」）。这会把 A 群/好友的话带到 B 的对话里，隐私边界最大、也更费 token；写入、发送目标和人物印象可见性都不变。打开这个后，上面的「所有私聊共用」已经包含在内，不必再开。</div>
-    <div class="field-row" style="align-items:start">
+    <div class="field-row u-align-start">
       <div class="field"><label for="cfg-mem-max-per-person">每人最多保留印象（条）</label>
         <input type="number" id="cfg-mem-max-per-person" min="5" max="200" value="${esc(mem.maxImpressionsPerPerson ?? 50)}" />
         <div class="hint">5–200，默认 50；控制台手写的印象永远保留，不会被这个上限删掉。</div></div>
@@ -910,12 +910,12 @@ function renderTimeRuleEditor() {
 function renderAllowSection(c) {
   return `
     <h3 id="settings-allow">聊天白名单</h3>
-    <div class="hint" style="margin-bottom:10px">白名单为空时机器人不会在任何群聊/私聊内运行。</div>
+    <div class="hint u-mb-10">白名单为空时机器人不会在任何群聊/私聊内运行。</div>
     <div class="field"><label>从 QQ 账号直接勾选</label>
-      <div style="display:flex;gap:8px">
+      <div class="u-row">
         <button class="btn btn-small" id="pick-groups-btn">选择群</button>
         <button class="btn btn-small" id="pick-friends-btn">选择好友</button>
-        <span id="pick-result" class="muted" style="align-self:center"></span>
+        <span id="pick-result" class="muted u-self-center"></span>
       </div></div>
     <div class="field-row">
       <div class="field"><label>允许的群号（逗号分隔）</label><input type="text" id="cfg-allowgroups" value="${esc((c.allow.groups || []).join(','))}" /></div>
@@ -972,7 +972,7 @@ function syncThinkingUi(url, paramsOverride, splitOverride) {
   const splitNote = document.getElementById('thinking-split-note');
   if (splitNote) splitNote.innerHTML = split ? rows.note : '';
   const defRow = document.getElementById('cfg-thinking-default-row');
-  if (defRow) defRow.style.display = split ? 'none' : 'flex';
+  if (defRow) defRow.hidden = split;
   const hint = document.getElementById('thinking-hint');
   if (hint) hint.textContent = thinkingHintText(fake);
   const seg = document.getElementById('thinking-seg');
@@ -992,7 +992,7 @@ function syncThinkingUi(url, paramsOverride, splitOverride) {
         && hostOfUrl(fake.api.thinkingProbe.baseUrl) === urlHost);
     if (!probeAlive) {
       state.lastProbeNote = '';
-      noteNode.style.display = 'none';
+      noteNode.hidden = true;
     }
   }
 }
@@ -1023,7 +1023,7 @@ function thinkingSegHtml(c) {
   const rawNow = currentThinkingRaw(c);
   const isPerPurpose = Boolean(rawNow && typeof rawNow === 'object' && !Array.isArray(rawNow));
   if (stops.length < 2 && !isPerPurpose) {
-    return `<div class="hint" style="margin:2px 0 0">${service && service.canDisable === false
+    return `<div class="hint u-caption">${service && service.canDisable === false
       ? '这条渠道没有可调的思考档位（该服务不支持调整/关闭思考）。'
       : '未实测：先点「测试思考能力」探明可用档位，或用下方「额外请求参数」自定义。'}</div>`;
   }
@@ -1031,7 +1031,7 @@ function thinkingSegHtml(c) {
     ? rawNow
     : (stops.includes('off') ? 'off' : stops[0]);
   const tips = isPerPurpose
-    ? `<div class="hint" style="margin:2px 0 0">当前为按用途分别设置（${esc(Object.entries(rawNow).map(([k, v3]) => `${k}=${v3}`).join(' / '))}）；勾下面的「聊天单独设档」可继续按用途调整，或点档位改为统一值。</div>`
+    ? `<div class="hint u-caption">当前为按用途分别设置（${esc(Object.entries(rawNow).map(([k, v3]) => `${k}=${v3}`).join(' / '))}）；勾下面的「聊天单独设档」可继续按用途调整，或点档位改为统一值。</div>`
     : '';
   return `${tips}${renderThinkingSeg('thinking-seg', stops, cur, service, false)}`;
 }
@@ -1074,30 +1074,30 @@ function renderMessageTypesSection(c) {
   const visionOn = c.api?.vision !== false;
   return `
     <h3 id="settings-message-types">消息类型</h3>
-    <div class="hint" style="margin-bottom:8px">按类型决定机器人<b>读不读</b>这类内容。关掉不影响消息进聊天记录，
+    <div class="hint u-mb-8">按类型决定机器人<b>读不读</b>这类内容。关掉不影响消息进聊天记录，
       只是不让它进提示词、不进模型 —— 省的是 token 与上下文窗口。
       （合并转发那条要注意：<b>展开后的文本就是存档里的那一行</b>，关掉后存档与控制台里留的是占位符，
       等内容被按需读取时才补上。）</div>
     <div class="checkbox-row"><input type="checkbox" id="cfg-expand-forward" ${mt.expandForward !== false ? 'checked' : ''} />
       <label for="cfg-expand-forward">自动展开合并转发 / 聊天记录卡片</label></div>
-    <div class="hint" style="margin-left:26px">关掉后正文只留一行占位符，模型需要时自己调 read_forward 展开；
+    <div class="hint settings-indent">关掉后正文只留一行占位符，模型需要时自己调 read_forward 展开；
       <b>被 @ 的那条仍会自动展开</b>。一条 20 条的记录展开后是几千字符，还会跟着进存档和之后每一轮的上下文。</div>
-    <div class="checkbox-row" style="margin-top:8px"><input type="checkbox" id="cfg-mt-images" ${mt.images !== false ? 'checked' : ''} />
+    <div class="checkbox-row u-mt-8"><input type="checkbox" id="cfg-mt-images" ${mt.images !== false ? 'checked' : ''} />
       <label for="cfg-mt-images">查看消息里的图片与表情包</label></div>
-    <div class="hint" style="margin-left:26px">关掉后看图工具（get_message_images）从工具表摘掉，提示词改成"看不到图片内容"；
+    <div class="hint settings-indent">关掉后看图工具（get_message_images）从工具表摘掉，提示词改成"看不到图片内容"；
       消息本身照常存档。<b>视频画面也依赖这个工具</b>，关掉后视频只保留声音。
       表情包的<b>自动收藏</b>由「聊天设置 → 表情包」里的收藏开关单独控制，不受这里影响。</div>
-    <div class="checkbox-row" style="margin-top:8px"><input type="checkbox" id="cfg-mt-stickers" ${mt.stickers !== false ? 'checked' : ''} />
+    <div class="checkbox-row u-mt-8"><input type="checkbox" id="cfg-mt-stickers" ${mt.stickers !== false ? 'checked' : ''} />
       <label for="cfg-mt-stickers">查看表情库里没备注的图</label></div>
-    <div class="hint" style="margin-left:26px">只影响"看"：按备注名发送表情（send_sticker）不受影响；
+    <div class="hint settings-indent">只影响"看"：按备注名发送表情（send_sticker）不受影响；
       关掉后 get_sticker_image 从工具表摘掉，模型只能按备注名挑选。</div>
-    <div class="hint" style="margin-top:8px">以上两项叠加在「模型 API」页的「图片输入」开关之上 —— 当前<b>${visionOn ? '开' : '关'}</b>
+    <div class="hint u-mt-8">以上两项叠加在「模型 API」页的「图片输入」开关之上 —— 当前<b>${visionOn ? '开' : '关'}</b>
       （关掉时看图工具会一律摘掉，这里的两项不起作用）。</div>
-    <div class="checkbox-row" style="margin-top:8px"><input type="checkbox" id="cfg-video-frames" ${mt.videoFrames !== false ? 'checked' : ''} />
+    <div class="checkbox-row u-mt-8"><input type="checkbox" id="cfg-video-frames" ${mt.videoFrames !== false ? 'checked' : ''} />
       <label for="cfg-video-frames">查看视频画面（抽 4 帧拼 2×2）</label></div>
-    <div class="hint" style="margin-left:26px">关掉后视频只剩声音（get_message_audio 转写），
+    <div class="hint settings-indent">关掉后视频只剩声音（get_message_audio 转写），
       省一次抽帧和一次视觉调用；提示词会同步改成"你只能拿到声音"。</div>
-    <div class="field" style="margin-top:8px"><label for="cfg-mt-enrich-timeout">入站富化等待上限（毫秒）</label>
+    <div class="field u-mt-8"><label for="cfg-mt-enrich-timeout">入站富化等待上限（毫秒）</label>
       <input type="number" id="cfg-mt-enrich-timeout" min="200" max="15000" step="100" value="${esc(Number(mt.enrichTimeoutMs) > 0 ? Number(mt.enrichTimeoutMs) : 5000)}" />
       <div class="hint">解析引用、@昵称、合并转发等后台处理的总预算，默认 5000。弱网/慢下载时调大，但会延后该会话后续消息的放行。</div></div>`;
 }
@@ -1106,7 +1106,7 @@ function renderMuteSection(c) {
   const m = c.mute || {};
   return `
     <h3 id="settings-mute">主动禁言</h3>
-    <div class="hint" style="margin-bottom:10px">这是机器人自己的脾气，不是管理员命令通道：只有它觉得自己被本轮群友冒犯时才可能动手。
+    <div class="hint u-mb-10">这是机器人自己的脾气，不是管理员命令通道：只有它觉得自己被本轮群友冒犯时才可能动手。
       默认关闭；开启后也建议先保持「试运行」，观察判断是否准确。目标必须在本轮触发消息里、只能是普通群成员，
       群主/管理员/主人和机器人都不能动；单次时长、同一人冷却、每群每日次数都在工具层硬夹。</div>
     <div class="checkbox-row"><input type="checkbox" id="cfg-mute-enabled" ${m.enabled === true ? 'checked' : ''} />
@@ -1146,7 +1146,7 @@ function renderTokenSaverSection(c) {
     </tr>`).join('');
   return `
     <h3 id="settings-token-saver">Token 节省</h3>
-    <div class="hint" style="margin-bottom:8px">开启后只给下面这些项<b>夹上限</b>，不改写你在各分区填的值 —— 关掉立刻恢复原样。
+    <div class="hint u-mb-8">开启后只给下面这些项<b>夹上限</b>，不改写你在各分区填的值 —— 关掉立刻恢复原样。
       每次模型调用的固定底（系统提示 + 工具定义，约 1.2 万-1.5 万 token）不受此影响，
       想再省就配合「聊天设置」的响应概率与「搜索服务 / 图片输入」开关。</div>
     <label class="radio-row"><input type="radio" name="token-saver-mode" value="off" ${mode === 'off' ? 'checked' : ''} />
@@ -1160,7 +1160,7 @@ function renderTokenSaverSection(c) {
     ${rows
       ? `<div class="table-wrap"><table class="usage-table"><thead><tr><th>项目</th><th>你的设置</th><th>当前生效</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : '<div class="hint">正在读取生效值…（刷新页面后显示）</div>'}
-    <div class="hint" style="margin-top:8px">改完点底部「保存设置」生效；效果在「用量」页按天看得到。</div>`;
+    <div class="hint u-mt-8">改完点底部「保存设置」生效；效果在「用量」页按天看得到。</div>`;
 }
 
 function renderDesktopSection(c) {
@@ -1168,25 +1168,25 @@ function renderDesktopSection(c) {
     <h3>控制台安全</h3>
     <div class="field-row">
       <div class="field"><label>当前 Token</label>
-        <div style="display:flex;gap:8px">
-          <input type="password" id="cfg-console-token-current" autocomplete="current-password" style="flex:1"
+        <div class="u-row">
+          <input type="password" id="cfg-console-token-current" autocomplete="current-password" class="u-flex"
             placeholder="${c.server?.hasToken ? '输入当前 Token' : '当前未设置 Token'}" />
           <button class="btn btn-small" id="cfg-console-token-current-peek" type="button">显示</button>
         </div></div>
       <div class="field"><label>新 Token</label>
-        <div style="display:flex;gap:8px">
-          <input type="password" id="cfg-console-token-new" autocomplete="new-password" style="flex:1"
+        <div class="u-row">
+          <input type="password" id="cfg-console-token-new" autocomplete="new-password" class="u-flex"
             placeholder="16-128 位字母、数字或 . _ ~ -" />
           <button class="btn btn-small" id="cfg-console-token-new-peek" type="button">显示</button>
         </div></div>
       <div class="field"><label>确认新 Token</label>
-        <div style="display:flex;gap:8px">
-          <input type="password" id="cfg-console-token-confirm" autocomplete="new-password" style="flex:1"
+        <div class="u-row">
+          <input type="password" id="cfg-console-token-confirm" autocomplete="new-password" class="u-flex"
             placeholder="再次输入新 Token" />
           <button class="btn btn-small" id="cfg-console-token-confirm-peek" type="button">显示</button>
         </div></div>
     </div>
-    <div style="display:flex;gap:10px;align-items:center;margin-bottom:18px">
+    <div class="settings-title-row">
       <button type="button" class="btn btn-small" id="change-console-token-btn">更新控制台 Token</button>
       <span class="hint" id="console-token-result">更新后旧 Token 和其他已登录会话立即失效。</span>
     </div>
@@ -1202,21 +1202,21 @@ function renderOnebotSection(c) {
   const windowMin = Math.max(0, Math.round(Number(c.onebot?.catchupReplyWindowMs ?? 30 * 60 * 1000) / 60000));
   return `
     <h3 id="settings-onebot">外部 OneBot v11 服务</h3>
-    <div class="hint" style="margin-bottom:10px">协议端由 Linux 运维独立管理。本服务只连接正向 WebSocket 和 HTTP API。</div>
+    <div class="hint u-mb-10">协议端由 Linux 运维独立管理。本服务只连接正向 WebSocket 和 HTTP API。</div>
     <div class="field-row">
       <div class="field"><label>WebSocket 地址（收消息）</label><input type="text" id="cfg-wsurl" value="${esc(c.onebot.wsUrl)}" /></div>
       <div class="field"><label>HTTP 地址（发消息）</label><input type="text" id="cfg-httpurl" value="${esc(c.onebot.httpUrl)}" /></div>
       <div class="field"><label>WebSocket 令牌</label>
-        <div style="display:flex;gap:8px">
+        <div class="u-row">
           <input type="password" id="cfg-obtoken" placeholder="${c.onebot.hasAccessToken ? '已保存；留空保持不变' : '未设置'}"
-            autocomplete="new-password" style="flex:1" />
+            autocomplete="new-password" class="u-flex" />
           <button class="btn btn-small" id="cfg-obtoken-toggle" type="button">显示</button>
         </div>
         <div class="hint">「显示」取回已保存的令牌明文；再点「隐藏」输入框回到空 —— 这个字段的「保持不变」就是留空。</div></div>
       <div class="field"><label>HTTP 令牌（与 WS 不同时填）</label>
-        <div style="display:flex;gap:8px">
+        <div class="u-row">
           <input type="password" id="cfg-obhttptoken" placeholder="${c.onebot.hasHttpAccessToken ? '已保存；留空保持不变' : '未设置'}"
-            autocomplete="new-password" style="flex:1" />
+            autocomplete="new-password" class="u-flex" />
           <button class="btn btn-small" id="cfg-obhttptoken-toggle" type="button">显示</button>
         </div></div>
     </div>
@@ -1243,11 +1243,11 @@ function renderOnebotSection(c) {
     <div class="settings-divider"></div>
     <h3>协议端（SnowLuma）</h3>
     <div id="snowluma-version-box" class="hint">正在读取协议端版本…</div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 6px">
+    <div class="settings-list-toolbar">
       <button type="button" class="btn btn-small" id="snowluma-check-btn">重新检查</button>
       <button type="button" class="btn btn-primary btn-small" id="snowluma-update-btn">更新协议端</button>
       <button type="button" class="btn btn-small" id="snowluma-rollback-btn">回滚到上一版</button>
-      <span class="hint muted" id="snowluma-action-note" style="margin:0"></span>
+      <span class="hint muted u-m-0" id="snowluma-action-note"></span>
     </div>
     <div class="checkbox-row"><input type="checkbox" id="cfg-snowluma-auto" ${c.autoUpdate?.snowluma?.enabled === true ? 'checked' : ''} ${containerMode ? 'disabled' : ''} />
       <label for="cfg-snowluma-auto">自动更新协议端（落后于项目基线就自动升级，每 6 小时检查一次；失败自动回滚）</label></div>
@@ -1291,8 +1291,8 @@ function openModelPicker() {
       <div class="mm-model" data-pid="${esc(p.id)}" data-model="${esc(m)}">
         <span class="mm-check">${m === state.config?.api?.model && p.id === current ? '✓' : ''}</span>
         <span>${esc(names[m] || m)}</span>
-        <span class="muted" style="font-size: var(--fs-xs)">${esc(m)}</span>
-      </div>`).join('') || '<div class="muted" style="padding:10px">该提供商下没有模型</div>';
+        <span class="muted u-xs">${esc(m)}</span>
+      </div>`).join('') || '<div class="muted u-p-10">该提供商下没有模型</div>';
     right.querySelectorAll('.mm-model').forEach((el) => {
       el.addEventListener('click', async () => {
         const pid = el.dataset.pid;
@@ -1357,7 +1357,7 @@ function openModelAddModal(baseUrl, apiKey, remoteModels) {
     body: `
       <div class="ma-toolbar">
         <input type="text" id="ma-search" placeholder="搜索模型或厂商…" autocomplete="off" />
-        <span class="muted" id="ma-count" style="font-size: var(--fs-sm);white-space:nowrap">${esc(countText)}</span>
+        <span class="muted u-small-nowrap" id="ma-count">${esc(countText)}</span>
       </div>
       <div class="ma-body ${dual ? 'dual' : 'single'}">
         ${dual ? '<div class="model-modal-left" id="ma-left"></div>' : ''}
@@ -1383,7 +1383,7 @@ function openModelAddModal(baseUrl, apiKey, remoteModels) {
       <label class="mm-model">
         <input type="checkbox" class="ma-check" value="${esc(m)}" ${added ? 'checked disabled' : ''} />
         <span class="mm-model-text">${esc(modelPart)}</span>
-        ${added ? '<span class="muted" style="font-size: var(--fs-xs)">已添加</span>' : ''}
+        ${added ? '<span class="muted u-xs">已添加</span>' : ''}
       </label>`;
   };
 
@@ -1397,7 +1397,7 @@ function openModelAddModal(baseUrl, apiKey, remoteModels) {
     const list = pool.filter(matches);
     right.innerHTML = list.length
       ? list.map(rowHtml).join('')
-      : '<div class="muted" style="padding:10px">没有匹配的模型</div>';
+      : '<div class="muted u-p-10">没有匹配的模型</div>';
     // 更新计数：显示当前筛选出来的数量
     countEl.textContent = keyword
       ? `${list.length} / ${dual ? pool.length : all.length}`
@@ -1410,9 +1410,9 @@ function openModelAddModal(baseUrl, apiKey, remoteModels) {
     left.innerHTML = vendors.length
       ? vendors.map((v) => `
           <div class="mm-prov ${v === activeVendor ? 'active' : ''}" data-vendor="${esc(v)}">
-            ${esc(v)} <span class="muted" style="font-size: var(--fs-xs)">${(groups.get(v) || []).filter(matches).length}</span>
+            ${esc(v)} <span class="muted u-xs">${(groups.get(v) || []).filter(matches).length}</span>
           </div>`).join('')
-      : '<div class="muted" style="padding:10px">没有匹配的厂商</div>';
+      : '<div class="muted u-p-10">没有匹配的厂商</div>';
     left.querySelectorAll('.mm-prov').forEach((el) => {
       el.addEventListener('click', () => {
         activeVendor = el.dataset.vendor;
@@ -1494,9 +1494,9 @@ function openModelDeleteModal() {
     right.innerHTML = p.models.map((m) => `
       <div class="mm-model" data-model="${esc(m)}">
         <span>${esc(names[m] || m)}</span>
-        <span class="muted" style="font-size: var(--fs-xs)">${esc(m)}</span>
+        <span class="muted u-xs">${esc(m)}</span>
         <button class="mm-del">删除</button>
-      </div>`).join('') || '<div class="muted" style="padding:10px">该提供商下没有模型</div>';
+      </div>`).join('') || '<div class="muted u-p-10">该提供商下没有模型</div>';
     right.querySelectorAll('.mm-model').forEach((el) => {
       el.querySelector('.mm-del').addEventListener('click', async (e) => {
         e.stopPropagation();
@@ -1604,10 +1604,10 @@ function openBlocklistModal() {
         <div class="model-modal-left" id="bl-left"></div>
         <div class="model-modal-right" id="bl-right"></div>
       </div>
-      <div class="muted" style="font-size: var(--fs-sm);flex-shrink:0;margin-top:8px">
+      <div class="muted u-small-fixed">
         勾选 = 屏蔽：被屏蔽群员的消息不存档、不触发回复、不进提示词背景。
       </div>`,
-    foot: `<span class="muted" id="bl-status" style="flex:1;text-align:left;font-size: var(--fs-sm)"></span>
+    foot: `<span class="muted settings-field-help" id="bl-status"></span>
            <button class="btn" id="bl-cancel">取消</button>
            <button class="btn btn-primary" id="bl-save">保存设置</button>`
   });
@@ -1618,7 +1618,7 @@ function openBlocklistModal() {
   const groupNames = new Map();   // 异步补群名
   function renderLeft() {
     left.innerHTML = allowIds.map((id) =>
-      `<div class="mm-prov ${id === activeGid ? 'active' : ''}" data-gid="${esc(id)}">${esc(groupNames.get(id) || id)}<div class="muted" style="font-size: var(--fs-xs)">${esc(id)}</div></div>`).join('');
+      `<div class="mm-prov ${id === activeGid ? 'active' : ''}" data-gid="${esc(id)}">${esc(groupNames.get(id) || id)}<div class="muted u-xs">${esc(id)}</div></div>`).join('');
     left.querySelectorAll('.mm-prov').forEach((el) => {
       el.addEventListener('click', () => { activeGid = el.dataset.gid; renderLeft(); loadMembers(); });
     });
@@ -1644,10 +1644,10 @@ function openBlocklistModal() {
       return `<label class="bl-member">
         <input type="checkbox" class="bl-chk" data-uid="${esc(m.userId)}" ${isBlocked(m.userId) ? 'checked' : ''} />
         <span class="bl-name">${esc(label)}</span>
-        <span class="muted" style="font-size: var(--fs-xs)">${esc(m.userId)}</span>
+        <span class="muted u-xs">${esc(m.userId)}</span>
       </label>`;
     }).join('');
-    listEl.innerHTML = rows || '<div class="empty-hint" style="padding:18px">没有匹配的群员</div>';
+    listEl.innerHTML = rows || '<div class="empty-hint u-p-18">没有匹配的群员</div>';
     listEl.querySelectorAll('.bl-chk').forEach((chkEl) => {
       chkEl.addEventListener('change', () => {
         const uid = chkEl.dataset.uid;
@@ -1675,7 +1675,7 @@ function openBlocklistModal() {
     // 快速切群时先发后到的响应会把 A 群成员画到 B 群下，勾选后写进 B 群的屏蔽名单
     // （2026-10-30 全项目审查）。用请求发出时的群号做守卫。
     const gid = activeGid;
-    right.innerHTML = '<div class="empty-hint" style="padding:18px">正在拉取群成员…</div>';
+    right.innerHTML = '<div class="empty-hint u-p-18">正在拉取群成员…</div>';
     try {
       const d = await api(`/api/groups/${gid}/members`);
       if (gid !== activeGid) return;
@@ -1687,7 +1687,7 @@ function openBlocklistModal() {
       statusEl.textContent = n ? `当前群已屏蔽 ${n} 人` : '';
     } catch (e) {
       if (gid !== activeGid) return;
-      right.innerHTML = `<div class="empty-hint" style="padding:18px">拉取失败：${esc(e.message)}（OneBot 在线才能拿到群成员列表）</div>`;
+      right.innerHTML = `<div class="empty-hint u-p-18">拉取失败：${esc(e.message)}（OneBot 在线才能拿到群成员列表）</div>`;
     }
   }
 
@@ -1720,9 +1720,9 @@ function syncPriceDialogBilling() {
   const flatRow = $('#price-dialog-flat-row');
   for (const id of ['#price-dialog-token-row', '#price-dialog-token-row-2', '#price-dialog-token-row-3']) {
     const el = $(id);
-    if (el) el.style.display = billing === 'flat' ? 'none' : '';
+    if (el) el.hidden = billing === 'flat';
   }
-  if (flatRow) flatRow.style.display = billing === 'flat' ? '' : 'none';
+  if (flatRow) flatRow.hidden = billing !== 'flat';
   const hint = $('#price-dialog-hint');
   if (hint) {
     hint.textContent = billing === 'flat'
@@ -1788,7 +1788,7 @@ function openPriceDialog({ model, vendor } = {}) {
   const result = $('#price-dialog-result');
   if (result) { result.textContent = ''; result.className = 'control-result muted'; }
   const delBtn = $('#price-dialog-delete');
-  if (delBtn) delBtn.style.display = (eff.source === 'channel' || eff.source === 'custom') ? '' : 'none';
+  if (delBtn) delBtn.hidden = !((eff.source === 'channel' || eff.source === 'custom'));
   if (!dlg.open) dlg.showModal();
 }
 

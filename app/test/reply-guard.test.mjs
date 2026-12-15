@@ -474,3 +474,26 @@ test('手动唤醒带 wakeNote（见闻/提醒）时，提醒必须进模型上�
   assert.match(content, /测试视频/);
   assert.deepEqual(f.sent, ['我分享一个视频']);
 });
+
+test('私聊明确暂停时不调用模型或兜底；下一轮新问题照常回答', async (t) => {
+  const f = fixture(t);
+  f.append('1001', '先别回，我还没写完', { senderId: '2' });
+  await f.wake();
+  assert.equal(f.bodies.length, 0);
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.lastSession()?.replyCorrection, 'skipped');
+  assert.equal(f.store.unreadCount('private:2'), 0);
+  f.append('1002', '现在可以回了，选哪个？', { senderId: '2' });
+  f.responses.push(f.sendReply('第二个'), f.textReply(''));
+  await f.wake();
+  assert.deepEqual(f.sent, ['第二个']);
+});
+
+test('群里明确点名暂停时也不触发纠正或固定兜底', async (t) => {
+  const f = fixture(t, { group: true });
+  f.append('1003', '@bot 先别回复', { mentionsSelf: true });
+  await f.wake();
+  assert.equal(f.bodies.length, 0);
+  assert.deepEqual(f.sent, []);
+  assert.equal(f.lastSession()?.replyCorrection, 'skipped');
+});

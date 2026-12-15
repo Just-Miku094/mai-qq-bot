@@ -68,12 +68,12 @@ import { api } from './core/api.js';
           <small id="experiment-tool-scheduler-state">读取中…</small>
           <small>仅并行明确只读工具；发送/写入仍串行。关闭后工具 schema、执行顺序和 finish 行为均回到当前实现。</small>
         </span>
-        <span class="settings-actions" style="margin:0;align-items:center">
-          <label class="field" style="margin:0;min-width:110px">
+        <span class="settings-actions u-label-row">
+          <label class="field scheduler-field">
             <span class="muted">只读并发</span>
-            <input id="cfg-tool-scheduler-pilot-parallel" type="number" min="2" max="8" step="1" style="width:64px" />
+            <input id="cfg-tool-scheduler-pilot-parallel" type="number" min="2" max="8" step="1" class="scheduler-count" />
           </label>
-          <label class="checkbox-row" style="margin:0">
+          <label class="checkbox-row u-m-0">
             <input type="checkbox" id="cfg-tool-scheduler-pilot-enabled" />
             <span>启用</span>
           </label>

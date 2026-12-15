@@ -1,0 +1,486 @@
+/* ══════════════════════════════════════════════════════════════════════════════
+   外观 v6（2026-12-09）：星喵 · 双态灵动舱（移动端原生重构 + PC 宽屏灵动岛 & 专注工作台）
+   ──────────────────────────────────────────────────────────────────────────────
+   设计要点：
+     · 手机端（≤900px / ≤760px）：彻底取消旧版 300px+ 三层堆叠顶栏，改为 54px 单行灵动岛
+       + 底部悬浮液态玻璃 5 键导航坞 + Bento 全模块底部抽屉 + 全域主从全屏钻取 + 宽松卡片呼吸感；
+     · PC 端（≥901px）：顶栏从右上角绝对悬浮遮挡改为工作区顶部的全宽悬浮灵动状态栏，
+       左置动态面包屑、中置可点击遥测胶囊、右置「专注宽屏（Zen Mode，Alt+Z）」与 AI 娘切换；
+     · 严格遵守既有 CSS 测试锚点：不动 glass token 块、不写死 .2s ease、不出现 --glass-bright
+       或直写 url()、所有 hover 位移均门控在 (hover: hover) and (pointer: fine)。
+   ══════════════════════════════════════════════════════════════════════════════ */
+
+body {
+  height: 100vh;
+  height: 100dvh;
+}
+
+/* ── 1. 通用互动与抽屉基础 ── */
+button.aichan-hero-art {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.aichan-sheet-grabber {
+  display: none;
+  justify-content: center;
+  padding: 2px 0 8px;
+}
+.aichan-sheet-grabber span {
+  width: 38px;
+  height: 4px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--muted) 42%, transparent);
+}
+
+.aichan-sheet-backdrop,
+.ac6-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 105;
+  background: rgba(8, 12, 22, .42);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: overlayIn var(--dur-overlay) var(--ease-out-quart);
+}
+.aichan-sheet-backdrop.hidden,
+.ac6-sheet-backdrop.hidden,
+.ac6-sheet.hidden {
+  display: none !important;
+}
+
+/* 移动端专属节点默认桌面隐藏 */
+.ac6-mob-title-btn,
+.ac6-bottom-dock,
+.ac6-detail-backbar,
+.ac6-peer-switch {
+  display: none;
+}
+
+/* ── 2. PC 宽屏灵动工作台（≥901px）── */
+@media (min-width: 901px) {
+  .aichan-sheet-backdrop { display: none !important; }
+
+  #topbar {
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 12px;
+    min-height: 52px;
+    padding: 8px 16px;
+  }
+
+  /* 液态玻璃下不再把顶栏绝对定位压在正文右上角，改为工作区顶部的独立悬浮灵动岛 */
+  html[data-glass='liquid'] #topbar {
+    position: relative;
+    top: auto;
+    right: auto;
+    max-width: none;
+    margin: 4px 12px 0;
+    border-radius: var(--r-card);
+    z-index: 40;
+  }
+  html[data-glass='liquid'] .overview-pane,
+  html[data-glass='liquid'] .control-pane,
+  html[data-glass='liquid'] .asset-pane,
+  html[data-glass='liquid'] .usage-pane,
+  html[data-glass='liquid'] .plugins-pane,
+  html[data-glass='liquid'] .detail-pane {
+    padding-top: 20px;
+  }
+  html[data-glass='liquid'] #view-settings .settings-pane {
+    padding-top: 20px;
+    padding-bottom: 0;
+  }
+  html[data-glass='liquid'] #banner:not(.hidden) {
+    margin-top: 8px;
+  }
+
+  .ac6-pc-breadcrumb {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 0 1 auto;
+    padding-right: 4px;
+  }
+  .ac6-crumb-ico {
+    width: 28px;
+    height: 28px;
+    border-radius: calc(9px * var(--r-scale));
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    background: var(--accent-soft);
+    color: var(--accent);
+    border: 1px solid var(--accent-border);
+  }
+  .ac6-crumb-title {
+    font-size: var(--fs-md);
+    font-weight: 650;
+    color: var(--text);
+    white-space: nowrap;
+  }
+  .ac6-crumb-sep {
+    color: var(--faint);
+    flex: 0 0 auto;
+  }
+  .ac6-crumb-sub {
+    font-size: var(--fs-xs);
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 200px;
+  }
+
+  #topbar .top-status {
+    flex: 1 1 auto;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    overflow: hidden;
+    gap: 6px;
+  }
+  #topbar .top-status > .muted {
+    font-size: var(--fs-xs);
+    padding: 4px 10px;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #topbar .ac6-telemetry-link {
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .ac6-zen-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border-radius: var(--r-pill);
+    padding: 0 11px;
+    height: 30px;
+    font-size: var(--fs-xs);
+  }
+  .ac6-zen-btn.is-on {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .ac6-zen-ico {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  /* 主从分栏比例更舒展 */
+  .list-pane {
+    width: clamp(288px, 23vw, 344px);
+  }
+
+  /* 专注宽屏态（Alt+Z）：侧栏极简化 + 角落立绘静默退让 + 居中舒适阅读幅宽 */
+  html[data-ac6-zen='1'] #sidebar:not([data-side-open]) {
+    width: var(--side-w-rail);
+  }
+  html[data-ac6-zen='1'] #sidebar:not([data-side-open]) .tab-label,
+  html[data-ac6-zen='1'] #sidebar:not([data-side-open]) .side-title {
+    opacity: 0;
+  }
+  html[data-ac6-zen='1'] #sidebar:not([data-side-open]) .side-pill {
+    right: auto;
+    width: 42px;
+  }
+  html[data-ac6-zen='1'] #sidebar:not([data-side-open]) .side-pill-bar {
+    display: none;
+  }
+  html[data-ac6-zen='1'] #sidebar:not([data-side-open]) .side-foot {
+    flex-direction: column;
+    align-items: flex-start;
+    min-width: 0;
+    gap: 8px;
+    padding-left: 5px;
+  }
+  html[data-ac6-zen='1'] #sidebar:not([data-side-open]) .side-foot .runtime-control,
+  html[data-ac6-zen='1'] #sidebar:not([data-side-open]) .side-foot #pause-btn {
+    display: none;
+  }
+  /* 浮窗挂在 body 上，按钮在缩放后的 #shell 内。滚动到右下角时也要能直接点击。 */
+  html:not([data-ac6-zen='1']) body:has(> .aichan-dock:not(.is-minimized)) #view-overview .setup-action {
+    margin-inline-end: calc(112px / var(--zoom, 1));
+  }
+  html[data-ac6-zen='1'] .aichan-dock {
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+  html[data-ac6-zen='1'] .overview-pane > *,
+  html[data-ac6-zen='1'] .control-pane > *,
+  html[data-ac6-zen='1'] .usage-pane > * {
+    max-width: 1220px;
+    margin-inline: auto;
+    width: 100%;
+  }
+}
+
+@media (max-width: 1200px) and (min-width: 901px) {
+  .ac6-crumb-sep,
+  .ac6-crumb-sub,
+  #search-count-label {
+    display: none;
+  }
+}
+
+/* ── 3. 底部弹簧抽屉组件（#ac6-nav-sheet / #ac6-status-sheet）── */
+@keyframes ac6SheetUp {
+  from {
+    opacity: 0;
+    transform: translateY(20px) scale(.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ac6-sheet {
+  position: fixed;
+  left: 10px;
+  right: 10px;
+  bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  z-index: 115;
+  max-height: min(74dvh, 580px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 14px 16px;
+  border-radius: var(--r-float);
+  border: 1px solid var(--card-line, var(--border));
+  background: color-mix(in srgb, var(--bg-2) 94%, transparent);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  box-shadow: var(--shadow-lg);
+  animation: ac6SheetUp var(--dur-overlay) var(--ease-out-expo);
+}
+.ac6-sheet .aichan-sheet-grabber {
+  display: flex;
+}
+.ac6-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ac6-sheet-persona {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.ac6-sheet-persona img {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--r-card);
+  object-fit: cover;
+  object-position: top center;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  flex: 0 0 auto;
+}
+.ac6-sheet-persona strong,
+.ac6-sheet-title-wrap strong {
+  display: block;
+  font-size: var(--fs-md);
+  font-weight: 650;
+  color: var(--text);
+}
+.ac6-sheet-persona small,
+.ac6-sheet-title-wrap small {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.ac6-ctrl-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ac6-mode-pair {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--bg-3) 82%, transparent);
+  box-shadow: inset 0 0 0 1px var(--border);
+  gap: 2px;
+}
+.ac6-ctrl-pill {
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-3) 72%, transparent);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 550;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color var(--dur-interaction) var(--ease-in-out),
+              border-color var(--dur-interaction) var(--ease-in-out),
+              color var(--dur-interaction) var(--ease-in-out);
+}
+.ac6-mode-pair .ac6-ctrl-pill {
+  min-height: 28px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+.ac6-ctrl-pill.is-on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+.ac6-ctrl-pill.is-warn {
+  border-color: color-mix(in srgb, #f59e0b 55%, var(--border));
+  background: color-mix(in srgb, #f59e0b 16%, transparent);
+  color: var(--text);
+}
+.ac6-ctrl-pill:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+.ac6-sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 2px;
+}
+.ac6-nav-group-title {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: .4px;
+  margin-bottom: 6px;
+  padding-left: 2px;
+}
+.ac6-nav-bento {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.ac6-nav-tile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 54px;
+  padding: 8px 10px;
+  border-radius: var(--r-xl);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-3) 62%, transparent);
+  color: var(--text);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color var(--dur-interaction) var(--ease-in-out),
+              border-color var(--dur-interaction) var(--ease-in-out);
+}
+.ac6-nav-tile.is-on {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.ac6-nav-tile-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-md);
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--bg-2) 86%, transparent);
+  color: var(--muted);
+}
+.ac6-nav-tile.is-on .ac6-nav-tile-ico {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.ac6-nav-tile-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+.ac6-nav-tile-copy strong {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ac6-nav-tile-copy small {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ac6-telemetry-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ac6-tele-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 10px 12px;
+  border-radius: var(--r-xl);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-3) 62%, transparent);
+  color: var(--text);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+}
+.ac6-tele-ico {
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+.ac6-tele-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ac6-tele-copy b {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  font-weight: 500;
+}
+.ac6-tele-copy small {
+  font-size: var(--fs-sm);
+  color: var(--text);
+  font-weight: 600;
+  word-break: break-word;
+  font-variant-numeric: tabular-nums;
+}
+.ac6-tele-go {
+  font-size: var(--fs-xs);
+  color: var(--accent);
+  flex: 0 0 auto;
+  font-weight: 600;
+}

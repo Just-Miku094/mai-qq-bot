@@ -9,6 +9,12 @@ import path from 'node:path';
 import { E2E_GROUP, E2E_PLUGIN_ID, E2E_PORT, E2E_TOKEN } from '../test/browser/constants.mjs';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-e2e-console-'));
+// ACP 在模块初始化时读取 os.homedir()。须在首次导入应用之前隔离，避免读取或清理宿主的 CLI 数据。
+const testHome = fs.mkdtempSync(path.join(dataDir, 'home-'));
+process.env.HOME = testHome;
+process.env.USERPROFILE = testHome;
+process.env.QQ_AGENT_SKIP_ACP_AUTO_PRUNE = '1';
+if (os.homedir() !== testHome) throw new Error('浏览器测试未能隔离用户目录，停止启动服务');
 process.env.QQ_AGENT_DATA_DIR = dataDir;
 process.env.QQ_AGENT_LOG_LEVEL ||= 'error';
 
@@ -172,6 +178,9 @@ const { installManualFriendReviewRoute } = await import('../src/console/manual-f
 installManualFriendReviewRoute(app);
 const port = await app.start();
 app.memory.append(`group:${E2E_GROUP}`, 'memberImpression', '昨天中午去新开的面馆排队半小时，汤有点咸', { userId: '2001', target: '演示群友' });
+for (const preference of ['喜欢香菜', '不喜欢香菜']) {
+  app.memory.append(`group:${E2E_GROUP}`, 'memberImpression', preference, { userId: '2002', target: '示例访客' });
+}
 // 聊天页、长期记忆页都按真实会话列表渲染；没有消息时这两页只剩空态，浏览器冒烟也就测不到管理区。
 app.store.appendIncoming(`group:${E2E_GROUP}`, {
   mid: 'e2e-message-1',

@@ -72,7 +72,7 @@ test('源码守卫：兜底模型不继承 ACP 通道、事实核验开关读全
   const llm = fs.readFileSync('src/llm/llm.js', 'utf8');
   assert.match(llm, /const fromAcp = isAcpApi\(api\);/);
   assert.match(llm, /if \(fromAcp && !fbBase\) return null;/);
-  const tools = fs.readFileSync('src/tools/tools-core.js', 'utf8');
+  const tools = fs.readFileSync('src/tools/tool-memory.js', 'utf8');
   assert.ok(!tools.includes('ctx.cfg?.maibot'), 'ctx 上没有 cfg，开关要读 getConfig()');
   const orch = fs.readFileSync('src/core/orchestrator.js', 'utf8');
   const at = orch.indexOf('observeIncoming');

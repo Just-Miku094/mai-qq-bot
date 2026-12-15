@@ -179,6 +179,7 @@ export function registerAssetRoutes(router, deps = {}) {
       if (!sniffed?.mime) {
         return json(res, 502, { error: '表情资源不是受支持的图片格式' });
       }
+      stickers.visualIndex?.observe(sticker, image.buffer);
       res.writeHead(200, {
         'content-type': sniffed.mime,
         'content-length': image.buffer.length,

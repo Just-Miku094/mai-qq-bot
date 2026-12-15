@@ -186,12 +186,33 @@ test('提示词里的每个段头都能被弱化（清洗白名单不许落后�
     'src/pilots/incident-pilot.js',
     'src/console/asset-observer.js',
     'src/features/daily-moments.js',
+    'src/features/moment-content.js',
+    'src/features/moment-snapshot.js',
+    'src/features/moment-decision.js',
     'src/pilots/experimental-tool-scheduler.js',
     // 工具描述也进模型上下文：send_sticker 的说明里就有【可用表情包】
     'src/tools/tools-core.js',
+    'src/tools/tool-account.js',
+    'src/tools/tool-common.js',
+    'src/tools/tool-feed.js',
+    'src/tools/tool-files.js',
+    'src/tools/tool-history.js',
+    'src/tools/tool-media.js',
+    'src/tools/tool-memory.js',
+    'src/tools/tool-messaging.js',
+    'src/tools/tool-moderation.js',
+    'src/tools/tool-quotas.js',
+    'src/tools/tool-reminders.js',
+    'src/tools/tool-search.js',
     // 2026-09-28：编排器（定时提醒/游戏唤醒的 note）、群游戏与群日报都会往上下文塞段头，
     // 漏扫一个，新段头就可能在白名单之外被群友伪造
     'src/core/orchestrator.js',
+    'src/core/turn-policy.js',
+    'src/core/turn-commit.js',
+    'src/core/turn-decision.js',
+    'src/core/turn-executor.js',
+    'src/core/memory-consolidation.js',
+    'src/core/proactive-runner.js',
     'src/features/group-game.js',
     'src/features/group-digest.js',
     // 2026-10-13 全项目审查：这几个也在往提示词塞段头，漏扫＝白名单落后于现实
@@ -213,4 +234,16 @@ test('提示词里的每个段头都能被弱化（清洗白名单不许落后�
   assert.ok(list.length > 20, `抽到的段头太少（${list.length} 个），检查模块清单`);
   const missed = list.filter((h) => !ALLOW.has(h) && sanitizeUserText(h) === h);
   assert.deepEqual(missed, [], `这些段头能被群友原样伪造进提示词，请补进 util.js 的白名单：\n${missed.join('\n')}`);
+});
+
+test('拼装提示词时仅为混合群聊补充指向，未把引用正文再复制进提示', () => {
+  const base = { chatKey: 'group:12', ts: Date.now(), senderId: '123', senderName: '测试', eventKind: 'message' };
+  const prompt = buildUserPrompt({
+    chatKey: base.chatKey, kind: 'group', chatId: '12', selfId: '999', selfNickname: '示例帐号',
+    store: { recent: () => [] }, memory: { formatForPrompt: () => '' },
+    triggerEntries: [{ ...base, id: 14, mentionsSelf: true, text: '自己的问题' },
+      { ...base, id: 15, text: '给别人的问题', reply: { senderId: '321', sender: '别人', text: '其他事' } }]
+  });
+  assert.match(prompt, /优先看点名或回复你的 #14。#15 另有对话对象/);
+  assert.equal(prompt.split('给别人的问题').length, 2);
 });

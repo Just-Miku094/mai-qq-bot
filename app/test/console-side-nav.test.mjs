@@ -2,11 +2,12 @@
 //   ① 悬停展开的图标条：248 ↔ 64，标签淡入淡出而不是被切断
 //   ② 会滑动的选中块：换页签时滑块滑过去，而不是"旧的消失、新的出现"
 //
-// 参照实现（SnowLuma WebUI 打包产物）的取值是量出来的、写在 style.css 的注释里：
+// 参照实现（SnowLuma WebUI 打包产物）的取值是量出来的、写在 控制台样式表 的注释里：
 // aside 宽 248 / 收起 64、宽度过渡 260ms cubic-bezier(.4,0,.1,1)、文字淡入淡出 200ms、
 // 选中块是 Framer spring(stiffness 380, damping 32)。这里分两段验：
 //   · 能真跑的 DOM 行为（滑块几何、title、ARIA、钉住后不再收起）用 happy-dom；
 //   · CSS 取值（宽度/曲线/时长/关闭动效）只能读源码 —— 但先剥注释，免得被注释满足。
+import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,7 +24,7 @@ try {
 const SKIP = WindowClass ? false : 'happy-dom 未安装（devDependencies；--omit=dev 环境按约定跳过）';
 
 const UI = path.resolve('ui');
-const CSS = fs.readFileSync(path.join(UI, 'style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const CSS = readConsoleCss().replace(/\/\*[\s\S]*?\*\//g, '');
 /** 读仓库根下的文件（新加的用例按「根相对路径」写，与 ui-review-fixes 那个文件同一口径）。 */
 const read = (rel) => fs.readFileSync(path.resolve(rel), 'utf8');
 /** 剥注释：本仓注释习惯好，很容易在注释里复述旧写法 —— 不剥的话"不许出现 X"会被注释满足。 */
@@ -145,11 +146,14 @@ test('图标条：收起时挂 title、悬停/聚焦才展开、钉住后不再�
   window.happyDOM?.abort?.();
 });
 
-test('导航项显隐变化后滑块重新对位（首屏门控页签是在 init 之后才收起的）', { skip: SKIP }, async () => {
+test('导航项显隐变化后滑块重新对位（首屏门控页签是在 init 之后才收起的）', { skip: SKIP }, (t) => {
   // syncGraduatedFeatureNavigation 会给页签加/去 .hidden（人物印象/好友管理/异常处理按已固化的
   // 能力显隐），行高与项数随之变化 —— 不补一次对位，高亮就会停在错的那一行上。
   const window = loadPage();
   const doc = window.document;
+  t.after(() => { window.happyDOM.abort(); });
+  const frames = [];
+  window.requestAnimationFrame = (fn) => frames.push(fn);
   const tabs = fakeGeometry(window);
   window.initSideNav();
   window.switchTab('chats');
@@ -159,10 +163,10 @@ test('导航项显隐变化后滑块重新对位（首屏门控页签是在 init
   // 假装前面的项被收起/变矮（happy-dom 没有布局，这里直接给新的几何）
   tabs.forEach((t, i) => Object.defineProperty(t, 'offsetTop', { value: i * 30, configurable: true }));
   window.syncGraduatedFeatureNavigation({});
-  await new Promise((r) => setTimeout(r, 60));   // scheduleSideNav 合并到下一帧
+  assert.ok(frames.length > 0);
+  for (const frame of frames.splice(0)) frame();
   assert.equal(pill.style.getPropertyValue('--side-pill-y'), `${2 * 30}px`,
     '显隐变化后要按新的行高重新对位');
-  window.happyDOM?.abort?.();
 });
 
 test('图标条的样式取值与参照实现一致（宽度/曲线/时长/关闭动效）', () => {
@@ -323,9 +327,8 @@ test('设置页分区菜单：滑块就位、当前项带 aria-current、选区�
     "switchTab('settings') 时要清掉露脸记忆（否则手动滚走后回来高亮还是看不见）");
 });
 
-test('revealDelta：只在跑出视野时滚、且滚最小距离（对齐 scrollIntoView block:nearest）', { skip: SKIP }, async () => {
+test('revealDelta：只在跑出视野时滚、且滚最小距离（对齐 scrollIntoView block:nearest）', { skip: SKIP }, () => {
   const window = loadPage();
-  await new Promise((r) => setTimeout(r, 60));
   const box = { top: 100, bottom: 500 };
   // 已经在视野里 → 不滚
   assert.equal(window.revealDelta(box, { top: 200, bottom: 235 }), 0, '可见就不动');

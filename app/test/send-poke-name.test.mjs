@@ -285,3 +285,23 @@ test('resolvePokeTarget：歧义候选最多列 10 个，避免灌满上下文',
   assert.match(result.error, /200009/);
   assert.doesNotMatch(result.error, /200010/);
 });
+
+test('拍一拍区分已取消、明确失败、未确认与成功，不把异常当成可见回复', async (t) => {
+  const { ctx, run, sends } = setup(t, { chatKey: 'private:105', kind: 'private', chatId: '105' });
+  ctx.signal = AbortSignal.abort();
+  assert.match((await run()).content, /已取消/);
+  assert.equal(sends.length, 0);
+  ctx.signal = undefined;
+  const original = ctx.sender.poke;
+  for (const outcome of ['unknown', 'failed']) {
+    ctx.sender.poke = async () => { throw Object.assign(new Error('internal'), { outcome }); };
+    const result = await run();
+    assert.equal(result.isError, true);
+    assert.match(result.content, outcome === 'unknown' ? /未确认.*不要重复/ : /未发出/);
+    assert.notEqual(ctx.session.visibleReply, true);
+  }
+  ctx.sender.poke = original;
+  assert.equal(JSON.parse((await run()).content).poked, true);
+  assert.equal(ctx.session.visibleReply, true);
+  assert.equal(sends.length, 1);
+});

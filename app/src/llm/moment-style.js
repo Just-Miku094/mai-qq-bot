@@ -129,7 +129,7 @@ export function collectRecentEmotionalMoments(dataDir = DATA_DIR, { hours = 48, 
       if (out.length >= limit) break;
     }
   } catch { /* non-fatal inspiration read */ } finally {
-    try { db?.close(); } catch {}
+    try { db?.close(); } catch { /* 只读连接可能已关闭 */ }
   }
   return out;
 }

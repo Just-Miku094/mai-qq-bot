@@ -1,3 +1,4 @@
+import { traceWeight } from '../core/decision-trace.js';
 // MaiSaka HeartFlow & Attention Drift engine ported from Mai-with-u/MaiBot.
 // Replaces flat mechanical reply probability with dynamic per-chat focus, momentum,
 // fatigue damping, interest resonance, and associative attention-drift prompt guidance.
@@ -352,7 +353,9 @@ export class MaiBotHeartFlow {
       const extra = st.consecutiveReplies - cfg.fatigueStartReplies + 1;
       prob -= extra * cfg.fatiguePenaltyPerReply;
     }
+    traceWeight({ base, focus: projectedFocus, multiplier: mult, fatigue: base * mult - prob });
     prob = Math.round(clamp(prob, cfg.minProbabilityFloor, cfg.maxProbabilityCap) * 10) / 10;
+    traceWeight({ flow: prob });
     let vitality = null;
     if (cfg.vitalityEnabled && String(chatKey || '').startsWith('group:')) {
       vitality = this.vitality.modulateGroupProbability(chatKey, {
@@ -368,6 +371,7 @@ export class MaiBotHeartFlow {
       });
       prob = vitality.probability;
     }
+    traceWeight({ probability: prob });
     return {
       enabled: true,
       baseProbability: base,

@@ -351,8 +351,9 @@ export class MemoryStore {
     // #13：按 memory.visibility 策略过滤到「对这个 chatKey 可见」的印象（默认策略下与历史逐字一致）
     const vis = memoryVisibilityOf(getConfig());
     const picked = [];
+    const project = this.hub?.forPrompt(chatKey);
     for (const m of raw) {
-      const keep = visibleImpressions(m.impressions, chatKey, vis);
+      const keep = project ? project(m.userId, m.impressions) : visibleImpressions(m.impressions, chatKey, vis);
       if (keep.length) { m.impressions = keep; picked.push(m); }
     }
     if (!picked.length) return '';

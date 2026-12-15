@@ -8,7 +8,7 @@ import { openAiToolsToMcpSpecs } from '../src/maibot/acp-mcp-server.js';
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-compact-acp-'));
 process.env.QQ_AGENT_DATA_DIR = tmpDir;
-process.on('exit', () => { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} });
+process.on('exit', () => { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* 退出时临时目录可能仍有打开的句柄 */ } });
 const { buildToolDefs } = await import('../src/tools/tools-core.js');
 
 test('compactMcpToolSpec: 保留全部工具名与参数结构，显著压缩描述体积', () => {

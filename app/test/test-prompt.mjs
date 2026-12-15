@@ -52,7 +52,7 @@ function makeStore() {
 
 // ── 1. 系统提示包含全部行为模块，且不包含已移除的沉睡/唤醒机制 ──
 const sys = buildSystemPrompt();
-for (const keyword of ['优先级', '安全规则', '工作方式', '反 AI 味', '保持主体性', '该说/不该说', '群聊不是客服队列', '像真人一样', '引用与点名', '记忆', '表情包策略', '发送与汇报禁令']) {
+for (const keyword of ['优先级', '安全规则', '工作方式', '反 AI 味', '保持主体性', '该说/不该说', '群聊不是客服队列', '像真人一样', '【引用回复', 'replyToMessageId', 'atUserId', '记忆', '表情包策略', '发送与汇报禁令']) {
   assert.ok(sys.includes(keyword), `系统提示缺少模块：${keyword}`);
 }
 // 匹配完整段头：开场白里有句指向【角色设定】的引导，短写法会永远成立
@@ -89,6 +89,19 @@ assert.strictEqual(unreadBefore, 3, '应有 3 条未读');
 const triggerEntries = store.drainUnread('group:123');
 assert.strictEqual(triggerEntries.length, 3, '触发批应是 3 条未读');
 assert.strictEqual(store.unreadCount('group:123'), 0, 'drain 后无未读');
+
+function groupPrompt(text, extra = {}) {
+  return buildUserPrompt({
+    chatKey: 'group:123', kind: 'group', chatId: '123', selfId: '99', selfNickname: '测试机',
+    triggerEntries: [{ ...triggerEntries[0], text, eventKind: 'message', ts: Date.now(), ...extra }],
+    store, memory, stickerEntries: []
+  });
+}
+assert.match(groupPrompt('@小雨 测试机说你很聪明'), /不要替别人答话/);
+assert.match(groupPrompt('测试机刚才说的对吗', { reply: { senderId: '72', text: '问问他' } }), /不要替别人答话/);
+assert.match(groupPrompt('你真的很聪明', { reply: { senderId: '99', text: '刚刚算完' } }), /对方在夸你聪明/);
+assert.doesNotMatch(groupPrompt('@测试机 你的朋友真聪明', { mentionsSelf: true }), /对方在夸你聪明/);
+assert.match(groupPrompt('先别回呀', { reply: { senderId: '99', text: '怎么啦' } }), /本轮保持安静/);
 
 const userPrompt = buildUserPrompt({
   chatKey: 'group:123',

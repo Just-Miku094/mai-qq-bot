@@ -221,7 +221,7 @@ test('默认外观三处真源一致：DEFAULTS 与服务端默认配置模板',
   const fs = await import('node:fs');
   assert.equal(DEFAULTS.mode, 'light', '项目默认明暗 = 浅色');
   assert.equal(DEFAULTS.glass, 'liquid', '项目默认材质 = 液态玻璃');
-  const legacy = fs.readFileSync(new URL('../src/core/config-legacy.js', import.meta.url), 'utf8');
+  const legacy = fs.readFileSync(new URL('../src/core/config-defaults.js', import.meta.url), 'utf8');
   assert.match(legacy, /\n    theme: 'light',/, '服务端默认配置模板的 ui.theme 也要是浅色');
   assert.match(legacy, /\n    glass: 'liquid',/, '模板要写明默认材质（缺键会被 deepMerge 补成这里的值）');
 });

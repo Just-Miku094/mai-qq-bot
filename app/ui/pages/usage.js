@@ -34,7 +34,7 @@ function renderChannelFeeds() {
   if (!box) return;
   const feeds = state.modelPrices?.channelFeeds || [];
   if (!feeds.length) {
-    box.innerHTML = '<div class="muted" style="font-size: var(--fs-sm)">还没有配置渠道价目表。用下面的「从渠道自动拉价」探测一次，或直接填 URL。</div>';
+    box.innerHTML = '<div class="muted u-sm">还没有配置渠道价目表。用下面的「从渠道自动拉价」探测一次，或直接填 URL。</div>';
     return;
   }
   box.innerHTML = feeds.map((f) => {
@@ -432,13 +432,13 @@ function openBatchPriceModal() {
     body: `
       <div class="ma-toolbar">
         <input type="text" id="bp-search" placeholder="搜索模型…" autocomplete="off" />
-        <span class="muted" style="font-size: var(--fs-sm);white-space:nowrap">留空 = 不自定义（走官方表/兜底）</span>
+        <span class="muted u-small-nowrap">留空 = 不自定义（走官方表/兜底）</span>
       </div>
       <div class="ma-body dual">
         <div class="model-modal-left" id="bp-left"></div>
         <div class="model-modal-right" id="bp-right"></div>
       </div>
-      <div id="bp-hint" class="muted" style="font-size: var(--fs-sm);flex-shrink:0;margin-top:8px">
+      <div id="bp-hint" class="muted u-small-fixed">
         输入框占位符与模型名悬停提示均为官方价（元/百万 token）；修改只写入你的配置，不会改动官方价格表。
       </div>`,
     foot: `<button class="btn" id="bp-cancel">取消</button>
@@ -470,7 +470,7 @@ function openBatchPriceModal() {
       : (c.billing === 'none' ? '<span class="uc-chip" title="本地/自建模型：只统计 token，不计费">本地</span>' : '');
     return `
       <tr data-model="${esc(m)}">
-        <td title="${esc(offTitle)}">${esc(p.names[m] || m)}${billBadge}<div class="muted" style="font-size: var(--fs-xs)">${esc(m)}</div></td>
+        <td title="${esc(offTitle)}">${esc(p.names[m] || m)}${billBadge}<div class="muted u-xs">${esc(m)}</div></td>
         <td><input type="number" step="0.01" min="0" class="bp-in" value="${esc(c.in ?? '')}" placeholder="${off ? off.in : 0}" /></td>
         <td><input type="number" step="0.01" min="0" class="bp-out" value="${esc(c.out ?? '')}" placeholder="${off ? off.out : 0}" /></td>
         <td><input type="number" step="0.01" min="0" class="bp-cached" value="${esc(c.cached ?? '')}" placeholder="${off ? (off.cached ?? 0) : 0}" /></td>
@@ -571,7 +571,7 @@ function renderUsageSkeleton() {
     <div class="usage-wrap">
       <div class="usage-head">
         <h2>用量与成本</h2>
-        <div class="usage-days"><span class="sk-line" style="width:180px"></span></div>
+        <div class="usage-days"><span class="sk-line usage-provider"></span></div>
       </div>
       <div class="usage-cards">${card.repeat(5)}</div>
       <div class="sk-block">${row.repeat(5)}</div>
@@ -620,7 +620,7 @@ function renderUsagePage(stats, st, prices) {
         <div class="usage-card">
           <div class="uc-label">缓存命中率</div>
           <div class="uc-value" data-field="rate">-</div>
-          <div class="usage-bar"><div class="usage-bar-fill ok" data-field="rate-bar" style="width:0%"></div></div>
+          <div class="usage-bar"><div class="usage-bar-fill ok" data-field="rate-bar" data-meter-pct="0"></div></div>
           <div class="uc-sub" data-field="rate-sub">-</div>
         </div>
       </div>
@@ -632,11 +632,11 @@ function renderUsagePage(stats, st, prices) {
           <label class="radio-row"><input type="radio" name="guide-mode" value="official" checked />
             <span>按模型官方价估就行（默认；数字是估算，不是账单）</span></label>
           <label class="radio-row"><input type="radio" name="guide-mode" value="multiplier" />
-            <span>我按渠道价：官方价 × <input type="number" id="guide-multiplier" step="0.01" min="0.01" value="1" style="width:72px" />（例如 0.5 = 打五折）</span></label>
+            <span>我按渠道价：官方价 × <input type="number" id="guide-multiplier" step="0.01" min="0.01" value="1" class="usage-input-small" />（例如 0.5 = 打五折）</span></label>
           <label class="radio-row"><input type="radio" name="guide-mode" value="subscription" />
-            <span>我按月付 ¥ <input type="number" id="guide-monthly" step="1" min="0" value="0" style="width:84px" /> /月（订阅套餐、本地自建）</span></label>
+            <span>我按月付 ¥ <input type="number" id="guide-monthly" step="1" min="0" value="0" class="usage-input-wide" /> /月（订阅套餐、本地自建）</span></label>
         </div>
-        <div style="display:flex;gap:8px;margin-top:8px;align-items:center">
+        <div class="chat-actions">
           <button class="btn btn-primary btn-small" id="cost-guide-save">就用这个</button>
           <button class="btn btn-small" id="cost-guide-later">以后再说</button>
           <span class="hint" id="cost-guide-result"></span>
@@ -673,7 +673,7 @@ function renderUsagePage(stats, st, prices) {
 
       <div data-block="models">
         <h3 class="usage-h3">按模型
-          <button class="btn btn-small ub-expand" id="models-expand" style="display:none">展开全部</button>
+          <button class="btn btn-small ub-expand" id="models-expand" hidden>展开全部</button>
         </h3>
         <table class="usage-table clickable" data-table="models">
           <thead><tr><th>模型（渠道：模型 id）</th><th class="r">调用</th><th class="r">输入</th><th class="r">输出</th><th class="r">命中率</th><th class="r">成本</th></tr></thead>
@@ -896,7 +896,7 @@ function updateUsagePage(stats, st, prices) {
     }
   }
   const bar = box.querySelector('[data-field="rate-bar"]');
-  if (bar) bar.style.width = `${Math.max(0, Math.min(100, (t.cacheHitRate || 0) * 100)).toFixed(1)}%`;
+  if (bar) bar.dataset.meterPct = Math.max(0, Math.min(100, (t.cacheHitRate || 0) * 100)).toFixed(1);
 
   // 范围按钮高亮
   $$('#usage-page [data-range]').forEach((el) => {
@@ -905,7 +905,7 @@ function updateUsagePage(stats, st, prices) {
 
   // 单日/24小时 → 隐藏"按天"
   const daysBlock = box.querySelector('[data-block="days"]');
-  if (daysBlock) daysBlock.style.display = (stats?.mode === 'days') ? '' : 'none';
+  if (daysBlock) daysBlock.hidden = (stats?.mode !== 'days');
 
   // 行数很多时（按模型常有几十行）默认只显示前 N 行，点"展开全部"再看全部。
   // 注意：后端不截断（保证求和一致），这里只是前端显示层面的折叠。
@@ -920,12 +920,12 @@ function updateUsagePage(stats, st, prices) {
     const moreBtn = opts.expandBtn ? box.querySelector(opts.expandBtn) : null;
     if (moreBtn) {
       if (wanted.length > COLLAPSE_AT) {
-        moreBtn.style.display = '';
+        moreBtn.hidden = false;
         moreBtn.textContent = collapsed
           ? `展开全部（还有 ${wanted.length - COLLAPSE_AT} 行）`
           : '收起';
       } else {
-        moreBtn.style.display = 'none';
+        moreBtn.hidden = true;
       }
     }
     if (!wanted.length) {
@@ -1029,7 +1029,7 @@ function updateUsagePage(stats, st, prices) {
       <td class="r">${fmtTok(d.completionTokens)}</td>
       <td class="r">${fmtTok(d.cachedTokens)}</td>
       <td class="r">${((d.cacheHitRate || 0) * 100).toFixed(0)}%</td>
-      <td class="r usage-trend-td"><span class="usage-cost-bar" aria-hidden="true" title="相对所选区间内成本最高的一天"><i style="width:${pct}%"></i></span></td>
+      <td class="r usage-trend-td"><span class="usage-cost-bar" aria-hidden="true" title="相对所选区间内成本最高的一天"><i data-meter-pct="${pct}"></i></span></td>
       <td class="r">${costCell(d)}</td>
     </tr>`;
   });
@@ -1157,14 +1157,14 @@ function peakSplitHtml(sum) {
         <span class="up-dot peak"></span>
         <span class="up-label">高峰时段</span>
         <span class="up-val">${fmtYuan(sum.peakCost)}</span>
-        <span class="up-bar"><i style="width:${(ratio * 100).toFixed(1)}%"></i></span>
+        <span class="up-bar"><i data-meter-pct="${(ratio * 100).toFixed(1)}"></i></span>
         <span class="up-pct">${(ratio * 100).toFixed(0)}% token</span>
       </div>
       <div class="up-row">
         <span class="up-dot off"></span>
         <span class="up-label">闲时</span>
         <span class="up-val">${fmtYuan(sum.offPeakCost)}</span>
-        <span class="up-bar"><i class="off" style="width:${((1 - ratio) * 100).toFixed(1)}%"></i></span>
+        <span class="up-bar"><i class="off" data-meter-pct="${((1 - ratio) * 100).toFixed(1)}"></i></span>
         <span class="up-pct">${((1 - ratio) * 100).toFixed(0)}% token</span>
       </div>
       <div class="up-hint">高峰 = 北京时间工作日 9:00-12:00、14:00-18:00；周末全天闲时。</div>
@@ -1281,7 +1281,7 @@ async function renderProbeResult(res) {
     }
     if (Array.isArray(res?.tried) && res.tried.length) {
       resultEl.classList.remove('hidden');
-      resultEl.innerHTML = `<div class="muted" style="font-size: var(--fs-sm)">试过的地址：<br>${res.tried.map((u) => esc(u)).join('<br>')}</div>`;
+      resultEl.innerHTML = `<div class="muted u-sm">试过的地址：<br>${res.tried.map((u) => esc(u)).join('<br>')}</div>`;
     }
     return;
   }
@@ -1314,17 +1314,17 @@ async function renderProbeResult(res) {
   )).join('');
   resultEl.classList.remove('hidden');
   resultEl.innerHTML = `
-    <table class="usage-table" style="margin-top:4px">
+    <table class="usage-table u-mt-4">
       <thead><tr><th>模型</th><th class="r">输入</th><th class="r">输出</th><th class="r">缓存命中</th></tr></thead>
       <tbody>${preview}</tbody>
     </table>
-    ${entries.length > 12 ? `<div class="muted" style="font-size: var(--fs-sm);margin-top:4px">…等共 ${entries.length} 个模型</div>` : ''}
-    <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+    ${entries.length > 12 ? `<div class="muted usage-footnote">…等共 ${entries.length} 个模型</div>` : ''}
+    <div class="usage-actions">
       <button class="btn btn-primary btn-small" id="probe-apply-used"
         ${usedHits.length ? '' : 'disabled'}>写入在用的 ${usedHits.length} 个</button>
       <button class="btn btn-small" id="probe-apply-all">全部写入（${entries.length} 个）</button>
     </div>
-    <div class="hint" style="margin-top:4px">写入后价格以「${esc(vendor || '当前渠道')}：模型」为键存进自定义价格，只对该渠道生效；官方表不动。</div>`;
+    <div class="hint u-mt-4">写入后价格以「${esc(vendor || '当前渠道')}：模型」为键存进自定义价格，只对该渠道生效；官方表不动。</div>`;
 
   const write = async (rows) => {
     if (!rows.length) return;
@@ -1403,7 +1403,7 @@ function openToolBreakdown() {
             <span class="tb-icon">${it.icon}</span>
             <span class="tb-name">${esc(it.name)}</span>
             <span class="tb-code">${esc(it.key)}</span>
-            <span class="tb-bar"><i style="width:${(it.n / max * 100).toFixed(1)}%"></i></span>
+            <span class="tb-bar"><i data-meter-pct="${(it.n / max * 100).toFixed(1)}"></i></span>
             <span class="tb-n">${it.n}</span>
           </div>`).join('')}
       </div>`;
@@ -1423,7 +1423,7 @@ function openToolBreakdown() {
         <div class="tb-lead">这段时间里，机器人${say}${poke}${sticker}${searchTxt}。</div>
         ${rows}
       </div>`,
-    foot: '<div class="muted" style="font-size: var(--fs-xs)">工具调用本身不额外计费，成本来自它们消耗的 token。</div>'
+    foot: '<div class="muted u-xs">工具调用本身不额外计费，成本来自它们消耗的 token。</div>'
   });
 }
 

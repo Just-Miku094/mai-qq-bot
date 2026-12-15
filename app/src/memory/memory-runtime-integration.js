@@ -30,7 +30,9 @@ function normalizeMemoryView(userId, maxMemories = 6, chatKey = '') {
   // 无 chatKey（管理视图）时只按 global+不隐藏走 —— 等价于不按会话过滤。
   const vis = memoryVisibilityOf();
   const scoped = chatKey ? vis : { ...vis, mode: 'global' };
-  const visible = visibleImpressions(impressions, chatKey, scoped);
+  const visible = chatKey && activeMemoryStore.hub
+    ? activeMemoryStore.hub.forPrompt(chatKey)(userId, impressions)
+    : visibleImpressions(impressions, chatKey, scoped);
   const sorted = [...visible]
     .sort((a, b) => (Number(b.lastObservedAt) || Number(b.createdAt) || 0)
       - (Number(a.lastObservedAt) || Number(a.createdAt) || 0));

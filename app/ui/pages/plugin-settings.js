@@ -321,7 +321,7 @@ async function startQrLogin(id) {
       <div class="pd-qr-title">用手机 B 站 App 扫这个码，在手机上点确认</div>
       <img class="pd-qr-img" src="${esc(result.qrcodeDataUrl || '')}" alt="登录二维码" width="220" height="220" />
       <div class="pd-qr-status" data-pd-qr-status>等待扫码中…（8 分钟内有效）</div>
-      <div style="display:flex;gap:8px">
+      <div class="u-row">
         <button type="button" class="btn btn-small" data-pd-qr-poll="${esc(id)}">查扫码结果</button>
         <button type="button" class="btn btn-small" data-pd-qr-stop>取消</button>
       </div>`);

@@ -415,3 +415,22 @@ test('computeConstellation and console REST routes return valid snapshots and up
   assert.equal(refResp.status, 200);
   assert.equal(refResp.data.ok, true);
 });
+
+test('星图七天回放只汇总可见节点、窗口内的真实记录，不泄漏正文', () => {
+  const now = 2000000000000;
+  const start = now - 168 * 3600000;
+  const row = { uin: '10001', ts: start, content: '不得返回' };
+  const state = {
+    feedPulses: [row, { ...row, ts: start - 1 }, { ...row, ts: now + 1 }, { ...row, uin: '99999' }],
+    commentThreads: [{ ...row, ts: start + 10 }],
+    profileLikes: [{ ...row, ts: start + 3600000 }],
+    echoHistory: [{ ...row, ts: now }]
+  };
+  assert.deepEqual(SocialTopologyEngine.prototype.pulseTimeline.call({ state }, [row], now), {
+    start, events: [
+      { hour: 0, channel: 'qzone', uin: '10001', count: 2 },
+      { hour: 1, channel: 'like', uin: '10001', count: 1 },
+      { hour: 167, channel: 'echo', uin: '10001', count: 1 }
+    ]
+  });
+});

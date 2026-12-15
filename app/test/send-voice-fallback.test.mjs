@@ -30,7 +30,8 @@ test('send_voice：语音合成失败时回落成文字，不把这轮回复吞�
   const ctx = {
     chatKey: 'group:123',
     signal: new AbortController().signal,
-    session: {},
+    session: { sent: [] },
+    actionMemory: new Map(),
     sender: {
       voice: async () => { voiceCalled = true; throw new Error('不应该走到发送语音'); },
       sendTextBatch: async (chatKey, messages, options) => {
@@ -56,6 +57,8 @@ test('send_voice：语音合成失败时回落成文字，不把这轮回复吞�
   assert.equal(sent[0].chatKey, 'group:123');
   assert.deepEqual(sent[0].messages, ['今天有点累……']);
   assert.equal(ctx.session.visibleReply, true);
+  assert.deepEqual(ctx.session.sent.map(({ type, text }) => ({ type, text })), [{ type: 'text', text: '今天有点累……' }]);
+  assert.equal(ctx.actionMemory.get(ctx.chatKey)?.at?.voice, undefined);
 });
 
 test('send_voice：超过 80 字直接拦截防风控（不触发合成也不回落长文），且回落文字自动剥离 S3-Pro 标签', async () => {
@@ -111,4 +114,43 @@ test('send_voice：日语假名语音合成失败时不把日语原文硬当文�
   assert.equal(voiceCalled, false);
   assert.equal(sent.length, 0);
   assert.equal(Boolean(ctx.session.visibleReply), false);
+});
+
+test('send_voice：改发文字没有回执或只发一部分，不伪造完成状态', async () => {
+  for (const partial of [false, true]) {
+    const ctx = {
+      chatKey: partial ? 'private:601' : 'private:602',
+      session: { sent: [] },
+      sender: { sendTextBatch: async () => ({
+        sent: partial ? [{ text: '前半', messageId: '42' }] : [], failed: [{ error: '失败' }]
+      }) }
+    };
+    const result = await executeTool(defs, ctx, 'send_voice', JSON.stringify({ text: '前半后半', done: true }));
+    assert.equal(result.autoFinished, undefined);
+    assert.equal(ctx.session.sent.length, partial ? 1 : 0);
+    assert.equal(Boolean(ctx.session.visibleReply), partial);
+    if (partial) assert.equal(result.partialFailure, true);
+    else assert.equal(result.isError, true);
+  }
+});
+
+test('send_voice：合成中取消，不再进入文字或语音发送路径', async () => {
+  const ctrl = new AbortController();
+  let sends = 0;
+  const ctx = {
+    chatKey: 'private:603', session: { sent: [] }, signal: ctrl.signal,
+    sender: { sendTextBatch: async () => { sends++; }, voice: async () => { sends++; } }
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => {
+    ctrl.abort();
+    throw new Error('cancelled');
+  };
+  try {
+    const result = await defs.find((d) => d.name === 'send_voice').execute(ctx, { text: '晚安' });
+    assert.equal(ctrl.signal.aborted, true);
+    assert.equal(result.isError, true);
+    assert.equal(sends, 0);
+    assert.deepEqual(ctx.session.sent, []);
+  } finally { globalThis.fetch = original; }
 });

@@ -1,0 +1,56 @@
+/* 跨页面复用的排版类。显隐由 hidden 属性或 .hidden 控制。 */
+:root .u-align-start { align-items: start; }
+:root .u-block { display: block; }
+:root .u-caption { margin: 2px 0 0; }
+:root .u-flex { flex: 1; }
+:root .u-flex-action { flex: 1; cursor: pointer; }
+:root .u-flex-fit { flex: 1; min-width: 0; }
+:root .u-flex-none { flex: none; }
+:root .u-flex-row { display: flex; }
+:root .u-full { width: 100%; }
+:root .u-heading-gap { margin: 0 0 8px; }
+:root .u-label-row { margin: 0; align-items: center; }
+:root .u-left { text-align: left; }
+:root .u-m-0 { margin: 0; }
+:root .u-mb-10 { margin-bottom: 10px; }
+:root .u-mb-12 { margin-bottom: 12px; }
+:root .u-mb-6 { margin-bottom: 6px; }
+:root .u-mb-8 { margin-bottom: 8px; }
+:root .u-min-0 { min-width: 0; }
+:root .u-ml-10 { margin-left: 10px; }
+:root .u-ml-6 { margin-left: 6px; }
+:root .u-ml-8 { margin-left: 8px; }
+:root .u-mt-10 { margin-top: 10px; }
+:root .u-mt-12 { margin-top: 12px; }
+:root .u-mt-14 { margin-top: 14px; }
+:root .u-mt-16 { margin-top: 16px; }
+:root .u-mt-18 { margin-top: 18px; }
+:root .u-mt-2 { margin-top: 2px; }
+:root .u-mt-4 { margin-top: 4px; }
+:root .u-mt-6 { margin-top: 6px; }
+:root .u-mt-8 { margin-top: 8px; }
+:root .u-p-10 { padding: 10px; }
+:root .u-p-18 { padding: 18px; }
+:root .u-p-8 { padding: 8px; }
+:root .u-pointer { cursor: pointer; }
+:root .u-pre-wrap { white-space: pre-wrap; }
+:root .u-pt-8 { padding-top: 8px; }
+:root .u-right { text-align: right; }
+:root .u-row { display: flex; gap: 8px; }
+:root .u-row-center { display: flex; gap: 8px; align-items: center; }
+:root .u-row-compact { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+:root .u-row-wide { display: flex; gap: 10px; align-items: center; }
+:root .u-row-wrap { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+:root .u-self-center { align-self: center; }
+:root .u-sm { font-size: var(--fs-sm); }
+:root .u-small-center { font-size: var(--fs-sm); align-self: center; }
+:root .u-small-fixed { font-size: var(--fs-sm); flex-shrink: 0; margin-top: 8px; }
+:root .u-small-nowrap { font-size: var(--fs-sm); white-space: nowrap; }
+:root .u-span-all { grid-column: 1 / -1; }
+:root .u-w-100, .field input.u-w-100 { width: 100px; }
+:root .u-w-120, .field input.u-w-120 { width: 120px; }
+:root .u-w-80, .field input.u-w-80 { width: 80px; }
+:root .u-w-90, .field input.u-w-90 { width: 90px; }
+:root .u-warning { color: var(--orange); }
+:root .u-xs { font-size: var(--fs-xs); }
+:root .u-error { color: var(--red); }

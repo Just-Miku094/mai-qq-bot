@@ -1,0 +1,479 @@
+/* ══════════════════════════════════════════════════════════════════════════════
+   侧栏 v2 / 表单控件 v2（2026-10-08 第二轮，逐项对着参照控制台实测）
+   ──────────────────────────────────────────────────────────────────────────────
+   参照实现（SnowLuma WebUI，实测计算值）：
+     一级导航 · 一项 = 图标 16px（在 48px 的图标列里居中）+ 主名 14px/500 + 一行说明 12px/低对比
+               · 项高 ≈53px、半径 12px、项间 4px、导航内边距 8px
+               · 选中态 = 整行淡强调底 + 左缘 4px 强调条 + 图标染强调色（不是"边框 + 内阴影"双重描边）
+               · 没有分组小标题，组与组之间只留空白
+     表单控件 · 高 40px、内边距 4~12px、半径 10px、字号 14px、**背景透明 + 一像素描边**
+               · 聚焦 = 描边转强调色 + 3px 半透明强调环
+               · 字段是"固定列数的网格 + 输入框填满所在列"，不是一个字段一条横幅
+   本区块是这两件事的唯一权威定义（上面那些历史规则已改成注释指针）。
+   ══════════════════════════════════════════════════════════════════════════════ */
+
+/* ── 1. 一级导航 ── */
+/* 「悬停收成图标条」那套的尺寸与曲线 token。数值来自参照实现（SnowLuma WebUI 打包产物，
+   2026-10-08 实测）：aside 宽 248 / 收起 64，宽度过渡 260ms cubic-bezier(.4,0,.1,1)，
+   文字淡入淡出 200ms。滑块的曲线是 Framer spring(stiffness 380, damping 32) 的贝塞尔近似
+   （ζ≈0.82 → 约 4% 过冲、~0.42s 落定）——比 --ease-spring（1.56 的大回弹）收敛得多，
+   给"高亮滑过去"用正合适。 */
+:root {
+  /* ⚠️ 三个值必须自洽：内层内容盒宽 = 外框宽 − 2×左右内边距。
+     曾经把内层 min-width 直接写成 --side-w-full（=外框宽 248）→ 内层比内容盒宽 20px，
+     展开时底部那一排会顶出侧栏右缘，最右那个图标被裁掉一半（用户报的"左下角图标快超出侧栏"）。
+     以后改侧栏宽度只改这三个，别在别处再写死像素。 */
+  --side-w-full: 248px;
+  --side-w-rail: 64px;
+  --side-pad-x: 10px;
+  --side-w-inner: calc(var(--side-w-full) - 2 * var(--side-pad-x));
+  --side-dur-w: 260ms;
+  --side-ease-w: cubic-bezier(.4, 0, .1, 1);
+  --side-dur-fade: 200ms;
+  --side-dur-slide: 420ms;
+  --ease-side-spring: cubic-bezier(.3, 1.18, .4, 1);
+}
+
+#sidebar { width: var(--side-w-full); padding: 12px var(--side-pad-x) 10px; gap: 6px; }
+.side-head { padding: 2px 8px 10px; gap: 10px; }
+.side-head .brand-mark { width: 28px; height: 28px; border-radius: var(--r-sm); }
+.side-title strong { font-size: var(--fs-md); font-weight: 600; letter-spacing: 0; }
+.brand-sub { font-size: var(--fs-xs); }
+
+/* #tabs 是滑块的 offsetParent（滑块按绝对定位放在它里面），所以它必须是定位元素 */
+#tabs { position: relative; display: flex; flex-direction: column; gap: 2px; padding: 0 2px; min-height: 0; overflow-y: auto; }
+
+/* 会滑动的选中块：一个元素同时承载"底块"与"左缘强调条"（参照实现里是两个 layoutId 元素，
+   换项时各自 spring 滑过去；我们合成一个，位移/高度一起补间，观感一致而 DOM 少一层）。
+   left/right 2px 与 #tabs 的 padding 同源 —— 正好盖住 .tab 那一行的范围。 */
+.side-pill {
+  position: absolute;
+  /* 左右内缩按容器给：主导航的项本身内缩 2px，设置页的分区菜单项是满宽（--pill-inset: 0） */
+  left: var(--pill-inset, 2px);
+  right: var(--pill-inset, 2px);
+  top: 0;
+  height: var(--side-pill-h, 0px);
+  transform: translateY(var(--side-pill-y, 0px));
+  border-radius: var(--r-card);
+  background: var(--accent-side-soft);
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    transform var(--side-dur-slide) var(--ease-side-spring),
+    height var(--side-dur-slide) var(--ease-side-spring),
+    width var(--side-dur-w) var(--side-ease-w),
+    opacity 150ms linear;
+}
+.side-pill-bar {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 16px;
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+  background: var(--accent-side);
+}
+
+.tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  /* 以下两条原来在文件前段那份 .tab 定义里（已并入此处）：按钮要继承界面字体；
+     两行标签（主名 + 说明）不许换行，宽度不够时靠省略号 */
+  font-family: inherit;
+  white-space: nowrap;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 10px 8px 12px;
+  border: 0;
+  border-radius: var(--r-card);
+  background: none;
+  text-align: left;
+  color: var(--muted);
+  font-size: var(--fs-md);
+  font-weight: 500;
+  cursor: pointer;
+  transition: color var(--dur-interaction) var(--ease-in-out),
+              background-color var(--dur-interaction) var(--ease-in-out);
+}
+.tab .ico { flex: 0 0 auto; width: 18px; height: 18px; opacity: .85; }
+.tab-label { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.tab-label b { font-size: var(--fs-md); font-weight: 500; line-height: 1.35; color: inherit; }
+.tab-label i {
+  font-style: normal;
+  font-size: var(--fs-xs);
+  line-height: 1.35;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (hover: hover) and (pointer: fine) {
+  /* 只有非选中项才有 hover 底：选中项底下是滑块，再叠一层 hover 会把它压暗成"两层色" */
+  .tab:not(.active):hover { background: var(--hover); color: var(--text); }
+  .tab:not(.active):hover .ico { opacity: 1; }
+  .tab:not(.active):hover .tab-label i { color: var(--muted); }
+}
+/* 选中：底块与左缘条由 .side-pill 给（会滑动），这里只负责文字与图标的颜色，
+   背景必须是透明的 —— 否则滑块滑过来时旧的那一格还留着自己的底色。
+   原来这里还挂了 inset 描边，与滑块的圆角底块叠在一起边界发毛，去掉。 */
+.tab.active {
+  background: transparent;
+  color: var(--accent-side);
+  /* 底色与左缘条归 .side-pill；这里不再写 border-color —— .tab 的 border 已经是 0（死声明） */
+  box-shadow: none;
+}
+/* 左缘强调条已并进 .side-pill（会跟着选中项滑动），这里不再逐项画一根 */
+.tab.active .ico { opacity: 1; color: var(--accent-side); }
+.tab.active .tab-label b { font-weight: 600; }
+.tab.active .tab-label i { color: color-mix(in srgb, var(--accent-side) 65%, var(--muted)); }
+/* 组与组之间只留空白（分组标题已取消） */
+.tab[data-group-start] { margin-top: 10px; }
+
+.side-foot { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); }
+
+/* ── 1b. 悬停展开的图标条（对齐参照实现；只在宽屏用，≤900px 的横向布局不参与） ──
+   手法与参照实现一致：aside 只改宽度并被裁切，**内层内容始终 248 宽** ——
+   标签因此不是"重排"而是"露出来"，再叠一条 200ms 的 opacity 淡入淡出，
+   否则收起的一瞬间能看到半截字被切掉。悬停/聚焦状态由 ui/core/side-nav.js 写在
+   #sidebar 的 data-side-open 上；是否启用这一套由外观轴 data-side-rail 决定。 */
+@media (min-width: 901px) {
+  #sidebar { overflow: hidden; transition: width var(--side-dur-w) var(--side-ease-w); }
+  /* 内层固定成**内容盒**宽：收起时靠 aside 裁切露出内容（不重排），展开时严丝合缝不越界 */
+  #sidebar > .side-head, #sidebar > #tabs, #sidebar > .side-foot { min-width: var(--side-w-inner); }
+  .tab-label, .side-title { transition: opacity var(--side-dur-fade) linear; }
+  #sidebar[data-side-open] { width: var(--side-w-full); }
+  html[data-side-rail='1'] #sidebar:not([data-side-open]) { width: var(--side-w-rail); }
+  html[data-side-rail='1'] #sidebar:not([data-side-open]) .tab-label,
+  html[data-side-rail='1'] #sidebar:not([data-side-open]) .side-title { opacity: 0; }
+  /* 收起时滑块从"撑满一行"变成图标下面的方块：可见区宽 = 64 − 10(侧栏左内边距) = 54，
+     每一项从 x=12 起（侧栏 10 + #tabs 的 2），所以方块宽 42 正好顶到可见区右缘。 */
+  html[data-side-rail='1'] #sidebar:not([data-side-open]) .side-pill { right: auto; width: 42px; }
+  html[data-side-rail='1'] #sidebar:not([data-side-open]) .side-pill-bar { display: none; }
+  /* 收起时底栏只留图标按钮：下拉框与"暂停"没有图标形态，与其露出半截不如收起来 ——
+     鼠标一移上去就展开，所有控件都在。 */
+  html[data-side-rail='1'] #sidebar:not([data-side-open]) .side-foot {
+    flex-direction: column; align-items: flex-start; min-width: 0; gap: 8px;
+  }
+  /* 收起时只留图标按钮，且要落在可见的 44px 里（44 − 34 = 10，两边各留 5px 视觉居中） */
+  html[data-side-rail='1'] #sidebar:not([data-side-open]) .side-foot { padding-left: 5px; }
+  html[data-side-rail='1'] #sidebar:not([data-side-open]) .side-foot .runtime-control,
+  html[data-side-rail='1'] #sidebar:not([data-side-open]) .side-foot #pause-btn { display: none; }
+}
+/* 关掉动效：宽度与滑块都直接落位（与参照实现的 duration:0 同一口径） */
+html[data-motion='off'] #sidebar, html[data-motion='reduced'] #sidebar,
+html[data-motion='off'] .side-pill, html[data-motion='reduced'] .side-pill,
+html[data-motion='off'] .tab-label, html[data-motion='reduced'] .tab-label,
+html[data-motion='off'] .side-title, html[data-motion='reduced'] .side-title { transition: none; }
+
+/* ── 2. 分段控件：文字不许溢出轨道 ──
+   实测：`.seg-item { flex: 1 1 0 }` 会把每一项压成等宽，而 `min-width: 0` 允许它小于自身文字 ——
+   "默认（系统）"需要 82px 却只分到 60px，字就顶出圆角轨道（用户看到的"字体超出边框"）。
+   改成"内容宽度是下限、多余空间再均分"，并在行上允许换行：宁可控件换到下一行，也不把字挤出去。 */
+.seg-item { flex: 1 1 auto; min-width: max-content; }
+.opt-row { flex-wrap: wrap; row-gap: 10px; }
+.opt-row-ctrl { flex-wrap: wrap; justify-content: flex-end; }
+
+/* ── 3. 表单控件 v2 ── */
+:root {
+  /* 下拉箭头：写死两份主题色（= --muted 的两套取值）。data URI 里用不了 currentColor，
+     而只为一个箭头去包一层 span 不值当；换配色时它不跟着变，但它只是个指示符。 */
+  --select-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2396a5bf' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9.5l6 6 6-6'/%3E%3C/svg%3E");
+}
+[data-theme='light'] {
+  --select-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%235b6b83' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9.5l6 6 6-6'/%3E%3C/svg%3E");
+}
+
+input:not([type]),
+input[type='text'], input[type='password'], input[type='number'], input[type='search'],
+input[type='url'], input[type='email'], input[type='tel'], input[type='date'], input[type='time'],
+input[type='datetime-local'], select, textarea {
+  height: 40px;
+  padding: 0 12px;
+  /* 边框走 --ctl-line：纯 --border 在亮色下是 #e0e7f2 贴白卡，肉眼几乎看不到框，
+     "透明底 + 看不见的边"就等于没有输入框。 */
+  border: 1px solid var(--ctl-line);
+  border-radius: var(--r-input);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-md);
+  font-family: inherit;
+  line-height: 1.4;
+  box-shadow: none;
+  transition: border-color var(--dur-interaction) var(--ease-in-out),
+              background-color var(--dur-interaction) var(--ease-in-out),
+              box-shadow var(--dur-interaction) var(--ease-in-out);
+}
+textarea { height: auto; min-height: 92px; padding: 10px 12px; resize: vertical; }
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: var(--select-caret);
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  background-size: 14px 14px;
+  padding-right: 32px;
+  cursor: pointer;
+}
+/* 聚焦：描边转强调色 + 3px 半透明强调环 + 底色微微抬起（透明底在聚焦时"亮"一下，
+   是"我在这里输入"最直接的提示，也省掉了常驻的灰底 —— 一页十几个框全是灰块会很重）。 */
+input:not([type]):focus, input[type='text']:focus, input[type='password']:focus, input[type='number']:focus,
+input[type='search']:focus, input[type='url']:focus, input[type='email']:focus, input[type='tel']:focus,
+input[type='date']:focus, input[type='time']:focus, input[type='datetime-local']:focus,
+select:focus, textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  background-color: var(--bg-3);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+input:disabled, select:disabled, textarea:disabled { opacity: .55; cursor: not-allowed; }
+input::placeholder, textarea::placeholder { color: var(--faint); }
+input[type='number'] { font-variant-numeric: tabular-nums; }
+
+/* ── 自定义下拉列表（ui/core/select-menu.js）──
+   原生 <select> 的展开列表是系统控件，Windows 上是灰白方块、macOS 上是系统菜单，跟主题不搭。
+   收起态仍是原生 select（值/焦点/disabled 都不动），展开时由 JS 弹这一层 listbox：
+   位置按 select 的 rect 定，宽度至少与触发控件等宽，靠近视口底部时向上翻转。 */
+.select-menu {
+  position: fixed;
+  z-index: 400;
+  /* Popover 的 UA 默认样式会带 inset:0 / margin:auto；清掉，位置由 JS 的 left/top 定。 */
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  max-width: min(360px, calc(100vw - 16px));
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 6px;
+  background-color: var(--glass-modal-fill, var(--bg-2));
+  background-image: var(--glass-grain, none);
+  border: 1px solid var(--card-line, var(--border));
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-lg);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  animation: selectMenuIn var(--dur-base) var(--ease-out-quart);
+}
+@keyframes selectMenuIn {
+  from { opacity: 0; transform: translateY(-4px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+.select-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  color: var(--text);
+  font-size: var(--fs-md);
+  line-height: 1.45;
+  cursor: pointer;
+  user-select: none;
+}
+.select-option-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.select-option .select-check { margin-left: auto; color: var(--accent); opacity: 0; }
+.select-option[aria-selected='true'] { color: var(--accent); background: var(--accent-soft); }
+.select-option[aria-selected='true'] .select-check { opacity: 1; }
+.select-option.is-active { background: var(--hover); }
+.select-option[aria-selected='true'].is-active { background: var(--accent-soft); }
+.select-option.is-disabled { opacity: .45; cursor: not-allowed; }
+.select-group-label {
+  padding: 8px 10px 4px;
+  color: var(--muted);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  letter-spacing: .2px;
+}
+html[data-motion='off'] .select-menu { animation: none; }
+
+/* 单选/多选：自定义外观（原来直接用系统控件，深色下是系统蓝方块，和整页不是一套）。
+   单选做成"实心圆点 + 内圈底色"，与开关的圆点同族。 */
+.radio-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 12px;
+  margin-bottom: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--r-input);
+  cursor: pointer;
+  transition: background-color var(--dur-interaction) var(--ease-in-out),
+              border-color var(--dur-interaction) var(--ease-in-out);
+}
+.radio-row input[type='radio'] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  border: 1.5px solid var(--ctl-line);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  transition: border-color var(--dur-interaction) var(--ease-in-out),
+              background-color var(--dur-interaction) var(--ease-in-out),
+              box-shadow var(--dur-interaction) var(--ease-in-out);
+}
+.radio-row input[type='radio']:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 3px var(--bg-2);
+}
+.radio-row:has(input:checked) { background: var(--accent-soft); border-color: var(--accent-border); }
+@media (hover: hover) and (pointer: fine) {
+  .radio-row:hover:not(:has(input:checked)) { background: var(--hover); }
+}
+/* 句子里的内联数字（"我按渠道价：官方价 × [0.5]"）：跟着行高走，不撑成 40px 一行 */
+.radio-row span input[type='number'] { height: 28px; padding: 0 8px; font-size: var(--fs-md); }
+
+/* ══════════════════════════════════════════════════════════════════════════════
+   丝滑度 v1（2026-10-08 第三轮）：覆层进出场 + 视图切换
+   ──────────────────────────────────────────────────────────────────────────────
+   实测参照实现（SnowLuma WebUI）后得到的结论：它的"丝滑"不来自更长的时长，恰恰相反 ——
+   默认只有 **0.15s**、缓动是 `ease`/`ease-out`。它顺滑是因为**每一样覆层都有一套进出场**：
+
+     @keyframes enter { from { opacity: var(--tw-enter-opacity,1);
+                               transform: translate3d(…) scale3d(…);
+                               filter: blur(var(--tw-enter-blur,0)); } }
+     @keyframes exit  { to   { 同上，用 --tw-exit-* } }
+     弹出层 = fade-in-0（0→1）+ zoom-in-95（.95→1）+ slide-in-from-*（位移）+ 200ms ease-out
+     尺寸上：菜单/浮层 200ms、对话框 200ms、退场一律更快。
+
+   反过来看我们这边缺什么（都是实测出来的）：
+     · `<dialog>` 直接蹦出来，关掉是硬切 —— 全局三个对话框一点动画都没有
+     · 切页（.view 的 display 切换）是硬切
+     · 弹窗外壳用的是 260ms + `--ease-spring`（带过冲）—— 弹窗不该"弹"，那是玩具感
+     · 没有一处用 blur（参照实现的进场带 2~3px 模糊，两个状态叠在一起时才像一个物体在变化）
+
+   这一节按同一套语言补齐。时长刻意比原来的 token 短：丝滑感来自"每处都有"和"收尾干净"，
+   不来自把动作放慢。
+   ══════════════════════════════════════════════════════════════════════════════ */
+
+:root {
+  /* ── 三级文字的最淡一档 ──
+     由 --muted 与卡片底色按比例混合得到，而不是写死一个灰：色板切换、用户微调
+     --muted/--bg-2 之后它会自动跟着走，不必十处一起改（原来五套色板 × 明暗各写一个值）。
+     实测 WCAG 对比度（改了要重新量）：
+       深色 88% → 卡片 5.62 / 面板 4.87 ；亮色 92% → 卡片 4.55 / 面板 4.09
+     旧值是写死的 #6c7d99（深色 4.13）与 #8a99ad（亮色 2.90）—— 后者连 3:1 的图形门槛都不到，
+     而这一档被用在 167 处（侧栏每项的说明行、· 分隔符、输入框占位符…）。 */
+  --faint-mix: 88%;
+  --faint: color-mix(in srgb, var(--muted) var(--faint-mix), var(--bg-2));
+}
+:root[data-theme='light'] { --faint-mix: 97%; }   /* 亮色下 muted 本身只有 5.4，留不出多少余量：
+                                              取 97% 让占位符/说明行过 4.5，代价是与次级文字更接近 */
+
+:root {
+  /* 参照实现主题切换用的那条曲线（ease-out-expo）：起步快、收尾极慢，到位感最强 */
+  --ease-out-expo: cubic-bezier(.16, 1, .3, 1);
+  --dur-overlay: 200ms;        /* 进场 */
+  --dur-overlay-out: 150ms;    /* 退场总是更快（人已经决定要走，别拖） */
+  --shift-overlay: 6px;        /* 进场位移：参照实现是 slide-in 0.5rem ≈ 8px，取 6 更克制 */
+  --blur-overlay: 3px;         /* 进场模糊：把"两层叠着"糊成一个物体在变 */
+}
+
+/* ── 1. <dialog>：进场 + 退场 ──
+   这里**不用** `@starting-style` + `allow-discrete`：实测在 Chrome 里，对话框"打开"之后
+   会一直停在起始态（opacity 0 / scale .97 / blur 3px），也就是弹窗永远不显示 —— 那套写法
+   对 <dialog> 还不成熟。改用最可靠的两种手段：
+     · 进场 = 挂在 `dialog[open]` 上的 keyframes。元素从 display:none 变成 block 时 CSS 动画
+       会**重新开始**，正好是我们要的时机。
+     · 退场 = closeDialog()（ui/core/dom-util.js）先挂 `.closing` 播一段 out 动画，
+       动画结束再真正 close()。原生 close() 是瞬间 display:none，光靠 CSS 没有退场可言。 */
+dialog[open] { animation: dialogIn var(--dur-overlay) var(--ease-out-expo); }
+@keyframes dialogIn {
+  from { opacity: 0; transform: translateY(calc(var(--shift-overlay) * -1)) scale(.97); filter: blur(var(--blur-overlay)); }
+}
+dialog[open]::backdrop { animation: backdropIn var(--dur-overlay) var(--ease-out-quart); }
+@keyframes backdropIn { from { opacity: 0; } }
+dialog.closing { animation: dialogOut var(--dur-overlay-out) var(--ease-out-quart) forwards; pointer-events: none; }
+@keyframes dialogOut {
+  to { opacity: 0; transform: translateY(4px) scale(.98); filter: blur(2px); }
+}
+dialog.closing::backdrop { animation: backdropOut var(--dur-overlay-out) var(--ease-out-quart) forwards; }
+@keyframes backdropOut { to { opacity: 0; } }
+
+/* ── 2. 视图切换（切页）：**不做动画** ──
+   一开始我给 .view.active 加了一层 180ms 淡入（opacity 0→1）。实测（在会正常出帧的浏览器里
+   逐帧采样）它是有害的：点击到动画真正开始之间有一段主线程同步工作（切视图 + 渲染 + 拉数据），
+   而动画的 0% 是不透明 0 —— 于是那段时间用户看到的**是空白**。采样值：
+     t=0/151/182/214ms 全为 opacity 0，t=248ms 才 0.98。
+   也就是说它比"直接硬切"更糟：硬切至少立刻看到内容。
+   参照实现这边也不给页面内容做入场动画（路由切换是即时的），所以这里保持硬切。
+
+   2026-10-19 复核：用户要的是"切页有过渡"。照原来的测量结论，opacity 从 0 起会先白一帧 ——
+   那就**只动 transform**：8px 上浮 + 0.4% 放大，320ms 收尾。内容从第一帧就是可见的，
+   不会回到当年那个空白；位移也是 12px 以内，符合本文件开头的动效尺度。 */
+.view.active { animation: viewIn var(--dur-slower) var(--ease-out-quart); }
+@keyframes viewIn {
+  from { transform: translateY(8px) scale(.996); }
+  to { transform: none; }
+}
+html[data-motion='off'] .view.active { animation: none; }
+
+/* ── 3. 弹窗外壳（.model-modal-overlay）──
+   原来是 `fadeIn 180ms` + `popIn 260ms var(--ease-spring)`：进场带弹簧过冲（弹窗会"弹"一下），
+   而且只有进场、没有退场。这里换成与参照实现同款的语言：进场 200ms ease-out-expo、退场 150ms、
+   带 3px 模糊、去掉过冲。退场由 closeModelModal 加 `.closing`（见 ui/app.js）。 */
+.model-modal-overlay { animation: overlayIn var(--dur-overlay) var(--ease-out-quart); }
+@keyframes overlayIn { from { opacity: 0; } }
+.model-modal { animation: modalIn var(--dur-overlay) var(--ease-out-expo); }
+@keyframes modalIn {
+  from { opacity: 0; transform: translateY(calc(var(--shift-overlay) * -1)) scale(.97); filter: blur(var(--blur-overlay)); }
+}
+.model-modal-overlay.closing { animation: overlayOut var(--dur-overlay-out) var(--ease-out-quart) forwards; pointer-events: none; }
+@keyframes overlayOut { to { opacity: 0; } }
+.model-modal-overlay.closing .model-modal { animation: modalOut var(--dur-overlay-out) var(--ease-out-quart) forwards; }
+@keyframes modalOut {
+  to { opacity: 0; transform: translateY(4px) scale(.98); filter: blur(2px); }
+}
+
+/* ── 4. 按 Esc / 点遮罩的退场也要走动画（同一套）──
+   没有动画能力的环境（老浏览器 / 用户开了"关闭全部动效"）下，.closing 只是个透明层，
+   所以 closeModelModal 里另有一条超时兜底，不会把节点卡在页面上。 */
+html[data-motion='off'] .model-modal-overlay,
+html[data-motion='off'] .model-modal,
+html[data-motion='off'] dialog[open],
+html[data-motion='off'] dialog.closing { animation: none; }
+html[data-motion='off'] dialog.closing { display: none; }
+html[data-motion='reduced'] .view.active { animation-duration: .01ms; }
+@media (prefers-reduced-motion: reduce) {
+  dialog[open], dialog.closing, .model-modal-overlay, .model-modal { animation-duration: .01ms; }
+}
+
+/* 窄屏导航集中在侧栏基础规则之后，避免同权重的桌面布局在 820px 等宽度覆盖它。 */
+@media (max-width: 900px) {
+  #shell { flex-direction: column; }
+  #sidebar {
+    width: 100%;
+    padding: 10px 12px;
+    gap: 6px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  /* 窄屏是"顶部一条可横滑的标签条"：滑块的位移只算 Y（宽屏那套），在这里会盖住整条导航 ——
+     直接不用滑块，选中态回到"逐项底色 + 强调色文字"。 */
+  .side-pill { display: none; }
+  /* 选择器要与「侧栏样式」那一节的 `#sidebar .tab.active`（带 id）同权重，否则被它压回透明 */
+  #sidebar .tab.active { background: var(--accent-side-soft); }
+  .side-head { padding: 0 2px 4px; }
+  /* 窄屏是"顶部一条可横滑的标签条"，不是竖列：不能继承上面的 column 与 width: 100% */
+  #tabs {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding: 0 0 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    /* 顶部导航是"可横滑"的，不显示系统滚动条：那条灰线会被误认成选中滑块的残影。 */
+    scrollbar-width: none;
+  }
+  #tabs::-webkit-scrollbar { display: none; }
+  .tab { width: auto; flex-shrink: 0; }
+  .side-foot { margin-top: 0; padding-top: 4px; border-top: 0; }
+  /* 窄屏这一条横着铺满整屏：不给下拉框限宽的话它会拉成几百像素宽（里面只有"观察/启用"两个字） */
+  .side-foot .runtime-control { max-width: 200px; }
+}

@@ -531,7 +531,8 @@ test('收藏双闸（#9）：会话额度互不影响；全局额度共享（配
 
 test('收藏配额记账：成功扣一次、取不到图退还（事前原子消费，2026-10-03 全量审查）', async (t) => {
   const http = await import('node:http');
-  const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c6300010000050001' + '0d0a2db4' + '0000000049454e44ae426082', 'hex');
+  // 使用独立的 PNG，前面的收藏用例已将另一张图写进共享测试库。
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
   const server = http.createServer((req, res) => {
     if (req.url.includes('missing')) { res.writeHead(404); res.end('nope'); return; }
     res.writeHead(200, { 'content-type': 'image/png' });
@@ -551,6 +552,12 @@ test('收藏配额记账：成功扣一次、取不到图退还（事前原子�
   await manager.collect('-601', { url: `http://127.0.0.1:${port}/a.png`, note: 'x', chatKey });
   const afterOk = manager.collectQuota.snapshot();
   assert.equal((afterOk.chats[chatKey] || 0) - (base.chats[chatKey] || 0), 1, '收藏成功要扣一次额度');
+  for (const mid of ['-601', '-603']) {
+    const duplicate = await manager.collect(mid, { url: 'http://127.0.0.1:' + port + '/a.png', chatKey });
+    assert.equal(duplicate.duplicate, true);
+    assert.equal(duplicate.localNote, 'x');
+    assert.deepEqual(manager.collectQuota.snapshot(), afterOk, '同消息或同内容重复收藏都退还双重额度');
+  }
   await assert.rejects(() => manager.collect('-602', { url: `http://127.0.0.1:${port}/missing.png`, note: 'x', chatKey }), /取不到/);
   const afterFail = manager.collectQuota.snapshot();
   assert.equal((afterFail.chats[chatKey] || 0) - (base.chats[chatKey] || 0), 1, '失败的那次要退还（净消耗仍为 1）');

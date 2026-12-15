@@ -4,16 +4,14 @@
 // 过渡；真正会出的事故是"这段 CSS 被删了/被后面的规则架空了"—— 那正好是文本层面能钉住的。
 // 实测教训：一条兜底 `transition: ... .2s ease` 把整套动效 token 架空，所有控件的计算值
 // 都变成浏览器默认的 ease，看起来就是"没有设计过的过渡"。这条用例专门守它别再回来。
+import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import { test } from 'node:test';
 
-const UI = path.resolve('ui');
 // **剥掉注释再断言**：注释里为了讲清来龙去脉，常常原样引用被禁掉的那行代码
 // （"原来的 --accent-soft: var(--accent-soft) 是自引用…"），"不许出现 X" 这类断言会被
 // 注释满足 —— 这条坑在本仓库踩过，所以这里统一剥注释，只对真实规则断言。
-const css = fs.readFileSync(path.join(UI, 'style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+const css = readConsoleCss().replace(/\/\*[\s\S]*?\*\//g, '');
 
 test('交互过渡走 token（不许再出现写死的 .2s ease 兜底）', () => {
   assert.ok(css.includes('--dur-interaction: 150ms'), '要有交互过渡时长 token');

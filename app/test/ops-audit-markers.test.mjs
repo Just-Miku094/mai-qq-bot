@@ -13,11 +13,11 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 const repo = path.resolve('.');
-const opsSource = fs.readFileSync(path.join(repo, 'src/ops.js'), 'utf8');
+const opsSource = fs.readFileSync(path.join(repo, 'src/ops/audit.js'), 'utf8');
 
 function loadMarkers() {
   const decl = opsSource.indexOf('const AUDIT_MARKERS = [');
-  assert.ok(decl >= 0, 'src/ops.js 里应能找到 AUDIT_MARKERS 定义');
+  assert.ok(decl >= 0, 'src/ops/audit.js 里应能找到 AUDIT_MARKERS 定义');
   const bodyStart = opsSource.indexOf('[', decl);
   const bodyEnd = opsSource.indexOf('\n];', bodyStart);
   assert.ok(bodyEnd > bodyStart, 'AUDIT_MARKERS 数组应以行首 `];` 收尾');

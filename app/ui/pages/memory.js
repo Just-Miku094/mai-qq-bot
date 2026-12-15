@@ -6,6 +6,7 @@
 // ── 记忆视图 ──
 
 import { closeModelModal, loadSettings, modelModalShell } from '../app.js';
+import { mountMemoryHub } from './memory-hub.js';
 import { api } from '../core/api.js';
 import { askForConfirmation, impressionMetaLabel } from '../core/dom-util.js';
 import { $, $$, esc } from '../core/dom.js';
@@ -69,7 +70,7 @@ function renderMemoryList() {
     // （2026-10-09 复核：原来写的 --color-background-warning 全仓无定义、又没兜底 →
     //   声明失效变 unset、白字贴透明底看不见；换成有定义的 --orange）
     const busyHtml = busy
-      ? `<span class="unread-pill" style="background:var(--orange)">整理中…</span>`
+      ? `<span class="unread-pill memory-warning">整理中…</span>`
       : '';
     const sub = busy
       ? '正在整理本群记忆'
@@ -99,7 +100,7 @@ function renderMemoryList() {
     el.addEventListener('keydown', (event) => {
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
-      open();
+      el.click();
     });
   });
 }
@@ -203,7 +204,7 @@ async function loadMemoryDetail(chatKey) {
         </div>
       </details>`;
     const membersHtml = kind === 'group'
-      ? `<div class="field memory-members-tools" style="margin:8px 0"><button class="btn btn-small" id="mem-load-members-btn">拉取群成员列表（编辑备注）</button><span id="mem-members-status" class="muted"></span></div><div id="mem-members"></div>`
+      ? `<div class="field memory-members-tools memory-section"><button class="btn btn-small" id="mem-load-members-btn">拉取群成员列表（编辑备注）</button><span id="mem-members-status" class="muted"></span></div><div id="mem-members"></div>`
       : '';
     const rows = members.map((m) => {
       const who = notes[String(m.userId)] || m.name || m.userId || '某人';
@@ -212,8 +213,8 @@ async function loadMemoryDetail(chatKey) {
       const rel = relationshipText(m.relationship);
       return `<div class="collapsible" open>
         <summary>${esc(who)}${qq}（${m.impressions.length} 条${esc(rel)}）
-          <button class="btn btn-small mem-edit-imp" data-qq="${esc(m.userId)}" data-name="${esc(m.name)}" style="margin-left:8px">编辑</button>
-          <button class="btn btn-small mem-refresh-imp" data-qq="${esc(m.userId)}" data-name="${esc(m.name)}" style="margin-left:6px" title="让模型重新分析这个人：有印象则整理合并，没印象则从聊天记录里提炼">更新记忆</button>
+          <button class="btn btn-small mem-edit-imp u-ml-8" data-qq="${esc(m.userId)}" data-name="${esc(m.name)}">编辑</button>
+          <button class="btn btn-small mem-refresh-imp u-ml-6" data-qq="${esc(m.userId)}" data-name="${esc(m.name)}" title="让模型重新分析这个人：有印象则整理合并，没印象则从聊天记录里提炼">更新记忆</button>
         </summary>
         <div class="coll-body">${esc(imps)}</div>
       </div>`;
@@ -246,11 +247,13 @@ async function loadMemoryDetail(chatKey) {
           ${consolidateStatusHtml}
         </div>
       </div>
+      <section class="memory-hub" aria-label="记忆中枢"></section>
       ${summaryCard}
       ${handoffHtml}
       ${membersHtml}
-      ${rows || '<div class="muted memory-members-empty" style="padding:10px">还没有任何群友印象（可点右上角「＋ 添加印象」手动记，或点「整理本群记忆」让模型从聊天记录里提炼）。</div>'}
+      ${rows || '<div class="muted memory-members-empty u-p-10">还没有任何群友印象（可点右上角「＋ 添加印象」手动记，或点「整理本群记忆」让模型从聊天记录里提炼）。</div>'}
     `;
+    mountMemoryHub(detail.querySelector('.memory-hub'), chatKey);
     const handoffPath = `/api/memory-files/${chatKey.replace(':', '_')}/handoff`;
     const lines = (id) => ($(id)?.value || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     $('#mh-save')?.addEventListener('click', async () => {
@@ -399,7 +402,7 @@ function openMemberImpressModal(chatKey, member) {
       <div class="field"><label>QQ agent 对群友的当前备注</label><input type="text" id="mi-note" value="${esc(note)}" placeholder="留空则使用原群名片/昵称" /></div>` : `
       <div class="field"><label>QQ 号（必填）</label><input type="text" id="mi-qq" value="${esc(userId)}" /></div>
       <div class="field"><label>名字（备注名/群名片/昵称）</label><input type="text" id="mi-name" value="${esc(name)}" /></div>`}
-      <div class="field"><label>印象内容（一行一条；留空 = 删除该成员全部印象）</label><textarea id="mi-imps" style="min-height:160px" placeholder="老王喜欢钓鱼，周末常不在&#10;说话爱玩梗，别太认真">${esc(imps)}</textarea></div>`,
+      <div class="field"><label>印象内容（一行一条；留空 = 删除该成员全部印象）</label><textarea id="mi-imps" class="feature-long-text" placeholder="老王喜欢钓鱼，周末常不在&#10;说话爱玩梗，别太认真">${esc(imps)}</textarea></div>`,
     foot: `<button class="btn" id="mi-cancel">取消</button>
            ${isEdit ? '<button class="btn btn-danger" id="mi-del">删除此人</button>' : ''}
            <button class="btn btn-primary" id="mi-save">保存</button>`
@@ -447,14 +450,14 @@ async function loadGroupMembers(chatId, chatKey) {
     const box = $('#mem-members');
     if (box) {
       box.innerHTML = `<div class="collapsible" open><summary>群成员（${state.groupMembers.length} 人）</summary><div class="coll-body"><table class="member-table">
-        <tr><th style="text-align:left">群名片</th><th style="text-align:left">QQ昵称</th><th style="text-align:left">QQ号</th><th style="width:90px;text-align:right">备注</th></tr>
+        <tr><th class="u-left">群名片</th><th class="u-left">QQ昵称</th><th class="u-left">QQ号</th><th class="memory-count">备注</th></tr>
         ${state.groupMembers.map((m) => {
           const note = notes[String(m.userId)];
           return `<tr>
             <td>${esc(note || m.card || '—')}${note && (m.card || m.nickname) ? ` <span class="muted">(${esc(m.card || m.nickname)})</span>` : ''}</td>
             <td>${esc(m.nickname || '—')}</td>
-            <td class="muted" style="font-size: var(--fs-xs)">${esc(m.userId)}</td>
-            <td style="text-align:right"><button class="btn btn-small member-note-edit" data-qq="${esc(m.userId)}">编辑备注</button></td>
+            <td class="muted u-xs">${esc(m.userId)}</td>
+            <td class="u-right"><button class="btn btn-small member-note-edit" data-qq="${esc(m.userId)}">编辑备注</button></td>
           </tr>`;
         }).join('')}
       </table></div></div>`;
@@ -503,8 +506,8 @@ async function openMemberNoteModal(qq, chatKey) {
   const overlay = modelModalShell({
     head: `编辑备注：${oldNote || displayName || qq}`,
     body: `
-      <div class="field"><label>QQ 号</label><input type="text" value="${esc(qq)}" readonly style="width:100%" /></div>
-      <div class="field"><label>备注名</label><input type="text" id="mn-note" maxlength="200" value="${esc(oldNote)}" placeholder="${esc(displayName || '备注名（如 老王）')}" style="width:100%" /></div>
+      <div class="field"><label>QQ 号</label><input type="text" value="${esc(qq)}" readonly class="u-full" /></div>
+      <div class="field"><label>备注名</label><input type="text" id="mn-note" maxlength="200" value="${esc(oldNote)}" placeholder="${esc(displayName || '备注名（如 老王）')}" class="u-full" /></div>
       <div class="hint">保存后，聊天记录、记忆、群成员列表都会优先显示这个备注；留空则显示原群名片/昵称。</div>`,
     foot: `<button class="btn" id="mn-cancel">取消</button>
            ${oldNote ? '<button class="btn btn-danger" id="mn-delete">删除备注</button>' : ''}
@@ -569,8 +572,8 @@ function openMemoryModelPicker() {
       <div class="mm-model" data-pid="${esc(p.id)}" data-model="${esc(m)}">
         <span class="mm-check">${m === currentModel && p.id === currentProvider ? '✓' : ''}</span>
         <span>${esc(names[m] || m)}</span>
-        <span class="muted" style="font-size: var(--fs-xs)">${esc(m)}</span>
-      </div>`).join('') || '<div class="muted" style="padding:10px">该提供商下没有模型</div>';
+        <span class="muted u-xs">${esc(m)}</span>
+      </div>`).join('') || '<div class="muted u-p-10">该提供商下没有模型</div>';
     right.querySelectorAll('.mm-model').forEach((el) => {
       el.addEventListener('click', async () => {
         const pid = el.dataset.pid;

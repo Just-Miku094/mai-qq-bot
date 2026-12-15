@@ -1,0 +1,567 @@
+/* ══════════════════════════════════════════════════════════════════════════════
+   外观 v4（2026-10-09）：材质「液态玻璃」+ 折叠高度过渡 + 列表退场 + 触屏悬浮修正
+   ──────────────────────────────────────────────────────────────────────────────
+   这一批只做三件事，三条准则贯穿全节：
+     · 不另起一套：能走 token 的一律走 token，绝不写死时长/曲线
+       （console-motion.test.mjs 专门钉住“写死的兜底过渡会把整套 token 架空”这条）。
+     · 尊重用户的选择：减弱/关闭动效、高对比、触屏，各自有对应降级，见各段。
+     · 频率决定取舍：高频动作（切页签、删除行、键盘操作）不加动画；
+       低频且“变化会让人眼睛丢掉位置”的（折叠展开、列表行消失）才给。
+   ══════════════════════════════════════════════════════════════════════════════ */
+
+/* ── 1. 材质轴：data-glass 不设（实心）/ frost（磨砂）/ liquid（液态玻璃）/ acrylic（亚克力）/ outline（描边） ──
+   这一节被推翻重做过两轮，把结论写在最前面，免得再走回去：
+
+   ▸ 第一版（半透明 + 模糊 + 顶部一大片白）：那是【毛玻璃 + Web 2.0 塑料高光】。
+     塑料感的来源就是那条铺到 42%/14% 的顶部白渐变 —— 真玻璃的高光是**细、亮、贴边**的一条弧，
+     不是一张盖在上半边的白纱。
+   ▸ 第二版（把不透明度提上去、描边掺白）：卡片保住了层次，但变成"奶灰色卡片"——
+     填充太实，玻璃就退化成"浅一点的矩形"，背景透不上来，等于白做。
+
+   ▸ 现在这一版，三条同时成立才叫玻璃：
+     ① 填充要**近乎通透**（liquid 只保留 48% 表面色）—— 背景必须真的看得见；
+     ② 高光只在**边缘**，而且又细又亮（1.5px、白度 .5~.85）—— 这是"玻璃片"与"半透明色块"的分界；
+     ③ 层次不靠填充色，靠**贴地阴影 + 环境阴影**把卡片从背景里抬起来。
+     所以顶部的 sheen 层被整个删掉了（它只会带来塑料感），改由下面那组 inset 阴影承担高光。
+
+   ▸ 五档靠"模糊度 + 通透度"两个维度区分，而不是都堆大模糊：
+     磨砂＝真的糊（blur 22）；液态玻璃＝通透清晰、靠边（blur 1）；
+     亚克力＝最糊（blur 56）+ 一层噪点；描边＝几乎不填色，只留边。
+
+   ▸ 不透明度、描边强度、内辉光半径都是拿真控制台逐版截图比出来的（2026-10-09），
+     不是在纸上推的。改这里的数值前请先看一眼真东西。 */
+
+/* 每一档材质 = 一组 token；表面规则只写一次（见下），
+   所以新增一档材质只需要加一个 token 块 + 在 appearance.js 的 GLASS 里加一项。 */
+html[data-glass] {
+  /* 模糊**很小** —— 这是照着社区那份实现（shuding/liquid-glass）改的：
+     苹果那块玻璃是"透"的，不是"糊"的；糊起来立刻变成磨砂玻璃。
+     真正营造玻璃感的是后面的 contrast/brightness/saturate 链与边缘。 */
+  --glass-blur: 1px;
+  --glass-sat: 130%;
+  --glass-contrast: 1.18;
+  --glass-bright: 1.05;
+  --glass-tint: 74%;          /* 表面色保留多少（其余变透明）—— 越低越通透 */
+  /* 填色本身也走 token：各档只改 --glass-tint，填色自动跟着算（custom property 的 var()
+     在本元素上完成替换后再继承，所以这里写得一次就够）。侧栏那两种样式也只覆盖这一个 token。 */
+  --glass-fill: color-mix(in srgb, var(--bg-2) var(--glass-tint), transparent);
+  /* 模态框是**前景**，不是环境表面：它上面全是输入框与正文，背后透出页面文字会读成"没做完的
+     半透明卡片"。单独一条更厚的填色，各材质只覆盖这一个 token。 */
+  --glass-modal-fill: color-mix(in srgb, var(--bg-2) 92%, transparent);
+  /* 描边色（颜色边）。必须是**单色**，不能是渐变 —— 见下面表面规则里那段说明：
+     半透明填充下，background-clip: border-box 的渐变会把整张卡片铺白。 */
+  --glass-edge: rgba(255, 255, 255, .20);
+  /* 镜面高光（亮度边）：三条 inset 阴影拼出一圈"被上面的光打亮"的边。
+     顶部最亮（光从上面来）、底部有回光（光绕着边绕过去）、左右很淡。
+     这三条是这一版最关键的改动 —— 高级感几乎全在它们身上。 */
+  --glass-spec-top: rgba(255, 255, 255, .50);
+  --glass-spec-bot: rgba(255, 255, 255, .12);
+  --glass-spec-side: rgba(255, 255, 255, .16);
+  /* 壁厚：**底部一条暗 inset**（社区实现同款，`0 -10px 25px inset rgba(0,0,0,.15)`）。
+     之前我用的是"一圈亮的辉光"，那是错的：玻璃的厚度读作"上亮下暗"——
+     底边积着一层暗，才像一块有厚度的片材。 */
+  --glass-inner: inset 0 -14px 30px -14px rgba(0, 0, 0, .50);
+  --glass-grain: none;
+  /* 阴影分两层：贴地一层（1px 的接触影）+ 环境一层（大而淡）。
+     只有环境影会"飘"，只有贴地影会"贴死"，两层一起才既浮起又落在面上。 */
+  --glass-shadow:
+    0 1px 1px rgba(0, 0, 0, .28),
+    0 14px 36px -10px rgba(0, 0, 0, .50);
+}
+/* 磨砂：真的"磨"—— 模糊最足、颜色收一点，像隔着磨砂玻璃看 */
+html[data-glass='frost'] {
+  --glass-sat: 115%;
+  --glass-blur: 22px;          /* 磨砂这一档是**故意**糊的，它与液态玻璃的分工就是清晰度
+                                  （2026-10-09 审查：上面原先还先声明过一次 26px，被这行覆盖成死代码，
+                                  而测试恰好读的是那行死声明 —— 已删） */
+  --glass-tint: 80%;
+  --glass-bright: 1;
+  --glass-spec-top: rgba(255, 255, 255, .40);
+  --glass-inner: inset 0 -12px 24px -14px rgba(0, 0, 0, .42);
+}
+/* 液态玻璃：照参考实现（Kyant0/AndroidLiquidGlass 的 drawBackdrop 参数）来：
+   · vibrancy() → saturate(150%)
+   · blur(8dp) + lens(24dp, 24dp) → 8px 模糊 + 24px 折射带/位移
+   · 表面色：暗色 #121212 @40%，浅色 #FAFAFA @40%（onDrawSurface drawRect(containerColor)）
+   · Highlight 0.5dp（一条细亮线）、InnerShadow 24dp @15%、Shadow 24dp @10%
+   它要透的是「壁纸」—— 见上面的 liquid 衬底规则；不是一层装饰渐变。 */
+html[data-glass='liquid'] {
+  --glass-blur: 12px;
+  --glass-sat: 150%;
+  --glass-contrast: 1;
+  --glass-bright: 1;
+  --glass-tint: 0%;
+  --glass-fill: rgba(18, 18, 18, .42);
+  --glass-modal-fill: rgba(18, 18, 18, .80);
+  --glass-edge: transparent;
+  --glass-spec-top: rgba(255, 255, 255, .90);
+  --glass-spec-bot: rgba(255, 255, 255, .08);
+  --glass-spec-side: rgba(255, 255, 255, .16);
+  --glass-inner: inset 0 20px 24px -20px rgba(0, 0, 0, .28);
+  --glass-grain: none;
+  --glass-shadow:
+    0 4px 24px rgba(0, 0, 0, .10),
+    0 1px 2px rgba(0, 0, 0, .18);
+}
+/* 浮动玻璃壳：参考实现的底栏/控件都是"离边悬浮的胶囊"，不是贴着屏幕边缘的实心栏。
+   只在液态玻璃档把左栏与顶栏从页面边缘浮起来；其余材质保持原来的贴边布局。 */
+html[data-glass='liquid'] #shell { padding: 10px; gap: 10px; }
+html[data-glass='liquid'] #sidebar { border-right: 0; border-radius: var(--r-float); }
+/* 顶栏只装状态 chip，就让它缩成右上角的一条浮条 —— 拉满整行会是一大块空玻璃。 */
+html[data-glass='liquid'] #topbar {
+  border-bottom: 0;
+  border-radius: var(--r-bar);
+  margin-bottom: 8px;
+  align-self: flex-end;
+  width: max-content;
+  max-width: 100%;
+  padding: 6px 10px;
+}
+/* 设置页的正文是一整列表单：给它一层**不带 backdrop-filter** 的半透明纸面。
+   不能把它加成玻璃表面 —— 里面的保存条自己就是玻璃，父子两层 backdrop-filter 会让
+   子层采样到空的 backdrop root（2026-10-09 实测：整条发白、折射全丢）。 */
+html[data-glass='liquid'] .settings-pane {
+  background-color: color-mix(in srgb, var(--bg) 62%, transparent);
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--r-sheet);
+  box-shadow: var(--glass-shadow);
+}
+/* 大表面给更大的圆角：参考实现的卡片/弹层都不是小圆角（跟随用户的圆角档位缩放） */
+html[data-glass='liquid'] .kpi-grid,
+html[data-glass='liquid'] .panel,
+html[data-glass='liquid'] .opt-card,
+html[data-glass='liquid'] .list-pane,
+html[data-glass='liquid'] .settings-sidebar { border-radius: var(--r-sheet); }
+/* 参考实现的按钮是胶囊：液态玻璃档把按钮/图标按钮统一成 pill（输入框仍是圆角矩形 ——
+   Coolapk 的输入框也不是胶囊，两者混用才像"控件"而不是"一堆药丸"）。 */
+html[data-glass='liquid'] .btn,
+html[data-glass='liquid'] .icon-btn { border-radius: var(--r-pill); }
+/* 按压回弹：参考实现的按钮按下会缩到 ~0.94 再弹回（spring）。只给"真有鼠标"的设备。 */
+@media (hover: hover) and (pointer: fine) {
+  .btn:active:not(:disabled),
+  .icon-btn:active:not(:disabled),
+  .settings-menu-item:active,
+  .seg button:active:not(:disabled) { transform: scale(.96); }
+}
+/* 亚克力：最糊 + 最实 + 一层噪点。灰阶中性，适合长时间盯着看。
+   噪点的作用是打散大面积半透明的**色带**，不是装饰 —— 暗色底上色带很明显。 */
+html[data-glass='acrylic'] {
+  --glass-blur: 56px;
+  --glass-sat: 100%;
+  --glass-bright: 1;
+  --glass-tint: 90%;
+  --glass-edge: rgba(255, 255, 255, .14);
+  --glass-spec-top: rgba(255, 255, 255, .34);
+  --glass-spec-side: rgba(255, 255, 255, .12);
+  --glass-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23g)' opacity='.5'/%3E%3C/svg%3E");
+  --glass-shadow:
+    0 1px 1px rgba(0, 0, 0, .26),
+    0 12px 32px -10px rgba(0, 0, 0, .44);
+}
+/* 描边玻璃：几乎不填色，靠一圈亮边把边界"划"出来。只在渐变/图片背景上成立，
+   配纯色底会显得空 —— 所以照旧是选进来的，不是默认给的。 */
+html[data-glass='outline'] {
+  --glass-blur: 1px;
+  --glass-sat: 150%;
+  --glass-contrast: 1.14;
+  --glass-tint: 22%;
+  --glass-edge: rgba(255, 255, 255, .52);
+  --glass-spec-top: rgba(255, 255, 255, .80);
+  --glass-spec-side: rgba(255, 255, 255, .22);
+  --glass-inner: inset 0 -12px 26px -16px rgba(0, 0, 0, .40);
+}
+/* 亮色：白表面上的"白色高光"看不见 —— 那里改用更亮的白边交代厚度；
+   阴影也必须更轻，否则浅色下的卡片会显脏。
+   2026-10-19：亮色壁纸的饱和色带比参考实现（照片壁纸）更宽、更艳，40% 白底会让同一组白卡
+   在左边泛绿、右边泛蓝（插件页最明显：卡片底色一格格变）。亮色把填充提到 56% 并降一档
+   vibrancy（150→125%），卡片回到中性白、插件图标自己的色相才读得准；暗色壁纸没有这个
+   问题，保持在参考实现的 40% / 150%。 */
+[data-theme='light'][data-glass='liquid'] {
+  --glass-fill: rgba(250, 250, 250, .56);
+  --glass-sat: 125%;
+  /* 56% 的白玻璃在浅色壁纸上只够当卡片：做模态框时页面上的字会透进来（实测"添加人设"
+     弹窗像一块没擦干净的毛玻璃）。前景提到 90%，保留一点透感但正文可读。 */
+  --glass-modal-fill: rgba(250, 250, 250, .90);
+}
+/* 二级侧栏（会话/存档/记忆的列表栏、设置左栏）：它们的 sticky 表头是**不透明的**
+   --bg-2 白条，56% 的玻璃底会把壁纸的绿色透上来 —— 上面一条白、下面一片绿，像两块拼的
+   （2026-10-19 用户反馈"会话界面左侧边栏颜色违和"）。把这两块提到 84%，表头与列表底色
+   只差几个色阶，整块读作一张白面板；壁纸仍留一点影子。主侧栏不跟 —— 它是导航轨，
+   保持 56% 的透感。 */
+html[data-theme='light'][data-glass='liquid'] .list-pane,
+html[data-theme='light'][data-glass='liquid'] .settings-sidebar {
+  --glass-fill: rgba(250, 250, 250, .84);
+}
+/* 上面两条把 --glass-fill 声明在元素自身上，会盖过 html 上的高对比规则（继承 vs 自身声明）；
+   高对比要求这两块也回到不透明，所以用同一层选择器再声明一次。 */
+html[data-theme='light'][data-contrast='high'][data-glass='liquid'] .list-pane,
+html[data-theme='light'][data-contrast='high'][data-glass='liquid'] .settings-sidebar {
+  --glass-fill: var(--bg-2);
+}
+[data-theme='light'][data-glass] {
+  --glass-edge: rgba(255, 255, 255, .90);
+  --glass-spec-top: rgba(255, 255, 255, 1);
+  --glass-spec-bot: rgba(255, 255, 255, .55);
+  --glass-spec-side: rgba(255, 255, 255, .70);
+  --glass-inner: inset 0 0 12px -8px rgba(255, 255, 255, .85);
+  --glass-shadow:
+    0 1px 1px rgba(16, 24, 40, .06),
+    0 12px 30px -10px rgba(16, 24, 40, .16);
+  /* 卡片/表格的描边。--border (#e0e7f2) 贴白卡只有 1.24:1，亮壁纸上这些框几乎看不见
+     （2026-10-19 用户反馈"浅色界面某些框的对比度不明显"）。与控件线同级（text 30%，
+     约 2.3:1）；22% 实测只有 1.94:1，仍偏淡。只给"有边界、需要看出是个盒子"的表面；
+     分节线仍用 --border。 */
+  --card-line: var(--border);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+  [data-theme='light'][data-glass] {
+    --card-line: color-mix(in srgb, var(--text) 30%, var(--border));
+  }
+}
+/* "有边界、要看出是个盒子"的表面统一走 --card-line；表格内部行线、面板分节线保持 --border。
+   白玻璃边（--glass-edge）在这些盒子上贴白底看不见，所以在亮色玻璃下让位给这条描边。 */
+[data-theme='light'][data-glass] .asset-summary-item,
+[data-theme='light'][data-glass] .asset-table-wrap,
+[data-theme='light'][data-glass] .context-call-table-wrap,
+[data-theme='light'][data-glass] .control-service,
+[data-theme='light'][data-glass] .control-key-list,
+[data-theme='light'][data-glass] .usage-table,
+[data-theme='light'][data-glass] .usage-card,
+[data-theme='light'][data-glass] .usage-note,
+[data-theme='light'][data-glass] .tool-card,
+[data-theme='light'][data-glass] .kpi-grid,
+[data-theme='light'][data-glass] .plugin-card,
+[data-theme='light'][data-glass] .opt-card,
+[data-theme='light'][data-glass] .plat-card,
+[data-theme='light'][data-glass] .price-card,
+[data-theme='light'][data-glass] .conversation-mode-option,
+[data-theme='light'][data-glass] .persona-card,
+[data-theme='light'][data-glass] .persona-detail,
+[data-theme='light'][data-glass] .scheme-card,
+[data-theme='light'][data-glass] .memory-summary,
+[data-theme='light'][data-glass] .memory-advanced,
+[data-theme='light'][data-glass] .memory-handoff,
+[data-theme='light'][data-glass] .modal,
+[data-theme='light'][data-glass] .model-modal,
+[data-theme='light'][data-glass] .empty-hint,
+[data-theme='light'][data-glass] .context-empty {
+  border-color: var(--card-line);
+}
+/* 高对比模式：把不透明度拉满，可读性优先，材质让位 */
+html[data-contrast='high'][data-glass] { --glass-tint: 97%; --glass-modal-fill: var(--bg-2); }
+[data-theme='light'][data-contrast='high'][data-glass] { --glass-tint: 100%; }
+/* 液态档的填色是写死的 rgba，不读 --glass-tint —— 上面两条对它无效（默认材质就是液态，
+   等于高对比对默认用户失效）。这里直接把 --glass-fill 拉满。 */
+html[data-contrast='high'][data-glass='liquid'] {
+  /* 高对比要的就是不透明；直接给实色，不依赖 color-mix。 */
+  --glass-fill: var(--bg-2);
+  --glass-modal-fill: var(--bg-2);
+}
+[data-theme='light'][data-contrast='high'][data-glass='liquid'] { --glass-fill: var(--bg-2); --glass-modal-fill: var(--bg-2); }
+
+/* 玻璃表面：一条规则覆盖全部"大表面"。所有档位差异都走上面的 token，
+   所以新增一档材质不用动这里。
+
+   ⚠️ 嵌套是这里最容易踩的坑：带 backdrop-filter 的元素会成为新的 backdrop root，
+   它的子元素再上 backdrop-filter 时，采样到的是**空的**背景根 —— 表现出来就是
+   "子层莫名其妙发白、文字对比度垮掉"。2026-10-09 在真控制台上实测到的就是这件事
+   （.settings-sidebar 里又有 .settings-menu、.panel 里又有 .collapsible）。
+   所以下面这份清单只收"最外层的表面"，绝不同时收父子两层。
+   新增层前先问一句：它里面已经有别的玻璃层了吗？有就不该进来。
+
+   ▸ 描边**不**能用「透明 border + background-clip: border-box 的渐变」那套常见技法：
+     那个技法只在填充不透明时成立（靠上面不透明的 padding-box 层把中间盖住，只漏出 1px 环）。
+     我们的填充是半透明的，于是那条渐变会**铺满整张卡片** —— 表现就是"顶部一大片白"，
+     也就是这一节开头说的第一版塑料感。2026-10-09 实测踩到，记在这里免得有人再改回去。
+     正确做法：实心 border（单色）+ 顶部一条 inset 亮弧。环形本来就是 inset 阴影的天然形状，
+     而且"上亮下隐"由 --glass-spec-top / --glass-spec-bot 两条分别给，比渐变边更可控。 */
+html[data-glass] #topbar,
+html[data-glass] #sidebar,
+html[data-glass] .panel,
+html[data-glass] .kpi-grid,
+html[data-glass] .opt-card,
+html[data-glass] .usage-card,
+html[data-glass] .plat-card,
+html[data-glass] .tool-card,
+html[data-glass] .settings-sidebar,
+html[data-glass] .model-modal,
+html[data-glass] .modal,
+html[data-glass] dialog,
+html[data-glass] .list-pane {
+  border: 1px solid var(--glass-edge);
+  background-color: var(--glass-fill);
+  background-image: var(--glass-grain);
+  background-clip: padding-box;
+  /* var(--glass-refract, ) 的**空回退**是关键：没开折射时它替换成「什么都没有」，
+     整条值仍然合法；开了则变成 url(#…) 打头。JS 只设这一个变量（见 ui/core/glass-refract.js），
+     不必重写整条 backdrop-filter，也就不会把材质档的 token 冲掉。 */
+  backdrop-filter: var(--glass-refract, ) blur(var(--glass-blur)) saturate(var(--glass-sat))
+    contrast(var(--glass-contrast)) brightness(var(--glass-bright));
+  -webkit-backdrop-filter: var(--glass-refract, ) blur(var(--glass-blur)) saturate(var(--glass-sat))
+    contrast(var(--glass-contrast)) brightness(var(--glass-bright));
+  /* 三条 inset 拼出高光圈，再加一圈内辉光当壁厚。顺序有讲究：
+     先画外阴影，再自上而下压暗/提亮，最后才是整圈的内辉光。 */
+  box-shadow:
+    var(--glass-shadow),
+    inset 0 1.5px 0 var(--glass-spec-top),
+    inset 0 -1px 0 var(--glass-spec-bot),
+    inset 1px 0 0 var(--glass-spec-side),
+    inset -1px 0 0 var(--glass-spec-side),
+    var(--glass-inner);
+}
+/* 前景表面（模态框、原生 <dialog>）：填色比环境面板更厚。上面的表面组先把它们拉进同一套
+   边框/滤镜里，这里只换填色 —— 规则必须写在组之后，否则同特异性会被组里的 --glass-fill 盖掉。 */
+html[data-glass] .model-modal,
+html[data-glass] .modal,
+html[data-glass] dialog {
+  background-color: var(--glass-modal-fill);
+}
+/* ── 边缘折射带（只给液态玻璃）──
+   苹果那套 Liquid Glass 最关键的、也是我前几版**完全没做**的一件事：折射。
+   它把背后射过来的光在边缘弯折 —— 所以一条直线从玻璃下面穿过时，到边上会"拐一下"。
+
+   试过用 feDisplacementMap 做整块位移（backdrop-filter: url(#滤镜)）。结论：
+   ▸ 位移确实生效了，但**形状是错的** —— 它是"整块被抹开"，而苹果的折射**只发生在边缘那一圈**，
+     中间是完全不动的；而且线性位移图是按元素宽高比拉伸的，宽扁的卡片上会明显不均匀。
+   ▸ 所以那条路没走。现在换成一条真正只在边缘生效的折射带：
+     一个铺满卡片、但用 mask 只留下外圈 ~11px 的伪元素，让它**自己**再对背景采样一次
+     （更亮、更饱和、轻微再模糊）—— 那一圈看起来就像一块有厚度的玻璃边把背后的光吸过来。
+   ▸ 关键收益：中间的内容区完全不受影响，所以文字永远不会被拉变形。
+
+   ⚠️ 需要宿主是定位元素。下面这份清单只收确认过是 static 的；
+      #sidebar / .settings-sidebar 可能已被别的区块设成 sticky，不动它们（宁缺勿破）。
+      dialog **不在**清单里：它自己就是绝对定位元素（modal 时还在 top layer，作者样式设
+      position 会被规范调整），::after 的包含块本来就有 —— 2026-10-09 审查实测过，
+      加 position: relative 是纯冗余，还容易误导下一个人。
+   ⚠️ 伪元素会盖在内容之上（pointer-events: none 不挡点击）。所以环带宽度必须小于
+      卡片的内边距 —— 否则它会盖到正文上，看起来像文字外面蒙了一层灰。11px 是照
+      .opt-card / .panel 的 14~16px 内边距留的余量。 */
+html[data-glass='liquid'] {
+  --glass-lens: 11px;
+}
+html[data-glass='liquid'] #topbar,
+html[data-glass='liquid'] .kpi-grid,
+html[data-glass='liquid'] .opt-card,
+html[data-glass='liquid'] .usage-card,
+html[data-glass='liquid'] .plat-card,
+html[data-glass='liquid'] .tool-card,
+html[data-glass='liquid'] .model-modal,
+html[data-glass='liquid'] .list-pane {
+  position: relative;
+}
+/* 2026-10-09 复核：表面清单早已改 .kpi-grid（玻璃加在整行），环清单当时漏跟 —— 结果是每格
+   一个环、嵌在整行表面的 backdrop-filter 里（正是本节开头要防的嵌套）；现已同步。
+   .panel 不再挂环：它是"细线分节"、横向内边距为 0（padding: 14px 0），11px 的环带会压在文字上。 */
+html[data-glass='liquid'] #topbar::after,
+html[data-glass='liquid'] .kpi-grid::after,
+html[data-glass='liquid'] .opt-card::after,
+html[data-glass='liquid'] .usage-card::after,
+html[data-glass='liquid'] .plat-card::after,
+html[data-glass='liquid'] .tool-card::after,
+html[data-glass='liquid'] .model-modal::after,
+html[data-glass='liquid'] dialog::after,
+html[data-glass='liquid'] .list-pane::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  padding: var(--glass-lens);
+  border-radius: inherit;
+  pointer-events: none;
+  backdrop-filter: blur(2px) saturate(220%) brightness(1.35) contrast(1.12);
+  -webkit-backdrop-filter: blur(2px) saturate(220%) brightness(1.35) contrast(1.12);
+  /* 两层同一块黑，靠 mask-composite: exclude 做差集 —— 只留 padding 那一圈 */
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+/* 关闭全部动效时不动它（它是静态的，但省掉一层滤镜开销） */
+html[data-motion='off'][data-glass='liquid'] #topbar::after,
+html[data-motion='off'][data-glass='liquid'] .kpi-grid::after,
+html[data-motion='off'][data-glass='liquid'] .opt-card::after,
+html[data-motion='off'][data-glass='liquid'] .usage-card::after,
+html[data-motion='off'][data-glass='liquid'] .plat-card::after,
+html[data-motion='off'][data-glass='liquid'] .tool-card::after,
+html[data-motion='off'][data-glass='liquid'] .model-modal::after,
+html[data-motion='off'][data-glass='liquid'] dialog::after,
+html[data-motion='off'][data-glass='liquid'] .list-pane::after {
+  display: none;
+}
+
+/* 液态玻璃不再叠一圈"发亮的模糊环带"：苹果/社区的玻璃边缘是折射 + 一条镜面高光，
+   不是一块发光磨砂环。边缘交给 SDF 折射与顶部 inset 高光，环带只会把它做成塑料边。 */
+html[data-glass='liquid'] #topbar::after,
+html[data-glass='liquid'] .kpi-grid::after,
+html[data-glass='liquid'] .opt-card::after,
+html[data-glass='liquid'] .usage-card::after,
+html[data-glass='liquid'] .plat-card::after,
+html[data-glass='liquid'] .tool-card::after,
+html[data-glass='liquid'] .model-modal::after,
+html[data-glass='liquid'] dialog::after,
+html[data-glass='liquid'] .list-pane::after {
+  display: none;
+}
+
+.opt-row[data-inert='1'] { opacity: .5; }
+/* 折射开关在材质=实心时置灰（.opt-row[data-inert]），这里只负责它的观感：
+   置灰靠 opacity + 原生 disabled 的 cursor；不加这一条也"能看懂"，但看着像坏掉的开关。 */
+.opt-row[data-inert='1'] .opt-row-ctrl { cursor: not-allowed; }
+
+/* ── 顶栏脱离文档流：所有页签的面板与主侧栏共用同一条顶线 ──
+   顶栏只装一排状态 chip、右对齐，本来就是"浮在内容上的胶囊"；但它一直占着文档流的一行，
+   于是所有正文都被压下去 64px。设置页最扎眼：主侧栏从 10px 起，设置左栏和正文从 74px 起，
+   两条左缘错开一整行（2026-10-19 用户反馈"显得生硬"）。
+   让它绝对定位，正文容器把顶部让出 88px（顶栏 54 + 上下留白）——**面板本身**从顶线开始，
+   内容在顶栏下面。
+   ⚠️ 两个边界（2026-10-19 审查）：
+   ① 顶栏宽了会压住左侧的列表栏/设置左栏 —— 用 max-width 把它限制在右侧，
+      给左边留 348px（列表 320 + 间距 / 设置左栏 220）；窗口 1280、侧栏展开时实测
+      原本会压进列表 98px。chip 本身可收缩 + 省略，不会撑破。
+   ② ≤900px 是"侧栏在上、内容全宽"的堆叠布局：列表栏整行、没有 88px 让位，顶栏必须回到
+      文档流里，否则一定盖住列表头。整块只在 ≥901px 生效。 */
+#workspace { position: relative; }
+@media (min-width: 901px) {
+  html[data-glass='liquid'] #topbar {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    margin: 0;
+    z-index: 40;
+    max-width: calc(100% - 348px);
+  }
+  html[data-glass='liquid'] .overview-pane,
+  html[data-glass='liquid'] .control-pane,
+  html[data-glass='liquid'] .asset-pane,
+  html[data-glass='liquid'] .usage-pane,
+  html[data-glass='liquid'] .plugins-pane,
+  html[data-glass='liquid'] .detail-pane,
+  html[data-glass='liquid'] #view-settings .settings-pane { padding-top: 88px; }
+  /* 顶栏脱离流后，横幅会顶到 workspace 的最上沿、右半截被顶栏盖住 —— 让它从顶栏下面开始 */
+  html[data-glass='liquid'] #banner:not(.hidden) { margin-top: 72px; }
+}
+
+/* 侧栏样式只换"填色"这一个 token，整块背景与描边不用重写 */
+html[data-glass][data-sidebar-style='panel'] #sidebar {
+  --glass-fill: color-mix(in srgb, var(--bg-3) var(--glass-tint), transparent);
+}
+html[data-glass][data-sidebar-style='accent'] #sidebar {
+  --glass-fill: color-mix(in srgb, var(--accent-side) 12%,
+    color-mix(in srgb, var(--bg-2) var(--glass-tint), transparent));
+}
+/* 液态玻璃的 --glass-tint 是 0（填色由写死的 --glass-fill 直接给），上面两条会算出
+   "100% 透明"——默认材质改成液态玻璃后，"浅色面板"会变成一块没有底的侧栏。
+   这里给液态档单独一份保留比例：浅色同 56%、暗色同 42%（与该档的 --glass-fill 对齐）。 */
+html[data-glass='liquid'][data-sidebar-style='panel'] #sidebar {
+  --glass-fill: color-mix(in srgb, var(--bg-3) 56%, transparent);
+}
+[data-theme='dark'][data-glass='liquid'][data-sidebar-style='panel'] #sidebar {
+  --glass-fill: color-mix(in srgb, var(--bg-3) 42%, transparent);
+}
+html[data-glass='liquid'][data-sidebar-style='accent'] #sidebar {
+  --glass-fill: color-mix(in srgb, var(--accent-side) 14%,
+    color-mix(in srgb, var(--bg-2) 56%, transparent));
+}
+[data-theme='dark'][data-glass='liquid'][data-sidebar-style='accent'] #sidebar {
+  --glass-fill: color-mix(in srgb, var(--accent-side) 14%,
+    color-mix(in srgb, var(--bg-2) 42%, transparent));
+}
+/* 不支持 backdrop-filter（老浏览器 / 部分 Linux 桌面浏览器）：退回实心表面。
+   不退回的话，半透明底会直接糊在背景渐变上，文字对比度跟着掉 —— 宁可不玻璃。 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  html[data-glass] #topbar,
+  html[data-glass] #sidebar,
+  html[data-glass] .panel,
+  html[data-glass] .kpi-grid,
+  html[data-glass] .opt-card,
+  html[data-glass] .usage-card,
+  html[data-glass] .plat-card,
+  html[data-glass] .tool-card,
+  html[data-glass] .settings-sidebar,
+  html[data-glass] .model-modal,
+  html[data-glass] .modal,
+  html[data-glass] dialog,
+  html[data-glass] .list-pane {
+    border-color: var(--border);
+    background-image: none;
+    background-color: var(--bg-2);
+    box-shadow: var(--shadow-card, none);
+  }
+}
+
+/* ── 2. 折叠面板（<details class="collapsible">）：展开与收起都走高度过渡 ──
+   原状：只给 [open] 的子元素一条淡入 —— 展开有动效、收起“啪”地消失，
+   而且高度完全不参与过渡，所以下面一整块内容是硬顶上来的。
+   现在给内容盒（::details-content，Chrome 131+ / Safari 18.4+）做 block-size 0 ↔ auto。
+   interpolate-size: allow-keywords 是让“auto”可以参与过渡的开关（默认 auto 不可插值）。
+   不支持这两个特性的浏览器保持“直切” —— 也就是原本的行为，不算回归。
+   content-visibility 必须跟 allow-discrete 一起写：收起时内容要留到过渡结束才隐藏。 */
+:root { interpolate-size: allow-keywords; }
+.collapsible::details-content {
+  block-size: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition:
+    block-size var(--dur-slow) var(--ease-out-quart),
+    opacity var(--dur-base) var(--ease-in-out),
+    content-visibility var(--dur-slow) allow-discrete;
+}
+.collapsible[open]::details-content {
+  block-size: auto;
+  opacity: 1;
+}
+
+/* ── 3. 列表行的退场：先塔缩再移除 ──
+   行被删掉时下面的内容会瞬间上跳 —— 一眼就能看出“这一块在重排”。
+   高度由 JS 量好写进 --leave-h（这里不能写 height: auto，插值不了），
+   padding/margin/border 一并归零，否则高度到 0 了还留着一圈空隙。
+   时长与 ui/core/dom-util.js 的 LEAVE_MS 必须一致：那里等的就是这条动画。
+   注：这里确实在动 height（布局属性），而不是一个便宜的 transform ——
+   但“塔缩”不给高度就没有意义，而且它只在删行时跑一次、列表很短，代价可以接受。 */
+.session-item.leaving,
+.chat-item.leaving {
+  overflow: hidden;
+  height: var(--leave-h, auto);
+  pointer-events: none;
+  animation: rowOut var(--dur-slow) var(--ease-out-quart) forwards;
+}
+@keyframes rowOut {
+  to {
+    height: 0;
+    opacity: 0;
+    transform: translateX(-6px);
+    padding-top: 0;
+    padding-bottom: 0;
+    margin-top: 0;
+    margin-bottom: 0;
+    border-top-width: 0;
+    border-bottom-width: 0;
+  }
+}
+/* 减弱/关闭动效时不塔缩（也不延时删除：JS 那边看到 data-motion 就直接移除） */
+html[data-motion='reduced'] .session-item.leaving,
+html[data-motion='reduced'] .chat-item.leaving,
+html[data-motion='off'] .session-item.leaving,
+html[data-motion='off'] .chat-item.leaving { animation: none; }
+
+/* ── 4. 悬浮位移只在“真有鼠标”的设备上生效 ──
+   触屏上 tap 会先触发一次 hover，列表行会横着抽一下、卡片会跳一下。
+   （.kpi 那一条原本就是这个口径，这几条是同一类漏网 —— 收口到一起。） */
+@media (hover: hover) and (pointer: fine) {
+  .persona-card:hover { transform: translateY(-1px); }
+  .usage-card.accent:hover { transform: translateY(-2px); }
+  .session-item:hover,
+  .chat-item:hover { transform: translateX(2px); }
+  .tier-slider::-webkit-slider-thumb:hover { transform: scale(1.15); }
+}
+/* 触屏上把这些位移显式压回 0：有些移动浏览器支持 hover 又同时是触屏，光靠上面那条遮不住 */
+@media (hover: none) {
+  .persona-card:hover,
+  .usage-card.accent:hover,
+  .session-item:hover,
+  .chat-item:hover { transform: none; }
+}
+
+/* ── 5. KPI 数字滚动：等宽数字 ──
+   计数动画（ui/pages/overview.js）每帧改文本，不等宽的话数字宽度会抖、整块跟着微移。
+   比例字体下的 tabular-nums 只影响数字字形，不影响中文，所以全站 KPI 都开着。 */
+.kpi-value { font-variant-numeric: tabular-nums; }

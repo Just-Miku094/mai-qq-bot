@@ -3,13 +3,14 @@
 //   · 按群人设会话多时用多列卡片网格，不再一列拉到底
 //   · 表单统一「标签在上、控件在下」；不再有"无 hint 字段改标签左"的全局规则
 //   · 时间范围行与全站控件同高
+import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
 
 const persona = fs.readFileSync(new URL('../ui/pages/persona.js', import.meta.url), 'utf8');
 const appJs = fs.readFileSync(new URL('../ui/app.js', import.meta.url), 'utf8');
-const css = fs.readFileSync(new URL('../ui/style.css', import.meta.url), 'utf8');
+const css = readConsoleCss();
 
 test('人设身份区：四字段同排，提示统一在行下方', () => {
   assert.match(persona, /class="field-row persona-identity-row"/);

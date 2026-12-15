@@ -1,5 +1,5 @@
 // 社交星图 · 空间拓补舱（2026-12-11 升级版）：
-//   ① 60fps 伪 3D 宇宙星轨观测舱（持久化 Canvas 引擎 + 浮层通道聚光 HUD + 遥测浮窗 + 共鸣脉冲波 + 沉浸放大）；
+//   ① WebGL2 + Canvas 3D 宇宙星轨观测舱（持久化 Canvas 引擎 + 浮层通道聚光 HUD + 遥测浮窗 + 共鸣脉冲波 + 沉浸放大）；
 //   ② 四大神经桥接实时开关（Memory⇄Qzone、空间→私聊回响、说说→签名微漂移、海边小屋心境）；
 //   ③ 海边小屋实时氛围 + 02 近期说说与签名漂移史 + 四维社交脉冲流。
 // 注意：全部顶层标识符统一以 ST6_ / st6 开头（除导出入口 loadSocialTopologyPage），避免共享 vm 沙箱命名冲突。
@@ -8,6 +8,7 @@
 import { api } from '../core/api.js';
 import { $, esc } from '../core/dom.js';
 import { iconSvg } from '../core/icons.js';
+import { st6Timeline } from './social-starmap-timeline.js';
 import { st6MountStarMap } from './social-starmap-engine.js';
 
 const ST6_STATE = {
@@ -25,6 +26,7 @@ const ST6_STATE = {
   boundHost: null,
   abortCtrl: null,
   reqSeq: 0,
+  timeline: null,
   engine: null,
   engineCanvas: null,
   pulseTimer: 0
@@ -84,6 +86,8 @@ function st6RestoreBodyOverflow() {
 }
 
 function st6DestroyEngine() {
+  ST6_STATE.timeline?.destroy();
+  ST6_STATE.timeline = null;
   clearTimeout(ST6_STATE.pulseTimer);
   ST6_STATE.pulseTimer = 0;
   st6RestoreBodyOverflow();
@@ -139,7 +143,7 @@ function st6RenderConstellationStage(nodes) {
         <i class="st6-live-dot${ST6_STATE.autoOrbit ? '' : ' is-paused'}"></i>
         <span id="st6-orbit-mode">${ST6_STATE.autoOrbit ? 'SYNAPSE LIVE' : 'CORTEX HOLD'}</span>
         <b id="st6-star-count">${list.length} NEURONS</b>
-        <span class="st6-hud-hint">360° 自由拖拽 · 点击神经元级联放电</span>
+        <span class="st6-hud-hint">360° 自由拖拽 · 点击飞近好友</span>
       </div>
 
       <div class="st6-hud-controls" role="toolbar" aria-label="星图微控坞">
@@ -155,11 +159,18 @@ function st6RenderConstellationStage(nodes) {
 
       <div class="st6-hover-tip" id="st6-hover-tip" role="status" aria-hidden="true"></div>
     </div>
+    <div class="st6-timeline">
+      <div><strong>近 7 天</strong><output>暂无脉冲</output></div>
+      <canvas width="672" height="40" aria-hidden="true"></canvas>
+      <input type="range" min="0" max="167" value="167" aria-label="按小时查看社交脉冲" disabled>
+      <div><button type="button" data-play disabled>回放</button><button type="button" data-live disabled>回到实时</button>
+      <small>仅统计已留存的空间、名片赞与回响记录</small></div>
+    </div>
     <div class="st6-legend">
       ${Object.entries(ST6_CHANNEL_META).map(([, m]) => (
-        `<span class="st6-legend-item"><i style="background:${m.color}"></i>${esc(m.label)}</span>`
+        `<span class="st6-legend-item"><i data-paint="${m.color}"></i>${esc(m.label)}</span>`
       )).join('')}
-      <span class="st6-legend-tip">任意方向拖拽立体翻转 · 点击节点沿突触级联传导</span>
+      <span class="st6-legend-tip">任意方向拖拽立体翻转 · 点击好友聚焦 · 双击空白复位</span>
     </div>`;
 }
 
@@ -176,8 +187,8 @@ function st6UpdateHoverTip(info) {
   if (Number(n.chatInteractions) > 0 || n.channels?.includes('chat')) {
     pills.push(`<span class="st6-tip-pill chat">聊天 ${Number(n.chatInteractions) || 0}</span>`);
   }
-  if (Number(n.qzoneFeeds) + Number(n.qzoneComments) > 0 || n.channels?.includes('qzone')) {
-    pills.push(`<span class="st6-tip-pill qzone">空间 ${Number(n.qzoneFeeds) + Number(n.qzoneComments)}</span>`);
+  if ((Number(n.qzoneFeeds) || 0) + (Number(n.qzoneComments) || 0) > 0 || n.channels?.includes('qzone')) {
+    pills.push(`<span class="st6-tip-pill qzone">空间 ${(Number(n.qzoneFeeds) || 0) + (Number(n.qzoneComments) || 0)}</span>`);
   }
   if (Number(n.profileLikes) > 0 || n.channels?.includes('like')) {
     pills.push(`<span class="st6-tip-pill like">名片赞 ${Number(n.profileLikes) || 0}</span>`);
@@ -258,6 +269,7 @@ function st6SyncEngine(nodes) {
       selectedUin: ST6_STATE.selectedUin,
       filterChannel: ST6_STATE.filterChannel
     });
+    ST6_STATE.timeline?.update(ST6_STATE.data?.timeline, ST6_STATE.filterChannel);
     st6SyncHudState(list);
     return;
   }
@@ -280,6 +292,8 @@ function st6SyncEngine(nodes) {
       st6SyncHudState(ST6_STATE.data?.constellation || []);
     }
   });
+  ST6_STATE.timeline = st6Timeline($('.st6-timeline'), ST6_STATE.engine);
+  ST6_STATE.timeline.update(ST6_STATE.data?.timeline, ST6_STATE.filterChannel);
   st6SyncHudState(list);
 }
 
@@ -343,7 +357,7 @@ function st6RenderDossier(nodes, selectedUin) {
           return `
             <div class="st6-bar-row">
               <span class="st6-bar-lbl">${esc(b.label)}</span>
-              <div class="st6-bar-track"><div class="st6-bar-fill" style="width:${pct}%;background:${b.col}"></div></div>
+              <div class="st6-bar-track"><div class="st6-bar-fill" data-meter-pct="${pct}" data-paint="${b.col}"></div></div>
               <span class="st6-bar-num">${b.val}/${b.max}</span>
             </div>`;
         }).join('')}
@@ -617,6 +631,18 @@ function st6Render() {
         </div>
       </div>
 
+      <section class="st6-card st6-diary">
+        <div class="st6-card-head"><h3>视觉日记</h3>
+          <button type="button" class="btn btn-small" data-st6-diary="">查看最近截图</button></div>
+        <div class="st6-muted">仅保留最近 24 小时的本地截图，最多 40 张。</div>
+        <div class="st6-diary-search" hidden>
+          <input type="search" aria-label="搜索截图标题或关键词" placeholder="搜索标题或关键词" maxlength="100" autocomplete="off">
+          <button type="button" class="btn btn-small" data-diary-clear>清空</button>
+          <output class="st6-muted"></output>
+        </div>
+        <div class="st6-diary-list"></div>
+        <div class="st6-diary-preview" aria-live="polite"></div>
+      </section>
       <div class="st6-grid">
         <div id="st6-mood-slot">${st6RenderMoodPanel(data)}</div>
         <div id="st6-pulse-slot">${st6RenderPulseStream(data)}</div>
@@ -720,6 +746,74 @@ function st6HandleMapControl(action, btn) {
   }
 }
 
+// 每次刷新只保留本面板的元数据，按需读取选中的单张截图。
+function st6FilterDiary(panel, items) {
+  const search = panel.querySelector('.st6-diary-search');
+  const input = search.querySelector('input');
+  const list = panel.querySelector('.st6-diary-list');
+  const normalize = (v) => v.normalize('NFKC').toLowerCase();
+  const terms = normalize(input.value).trim().split(/\s+/u).filter(Boolean);
+  const hits = items.filter((m) => {
+    const text = normalize([m.title || '网页实况', ...m.terms].join(' '));
+    return terms.every((term) => text.includes(term));
+  });
+  search.querySelector('output').textContent = hits.length + ' / ' + items.length + ' 张';
+  list.innerHTML = hits.map((m) => '<button type="button" class="btn btn-small" data-st6-diary="' + esc(m.id) + '">'
+    + esc(st6FmtTime(m.at)) + ' · ' + esc(m.title || '网页实况') + '</button>').join('');
+  list.scrollLeft = 0;
+  if (hits.length) return st6LoadDiary(panel, hits[0].id);
+  // 无匹配时也必须令上一次在途的预览失效。
+  panel.dataset.request = String(Number(panel.dataset.request || 0) + 1);
+  panel.querySelector('.st6-diary-preview').textContent = items.length ? '没有匹配的截图' : '暂时没有截图';
+}
+
+async function st6LoadDiary(panel, id) {
+  const list = panel.querySelector('.st6-diary-list');
+  const preview = panel.querySelector('.st6-diary-preview');
+  const search = panel.querySelector('.st6-diary-search');
+  if (!id) {
+    list.replaceChildren();
+    search.hidden = true;
+    search.oninput = search.onclick = null;
+  } else {
+    for (const btn of list.children) btn.setAttribute('aria-pressed', String(btn.dataset.st6Diary === id));
+  }
+  const seq = String(Number(panel.dataset.request || 0) + 1);
+  panel.dataset.request = seq;
+  preview.textContent = '正在读取…';
+  try {
+    const { items } = await api('/api/social-topology/diary', { method: 'POST', body: JSON.stringify({ id }) });
+    if (panel.dataset.request !== seq) return;
+    if (!id) {
+      const input = search.querySelector('input');
+      search.hidden = !items.length;
+      search.oninput = () => st6FilterDiary(panel, items);
+      search.onclick = (event) => {
+        if (!event.target.closest('[data-diary-clear]')) return;
+        input.value = '';
+        input.focus();
+        st6FilterDiary(panel, items);
+      };
+      return st6FilterDiary(panel, items);
+    }
+    const item = items[0];
+    if (!item) { preview.textContent = id ? '截图已过期' : '暂时没有截图'; return; }
+    const img = document.createElement('img');
+    img.alt = item.title || '截图';
+    img.src = item.image;
+    const caption = document.createElement('p');
+    const sources = {
+      subtitle: '有邻近字幕', local: '已在本机转写', disabled: '无邻近字幕，本机转写未就绪',
+      quota: '本小时转写额度已用完', silent: '未识别到语音', timeout: '转写超时', unavailable: '音轨不可用'
+    };
+    caption.textContent = [item.title, item.seekSec != null ? '第 ' + item.seekSec + ' 秒' : '',
+      item.sampled > 1 ? '从 ' + item.sampled + ' 帧中精选' : '', sources[item.mediaSource], ...item.terms].filter(Boolean).join(' · ');
+    preview.replaceChildren(img, caption);
+  } catch {
+    if (panel.dataset.request === seq) preview.textContent = '无法读取截图，请重新加载';
+  }
+}
+
 function st6BindEvents(host) {
   if (!host || ST6_STATE.boundHost === host) return;
   if (ST6_STATE.abortCtrl) {
@@ -734,10 +828,16 @@ function st6BindEvents(host) {
     const target = e.target?.closest ? e.target : null;
     if (!target) return;
 
+    const diary = target.closest('[data-st6-diary]');
+    if (diary) {
+      st6LoadDiary(diary.closest('.st6-diary'), diary.dataset.st6Diary);
+      return;
+    }
     const filterBtn = target.closest('[data-st6-filter]');
     if (filterBtn) {
       ST6_STATE.filterChannel = String(filterBtn.getAttribute('data-st6-filter') || 'all');
       ST6_STATE.engine?.setFilter(ST6_STATE.filterChannel);
+      ST6_STATE.timeline?.update(ST6_STATE.data?.timeline, ST6_STATE.filterChannel);
       st6SyncHudState(ST6_STATE.data?.constellation || []);
       return;
     }
@@ -823,4 +923,3 @@ async function loadSocialTopologyPage() {
 }
 
 export { loadSocialTopologyPage };
-

@@ -1,9 +1,11 @@
 // 2026-10-09 全面审查里修掉的缺陷的**跨文件守卫用例**（行为用例在各自文件里，
 // 这里只放源码锚点/不变量 —— 与 review-2026-10-08-round3 同一分工）。
+import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
 
+const cssWithoutComments = () => readConsoleCss().replace(/\/\*[\s\S]*?\*\//g, ' ');
 const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ' ');
 
 test('租约回收的竞态守门：两处调用点都带 liveLeases，且 store 真的按 live 跳过', () => {
@@ -76,7 +78,7 @@ test('协议端基线只有一份真源：core 常量与 deploy-all.sh 的镜像
 test('设计标度只有一份 CSS 真源：主题块不许再重复定义 --r-*（2026-10-09 复核）', () => {
   // 暗色块里曾残留圆角三档与刻度默认：同特异性下后出现的 :root 覆盖了它们 → 全是死声明，
   // 且 --r-lg 死值 14px / 生效值 12px —— 改主题块那份会"改了没反应"（复核时发现）。
-  const css = read('ui/style.css');
+  const css = cssWithoutComments();
   // ⚠️ 锚点别用注释文本：read() 会把 /* */ 剥成空格（这次就踩了——模式里的 `/* 间距`
   // 在剥注释后的文本里不存在）。用变量定位，顺带把 CRLF 也容忍掉。
   const darkMatch = /\[data-theme='dark'\]\s*\{([\s\S]*?)\r?\n\}/.exec(css);
@@ -90,11 +92,11 @@ test('设计标度只有一份 CSS 真源：主题块不许再重复定义 --r-*
   assert.ok(spIdx > 0 && scaleIdx > spIdx, '--r-scale 兜底要落在 :root 设计标度节里（--sp-1 之后）');
 });
 
-test('标度收口不许倒退：style.css 里没有裸 font-size/border-radius 像素值（2026-10-09 复核）', () => {
+test('标度收口不许倒退：控制台样式表 里没有裸 font-size/border-radius 像素值（2026-10-09 复核）', () => {
   // 收口（31565f0）把 323 处字号、139 处圆角全部改走 token；这条锚点防"下一个人又写裸值"，
   // 也防"token 化改到了死副本"（本仓已两次踩死声明）。允许：token 定义行（--fs-*: 10px /
   // --r-*: calc(8px * …)）与几何值（50% / 0 / var()）。
-  const css = read('ui/style.css');
+  const css = cssWithoutComments();
   const bare = css.split('\n')
     .filter((l) => !/^\s*--[a-z-]+:/.test(l))                       // token 定义行豁免
     .filter((l) => /(font-size|border-radius):\s*[0-9.]+px/.test(l));
@@ -104,7 +106,7 @@ test('标度收口不许倒退：style.css 里没有裸 font-size/border-radius 
 test('JS 里引用的 CSS 变量必须存在（无 fallback 的坏名 = 静默失效）（2026-10-09 复核）', () => {
   // 复核抓到两个坏名：memory.js 的 --color-background-warning（无定义无兜底 → 声明失效变 unset，
   // 白字贴透明底看不见）、global-memory.js 的 --border-color/--hover-bg（永远走写死的兜底灰、
-  // 不跟主题）。这条锚点把"无 fallback 的引用必须在 style.css / index.html / JS 的 setProperty
+  // 不跟主题）。这条锚点把"无 fallback 的引用必须在 控制台样式表 / index.html / JS 的 setProperty
   // 写入里出现过"钉住（主题波纹的 --vt-* 就是运行时写入的，所以 JS 写入要算定义源）。
   const jsFiles = [
     'ui/app.js', 'ui/global-memory.js', 'ui/multimodal-context-pilot.js',
@@ -114,7 +116,7 @@ test('JS 里引用的 CSS 变量必须存在（无 fallback 的坏名 = 静默�
   ].filter((f) => f.endsWith('.js'));
   const sources = new Map(jsFiles.map((f) => [f, read(f)]));
   const defined = new Set();
-  const staticCss = read('ui/style.css') + read('ui/index.html');
+  const staticCss = cssWithoutComments() + read('ui/index.html');
   for (const m of staticCss.matchAll(/--([a-z0-9-]+)\s*:/g)) defined.add(m[1]);
   for (const m of staticCss.matchAll(/setProperty\(\s*'--([a-z0-9-]+)'/g)) defined.add(m[1]);
   // JS 自身的 setProperty 写入也算定义（theme-transition 的 --vt-* 就是过渡时动态写的）
@@ -133,7 +135,7 @@ test('JS 里引用的 CSS 变量必须存在（无 fallback 的坏名 = 静默�
 });
 
 test('值班台两级表面落地：kpi 发丝线/panel 细线不被卡片组覆盖；折射环挂整行表面（2026-10-09 复核）', () => {
-  const css = read('ui/style.css');
+  const css = cssWithoutComments();
   // ① .kpi 的发丝线、.panel 的"细线分节"要真的生效：卡片组（--shadow-card / --r-card）不许再收它们
   assert.ok(/\.kpi \{[^}]*box-shadow: -1px 0 0 var\(--border\), 0 -1px 0 var\(--border\)/.test(css),
     '.kpi 的发丝线分格声明要在');
@@ -240,7 +242,7 @@ test('ops console --open：cmd 元字符守卫要覆盖完整（2026-10-09 复�
   // cmd.exe 的元字符不止 & | ^ < > " —— `%VAR%` 会在分词之后**又展开一次**，展开结果里的
   // 元字符会被重新解析（实测 `set X=^&calc` 再 `echo %X%` 真的会执行 calc），`!` 是延迟展开的
   // 同一类风险；CR/LF/TAB 则直接断开命令行。少挡一个就等于没挡。
-  const ops = read('src/ops.js');
+  const ops = read('src/ops/deploy.js');
   const m = ops.match(/if \(IS_WINDOWS && \/\[([^\]]*)\]\//);
   assert.ok(m, '找不到 openBrowser 里的 cmd 元字符守卫（改名/改写法时同步本条）');
   const cls = m[1];

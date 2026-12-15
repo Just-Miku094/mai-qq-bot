@@ -14,7 +14,7 @@ async function refreshPendingBadge() {
     const n = Number(data?.count) || 0;
     document.querySelectorAll('[data-pending-badge]').forEach((node) => {
       node.textContent = n > 99 ? '99+' : String(n);
-      node.style.display = n > 0 ? '' : 'none';
+      node.hidden = n <= 0;
       node.setAttribute('aria-label', n > 0 ? `有 ${n} 条插件待批` : '没有插件待批');
       node.setAttribute('title', n > 0 ? `${n} 条插件待批，点击查看` : '');
     });

@@ -80,7 +80,7 @@ function kpi({ icon, label, value, sub = '', chip = '', id = '' }) {
 
 function bar(percent, cls = '') {
   const p = Math.max(0, Math.min(100, Number(percent) || 0));
-  return `<div class="meter ${cls}"><div class="meter-fill" style="width:${p}%"></div></div>`;
+  return `<div class="meter ${cls}"><div class="meter-fill" data-meter-pct="${p}"></div></div>`;
 }
 
 /** 近 N 天用量迷你柱状图：柱高按最大值归一，今天的柱子高亮。 */
@@ -91,7 +91,7 @@ function miniBars(rows) {
     const h = Math.round((calls / max) * 100);
     const isToday = i === rows.length - 1;
     return `<div class="bars-col" title="${esc(r.day)}　${calls} 次调用${r.hideCost ? '' : `　¥${(Number(r.cost) || 0).toFixed(3)}`}">
-      <div class="bars-bar${isToday ? ' on' : ''}" style="height:${Math.max(calls ? 4 : 0, h)}%"></div>
+      <div class="bars-bar${isToday ? ' on' : ''}" data-meter-height="${Math.max(calls ? 4 : 0, h)}"></div>
       <div class="bars-x">${esc(String(r.day).slice(5))}</div>
     </div>`;
   }).join('')}</div>`;
@@ -113,7 +113,7 @@ async function loadOverview() {
   const box = document.getElementById('overview-page');
   if (!box) return;
   if (!box.dataset.ready) {
-    box.innerHTML = '<div class="hint" style="padding:24px">正在读取总览…</div>';
+    box.innerHTML = '<div class="hint overview-loading">正在读取总览…</div>';
   }
   // 六个数据源各自独立：任何一个失败都不该让整页空着
   const [status, usage, incidents, snowluma, host, config, health] = await Promise.all([
@@ -377,8 +377,8 @@ async function loadOverview() {
           <div class="stat-sub">${disk ? `${fmtBytes(disk.used)} / ${fmtBytes(disk.total)}${disk.usedPercent >= 90 ? ' · 快满了' : ''}` : '读不到'}</div>
         </div>
       </div>
-      <div class="hint" style="margin-top:8px">本进程 ${host.process ? `RSS ${fmtBytes(host.process.rss)} · 堆 ${fmtBytes(host.process.heapUsed)} / ${fmtBytes(host.process.heapTotal)}` : '—'}${host.process?.nodeVersion ? ` · Node ${esc(host.process.nodeVersion)}` : ''} · 运行 ${Math.floor((host.uptimeSec || 0) / 3600)} 小时</div>
-      ${storageLine ? `<div class="hint" style="margin-top:4px">${storageLine}</div>` : ''}`
+      <div class="hint u-mt-8">本进程 ${host.process ? `RSS ${fmtBytes(host.process.rss)} · 堆 ${fmtBytes(host.process.heapUsed)} / ${fmtBytes(host.process.heapTotal)}` : '—'}${host.process?.nodeVersion ? ` · Node ${esc(host.process.nodeVersion)}` : ''} · 运行 ${Math.floor((host.uptimeSec || 0) / 3600)} 小时</div>
+      ${storageLine ? `<div class="hint u-mt-4">${storageLine}</div>` : ''}`
       : '<div class="hint">没读到主机信息（接口不可用）。</div>', { icon: 'cpu' })}
   `;
 
@@ -457,7 +457,7 @@ function animateKpiCounters(root) {
     const start = view?.performance?.now ? view.performance.now() : Date.now();
     const step = (now) => {
       const t = Math.min(1, Math.max(0, (now - start) / KPI_COUNT_MS));
-      // 三次方缓出：与 style.css 的 --ease-out-quart 观感同族。CSS token 没法直接喂给 JS，
+      // 三次方缓出：与 styles/tokens.css 的 --ease-out-quart 观感同族。CSS token 没法直接喂给 JS，
       // 这里取一个同族的近似即可（真要逐帧一致得把贝塞尔求解器抄进来，不值当）。
       const eased = 1 - Math.pow(1 - t, 3);
       node.nodeValue = format(from + (target - from) * eased);

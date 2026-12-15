@@ -4,17 +4,18 @@
 // 只是"在默认底色上挪了几个 RGB 单位" —— 两两之间暗色 ΔL* 仅 0.2~2.8（肉眼门槛约 3），
 // 亮色 ΔL* 0.0~0.1（**完全同色**）。
 // 这条用例把"必须可分辨"这个要求钉死，顺带守住预览卡的取色表（它是 CSS 之外的第二份真源）。
+import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-const CSS = fs.readFileSync(path.resolve('ui/style.css'), 'utf8');
+const CSS = readConsoleCss();
 const PANEL = fs.readFileSync(path.resolve('ui/pages/settings-appearance.js'), 'utf8');
 
 const SCHEMES = ['default', 'slate', 'rose', 'forest', 'nord'];
 
-/** 从 style.css 里取某套色板在某套明暗下的变量。 */
+/** 从 控制台样式表 里取某套色板在某套明暗下的变量。 */
 function paletteVars(theme, scheme) {
   let block = '';
   if (scheme === 'default') {
@@ -87,7 +88,7 @@ test('每套色板自己内部可读（正文/次级/描边）', () => {
   }
 });
 
-test('设置页的预览卡取色表与 style.css 一致（第二份真源不许漂）', () => {
+test('设置页的预览卡取色表与 控制台样式表 一致（第二份真源不许漂）', () => {
   // 预览卡要显示"没选中的那几套"长什么样，取不到计算样式，只能在 JS 里存一份；
   // 存了就必须与 CSS 同步，否则预览是假的（点下去变另一个颜色）。
   const table = PANEL.match(/const SCHEME_PREVIEW = \{([\s\S]*?)\n\};/);

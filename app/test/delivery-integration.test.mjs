@@ -166,7 +166,6 @@ it('改群名片：送达后记账失败不改判成失败，运行中止后不�
 
 it('incident pilot quarantines an unknown write without blocking later messages', async (t) => {
   const caseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-delivery-pilot-'));
-  t.after(() => rmDirBestEffort(caseDir));
   const cfg = structuredClone(DEFAULT_CONFIG);
   cfg.runtime.mode = 'active';
   cfg.allow.groups = ['1'];
@@ -213,6 +212,7 @@ it('incident pilot quarantines an unknown write without blocking later messages'
     globalThis.fetch = oldFetch;
     await runner.abortAll();
     store.close();
+    rmDirBestEffort(caseDir);
   });
   globalThis.fetch = async () => {
     calls++;
@@ -243,7 +243,6 @@ it('incident pilot quarantines an unknown write without blocking later messages'
 
 it('manual incident control blocks model work while preserving unread input', async (t) => {
   const caseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-delivery-blocked-'));
-  t.after(() => rmDirBestEffort(caseDir));
   const cfg = structuredClone(DEFAULT_CONFIG);
   cfg.runtime.mode = 'active';
   cfg.allow.groups = ['1'];
@@ -280,6 +279,7 @@ it('manual incident control blocks model work while preserving unread input', as
     globalThis.fetch = oldFetch;
     await runner.abortAll();
     store.close();
+    rmDirBestEffort(caseDir);
   });
   globalThis.fetch = async () => {
     modelCalls++;
@@ -294,7 +294,6 @@ it('manual incident control blocks model work while preserving unread input', as
 
 it('keeps explicit OneBot business rejection retryable without holding the chat', async (t) => {
   const caseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-delivery-definite-'));
-  t.after(() => rmDirBestEffort(caseDir));
   const cfg = structuredClone(DEFAULT_CONFIG);
   cfg.runtime.mode = 'active';
   cfg.allow.groups = ['1'];
@@ -331,6 +330,7 @@ it('keeps explicit OneBot business rejection retryable without holding the chat'
     globalThis.fetch = oldFetch;
     await runner.abortAll();
     store.close();
+    rmDirBestEffort(caseDir);
   });
   globalThis.fetch = async () => {
     calls++;

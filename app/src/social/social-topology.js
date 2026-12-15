@@ -898,6 +898,26 @@ export class SocialTopologyEngine {
     return nodes;
   }
 
+  // 只回放已留存且归属于当前可见节点的事件。聊天只有累计值，不反推时间。
+  pulseTimeline(constellation, now) {
+    const start = now - 168 * HOUR_MS;
+    const visible = new Set(constellation.map((n) => String(n.uin)));
+    const buckets = new Map();
+    for (const [source, channel] of [['feedPulses', 'qzone'], ['commentThreads', 'qzone'],
+      ['profileLikes', 'like'], ['echoHistory', 'echo']]) {
+      for (const row of this.state[source]) {
+        const uin = String(row.uin);
+        const ts = Number(row.ts);
+        if (!visible.has(uin) || !(ts >= start && ts <= now)) continue;
+        const hour = Math.min(167, Math.floor((ts - start) / HOUR_MS));
+        const key = [hour, channel, uin].join('/');
+        if (!buckets.has(key)) buckets.set(key, { hour, channel, uin, count: 0 });
+        buckets.get(key).count += 1;
+      }
+    }
+    return { start, events: [...buckets.values()].sort((a, b) => a.hour - b.hour) };
+  }
+
   async snapshot({ memory = this.memory, forceCabin = false } = {}) {
     this.bootstrapFromDisk();
     const cabin = await this.fetchCabinAtmosphere({ force: forceCabin });
@@ -917,6 +937,7 @@ export class SocialTopologyEngine {
         signaturesTotal: this.state.signatureHistory.length
       },
       constellation,
+      timeline: this.pulseTimeline(constellation, now),
       ownMoments: this.state.ownMoments.slice(0, 12),
       feedPulses: this.state.feedPulses.slice(0, 20),
       commentThreads: this.state.commentThreads.slice(0, 20),

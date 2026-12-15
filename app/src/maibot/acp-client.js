@@ -1,3 +1,4 @@
+import { traceCache } from '../core/decision-trace.js';
 // MaiBot-style ACP v1 external Agent / Planner bridge for qq-agent.
 // - Connects strictly via documented ACP v1 stdio JSON-RPC (local binary or SSH tunnel).
 // - Zero process scanning, zero CSRF scraping, zero reverse-proxy spoofing.
@@ -188,7 +189,7 @@ function buildSafeAcpEnv(extraEnv = {}) {
   return out;
 }
 
-class AcpStdioConnection {
+export class AcpStdioConnection {
   constructor(onNotification, onServerRequest = null) {
     this.onNotification = onNotification;
     this.onServerRequest = onServerRequest;
@@ -326,24 +327,24 @@ class AcpStdioConnection {
     if (this.closed || !this.proc?.stdin?.writable) return;
     try {
       this.proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
-    } catch {}
+    } catch { /* 通知无需响应，子进程退出时管道可能已关闭 */ }
   }
 
   async close() {
     this.closed = true;
-    try { this.rl?.close(); } catch {}
-    try { this.proc?.stdin?.end(); } catch {}
+    try { this.rl?.close(); } catch { /* 接口可能已关闭 */ }
+    try { this.proc?.stdin?.end(); } catch { /* 子进程可能已经退出 */ }
     // 在途请求不能悬着：进程被关掉后它们永远等不到响应。
     for (const entry of [...(this.pending?.values?.() || [])]) {
-      try { clearTimeout(entry.timer); entry.reject(new Error('ACP connection closed')); } catch {}
+      try { clearTimeout(entry.timer); entry.reject(new Error('ACP connection closed')); } catch { /* 单个回调失败不能阻断其余请求的清理 */ }
     }
-    try { this.pending?.clear?.(); } catch {}
+    try { this.pending?.clear?.(); } catch { /* 连接关闭后不再复用 */ }
     // 被信号杀掉的子进程 exitCode 仍是 null、signalCode 非空：只看 exitCode 会白等 1.5 秒。
     if (this.proc && this.proc.exitCode === null && this.proc.signalCode === null) {
-      try { this.proc.kill('SIGTERM'); } catch {}
+      try { this.proc.kill('SIGTERM'); } catch { /* 子进程可能已退出 */ }
       await new Promise((resolve) => {
         const t = setTimeout(() => {
-          try { this.proc?.kill('SIGKILL'); } catch {}
+          try { this.proc?.kill('SIGKILL'); } catch { /* 超时与进程退出可能同时发生 */ }
           resolve();
         }, 1500);
         t.unref?.();
@@ -674,6 +675,7 @@ async function acpChatCompletionOnce({
         ownsMcpServer = true;
       }
     }
+    traceCache('pool', workerLease.warmHit);
     conn = workerLease.conn;
     conn.setHandlers(handleNotification, handleServerRequest);
     const init = workerLease.initResult;
@@ -742,6 +744,7 @@ async function acpChatCompletionOnce({
       }, Math.min(30000, cfg.timeoutMs), signal);
       activeSessionId = String(session?.sessionId || session?.session_id || '');
       if (!activeSessionId) throw new Error('ACP session/new returned no sessionId');
+      traceCache('session', false);
       await applySessionConfigOptions(conn, session, activeSessionId, cfg, thinking, signal);
       return await conn.request('session/prompt', {
         sessionId: activeSessionId,
@@ -758,6 +761,7 @@ async function acpChatCompletionOnce({
         }, Math.min(30000, cfg.timeoutMs), signal);
         activeSessionId = String(session?.sessionId || session?.session_id || plan.sessionId || '');
         if (!activeSessionId) throw new Error('ACP session/resume returned no sessionId');
+        traceCache('session', true);
         await applySessionConfigOptions(conn, session, activeSessionId, cfg, thinking, signal);
         promptResult = await conn.request('session/prompt', {
           sessionId: activeSessionId,

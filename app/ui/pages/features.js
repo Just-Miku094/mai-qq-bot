@@ -60,7 +60,7 @@ function renderStickerAssets(data) {
   // 发出去的（不是表情）。这句就是解释"为什么最近像图片"（2026-09-27 用户反馈）。
   const fav = data?.qqFavorites || null;
   const favHint = fav && (fav.full || (fav.count != null && fav.count >= 400))
-    ? `<div class="hint" style="margin:0 0 8px">QQ 收藏表情已占 ${fav.count ?? '?'}/500`
+    ? `<div class="hint u-heading-gap">QQ 收藏表情已占 ${fav.count ?? '?'}/500`
       + `${fav.full ? '（已满）' : ''}：新收藏会存进本地图库 —— 本地图库的条目在群里以<strong>图片</strong>发出（不是表情），`
       + '上面标「AI 收藏 / 手动」的就是这一类。想让它当表情发，需要在手机 QQ 里腾出收藏位。</div>'
     : '';
@@ -595,7 +595,7 @@ function openMemoryAssetEditor(entry = null) {
         <div class="field"><label>QQ 号</label><input type="text" id="asset-memory-uin" inputmode="numeric" value="${esc(entry?.userId || '')}" ${editing ? 'readonly' : ''} /></div>
         <div class="field"><label>名称</label><input type="text" id="asset-memory-name" maxlength="60" value="${esc(entry?.name || '')}" /></div>
       </div>
-      <div class="field"><label>${editing ? '印象内容（一行一条）' : '记忆内容'}</label><textarea id="asset-memory-content" style="min-height:160px">${esc(editing ? (entry?.impressions || []).map((item) => item.content).join('\n') : '')}</textarea></div>`,
+      <div class="field"><label>${editing ? '印象内容（一行一条）' : '记忆内容'}</label><textarea id="asset-memory-content" class="feature-long-text">${esc(editing ? (entry?.impressions || []).map((item) => item.content).join('\n') : '')}</textarea></div>`,
     foot: '<button class="btn" id="asset-editor-cancel">取消</button><button class="btn btn-primary" id="asset-editor-save">保存</button>'
   });
   overlay.querySelector('#asset-editor-cancel').addEventListener('click', () => closeModelModal(overlay));
@@ -1271,7 +1271,7 @@ function renderFriendFeaturePageImpl(c, status) {
                就是"提示 + hidden 镜像"，DOM 不再变化（原来渲染真输入框、随后被 stable-features 换成
                hidden，于是"切走再回来这一格就没了"）。保存路径读的仍是 #cfg-identity-friend-owner。 -->
           <div class="field"><label>好友审批管理员 QQ</label>
-            <span class="hint" style="margin:0">统一在「设置 → 模型 API → 全局管理员 QQ」里配置
+            <span class="hint u-m-0">统一在「设置 → 模型 API → 全局管理员 QQ」里配置
               <button type="button" class="link-btn" data-open-settings="api">去设置</button></span>
             <input type="hidden" id="cfg-identity-friend-owner" data-global-admin-mirror="true" value="${esc(friend.ownerUin || '')}" /></div>
           <div class="field"><label>候选生成模式</label><select id="cfg-identity-friend-mode"><option value="triggered" ${friend.mode === 'triggered' ? 'selected' : ''}>消息触发评估</option><option value="prompt" ${friend.mode !== 'triggered' ? 'selected' : ''}>旧版提示词提名</option></select></div>
@@ -1412,7 +1412,7 @@ function renderSlangFeaturePage(c, status) {
       </div>
       <div class="field-row">
         <div class="field"><label>审批管理员 QQ</label>
-          <span class="hint" style="margin:0">统一在「设置 → 模型 API → 全局管理员 QQ」里配置
+          <span class="hint u-m-0">统一在「设置 → 模型 API → 全局管理员 QQ」里配置
             <button type="button" class="link-btn" data-open-settings="api">去设置</button></span>
           <input type="hidden" id="cfg-slang-owner" data-global-admin-mirror="true" value="${esc(slang.ownerUin || c.identityPilot?.friendProposal?.ownerUin || '')}" /></div>
         <div class="field"><label>最少出现次数</label><input type="number" id="cfg-slang-min-occurrences" min="2" max="20" value="${esc(slang.minOccurrences ?? 3)}" /></div>
@@ -1529,7 +1529,7 @@ function renderIncidentFeaturePageImpl(c, status, incidents = [], options = {}) 
       </div>
       <div class="field-row">
         <div class="field"><label>告警管理员 QQ</label>
-          <span class="hint" style="margin:0">统一在「设置 → 模型 API → 全局管理员 QQ」里配置
+          <span class="hint u-m-0">统一在「设置 → 模型 API → 全局管理员 QQ」里配置
             <button type="button" class="link-btn" data-open-settings="api">去设置</button></span>
           <input type="hidden" id="cfg-incident-owner" data-global-admin-mirror="true" value="${esc(settings.ownerUin || '')}" /></div>
         <div class="field"><label>同类异常合并窗口（分钟）</label><input type="number" id="cfg-incident-window" min="1" max="1440" value="${esc(settings.duplicateWindowMinutes ?? 10)}" /></div>
@@ -1546,7 +1546,7 @@ function renderIncidentFeaturePageImpl(c, status, incidents = [], options = {}) 
     <section class="settings-card">
       <div class="control-section-title">
         <div><h3>异常日志</h3><span class="muted">删除日志不会解除未知写入或改变会话状态</span></div>
-        <div class="settings-actions" style="margin:0">
+        <div class="settings-actions u-m-0">
           <input type="text" id="incident-search" placeholder="搜索异常 / 会话 / 代码" aria-label="搜索异常" value="${esc(state.incidentQuery || '')}" />
           <select id="incident-state-filter" aria-label="异常状态">
             <option value="">全部状态</option>

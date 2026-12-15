@@ -1,0 +1,43 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { withTrace } from '../src/core/logger.js';
+import { decisionTrace, timedPhase, traceCache, traceDecision, traceWeight, withDecisionTrace } from '../src/core/decision-trace.js';
+import { buildDecisionSnapshot } from '../src/core/decision-explanation.js';
+
+test('并发批次不串线，缓存与权重独立，正文和工具参数不落盘', async () => {
+  const results = await Promise.all([1, 2].map((n) => withTrace('batch' + n, () => withDecisionTrace(Date.now() - 250, async () => {
+    traceWeight({ base: n, name: 17, text: '不可记录' });
+    traceDecision();
+    traceWeight({ base: 600 });
+    traceCache('pool', n === 1);
+    traceCache('session', false);
+    await timedPhase('model', async () => ({ content: '不可记录' }));
+    await timedPhase('voice', async () => ({ isError: true }));
+    return buildDecisionSnapshot({}).waterfall;
+  }))));
+  for (const [i, row] of results.entries()) {
+    assert.equal(row.id, 'batch' + (i + 1));
+    assert.deepEqual(row.pool, [1 - i, 1]);
+    assert.deepEqual(row.session, [0, 1]);
+    assert.deepEqual(row.weights, { base: i + 1 });
+    assert.deepEqual(row.spans.map((s) => s.phase), ['debounce', 'decision', 'model', 'voice']);
+    assert.ok(row.spans.at(-1).failed);
+    assert.ok(row.total >= 250);
+    assert.doesNotMatch(JSON.stringify(row), /不可记录/);
+  }
+  assert.deepEqual(decisionTrace(), {});
+});
+
+test('没有上下文兼容旧快照，有界瀑布保留原异常', async () => {
+  assert.equal(buildDecisionSnapshot({}).waterfall, undefined);
+  await withDecisionTrace(null, async () => {
+    traceDecision();
+    const error = new Error('private');
+    await assert.rejects(timedPhase('tool', async () => { throw error; }), (e) => e === error);
+    for (let i = 0; i < 60; i++) await timedPhase('tool', async () => true);
+    const w = decisionTrace().waterfall;
+    assert.equal(w.spans.length, 48);
+    assert.equal(w.dropped, 14);
+    assert.doesNotMatch(JSON.stringify(w), /private/);
+  });
+});

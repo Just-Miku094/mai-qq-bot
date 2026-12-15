@@ -1,0 +1,26 @@
+/* 图表的值来自每次渲染的数据。旧浏览器由 core/style-values.js 补齐相同的变量。 */
+@supports (width: calc(attr(data-n type(<number>), 0) * 1%)) and (color: attr(data-c type(<color>), transparent)) {
+  [data-meter-pct] { --meter-pct: attr(data-meter-pct type(<number>), 0); }
+  [data-meter-height] { --meter-height: attr(data-meter-height type(<number>), 0); }
+  [data-meter-offset] { --meter-offset: attr(data-meter-offset type(<number>), 0); }
+  [data-tile-hue] { --tile-h: attr(data-tile-hue type(<number>), 220); }
+  [data-mcp-hue] { --mcp-h: attr(data-mcp-hue type(<number>), 210); }
+  [data-persona-swatch] { --ac-swatch: attr(data-persona-swatch type(<color>), currentColor); }
+  [data-paint] { --swatch-color: attr(data-paint type(<color>), transparent); }
+}
+:root [data-meter-pct] { width: clamp(0%, calc(var(--meter-pct, 0) * 1%), 100%); }
+:root [data-meter-height] { height: clamp(0%, calc(var(--meter-height, 0) * 1%), 100%); }
+:root [data-meter-offset] { left: clamp(0%, calc(var(--meter-offset, 0) * 1%), 100%); }
+:root [data-paint] { background: var(--swatch-color, transparent); }
+:root [data-tweak-key='--bg'] { background: var(--bg); }
+:root [data-tweak-key='--bg-2'] { background: var(--bg-2); }
+:root [data-tweak-key='--bg-3'] { background: var(--bg-3); }
+:root [data-tweak-key='--text'] { background: var(--text); }
+:root [data-tweak-key='--muted'] { background: var(--muted); }
+:root [data-tweak-key='--border'] { background: var(--border); }
+.swatch-custom:not([data-paint]) {
+  background: conic-gradient(from .25turn, #f472b6, #f7b955, #2fd07a, #38bdf8, #a78bfa, #f472b6);
+}
+
+.glass-probe, .glass-defs { position: absolute; width: 0; height: 0; pointer-events: none; }
+.glass-defs { overflow: hidden; }

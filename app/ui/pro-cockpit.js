@@ -8,6 +8,7 @@
 import { switchTab } from './app.js';
 import { api } from './core/api.js';
 import { $, esc } from './core/dom.js';
+import { setHtmlIfChanged } from './core/dom-util.js';
 import { iconSvg } from './core/icons.js';
 import { state } from './core/state.js';
 
@@ -78,8 +79,8 @@ import { state } from './core/state.js';
       const dayLabel = String(d.day || '').slice(5);
       return `<div class="pc7-spark-col" title="${esc(d.day || '')}：Gemini ${g.toFixed(1)}% · Claude ${c.toFixed(1)}%">
         <div class="pc7-spark-stack">
-          ${c > 0 ? `<span class="pc7-spark-c" style="height:${Math.max(8, cH)}%"></span>` : ''}
-          ${g > 0 ? `<span class="pc7-spark-g" style="height:${Math.max(8, gH)}%"></span>` : ''}
+          ${c > 0 ? `<span class="pc7-spark-c" data-meter-height="${Math.max(8, cH)}"></span>` : ''}
+          ${g > 0 ? `<span class="pc7-spark-g" data-meter-height="${Math.max(8, gH)}"></span>` : ''}
           ${tot === 0 ? '<span class="pc7-spark-idle"></span>' : ''}
         </div>
         <span class="pc7-spark-day">${esc(dayLabel)}</span>
@@ -149,7 +150,7 @@ import { state } from './core/state.js';
             <span class="pc7-gauge-name">Gemini 4 主油箱 <small>5h 实时</small></span>
             <strong class="pc7-gauge-val">${g5Pct !== null ? fmtPct(g5Pct) : '—'}</strong>
           </div>
-          <div class="pc7-bar"><div class="pc7-bar-fill is-gemini" style="width:${g5Pct ?? 0}%"></div></div>
+          <div class="pc7-bar"><div class="pc7-bar-fill is-gemini" data-meter-pct="${g5Pct ?? 0}"></div></div>
           <div class="pc7-gauge-foot">${esc(g5?.resetCountdown ? `${g5.resetCountdown}后满血重置` : '等待同步')} · 主对话 H ${Number(router.chatHydrogen) || 0} / 空间 C ${Number(router.qzoneCarbon) || 0}</div>
         </div>
 
@@ -159,9 +160,9 @@ import { state } from './core/state.js';
             <strong class="pc7-gauge-val">${gWPct !== null ? fmtPct(gWPct) : (gW ? `${Number(gW.burned7dTanks || 0).toFixed(2)}罐` : '—')}</strong>
           </div>
           ${gWPct !== null ? `<div class="pc7-bar">
-            <div class="pc7-bar-fill is-cyan" style="width:${gWPct}%"></div>
-            <span class="pc7-bar-shield" style="left:22%" title="22% 周余量护盾线"></span>
-            ${gWeekElapsed !== null ? `<span class="pc7-bar-time" style="left:${Math.max(2, Math.min(98, 100 - gWeekElapsed))}%" title="本周剩余时间线（已过 ${gWeekElapsed}%）"></span>` : ''}
+            <div class="pc7-bar-fill is-cyan" data-meter-pct="${gWPct}"></div>
+            <span class="pc7-bar-shield pc7-bar-reserve" title="22% 周余量护盾线"></span>
+            ${gWeekElapsed !== null ? `<span class="pc7-bar-time" data-meter-offset="${Math.max(2, Math.min(98, 100 - gWeekElapsed))}" title="本周剩余时间线（已过 ${gWeekElapsed}%）"></span>` : ''}
           </div>` : ''}
           <div class="pc7-gauge-foot">${esc(gWSub)}</div>
         </div>
@@ -171,7 +172,7 @@ import { state } from './core/state.js';
             <span class="pc7-gauge-name">Claude 5.5 副油箱 <small>5h 精算桶</small></span>
             <strong class="pc7-gauge-val">${c5Pct !== null ? fmtPct(c5Pct) : '—'}</strong>
           </div>
-          <div class="pc7-bar"><div class="pc7-bar-fill is-claude" style="width:${c5Pct ?? 0}%"></div></div>
+          <div class="pc7-bar"><div class="pc7-bar-fill is-claude" data-meter-pct="${c5Pct ?? 0}"></div></div>
           <div class="pc7-gauge-foot">${esc(c5?.resetCountdown ? `${c5.resetCountdown}后满血重置` : '等待同步')} · 后台收割 ${Number(router.judgeClaudeTank) || 0} 次${Number(router.failoverClaude) ? ` · 护盾切源 ${Number(router.failoverClaude)}` : ''}</div>
         </div>
 
@@ -181,9 +182,9 @@ import { state } from './core/state.js';
             <strong class="pc7-gauge-val">${cWPct !== null ? fmtPct(cWPct) : '—'}</strong>
           </div>
           <div class="pc7-bar">
-            <div class="pc7-bar-fill is-violet" style="width:${cWPct ?? 0}%"></div>
-            <span class="pc7-bar-shield" style="left:22%" title="22% 主对话应急护盾保留线"></span>
-            ${weekElapsed !== null ? `<span class="pc7-bar-time" style="left:${Math.max(2, Math.min(98, 100 - weekElapsed))}%" title="本周剩余时间线（已过 ${weekElapsed}%）"></span>` : ''}
+            <div class="pc7-bar-fill is-violet" data-meter-pct="${cWPct ?? 0}"></div>
+            <span class="pc7-bar-shield pc7-bar-reserve" title="22% 主对话应急护盾保留线"></span>
+            ${weekElapsed !== null ? `<span class="pc7-bar-time" data-meter-offset="${Math.max(2, Math.min(98, 100 - weekElapsed))}" title="本周剩余时间线（已过 ${weekElapsed}%）"></span>` : ''}
           </div>
           <div class="pc7-gauge-foot">${esc(cWSub)}</div>
         </div>
@@ -353,7 +354,7 @@ import { state } from './core/state.js';
   function syncMemoryHubAndLivingNav() {
     const livingTab = document.querySelector('#tabs > .tab[data-tab="living-memory"]');
     if (livingTab && state.config?.livingMemory?.mode === 'active') {
-      livingTab.classList.remove('hidden');
+      if (livingTab.classList.contains('hidden')) livingTab.classList.remove('hidden');
     }
 
     const activeTab = document.querySelector('#tabs > .tab.active')?.dataset?.tab || '';
@@ -417,7 +418,7 @@ import { state } from './core/state.js';
       const isActive = btn.classList.contains('active');
       const isHiddenByFeature = btn.classList.contains('hidden');
       const shouldFold = !navExpanded && isSecondary && !isActive && !isHiddenByFeature;
-      btn.classList.toggle('pc7-tab-folded', shouldFold);
+      if (btn.classList.contains('pc7-tab-folded') !== shouldFold) btn.classList.toggle('pc7-tab-folded', shouldFold);
       if (isSecondary && !isHiddenByFeature) foldedCount += 1;
       if (id === 'friends') {
         const titleEl = btn.querySelector('.tab-label b') || btn;
@@ -428,19 +429,21 @@ import { state } from './core/state.js';
             badge.className = 'pc7-friend-badge';
             titleEl.appendChild(badge);
           }
-          badge.textContent = pendingFriends > 99 ? '99+' : String(pendingFriends);
+          const count = pendingFriends > 99 ? '99+' : String(pendingFriends);
+          if (badge.textContent !== count) badge.textContent = count;
           badge.title = `有 ${pendingFriends} 条待审批好友请求`;
           badge.hidden = false;
         } else if (badge) {
           badge.hidden = true;
-          badge.textContent = '';
+          if (badge.textContent) badge.textContent = '';
         }
       }
     });
 
-    toggle.innerHTML = navExpanded
+    // 整个侧栏都受 MutationObserver 观察，同值重写会每 45ms 唤醒一次自身。
+    setHtmlIfChanged(toggle, navExpanded
       ? '<span>收起低频与诊断</span><small>▴</small>'
-      : `<span>展开全部模块（+${foldedCount}）</span><small>▾</small>`;
+      : `<span>展开全部模块（+${foldedCount}）</span><small>▾</small>`);
     toggle.setAttribute('aria-expanded', navExpanded ? 'true' : 'false');
   }
 
@@ -524,8 +527,10 @@ import { state } from './core/state.js';
     syncTimer = setTimeout(syncAll, 45);
   }
 
+  let observersBound = false;
   function bindObservers() {
-    if (typeof MutationObserver === 'undefined') return;
+    if (observersBound || typeof MutationObserver === 'undefined') return;
+    observersBound = true;
     const shell = document.getElementById('shell') || document.documentElement;
     if (shell) {
       const mo = new MutationObserver(scheduleSync);
