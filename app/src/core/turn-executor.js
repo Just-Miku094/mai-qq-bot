@@ -15,7 +15,7 @@ import { buildSystemPrompt, buildUserPrompt } from '../llm/prompt.js';
 import { ttsConfigured } from '../llm/tts-openai.js';
 import { visionEnabled } from '../llm/vision-scan.js';
 import { dormLifeContext } from '../local/life-context.js';
-import { buildVoiceResonanceHint, prefersTextReply, timeSinceVoice } from '../maibot/voice-resonance.js';
+import { buildVoiceResonanceHint, voiceReplyConstraints } from '../maibot/voice-resonance.js';
 import { memesForPrompt } from '../memes/store.js';
 import { resolvePersona, voiceForPersona } from '../personas.js';
 import { vendorOfBaseUrl, vendorOfConfig } from '../pricing/model-prices.js';
@@ -334,9 +334,7 @@ async function runAgent(agent, session, {
     voiceCooldownMs: cfg.humanize?.enabled && cfg.humanize.actions?.enabled !== false
       ? Number(cfg.humanize.actions?.voiceCooldownMs) || 0 : 0
   };
-  const textPreferred = prefersTextReply(voiceContext);
-  const coolingDown = timeSinceVoice(voiceContext) < voiceContext.voiceCooldownMs;
-  const textOnly = textPreferred || coolingDown;
+  const { textPreferred, coolingDown, discussion, textOnly, hint: textHint } = voiceReplyConstraints(voiceContext);
   const toolDefs = buildToolDefs({ kind, chatId, cfg }).filter((d) => {
     if (textOnly && (d.name === 'send_voice' || d.name === 'send_qq_voice')) return false;
     if (!viewMessageImages && (d.name === 'get_message_images' || d.name === 'reverse_image_search' || d.name === 'view_memory_image' || d.name === 'send_memory_image')) return false;
@@ -401,15 +399,11 @@ async function runAgent(agent, session, {
     return true;
   });
   const tts = toolDefs.some((tool) => tool.name === 'send_voice');
-  const voiceHint = textPreferred ? '（对方现在不方便听语音，本轮如需回应请用文字。若对方要求暂停，保持安静。）'
-    : textOnly ? '（刚发过语音，这轮请打字。若对方没听懂，结合上一条原话用简短中文解释。）'
-    : tts
-    ? buildVoiceResonanceHint({
-      ...voiceContext,
-      memory: agent.memory, ttsEnabled: true, proactive, wakeNote
-    }) : '';
+  const voiceHint = textOnly ? textHint : tts ? buildVoiceResonanceHint({
+    ...voiceContext, memory: agent.memory, ttsEnabled: true, proactive, wakeNote
+  }) : '';
   traceExpression({
-    textPreferred, coolingDown, tts, hint: Boolean(voiceHint),
+    textPreferred, coolingDown, discussion, tts, hint: Boolean(voiceHint),
     nativeVoice: toolDefs.some((tool) => tool.name === 'send_qq_voice'),
     stickers: toolDefs.some((tool) => tool.name === 'send_sticker')
   });

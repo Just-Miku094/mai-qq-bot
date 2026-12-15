@@ -33,6 +33,7 @@ test('表达统计区分旧记录、暂停、文字回退、实际语音和推�
     { outcome: 'skipped' },
     { outcome: 'interaction' },
     { outcome: 'noreply', waterfall: { expression: { paused: true } } },
+    { outcome: 'replied', waterfall: { expression: { voice: 'discussion' } } },
     { outcome: 'replied', waterfall: { expression: { voice: 'hint', textFallback: true, stickers: true, candidates: 1 } } },
     { outcome: 'replied', waterfall: { expression: { voice: 'available', voiceSent: true, followIncomplete: true } } },
     { outcome: 'replied', waterfall: { expression: { voice: 'text', stickers: true, candidates: 2, matched: true, stickerSent: true } } }
@@ -45,7 +46,8 @@ test('表达统计区分旧记录、暂停、文字回退、实际语音和推�
   await page.locator('#chat-decision-history > summary').click();
   const history = page.locator('#chat-decision-history');
   const summary = history.locator('.decision-summary');
-  await expect(summary).toContainText('最近 6 轮中有 3 轮');
+  await expect(summary).toContainText('最近 7 轮中有 4 轮');
+  await expect(history).toContainText('转述或讨论语音，本轮用文字');
   await expect(summary).toContainText('语音提示 1 轮 · 发出语音 1 轮 · 改发文字 1 轮');
   await expect(summary).toContainText('推荐表情 2 轮 · 采用推荐 1 轮');
   for (const label of ['按要求暂停', '已互动', '附言未完整确认', '按对方偏好暂停语音', '已发推荐表情']) {

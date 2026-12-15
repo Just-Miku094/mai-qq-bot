@@ -4,6 +4,7 @@
 //   2. 严格遵守「TTS 未启用时绝不提及 send_voice」与「单会话分场景冷却、技术排错不插语音」防刷屏守卫；
 //   3. 统一清洗语音留档标签（剥离 S3-Pro 英文表演标签、完整保留原话并附中文大意），解决 40 字截断失忆。
 import { stripFishActingTags } from '../llm/tts-fish.js';
+import { authoredMessageText, replyTargetsSelf } from '../core/util.js';
 
 const SPONTANEOUS_COOLDOWN_MS = 12 * 60 * 1000;
 const EXCHANGE_COOLDOWN_MS = 4 * 60 * 1000;
@@ -21,6 +22,7 @@ const COMFORT_NEED_RE = /(?:考砸|挂科|补考|诸事不顺|倒霉|搞不定|�
 const CREATION_SHARE_RE = /(?:blender|建模|渲染|画完|肝完|剪完|做完|我的作品|肿么样|怎么样呀|好看吗)/i;
 const PLAYFUL_BANTER_RE = /(?:不许发|不准发|管不着|略略略|杂鱼|ざぁこ|你才(?:是)?ai|笨蛋|大笨蛋|吃醋|偏心|不服|有本事)/i;
 const GOODNIGHT_RE = /(?:晚安|先睡了|去睡了|困死了|熬不住了|おやすみ)/;
+const VOICE_GREETING_RE = /(?:发|来|留|回|想听)(?:一?[个条段句])?(?:短的?|日语|中文|日文|汉语|普通话)?(?:早安|晚安|生日祝福|祝福|加油|哄睡|问候|打气)的?语音(?!包|功能|设置|教程|怎么|转文字)/;
 
 // 只读本人的话，不把歌词、引述或功能咨询当成语音偏好。
 function voiceIntent(text) {
@@ -32,13 +34,12 @@ function voiceIntent(text) {
   if (TEXT_ONLY_RE.test(words)) return 'text';
   if (META_VOICE_RE.test(words)) return 'meta';
   if (/^(?:现在)?(?:可以(?:听|发)语音了|方便听了|能听语音了)[呀啦哦。！!，, ]*$/.test(words)) return 'resume';
-  if (EXPLICIT_VOICE_ASK_RE.test(words)) return 'voice';
+  if (EXPLICIT_VOICE_ASK_RE.test(words) || VOICE_GREETING_RE.test(words)) return 'voice';
   return '';
 }
 
 function directlyAddressed(e, selfId) {
-  const target = String(e.reply?.senderId || '');
-  return target ? target === 'self' || target === String(selfId) : e.mentionsSelf === true;
+  return e.reply ? replyTargetsSelf(e.reply, selfId) : e.mentionsSelf === true;
 }
 
 function sameChatMessage(e, chatKey) {
@@ -60,7 +61,7 @@ export function prefersTextReply({ chatKey = '', triggerEntries = [], recentEntr
     && e.ts > 0 && e.ts <= now && now - e.ts < TEXT_PREFERENCE_MS)
     .sort((a, b) => a.ts - b.ts);
   for (const e of [...past, ...current].reverse()) {
-    const intent = voiceIntent(e.text);
+    const intent = voiceIntent(authoredMessageText(e));
     if (intent === 'text') return true;
     if (intent === 'voice' || intent === 'resume') return false;
   }
@@ -74,6 +75,23 @@ export function timeSinceVoice({ chatKey, recentEntries, now, lastVoiceAt }) {
       && e.ts > last && e.ts <= now) last = Number(e.ts);
   }
   return last > 0 ? Math.max(0, now - last) : Infinity;
+}
+
+export function voiceReplyConstraints(context = {}) {
+  const { chatKey = '', triggerEntries = [], selfId, voiceCooldownMs = 0 } = context;
+  const textPreferred = prefersTextReply(context);
+  const coolingDown = timeSinceVoice(context) < voiceCooldownMs;
+  const incoming = triggerEntries.filter(entry => sameChatMessage(entry, chatKey)
+    && (!chatKey.startsWith('private:') || !entry.senderId || String(entry.senderId) === chatKey.slice(8)));
+  const directed = chatKey.startsWith('group:') ? incoming.filter(entry => directlyAddressed(entry, selfId)) : [];
+  const latest = (directed.length ? directed : incoming).at(-1);
+  const body = authoredMessageText(latest);
+  const discussion = voiceIntent(body) === 'meta' && /语音|声音|听你|给我听|唱歌|哼两句/.test(body);
+  const hint = textPreferred ? '（对方现在不方便听语音，本轮如需回应请用文字。若对方要求暂停，保持安静。）'
+    : discussion ? '（本轮是转述、引用或讨论语音，并非本人邀请。只用文字接当前的话题，不用对着被提到的人说话。）'
+    : coolingDown ? '（这轮只打字，不用解释原因。对方没听懂时用中文简短说明上一句的意思，找不到原话就先问清，别猜。）'
+    : '';
+  return { textPreferred, coolingDown, discussion, textOnly: Boolean(hint), hint };
 }
 
 function cstHourOf(now) {
@@ -137,12 +155,10 @@ export function buildVoiceResonanceHint({
     if (!nonSelfTriggers[0]?.senderId || new Set(nonSelfTriggers.map((e) => e.senderId)).size !== 1) return '';
     if (!nonSelfTriggers.every(e => directlyAddressed(e, selfId))) return '';
   }
-  const combined = nonSelfTriggers
-    .map((e) => String(e?.text ?? '').trim())
-    .filter(Boolean)
-    .join(' ');
+  const statements = nonSelfTriggers.map(authoredMessageText).filter(Boolean);
+  const combined = statements.join(' ');
 
-  const intent = voiceIntent(nonSelfTriggers.at(-1)?.text || combined) || voiceIntent(combined);
+  const intent = voiceIntent(statements.at(-1)) || voiceIntent(combined);
   if (intent === 'meta' || intent === 'text' || prefersTextReply({ chatKey, triggerEntries: nonSelfTriggers, recentEntries: Array.isArray(recentEntries) ? recentEntries : [], selfId, now })) return '';
   const recentVoiceAgoMs = timeSinceVoice({ chatKey, recentEntries, now, lastVoiceAt });
 

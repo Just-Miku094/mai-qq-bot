@@ -50,6 +50,7 @@ test('表达只在本轮核对推荐和发送，旧快照不变且不落图号�
 test('语音冷却、偏好、工具可用和暂停分别记录', () => {
   for (const [opts, expected] of [
     [{ textPreferred: true, coolingDown: true }, 'text'], [{ coolingDown: true }, 'cooldown'],
+    [{ discussion: true, hint: true }, 'discussion'], [{ textPreferred: true, discussion: true }, 'text'],
     [{ tts: true }, 'available'], [{ nativeVoice: true }, 'native'], [{}, 'off']
   ]) {
     withDecisionTrace(null, () => {

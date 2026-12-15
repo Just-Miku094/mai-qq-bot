@@ -1,3 +1,5 @@
+import { authoredMessageText, replyTargetsSelf } from '../core/util.js';
+
 // 只匹配这轮本人说的话与图的公开备注，不把别的群聊记录（lastContext）带进来。
 // 左侧是对方表达的情境，右侧是适合作为回应的标签，两者不必相同。
 const replies = [
@@ -24,11 +26,10 @@ export function reactionText({ chatKey, triggerEntries, selfId } = {}) {
   if (!group && !peer) return '';
   const incoming = (triggerEntries || []).filter(e => e && !e.self && (!e.chatKey || e.chatKey === chatKey)
     && (!e.eventKind || e.eventKind === 'message') && (!peer || !e.senderId || String(e.senderId) === peer));
-  const directed = group ? incoming.filter(e => e.reply?.senderId
-    ? e.reply.senderId === 'self' || String(e.reply.senderId) === String(selfId) : e.mentionsSelf) : [];
+  const directed = group ? incoming.filter(e => e.reply ? replyTargetsSelf(e.reply, selfId) : e.mentionsSelf) : [];
   const entries = directed.length ? directed : incoming;
-  if (group && (new Set(entries.map(e => e.senderId)).size !== 1 || (!directed.length && entries.some(e => e.reply?.senderId)))) return '';
-  return String(entries.at(-1)?.text || '').trim().slice(-200);
+  if (group && (new Set(entries.map(e => e.senderId)).size !== 1 || (!directed.length && entries.some(e => e.reply)))) return '';
+  return authoredMessageText(entries.at(-1)).slice(-200);
 }
 
 export function relevantStickers(list, text, { limit, now, seed, hash }) {

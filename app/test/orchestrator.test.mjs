@@ -1065,6 +1065,34 @@ describe('Orchestrator', () => {
     }
   });
 
+  it('转述和功能咨询仅本轮移除语音工具，回复本人时只看引用外的新请求', async context => {
+    const { cfg, runner, store } = fixture(context);
+    cfg.tts = { enabled: true, provider: 'openai', baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'test', model: 'tts-1', voice: 'alloy' };
+    setRuntimeConfig(cfg);
+    let body;
+    globalThis.fetch = async (url, options) => {
+      body = JSON.parse(options.body);
+      return Response.json({ choices: [{ message: { content: 'done' } }], usage: { total_tokens: 10 } });
+    };
+    const reply = { self: true, senderId: 'self', messageId: '-33', text: '别发语音' };
+    let mid = 0;
+    for (const [message, expected] of [['他说想听你的声音，我就转述一下', 'discussion'], ['语音转文字怎么设置', 'discussion'], ['给我来条晚安语音吧', 'hint']]) {
+      body = null;
+      store.appendIncoming('group:1', { mid: ++mid, text: '[引用#-33·我：别发语音] ' + message, senderId: '42', mentionsSelf: true, reply });
+      await runner.wake('group:1');
+      assert.ok(body?.tools);
+      const tools = body.tools.map(tool => tool.function?.name);
+      assert.equal(tools.includes('send_voice'), expected === 'hint');
+      if (expected === 'discussion') {
+        assert.equal(tools.includes('send_qq_voice'), false);
+        assert.match(JSON.stringify(body.messages), /转述、引用或讨论语音/);
+      }
+      const record = runner.decisionFor('group:1').waterfall.expression;
+      assert.equal(record.voice, expected);
+      assert.equal(record.voiceSent, undefined);
+    }
+  });
+
   it('按实际发送的图核对语境推荐，不保存标签或表情标识', async (t) => {
     const { cfg, runner, store } = fixture(t);
     cfg.sticker.enabled = true;

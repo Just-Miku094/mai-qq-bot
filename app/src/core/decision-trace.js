@@ -46,14 +46,14 @@ export function traceCache(kind, hit) {
   t[kind][1]++;
 }
 
-export function traceExpression({ paused, textPreferred, coolingDown, tts, nativeVoice, hint, stickers }) {
+export function traceExpression({ paused, textPreferred, coolingDown, discussion, tts, nativeVoice, hint, stickers }) {
   const trace = traces.getStore();
   if (!trace) return;
   if (paused) {
     trace.expression = { paused: true };
     return;
   }
-  const voice = textPreferred ? 'text' : coolingDown ? 'cooldown'
+  const voice = textPreferred ? 'text' : discussion ? 'discussion' : coolingDown ? 'cooldown'
     : tts ? (hint ? 'hint' : 'available') : nativeVoice ? 'native' : 'off';
   trace.expression = { voice, stickers: Boolean(stickers), candidates: 0 };
 }

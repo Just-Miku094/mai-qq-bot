@@ -65,7 +65,16 @@ function fingerprint(media) {
 }
 
 function words(text) {
-  return String(text || '').slice(0, 480).replace(/\[[^\]]*\]|“[^”]*”|「[^」]*」|"[^"]*"|https?:\/\/\S+|@\S+/g, ' ').trim();
+  let depth = 0;
+  let body = '';
+  for (const char of String(text || '').slice(0, 480)) {
+    if (char === '[') {
+      if (depth === 0) body += ' ';
+      depth++;
+    } else if (char === ']' && depth) depth--;
+    else if (depth === 0) body += char;
+  }
+  return body.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|https?:\/\/\S+|@\S+/g, ' ').trim();
 }
 
 function tagsIn(text) {

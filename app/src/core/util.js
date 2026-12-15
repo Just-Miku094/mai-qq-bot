@@ -238,6 +238,26 @@ export function textWithQuote(entry) {
   return prefix ? `${prefix}${entry?.text ?? ''}` : String(entry?.text ?? '');
 }
 
+export function authoredMessageText(entry) {
+  const text = String(entry?.text ?? '').trim();
+  if (!text.includes('[引用')) return text;
+  if (!entry?.reply || !text.startsWith('[引用')) return '';
+  const current = formatQuoteRef(entry.reply);
+  const prefix = current && text.startsWith(current) ? current
+    : buildQuoteRef(entry.reply, { withId: false, labelSelf: false });
+  if (!prefix || !text.startsWith(prefix)) return '';
+  const body = text.slice(prefix.length).trim();
+  return body.includes('[引用') ? '' : body;
+}
+
+export function replyTargetsSelf(reply, selfId) {
+  if (!reply || reply.self === false) return false;
+  const target = String(reply.senderId || '');
+  if (target === 'self') return true;
+  if (target && selfId) return isSelfSender(target, selfId);
+  return reply.self === true;
+}
+
 /**
  * 按字符数截断，但不切断代理对（emoji 是两个 UTF-16 码元）。
  * 直接 slice 会在边界留下**孤立代理项**：JSON 里能表示，但整条请求会被模型网关判成

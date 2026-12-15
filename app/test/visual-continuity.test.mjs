@@ -238,6 +238,22 @@ test('第三人或猜测的说明不会变成已确认的标识', context => {
   assert.doesNotMatch(hint(), /解释过/);
 });
 
+test('引用里嵌有图片、语音或表情时，标识归属只读括号外的补充', context => {
+  const { incoming, self, hint, ask } = scenario(context);
+  incoming(now - day, '[图片]', { media: [photo] });
+  self(now - day + 2000, '这是 RK 标识吗', { mid: 158 });
+  incoming(now - day + 3000, '[引用#158·我：[图片][QQ表情1] RK 是我的标识] 没听清', {
+    reply: { self: true, messageId: 158, senderId: '51' }
+  });
+  assert.doesNotMatch(ask(), /个人标识/);
+  assert.match(ask(), /含义未确认/);
+  incoming(now - day + 4000, '[引用#158·我：[语音] 这个 PQ 字母吗] 这是我的标识', {
+    reply: { self: true, messageId: 158, senderId: '51' }
+  });
+  assert.match(hint(), /RK.*个人标识/);
+  assert.doesNotMatch(hint(), /PQ|QQ表情/);
+});
+
 test('出现多个标识时按追问消歧，不能替换对方明确指定的字母', context => {
   const { seed, ask } = scenario(context);
   seed(now - 3 * day, 'RK');

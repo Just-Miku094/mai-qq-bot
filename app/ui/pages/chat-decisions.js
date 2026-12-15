@@ -16,6 +16,7 @@ function decisionOutcomeLabel({ outcome, waterfall }) {
 function expressionDetails(entry) {
   if (!entry || entry.paused) return '';
   const voiceLabels = {
+    discussion: '转述或讨论语音，本轮用文字',
     text: '按对方偏好暂停语音', cooldown: '语音冷却中', off: '语音不可用',
     available: '语音可用', native: '仅 QQ 语音可用', hint: '已给语音提示'
   };
