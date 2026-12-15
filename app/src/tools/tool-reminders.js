@@ -1,4 +1,5 @@
 import { getConfig } from '../core/config.js';
+import { traceReceipt } from '../core/decision-trace.js';
 import { displayNameOf } from '../core/display-name.js';
 import { MAX_REMINDER_TEXT, nextAtFromHHMM, nextOccurrenceAt, normalizeRepeat } from '../core/reminders.js';
 import { safeSlice, sanitizeUserText } from '../core/util.js';
@@ -270,7 +271,9 @@ function reminderToolDefs() {
             });
             const status = recordVoiceText(ctx, result);
             if (status === 'unconfirmed') return err('语音合成失败，文字发送未确认，不要声称已发出或自动重发。');
+            traceReceipt('textFallback');
             if (status === 'partial') {
+              traceReceipt('fallbackPartial');
               return { ...ok({ sent: true, fallback: 'text', partial: true, warning: '语音未发出，只有部分文字发送成功，不要重复已发内容。' }), partialFailure: true };
             }
             return ok({ sent: true, fallback: 'text', warning: `语音合成失败（${why}），已改用文字发出；不需要再回复这条结果。` });
@@ -286,6 +289,7 @@ function reminderToolDefs() {
           const seconds = estimateVoiceDurationSeconds(audio.buffer, spokenText);
           const historyLabel = formatVoiceHistoryLabel(text, args.meaning);
           const voiceRes = await ctx.sender.voice(ctx.chatKey, { file: `base64://${audio.buffer.toString('base64')}`, seconds, label: historyLabel }, { runId: ctx.session?.leaseId, signal: ctx.signal, replyToMessageId: replyId, atUserId: atId });
+          traceReceipt('voiceSent');
           actionDone(ctx, 'voice');
           if (ctx.session) {
             ctx.session.visibleReply = true;
@@ -301,6 +305,7 @@ function reminderToolDefs() {
             } catch { followStatus = 'unconfirmed'; }
           }
           if (followStatus && followStatus !== 'sent') {
+            traceReceipt('followIncomplete');
             return {
               ...ok({ sent: true, seconds, followStatus, warning: '语音已发出，附言未确认完整发送。不要重发语音，也不要声称附言已完整送达。' }),
               partialFailure: true

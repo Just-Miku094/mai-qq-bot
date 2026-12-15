@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { decisionTrace, traceExpression, withDecisionTrace } from '../src/core/decision-trace.js';
 
 // 配置在导入 tools-core 前落盘：send_voice 读的是 getConfig()。
 // baseUrl 指向本机 1 端口（必然拒绝连接），这样既不碰外网，也能稳定走到失败回落分支。
@@ -125,7 +126,15 @@ test('send_voice：改发文字没有回执或只发一部分，不伪造完成�
         sent: partial ? [{ text: '前半', messageId: '42' }] : [], failed: [{ error: '失败' }]
       }) }
     };
-    const result = await executeTool(defs, ctx, 'send_voice', JSON.stringify({ text: '前半后半', done: true }));
+    const result = await withDecisionTrace(null, async () => {
+      traceExpression({ tts: true });
+      const response = await executeTool(defs, ctx, 'send_voice', JSON.stringify({ text: '前半后半', done: true }));
+      const record = decisionTrace().waterfall.expression;
+      assert.equal(Boolean(record.textFallback), partial);
+      assert.equal(Boolean(record.fallbackPartial), partial);
+      assert.equal(record.voiceSent, undefined);
+      return response;
+    });
     assert.equal(result.autoFinished, undefined);
     assert.equal(ctx.session.sent.length, partial ? 1 : 0);
     assert.equal(Boolean(ctx.session.visibleReply), partial);

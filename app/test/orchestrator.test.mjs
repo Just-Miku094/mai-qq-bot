@@ -1055,11 +1055,38 @@ describe('Orchestrator', () => {
       assert.ok(body?.tools, text);
       const names = body.tools.map(t => t.function?.name);
       assert.equal(names.includes('send_voice'), enabled, text);
+      const record = runner.decisionFor('group:1').waterfall.expression;
+      assert.equal(record.voice, enabled ? 'hint' : 'text');
+      assert.equal(record.voiceSent, undefined);
       if (!enabled) {
         assert.ok(!names.includes('send_qq_voice'));
         assert.match(JSON.stringify(body.messages), /本轮如需回应请用文字/);
       }
     }
+  });
+
+  it('按实际发送的图核对语境推荐，不保存标签或表情标识', async (t) => {
+    const { cfg, runner, store } = fixture(t);
+    cfg.sticker.enabled = true;
+    setRuntimeConfig(cfg);
+    const image = { id: 'chosen-private-id', localFile: 'mock.png', url: 'base64://AQ==', localNote: '晚安盖被专用' };
+    runner.stickers = {
+      sync: async () => ({ entries: [image] }), findForSend: async () => image, markUsed: () => {}
+    };
+    runner.sender.sendSticker = async () => ({ message_id: '1' });
+    let sent = false;
+    globalThis.fetch = async () => {
+      const tool = sent ? { name: 'finish', arguments: '{}' } : { name: 'send_sticker', arguments: '{"stickerId":"晚安盖被专用"}' };
+      sent = true;
+      return Response.json({ choices: [{ message: { tool_calls: [{ id: tool.name, type: 'function', function: tool }] } }], usage: { total_tokens: 10 } });
+    };
+    store.appendIncoming('group:1', { mid: 1, senderId: '42', text: '晚安', mentionsSelf: true });
+    await runner.wake('group:1');
+    const snapshot = runner.decisionFor('group:1');
+    assert.equal(snapshot.outcome, 'replied');
+    assert.equal(snapshot.waterfall.expression.candidates, 1);
+    assert.equal(snapshot.waterfall.expression.matched, true);
+    assert.doesNotMatch(JSON.stringify(snapshot), /chosen-private-id|晚安盖被专用/);
   });
 
   it('语音回复/提醒关掉时：工具表与提示词同步撤（send_voice 必失败、remind 不会被派发）', async (t) => {

@@ -985,7 +985,7 @@ export class Orchestrator {
       }
       if (session.sent?.length > 0) this.getHeartFlow?.()?.observeBotReply?.(chatKey);   // lifecycle / threaded 两条路都记
       this.getHeartFlow?.()?.observeRunCompleted?.(chatKey, { usage: session.usage, replied: session.sent?.length > 0, proactive });
-      this.lastDecisions.set(chatKey, buildDecisionSnapshot({ chatKey, tierResult: tierResult || {}, pendingEntries, cfg: cfgNow, budget: budgetStatus(getConfig(), this.sessions?.todayUsage?.(todayKey()) || {}), selfId: this.onebot.selfId, conversationMode: conversation?.mode, outcome: session.sent?.length ? 'replied' : 'noreply' }));
+      this.lastDecisions.set(chatKey, buildDecisionSnapshot({ chatKey, tierResult: tierResult || {}, pendingEntries, cfg: cfgNow, budget: budgetStatus(getConfig(), this.sessions?.todayUsage?.(todayKey()) || {}), selfId: this.onebot.selfId, conversationMode: conversation?.mode, outcome: session.sent?.length ? 'replied' : session.visibleReply === true ? 'interaction' : 'noreply' }));
       // 已读回执（platform.readReceipts，默认关）：这批处理完就在 QQ 里标已读，
       // 各端未读数不再堆积；默认关是因为它会改变"你自己打开机器人 QQ 时的未读观感"。
       if (getConfig().platform?.readReceipts === true) markBatchRead(this, chatKey, triggerEntries);

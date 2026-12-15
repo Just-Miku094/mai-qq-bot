@@ -15,7 +15,7 @@ import {
   sliderToTierUI_tierToSlider
 } from '../core/format.js';
 import { state } from '../core/state.js';
-import { loadChatDecisionHistory } from './chat-decisions.js';
+import { decisionOutcomeLabel, loadChatDecisionHistory } from './chat-decisions.js';
 
 /** 主动开话题的一个时段行（新增/删除共用同一份 HTML，避免两处漂移）。 */
 export function proactiveWindowRowHtml(window = {}) {
@@ -910,7 +910,7 @@ function renderChatList() {
           ${showIncidentControl ? `<button type="button" class="icon-btn chat-runtime-control" data-chat-runtime="${esc(c.key)}" title="${esc(incidentControl.label)}" aria-label="${esc(incidentControl.label)}">${incidentControl.icon}</button>` : ''}
         </div>
         <div class="chat-item-sub">${esc(c.lastText || '（空）')}</div>
-        <div class="session-meta"><span>${c.total} 条 · 失败 ${c.failed || 0} · 待确认 ${c.held || 0}${c.thread ? ` · 线程 v${c.thread.version}` : ''}</span><span>${c.lastDecision ? `未回 ${esc(c.lastDecision.reason)} ${Number(c.lastDecision.percent) || 0}% · ` : ''}${fmtTime(c.lastTs)}</span></div>
+        <div class="session-meta"><span>${c.total} 条 · 失败 ${c.failed || 0} · 待确认 ${c.held || 0}${c.thread ? ` · 线程 v${c.thread.version}` : ''}</span><span>${c.lastDecision ? `${esc(decisionOutcomeLabel(c.lastDecision))} ${esc(c.lastDecision.reason)} · ` : ''}${fmtTime(c.lastTs)}</span></div>
       </div>`;
   }).map((html, index) => ({ key: String(visibleChats[index].key), html }));
   // 空状态也必须作为"带 key 的行"交给 patchKeyedList：这层提示没有 data-key，直接写
@@ -1049,7 +1049,7 @@ function renderChatDecision(decision) {
   const burst = decision.burst?.burstGroups
     ? ` · 合并 ${decision.burst.burstMessages} 条连发`
     : '';
-  return `<div class="chat-decision"><strong>最近决策：${esc(decision.outcome === 'skipped' ? '未回复' : decision.outcome === 'replied' ? '已回复' : decision.outcome === 'noreply' ? '运行了但未发言' : decision.outcome || '已处理')}</strong>
+  return `<div class="chat-decision"><strong>最近决策：${esc(decisionOutcomeLabel(decision))}</strong>
     <span>${esc(decision.reason || '未触发')} · 档位 ${esc(decision.tier ?? '-')} · 概率 ${esc(decision.percent ?? 0)}% · 待处理 ${esc(decision.pendingCount ?? 0)} 条${hits.length ? ` · 命中 ${esc(hits.join('/'))}` : ''}${budget}${burst}</span></div>`;
 }
 

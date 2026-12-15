@@ -1,4 +1,5 @@
 import { selectToolImage } from '../onebot/sticker-selection.js';
+import { traceReceipt } from '../core/decision-trace.js';
 import { getConfig, imageGenAvailable, imageGenMaxPerHour } from '../core/config.js';
 import { normalizeMessageList, safeSlice, sanitizeUserText, unquoteJsonString } from '../core/util.js';
 import { downloadImageAsDataUrl } from '../llm/gemini-media-inline.js';
@@ -168,6 +169,7 @@ function messagingToolDefs() {
             }
             throw sendError;
           }
+          traceReceipt('stickerSent', sticker.id);
           actionDone(ctx, 'sticker');
           afterSent(() => {
             try { ctx.stickers.markSameSend?.(ctx.chatKey, sticker.id); } catch { /* 记录失败不影响 */ }

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { relevantStickers } from './sticker-reactions.js';
 import path from 'node:path';
 import { DATA_DIR } from '../core/config.js';
+import { traceStickerCandidates } from '../core/decision-trace.js';
 import { sanitizeUserText } from '../core/util.js';
 
 const STICKER_FILE = path.join(DATA_DIR, 'stickers.json');
@@ -391,6 +392,7 @@ export function buildStickerContext(entries, max = 10, { vision = true, rotation
   // 或全库都用过）原来会和逐行的（没用过）标记打架（2026-09-26 审查 P2）
   // ACP 会省略静态清单。把本轮最相关的两条单独成段，续聊无需重发完整库存。
   const count = Math.min(2, relevant.length);
+  if (count) traceStickerCandidates(top.slice(0, count));
   const dynamic = count ? '【本轮表情候选】贴合语境才用，优先少用的；不合适就不发。\n'
     + lines.splice(0, count).join('\n') : '';
   if (continuation || !lines.length) return dynamic;

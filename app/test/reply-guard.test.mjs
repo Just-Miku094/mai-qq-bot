@@ -370,6 +370,7 @@ test('已经用拍一拍回复过：不再触发文字纠正（非文本回复�
 
   assert.equal(f.bodies.some((body) => String(body.messages?.at(-1)?.content || '').includes('你上一轮把回答写成了正文')), false,
     '拍一拍已经让用户看到了回应，不该再补文字');
+  assert.equal(f.runner.decisionFor('private:2').outcome, 'interaction');
   assert.deepEqual(f.sent, []);
 });
 

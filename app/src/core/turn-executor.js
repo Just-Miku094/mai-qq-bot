@@ -1,4 +1,4 @@
-import { timedPhase } from './decision-trace.js';
+import { timedPhase, traceExpression } from './decision-trace.js';
 import crypto from 'node:crypto';
 import { buildSlangContextForChat } from '../console/asset-observer.js';
 import { knowledgeEnabled } from '../knowledge/store.js';
@@ -240,6 +240,7 @@ async function runAgent(agent, session, {
   if (!manual && !proactive && !paced && requestedPause({
     kind, chatId, selfId: cfg.onebot?.selfId || agent.onebot.selfId, triggerEntries
   })) {
+    traceExpression({ paused: true });
     session.replyCorrection = 'skipped';
     session.finishReason = '对方要求暂停回复，本轮保持安静';
     return { providerTranscriptDelta: [], forceThreadRollover: '' };
@@ -334,7 +335,8 @@ async function runAgent(agent, session, {
       ? Number(cfg.humanize.actions?.voiceCooldownMs) || 0 : 0
   };
   const textPreferred = prefersTextReply(voiceContext);
-  const textOnly = textPreferred || timeSinceVoice(voiceContext) < voiceContext.voiceCooldownMs;
+  const coolingDown = timeSinceVoice(voiceContext) < voiceContext.voiceCooldownMs;
+  const textOnly = textPreferred || coolingDown;
   const toolDefs = buildToolDefs({ kind, chatId, cfg }).filter((d) => {
     if (textOnly && (d.name === 'send_voice' || d.name === 'send_qq_voice')) return false;
     if (!viewMessageImages && (d.name === 'get_message_images' || d.name === 'reverse_image_search' || d.name === 'view_memory_image' || d.name === 'send_memory_image')) return false;
@@ -398,13 +400,19 @@ async function runAgent(agent, session, {
     }
     return true;
   });
+  const tts = toolDefs.some((tool) => tool.name === 'send_voice');
   const voiceHint = textPreferred ? '（对方现在不方便听语音，本轮如需回应请用文字。若对方要求暂停，保持安静。）'
     : textOnly ? '（刚发过语音，这轮请打字。若对方没听懂，结合上一条原话用简短中文解释。）'
-    : ttsConfigured(cfg) && toolDefs.some((d) => d.name === 'send_voice')
+    : tts
     ? buildVoiceResonanceHint({
       ...voiceContext,
       memory: agent.memory, ttsEnabled: true, proactive, wakeNote
     }) : '';
+  traceExpression({
+    textPreferred, coolingDown, tts, hint: Boolean(voiceHint),
+    nativeVoice: toolDefs.some((tool) => tool.name === 'send_qq_voice'),
+    stickers: toolDefs.some((tool) => tool.name === 'send_sticker')
+  });
   // 插件工具：**不放进 buildToolDefs()**（那份是内置工具表，另有"每个工具都要有调度分类"
   // 的契约，见 test/experimental-tool-scheduler.test.mjs），而是每轮现取现追加。
   // 授权由注册表自己收口（总开关 / enabledIds / 进程状态 / manifest 声明，默认拒）——

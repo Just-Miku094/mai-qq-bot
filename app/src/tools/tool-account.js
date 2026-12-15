@@ -1,4 +1,5 @@
 import { getConfig } from '../core/config.js';
+import { traceReceipt } from '../core/decision-trace.js';
 import { platformQuotaLimit } from '../core/platform-gates.js';
 import { safeSlice, sanitizeUserText, todayKey, unquoteJsonString } from '../core/util.js';
 import { assertPublicUrlLiteral, validateImageUrl } from '../llm/safe-fetch.js';
@@ -503,6 +504,7 @@ function accountToolDefs() {
           // 2026-10-07 复审 P2：原先直接 onebot.call —— 模型抽风时这条没有任何限频，
           // 失败也只在调用栈里（禁言群还会白刷一条异常）。
           await ctx.sender.aiVoice(ctx.chatKey, { character, text }, { runId: ctx.session?.leaseId, signal: ctx.signal });
+          traceReceipt('voiceSent');
           actionDone(ctx, 'voice');
           afterSent(() => {
             ctx.session.sent.push({ type: 'voice', text: `[QQ语音]${text}`, at: new Date().toLocaleTimeString('zh-CN', { hour12: false }) });

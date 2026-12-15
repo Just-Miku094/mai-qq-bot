@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { decisionTrace, traceExpression, withDecisionTrace } from '../src/core/decision-trace.js';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-voice-res-'));
 process.env.QQ_AGENT_DATA_DIR = dataDir;
@@ -284,8 +285,15 @@ test('send_voice：语音与附言回执独立，未知结果不重试或自动�
           }
         }
       };
-      const result = await buildToolDefs().find((d) => d.name === 'send_voice').execute(ctx, {
-        text: '晚安', followText: '附言', done: true
+      const result = await withDecisionTrace(null, async () => {
+        traceExpression({ tts: true });
+        const response = await buildToolDefs().find((d) => d.name === 'send_voice').execute(ctx, {
+          text: '晚安', followText: '附言', done: true
+        });
+        const record = decisionTrace().waterfall.expression;
+        assert.equal(Boolean(record.voiceSent), mode !== 'voice-error');
+        assert.equal(Boolean(record.followIncomplete), !['voice-error', 'success'].includes(mode));
+        return response;
       });
       assert.equal(voices, 1, mode);
       assert.equal(texts, ['voice-error', 'cancel-after-voice'].includes(mode) ? 0 : 1);

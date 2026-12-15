@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { withTrace } from '../src/core/logger.js';
-import { decisionTrace, timedPhase, traceCache, traceDecision, traceWeight, withDecisionTrace } from '../src/core/decision-trace.js';
+import { decisionTrace, timedPhase, traceCache, traceDecision, traceExpression, traceReceipt, traceStickerCandidates, traceWeight, withDecisionTrace } from '../src/core/decision-trace.js';
 import { buildDecisionSnapshot } from '../src/core/decision-explanation.js';
 
 test('并发批次不串线，缓存与权重独立，正文和工具参数不落盘', async () => {
@@ -26,6 +26,42 @@ test('并发批次不串线，缓存与权重独立，正文和工具参数不�
     assert.doesNotMatch(JSON.stringify(row), /不可记录/);
   }
   assert.deepEqual(decisionTrace(), {});
+});
+
+test('表达只在本轮核对推荐和发送，旧快照不变且不落图号、正文和未知字段', async () => {
+  const rows = await Promise.all([true, false].map(match => withDecisionTrace(null, async () => {
+    traceExpression({ stickers: true, tts: true, hint: true, text: '秘密' });
+    traceStickerCandidates([{ id: match ? '图号A' : '图号B' }, { id: '图号C' }, { id: '图号D' }]);
+    const before = decisionTrace().waterfall;
+    await Promise.resolve();
+    traceReceipt('stickerSent', '图号A');
+    traceReceipt('stickerSent', '图号D');
+    traceReceipt('秘密');
+    assert.deepEqual(before.expression, { voice: 'hint', stickers: true, candidates: 2 });
+    return decisionTrace().waterfall;
+  })));
+  assert.equal(rows[0].expression.matched, true);
+  assert.equal(rows[1].expression.matched, undefined);
+  assert.ok(rows.every(row => row.expression.stickerSent));
+  assert.doesNotMatch(JSON.stringify(rows), /图号|秘密/);
+  assert.deepEqual(decisionTrace(), {});
+});
+
+test('语音冷却、偏好、工具可用和暂停分别记录', () => {
+  for (const [opts, expected] of [
+    [{ textPreferred: true, coolingDown: true }, 'text'], [{ coolingDown: true }, 'cooldown'],
+    [{ tts: true }, 'available'], [{ nativeVoice: true }, 'native'], [{}, 'off']
+  ]) {
+    withDecisionTrace(null, () => {
+      traceExpression(opts);
+      assert.equal(decisionTrace().waterfall.expression.voice, expected);
+    });
+  }
+  withDecisionTrace(null, () => {
+    traceExpression({ paused: true });
+    traceReceipt('voiceSent');
+    assert.deepEqual(decisionTrace().waterfall.expression, { paused: true });
+  });
 });
 
 test('没有上下文兼容旧快照，有界瀑布保留原异常', async () => {

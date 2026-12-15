@@ -17,7 +17,9 @@ function pct(value) {
 
 function decisionText(decision) {
   if (!decision) return '最近没有可解释的回复决策。';
-  const outcome = decision.outcome === 'skipped' ? '未回复'
+  const outcome = decision.waterfall?.expression?.paused === true ? '按要求暂停'
+    : decision.outcome === 'interaction' ? '已互动'
+    : decision.outcome === 'skipped' ? '未回复'
     : decision.outcome === 'replied' ? '已回复'
       : decision.outcome === 'noreply' ? '运行了但未发言' : (decision.outcome || '已处理');
   const hits = [];

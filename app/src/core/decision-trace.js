@@ -46,6 +46,33 @@ export function traceCache(kind, hit) {
   t[kind][1]++;
 }
 
+export function traceExpression({ paused, textPreferred, coolingDown, tts, nativeVoice, hint, stickers }) {
+  const trace = traces.getStore();
+  if (!trace) return;
+  if (paused) {
+    trace.expression = { paused: true };
+    return;
+  }
+  const voice = textPreferred ? 'text' : coolingDown ? 'cooldown'
+    : tts ? (hint ? 'hint' : 'available') : nativeVoice ? 'native' : 'off';
+  trace.expression = { voice, stickers: Boolean(stickers), candidates: 0 };
+}
+
+export function traceStickerCandidates(entries) {
+  const trace = traces.getStore();
+  if (!trace?.expression?.stickers) return;
+  trace.candidates = new Set(entries.slice(0, 2).map(entry => entry.id).filter(Boolean));
+  trace.expression.candidates = trace.candidates.size;
+}
+
+export function traceReceipt(kind, stickerId) {
+  const trace = traces.getStore();
+  if (!trace?.expression || trace.expression.paused) return;
+  if (!['voiceSent', 'textFallback', 'fallbackPartial', 'followIncomplete', 'stickerSent'].includes(kind)) return;
+  trace.expression[kind] = true;
+  if (kind === 'stickerSent' && trace.candidates?.has(stickerId)) trace.expression.matched = true;
+}
+
 export async function timedPhase(phase, fn) {
   const t = traces.getStore();
   if (!t || !phases.has(phase)) return fn();
@@ -67,6 +94,7 @@ export function decisionTrace() {
   return { waterfall: {
     id: t.id, total: round(performance.now() - t.start),
     weights: { ...t.weights }, pool: [...t.pool], session: [...t.session],
+    ...(t.expression ? { expression: { ...t.expression } } : {}),
     spans: t.spans.slice().sort((a, b) => a.offset - b.offset), dropped: t.dropped
   } };
 }
