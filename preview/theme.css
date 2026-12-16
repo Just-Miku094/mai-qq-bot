@@ -288,6 +288,24 @@ tbody td:last-child{width:20%}
 /* 弹层和加载 */
 .waiting,.empty,.blocked{color:var(--muted);font-size:14px;text-align:center;padding:28px 12px}
 .waiting,.blocked{padding:60px 16px}
+.pending{display:grid;justify-items:center;gap:12px;align-content:center;min-height:300px}
+.pending h2{color:var(--ink);font-size:20px;line-height:1.4}
+.pending p{line-height:1.65;max-width:26em}
+.pending .secondary{margin-top:8px;min-height:42px}
+.pending [hidden]{display:none}
+.waiting-mark{
+  width:62px;height:62px;display:grid;place-items:center;position:relative;margin-bottom:9px;
+  border-radius:21px;background:var(--tint);border:1px solid var(--edge);box-shadow:var(--shadow)
+}
+.waiting-mark .mark{display:block;width:36px;height:36px}
+.waiting-mark .mark path:first-child{fill:var(--core)}
+.waiting-mark::after{
+  content:"";position:absolute;inset:-7px;border-radius:26px;border:2px solid var(--core);opacity:.25;
+}
+@media(prefers-reduced-motion:no-preference){
+  :root:not(.still) .waiting-mark::after{animation:wait-halo 1.8s ease-in-out infinite}
+}
+@keyframes wait-halo{0%,100%{opacity:.15;transform:scale(.93)}50%{opacity:.55;transform:scale(1.03)}}
 .blocked h2{margin-bottom:12px;color:var(--ink)}
 .blocked p{font-size:14px;line-height:1.7}
 .blocked .primary{margin-top:22px}

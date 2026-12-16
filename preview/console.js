@@ -209,8 +209,10 @@
       }
     }
   }
-  function block(label,button=false){
+  function block(label,button=false,title='暂时无法打开快照'){
     locked=true;data=null;site='home';
+    clearTimeout(toastTimer);
+    $('#toast').textContent='';
     drawer(false);
     if(modal.open)modal.close();
     for(const e of $$('[data-page],#finder,#more'))e.disabled=true;
@@ -219,7 +221,7 @@
     $('#stamp').replaceChildren();
     for(const key of ['datetime','aria-label','title'])$('#stamp').removeAttribute(key);
     $('#foot').innerHTML='';
-    body.innerHTML=panel('<h2>暂时无法打开快照</h2><p>'+label+'</p>'+
+    body.innerHTML=panel('<h2>'+title+'</h2><p>'+label+'</p>'+
       (button?'<button type="button" class="primary" data-retry>重新读取</button>':''),'blocked');
   }
   function validate(d){
@@ -231,7 +233,14 @@
       Object.values(d.integrations).some(x=>x!==false))throw new Error('unsafe');
     return d;
   }
-  let access='';
+  let access='',cancelRead;
+  function waiting(){
+    for(const e of $$('[data-page],#finder,#more'))e.disabled=true;
+    tabbar.hidden=true;
+    body.innerHTML=panel('<div class="waiting-mark" aria-hidden="true">'+$('.brand .mark').outerHTML+'</div>'+
+      '<h2>正在读取快照</h2><p role="status">正在核对主机上的匿名汇总。</p>'+
+      '<button type="button" class="secondary" data-cancel-read hidden>取消等待</button>','waiting pending');
+  }
   function obtainKey(){
     const fragment=new URLSearchParams(location.hash.slice(1));
     const key=fragment.get('key');
@@ -250,6 +259,8 @@
     busy=true;
     const oldAt=data?.at;
     const oldCount=data?.totals.events;
+    const retry=!!$('[data-retry]');
+    let cancelled=false,timedOut=false,delayed;
     $('#refresh').disabled=true;
     $('#refresh').classList.add('spin');
     body.setAttribute('aria-busy','true');
@@ -258,11 +269,23 @@
       if(staticMode) payload=window.STARDUST_SNAPSHOT;
       else{
         const controller=new AbortController();
-        const timer=setTimeout(()=>controller.abort(),11000);
+        if(!data)waiting();
+        cancelRead=()=>{cancelled=true;controller.abort();};
+        delayed=setTimeout(()=>{
+          if(data)toast('仍在等待读取，当前数据截至 '+captured());
+          else{
+            const hint=$('.pending [role=status]');
+            if(!hint)return;
+            hint.textContent='主机响应较慢，请保持启动窗口开启。';
+            $('[data-cancel-read]').hidden=false;
+          }
+        },1400);
+        const timer=setTimeout(()=>{timedOut=true;controller.abort();},11000);
         try{
           const response=await fetch('/api/overview',{headers:access?{'x-stardust-preview':access}:{},cache:'no-store',
             credentials:'omit',mode:'same-origin',redirect:'error',signal:controller.signal});
           if(response.status===401||response.status===403)throw new Error('denied');
+          if(response.status===503)throw new Error('unavailable');
           if(!response.ok)throw new Error('offline');
           payload=await response.json();
         }finally{clearTimeout(timer);}
@@ -276,10 +299,11 @@
       }
       data=next;
       locked=false;
-      for(const e of $$('#rail [data-page],#bottom [data-page],#mode,#finder,#more'))e.disabled=false;
+      for(const e of $$('[data-page],#finder,#more'))e.disabled=false;
       tabbar.hidden=false;
       if(oldAt!==data.at)shown.offset=0;
       setTop();render();
+      if(retry)$('#pageTitle').focus({preventScroll:true});
       if(oldAt!=null){
         const diff=data.totals.events-oldCount;
         toast('已更新至 '+captured()+(diff>0?'，新增 '+fmt(diff)+' 条消息记录':diff<0?'，消息记录减少 '+fmt(-diff)+' 条':'，消息记录数未变'));
@@ -291,11 +315,21 @@
         block('预览凭据已失效或缺失。请从安全入口重新打开星尘。');
       }else if(err.message==='unsafe')block('连接状态不符合只读预览条件，请检查预览文件。');
       else if(staticMode)block('这份离线快照无法读取，请重新导出。');
-      else if(data)toast((err.message==='stale'?'快照版本不符':'暂时无法刷新')+'，仍显示 '+captured()+' 的数据');
-      else block(err.message==='invalid'?'快照字段不完整，请检查数据版本。':'请检查本机预览服务或连接是否可用。',true);
+      else if(data)toast((err.message==='stale'?'快照版本不符':timedOut?'主机响应超时':'暂时无法刷新')+'，仍显示 '+captured()+' 的数据');
+      else{
+        const reason=cancelled?'可以随时重新读取，主机数据保持不变。':
+          timedOut?'等候主机响应超时。请确认连接正常后重试。':
+          err.message==='unavailable'?'主机暂时没有返回可用的快照。请稍后重试。':
+          err.message==='invalid'?'快照字段不完整，请检查数据版本。':
+          '无法连接到预览服务。请保持启动窗口开启，或从原入口重新打开。';
+        block(reason,true,cancelled?'已取消等待':undefined);
+        if(cancelled||retry)$('[data-retry]').focus({preventScroll:true});
+      }
     }finally{
+      clearTimeout(delayed);
+      cancelRead=undefined;
       busy=false;
-      $('#refresh').disabled=staticMode||(!access&&locked&&!$('[data-retry]'));
+      $('#refresh').disabled=staticMode||(locked&&!$('[data-retry]'));
       $('#refresh').classList.remove('spin');
       body.setAttribute('aria-busy','false');
     }
@@ -668,6 +702,7 @@
     }
     const d=b.dataset;
     if(b.disabled)return;
+    if(Object.hasOwn(d,'cancelRead')){cancelRead?.();return;}
     if(d.page)return navigate(d.page);
     if(b.id==='refresh'||Object.hasOwn(d,'retry'))return load();
     if(b.id==='motion'){

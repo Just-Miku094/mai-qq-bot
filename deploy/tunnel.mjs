@@ -119,6 +119,7 @@ if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
     if(flags.some(f=>!['--check','--operator','--desktop'].includes(f))||new Set(flags).size!==flags.length)throw new Error();
     const check=flags.includes('--check');
     const operator=!check&&flags.includes('--operator')&&process.stdin.isTTY===true;
+    if(!check)console.log('正在连接主机并核验快照，请保持此窗口开启。');
     session=await connect({host,base,remotePort:Number(remotePort),operator});
     if(flags.includes('--desktop')){
       const {startDesktop}=await import('./desktop.mjs');
