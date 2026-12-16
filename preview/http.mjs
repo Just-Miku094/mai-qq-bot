@@ -4,12 +4,7 @@ import { readSecret, authorized } from './ticket.mjs';
 import { pathToFileURL } from 'node:url';
 import { decodeReport, MAX_REPORT } from './shape.mjs';
 
-const types={
-  'index.html':'text/html; charset=utf-8',
-  'scene.js':'text/javascript; charset=utf-8',
-  'console.js':'text/javascript; charset=utf-8',
-  'theme.css':'text/css; charset=utf-8'
-};
+import {previewFiles as types} from './catalog.mjs';
 const headers={
   'X-Content-Type-Options':'nosniff',
   'X-Frame-Options':'DENY',

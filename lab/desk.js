@@ -136,7 +136,6 @@
   }
   function chrome(){
     $('#pageTitle').textContent=views[current][0];
-    document.title=views[current][0]+' · 星尘演练';
     $('#stamp').dateTime=new Date(state.at).toISOString();
     $('#stamp').innerHTML=icon('time',16)+'读取于 '+time(state.at).slice(5);
     $('#stamp').title='本次读取时间（北京）';
@@ -149,11 +148,13 @@
   }
   function toast(msg){
     clearTimeout(timer);
-    $('#toast').textContent=msg;
-    timer=setTimeout(()=>$('#toast').textContent='',3400);
+    const el=$('#toast');
+    el.textContent=msg;
+    if(msg)timer=setTimeout(()=>{el.textContent='';},3400);
   }
   function goTo(dest,focusId='',filter=''){
     if(!state||!Object.hasOwn(views,dest)||busy||needsRefresh)return;
+    window.StardustPour?.cancel();
     drawer(false);
     const request=++navId;
     if(dest===current){
@@ -163,13 +164,15 @@
     if(dirtySettings())return discard(()=>goTo(dest,focusId,filter));
     const dir=Math.sign(names.indexOf(dest)-names.indexOf(current));
     const change=()=>{
-      if(!state||request!==navId||busy)return;
+      // The old screen is still interactive while the browser prepares the
+      // snapshot. Never replace an edit or a dialog started in that interval.
+      if(!state||request!==navId||busy||needsRefresh||dirtySettings()||$('dialog[open]'))return;
       toast('');
       current=dest;
       if(filter){
         filters[dest]=filter;
         filters.room='';
-        filters.notesQuery='';
+        if(Object.hasOwn(filters,dest+'Query'))filters[dest+'Query']='';
       }
       render();
       window.scrollTo({top:0,behavior:'instant'});
@@ -183,7 +186,9 @@
       document.documentElement.style.setProperty('--shift',17*dir+'px');
       // Rapid navigation may skip an older visual transition. Its ready
       // promise rejects even when the newest page has rendered correctly.
-      const transition=document.startViewTransition(change);
+      let transition;
+      try{transition=document.startViewTransition(change);}
+      catch{return change();}
       transition.ready.catch(error=>{
         if(!['AbortError','InvalidStateError'].includes(error.name))throw error;
       });
@@ -305,6 +310,7 @@
   }
   async function sync(command,success=''){
     if(busy)return;
+    ++navId;
     const refreshing=!!state;
     setBusy(true);
     try{
@@ -350,10 +356,16 @@
     confirmAction=cancelAction=editState=null;
   }
   function openModal(title,content,actions,name='info',color='blue'){
+    ++navId;
+    toast('');
     const opened=modal.open;
-    modal.innerHTML=`<button type="button" class="icon-btn close" data-close aria-label="关闭">${icon('close',18)}</button>
-      <h2 id="modalTitle">${flair(name,color)}${html(title)}</h2>${content}
-      <p id="modalError" role="alert"></p><div class="actions">${actions}</div>`;
+    if(!opened){
+      modal.innerHTML=`<button type="button" class="icon-btn close" data-close aria-label="关闭">${icon('close',18)}</button>
+        <div class="review-head"><h2 id="modalTitle"></h2></div><div class="review-step"></div>`;
+    }
+    $('#modalTitle',modal).innerHTML=flair(name,color)+html(title);
+    $('.review-step',modal).innerHTML=`<div class="review-content">${content}
+      <p id="modalError" role="alert"></p><div class="actions">${actions}</div></div>`;
     modal.scrollTop=0;
     if(!opened)modal.showModal();
     ($('[autofocus]',modal)||$('.actions button',modal)||$('.close',modal))?.focus({preventScroll:true});
@@ -399,12 +411,15 @@
       ...posts.map(n=>['inbox',n.id,'动态草稿',n.title,time(n.at).slice(5),'edit','violet','drafts'])
     ];
     const link=row=>`data-page="${row[0]}" data-focus="${html(row[1])}" data-list="${row[7]}"`;
-    const hero=`<section class="hero cabin-view evening">
-      <div class="panorama" aria-hidden="true">${window.drawStardustCoast('evening')}</div>
-      <div class="hero-copy"><span class="eyebrow"><span></span>STARDUST / LAB</span><h2>02 的演练室${star}</h2>
+    const hero=`<section class="hero portal-hero">
+      <div class="panorama" aria-hidden="true">${window.drawStardustCoast('daylight')}</div>
+      <div class="hero-copy"><span class="eyebrow"><span></span>QQ BOT / LAB</span><h2>管理演练台${star}</h2>
       <p>只用合成数据，改动仅在本地生效。</p>
-      ${tasks.length?button('处理下一项',link(tasks[0]),'primary','arrow'):go('settings','查看设置','primary')}</div>
-      <button type="button" class="place" data-info>${icon('shield',15)}演练说明${icon('chevron',13)}</button></section>`;
+      <div class="lab-shortcuts">
+        ${tasks.length?button('处理下一项',link(tasks[0]),'primary','arrow'):go('audit','查看记录','primary')}
+        ${button('调整设置','data-page="settings"','secondary','tune')}
+      </div></div>
+      <div class="cover-art" aria-hidden="true"></div></section>`;
     const shortcuts=`<div class="stat-grid">
       ${shortcut('notes','待复核记忆',fmt(reviews.length),fmt(total(reviews,n=>n.canApprove))+' 条来源已核实','memory','blue','review')}
       ${shortcut('inbox','待处理申请',fmt(applications.length),'共 '+fmt(friends.length)+' 条好友申请','people','teal','friends')}
@@ -693,7 +708,7 @@
 
   // 委托交互只分派本地视图动作。唯一的写入出口是确认对话框。
   document.addEventListener('click',event=>{
-    if(busy)return;
+    if(busy||event.target.closest('#appearanceDialog'))return;
     const b=event.target.closest('button');
     if(!b){
       if(event.target.id==='veil')drawer(false,true);
@@ -706,6 +721,7 @@
     }
     if(b.disabled)return;
     const d=b.dataset;
+    if(!d.page)++navId;
     if(b.id==='refresh'||Object.hasOwn(d,'reload')){
       if(dirtySettings())return discard(()=>sync());
       return sync();
@@ -747,6 +763,8 @@
   document.addEventListener('input',event=>{
     if(busy||!state)return;
     const el=event.target;
+    if(!page.contains(el)&&!modal.contains(el))return;
+    ++navId;
     if(el.id==='query'){
       filters[current+'Query']=el.value;
       repaintList();
@@ -764,11 +782,12 @@
     }
   });
   document.addEventListener('change',event=>{
-    if(event.target.id==='room'){filters.room=event.target.value;repaintList();}
+    if(event.target.id==='room'&&page.contains(event.target)){++navId;filters.room=event.target.value;repaintList();}
   });
   document.addEventListener('submit',event=>{
+    if(event.target.id!=='prefs')return;
     event.preventDefault();
-    if(event.target.id==='prefs'&&!busy&&!needsRefresh)saveSettings();
+    if(!busy&&!needsRefresh)saveSettings();
   });
   document.addEventListener('keydown',event=>{
     if(event.isComposing||event.repeat)return;

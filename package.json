@@ -1,7 +1,7 @@
 {
-  "name": "stardust-02",
-  "version": "0.2.0-preview.2",
-  "description": "自托管对话机器人与离线迁移工作台",
+  "name": "stardust-qq-bot",
+  "version": "0.3.0-preview.3",
+  "description": "自托管 QQ Bot 与离线管理工作台",
   "private": true,
   "type": "module",
   "engines": { "node": ">=22.19.0" },

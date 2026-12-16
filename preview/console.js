@@ -60,7 +60,7 @@
     rooms:   ['会话统计','rooms','群聊 私聊 会话 记录 消息 发出 收到 图片 排行'],
     memory:  ['记忆与关系','memory','记忆 人物 印象 好友 关系 社交 档案 别名 复核'],
     voice:   ['表达与语音','voice','发言 表达 语音 TTS Fish Audio 贴纸 收藏 表情包 限流 唤醒 频率'],
-    cabin:   ['江之岛小屋','cabin','江之岛 日本 小屋 生活 海景 精力 心情 活动 风景'],
+    cabin:   ['生活模拟','cabin','江之岛 日本 小屋 生活 海景 精力 心情 活动 风景'],
     migration:['迁移核对','migration','核对 迁移 来源 快照 数据 校验 摘要 归档 排除 撤回 待审核'],
     access:  ['只读说明','shield','权限 只读 预览 连接 外发 Google Gemini 模型 QQ OneBot 密钥 保护 隐私']
   };
@@ -131,10 +131,13 @@
     toggle.setAttribute('aria-checked',on);
     toggle.disabled=reduce.matches;
   }
+  let drawerOpener;
   function drawer(show,focus=false){
     const active=tablet.matches&&show;
     const rail=$('#rail');
     const open=$('#menu'), extra=$('#more');
+    if(active)drawerOpener=document.activeElement===extra?extra:open;
+    $('.skip').inert=active;
     open.setAttribute('aria-expanded',active);
     extra.setAttribute('aria-expanded',active);
     rail.inert=tablet.matches&&!active;
@@ -143,7 +146,7 @@
     shell.inert=active;
     tabbar.inert=active;
     if(active)$('#dismissNav').focus({preventScroll:true});
-    else if(focus && tablet.matches)open.focus({preventScroll:true});
+    else if(focus && tablet.matches)(drawerOpener||open).focus({preventScroll:true});
   }
   function toast(s){
     clearTimeout(toastTimer);
@@ -156,11 +159,13 @@
     $('#stamp').dateTime=new Date(data.at).toISOString();
     $('#stamp').title='快照时间（北京时间）';
     $('#mode').innerHTML=icon('lock',14)+(data.demo?'示例 · ':'')+screen();
+    $('#mode').setAttribute('aria-label',screen()+'，查看只读说明');
+    $('#mode').title=screen()+'，查看只读说明';
     $('#foot').innerHTML='<span>'+icon('lock',14)+'<span>'+(data.demo?'示例数据 · ':'')+'只读快照 · '+text(at)+'（北京）</span></span>'+btn('迁移核对','migration','foot-link');
   }
   function activePage(){
     $('#pageTitle').textContent=pages[site][0];
-    document.title=pages[site][0]+' · 星尘 02';
+    document.title=pages[site][0]+' · 星尘 QQ Bot';
     for(const el of $$('#links [data-page],#bottom [data-page]')){
       if(el.dataset.page===site) el.setAttribute('aria-current','page');
       else el.removeAttribute('aria-current');
@@ -170,6 +175,7 @@
   let routeId=0;
   function navigate(next){
     if(!data || !pageNames.includes(next))return;
+    window.StardustPour?.cancel();
     if(modal.open)modal.close();
     drawer(false);
     const id=++routeId;
@@ -210,7 +216,7 @@
     $('#pageTitle').textContent='星尘';
     $('#stamp').textContent='';
     $('#foot').innerHTML='';
-    body.innerHTML=panel('<span class="large-icon blue">'+icon('lock',26)+'</span><h2>暂时无法打开快照</h2><p>'+label+'</p>'+
+    body.innerHTML=panel('<h2>暂时无法打开快照</h2><p>'+label+'</p>'+
       (button?'<button type="button" class="primary" data-retry>重新读取</button>':''),'blocked');
   }
   function validate(d){
@@ -355,17 +361,19 @@
   function scenic(cabin=false){
     const days=weekly();
     const mood=shown.time;
-    const html='<div class="panorama" aria-hidden="true">'+window.drawStardustCoast(cabin ? mood : 'morning')+'</div>';
+    const html='<div class="panorama" aria-hidden="true">'+window.drawStardustCoast(cabin ? mood : 'daylight')+'</div>';
     const c=data.cabin;
     const sub=cabin
       ? c? (c.paused?'小屋已暂停':'活动记录 · '+(Object.hasOwn(labels,c.activity)?labels[c.activity]:'日常活动'))+'<br>'+text(when(c.at,'Asia/Tokyo'))+'（日本时间）':'快照中没有小屋活动数据'
-      : days.length?'近 '+days.length+' 天，收到 '+n(sum(days,'inbound'))+' 条消息，发出 '+n(sum(days,'outbound'))+' 条。':'快照中还没有近期消息。';
+      : days.length?'近 '+days.length+' 天收到 '+n(sum(days,'inbound'))+' 条消息，发出 '+n(sum(days,'outbound'))+' 条。':'快照中还没有近期消息。';
     const toggle=tabs('海景配色',[['morning','晴空'],['evening','暮色'],['night','星夜']].map(([k,t])=>pill(t,k===mood,'data-light="'+k+'"')));
-    return '<section class="hero'+(cabin?' cabin-view '+mood:'')+'">'+html+'<div class="hero-copy">'+
-      '<span class="eyebrow"><span></span>'+(cabin?'ENOSHIMA · JAPAN':'STARDUST / 02')+'</span>'+
-      '<h2>'+(cabin?'江之岛，神奈川':'02 的海边日常')+star+'</h2><p>'+sub+'</p>'+
-      (cabin?toggle:btn('查看会话','rooms','primary'))+'</div>'+
-      (cabin?'<span class="place">海景插画 · 非实时天气</span>':'<button class="place" type="button" data-page="cabin">'+icon('pin',15)+'江之岛小屋'+icon('chevron',13)+'</button>')+'</section>';
+    return '<section class="hero'+(cabin?' cabin-view '+mood:' portal-hero')+'">'+html+'<div class="hero-copy">'+
+      '<span class="eyebrow"><span></span>'+(cabin?'ENOSHIMA · JAPAN':'STARDUST / QQ BOT')+'</span>'+
+      '<h2>'+(cabin?'江之岛，神奈川':'QQ Bot 控制台')+star+'</h2><p>'+sub+'</p>'+
+      (cabin?toggle:'<div class="hero-actions"><button class="primary" type="button" data-page="rooms">'+icon('rooms',17)+'查看会话</button>'+
+        '<button class="secondary" type="button" data-page="memory">'+icon('memory',17)+'记忆与关系</button>'+
+        '<button class="secondary optional-hero" type="button" data-page="voice">'+icon('mic',17)+'表达与语音</button></div>')+'</div>'+
+      (cabin?'<span class="place">海景插画 · 非实时天气</span>':'<div class="cover-art" aria-hidden="true"></div>')+'</section>';
   }
   function countChecks(){
     const v=data.verification;
@@ -566,6 +574,7 @@
     for(const sample of $$('.sample[aria-pressed=true]'))if(sample!==except)sample.setAttribute('aria-pressed',false);
   }
   function buildDialog(content,label='会话详情'){
+    window.StardustPour?.cancel();
     modal.innerHTML='<button type="button" class="icon-btn close" aria-label="关闭" data-close>'+icon('close')+'</button>'+content;
     modal.setAttribute('aria-label',label);
     modal.showModal();
@@ -574,7 +583,8 @@
     if(!data||modal.open)return;
     drawer(false);
     let index=0;
-    buildDialog('<h2>搜索页面</h2><label class="search-field">'+icon('search',20)+
+    buildDialog('<div class="finder-title"><h2>搜索页面</h2>'+
+      '<p id="searchState" role="status">按功能或名称快速跳转</p></div><label class="search-field">'+icon('search',20)+
       '<input id="term" type="search" placeholder="搜索记忆、语音、迁移…" aria-label="输入页面或功能" autocomplete="off" aria-controls="results" aria-expanded="true" role="combobox" aria-autocomplete="list"></label>'+
       '<div id="results" role="listbox" aria-label="匹配页面"></div><div class="keys"><kbd>↑</kbd> <kbd>↓</kbd> 选择 <kbd>Enter</kbd> 前往 <kbd>Esc</kbd> 关闭</div>','搜索页面');
     const term=$('#term');
@@ -592,6 +602,7 @@
       const word=term.value.trim().toLowerCase();
       index=0;
       const matches=pageNames.filter(k=>(k+' '+pages[k][0]+' '+pages[k][2]).toLowerCase().includes(word));
+      $('#searchState').textContent=!word?'按功能或名称快速跳转':matches.length?'找到 '+matches.length+' 个页面':'没有匹配项，试试更短的词';
       box.innerHTML=matches.map((k,i)=>'<button type="button" id="result-'+i+'" tabindex="-1" role="option" data-page="'+k+'">'+icon(pages[k][1],18)+pages[k][0]+icon('arrow',16)+'</button>').join('')||'<p class="empty">没有相关页面。</p>';
       highlight();
     }
@@ -689,7 +700,7 @@
     }
   });
   document.addEventListener('keydown',event=>{
-    if(event.isComposing||event.keyCode===229)return;
+    if(event.isComposing||event.keyCode===229||$('#appearanceDialog')?.open)return;
     if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){
       if(data){event.preventDefault();if(modal.open)modal.close();else search();}
     }else if(event.key==='Escape'&&!modal.open){

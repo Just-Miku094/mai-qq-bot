@@ -113,7 +113,7 @@ async function launch(t){
 }
 test('lab grants local assets only and no access to runtime, original data or preview routes',async t=>{
   const {send,key,auth}=await launch(t);
-  for(const path of ['/','/desk.css','/theme.css','/scene.js','/desk.js','/index.html']){
+  for(const path of ['/','/desk.css','/theme.css','/scene.js','/desk.js','/index.html','/glass.css','/appearance.js','/pour.js']){
     const res=await send('GET',path);
     assert.equal(res.code,200);assert.ok(res.text.length>500);
     assert.equal(res.headers['x-frame-options'],'DENY');
@@ -123,7 +123,14 @@ test('lab grants local assets only and no access to runtime, original data or pr
     assert.ok(!res.text.includes(key));assert.equal((await send('HEAD',path)).text,'');
     assert.equal((await send('POST',path)).code,405);
   }
+  for(const name of ['gemini','kimi','claude']){
+    const res=await send('GET','/art/'+name+'.png');
+    assert.equal(res.code,200);
+    assert.equal(res.headers['content-type'],'image/png');
+    assert.ok(+res.headers['content-length']>1000);
+  }
   for(const path of ['/api/overview','/onebot','/server.mjs','/sample.mjs','/src/runtime.mjs','/preview.key',
+    '/catalog.mjs','/art/ATTRIBUTION.md','/art/other.png','/console.js',
     '/data.sqlite','/.git/config','/%2e%2e/','/api/lab?key='+key,'//api/lab']){
     assert.equal((await send('GET',path,auth)).code,404);
   }

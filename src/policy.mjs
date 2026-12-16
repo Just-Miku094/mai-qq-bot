@@ -1,7 +1,7 @@
 import { id, bounded, list, object, scope, fingerprint, masked } from './foundation.mjs';
 
 export const defaults = Object.freeze({
-  name:'02', owner:'', alias:'某人', wake:32, cooldown:90_000, carry:120_000,
+  name:'QQ Bot', owner:'', alias:'某人', wake:32, cooldown:90_000, carry:120_000,
   speechHour:80, speechRoom:24, collectHour:3, collectRoom:1, collectDay:6, minSightings:2,
   speech:false, collect:false, merge:false,poke:true, groupAllow:[], privateAllow:[], groupDeny:[], privateDeny:[],
   blocked:[], openGroups:false, openPrivate:false, proactive:false

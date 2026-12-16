@@ -10,6 +10,7 @@ import { buildExample } from '../fixtures/source.mjs';
 import { migrate } from '../tools/migrate.mjs';
 import { renderOffline } from '../tools/pack.mjs';
 import { preview } from '../preview/http.mjs';
+import { previewFiles, portraits } from '../preview/catalog.mjs';
 import { ticket,authorized } from '../preview/ticket.mjs';
 import { validateReport, decodeReport } from '../preview/shape.mjs';
 
@@ -32,9 +33,12 @@ async function running(t,config) {
   const port=s.address().port;
   return (path,headers={},method='GET')=>new Promise((resolve,reject)=>{
     const req=request({hostname:'127.0.0.1',port,method,path,headers,agent:false},res=>{
-      let text='';
-      res.on('data',part=>{text+=part;});
-      res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text}));
+      const parts=[];
+      res.on('data',part=>parts.push(part));
+      res.on('end',()=>{
+        const bytes=Buffer.concat(parts);
+        resolve({status:res.statusCode,headers:res.headers,bytes,text:bytes.toString()});
+      });
     });
     req.on('error',reject);
     req.end();
@@ -59,7 +63,7 @@ test('only exact GET / HEAD assets and authorized same-origin snapshot are reada
   const get=await running(t,f);
   const auth={'x-stardust-preview':ticket(f.key)};
   assert.equal((await get('/api/overview',{'x-stardust-preview':f.key})).status,401);
-  for(const path of ['/','/index.html','/theme.css','/scene.js','/console.js']){
+  for(const path of ['/','/index.html','/theme.css','/scene.js','/console.js','/glass.css','/appearance.js','/pour.js']){
     const res=await get(path);
     assert.equal(res.status,200);
     assert.doesNotMatch(res.text,new RegExp(f.key));
@@ -70,7 +74,7 @@ test('only exact GET / HEAD assets and authorized same-origin snapshot are reada
   }
   for(const path of ['/api/overview?key='+f.key,'/overview.json','/preview.key','/ticket.mjs','/http.mjs','/shape.mjs',
     '/stardust.sqlite','/../config.json','/%2e%2e/','/src/engine.mjs','/onebot','/.git/config','//api/overview',
-    '/api/lab','/desk.js','/lab','/lab/start.mjs','/lab/index.html'])
+    '/api/lab','/desk.js','/lab','/lab/start.mjs','/lab/index.html','/catalog.mjs','/art/other.png','/art/ATTRIBUTION.md'])
     assert.equal((await get(path,auth)).status,404,path);
   for(const method of ['POST','DELETE','OPTIONS','PUT','PATCH']){
     assert.equal((await get('/api/overview',auth,method)).status,405);
@@ -105,6 +109,43 @@ test('reject unexpected text, state or counts before exporting an aggregate',asy
   }
   assert.throws(()=>decodeReport(Buffer.from('{"token":"should not appear"}')),/Invalid anonymous/);
   assert.throws(()=>decodeReport(Buffer.alloc(2100000)));
+});
+test('each illustrated cover is served in its original byte form and participates in offline packaging',async t=>{
+  const f=await setup(t);
+  const get=await running(t,f);
+  const page=renderOffline(readFileSync(f.reportFile));
+  assert.deepEqual(portraits,['art/gemini.png','art/kimi.png','art/claude.png']);
+  assert.equal((page.match(/data:image\/png;base64,/g)||[]).length,portraits.length);
+  for(const name of portraits){
+    const res=await get('/'+name);
+    assert.equal(res.status,200);
+    assert.equal(res.headers['content-type'],'image/png');
+    assert.deepEqual(res.bytes,readFileSync(new URL('../preview/'+name,import.meta.url)));
+    assert.equal(res.bytes.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+    assert.ok(page.includes('data:image/png;base64,'+res.bytes.toString('base64')));
+    const head=await get('/'+name,{},'HEAD');
+    assert.equal(+head.headers['content-length'],res.bytes.length);
+    assert.equal(head.bytes.length,0);
+  }
+  assert.doesNotMatch(page,/url\(["']?\.\/art\//);
+  assert.match(page,/ZipZipPipe/);
+  assert.match(page,/CC BY-NC-SA 4\.0/);
+});
+test('the appearance controller runs after its rendering helpers in both preview builds',async t=>{
+  const f=await setup(t);
+  const get=await running(t,f);
+  const html=(await get('/')).text;
+  const external=[...html.matchAll(/<script src="\.\/([^"]+)" defer><\/script>/g)].map(m=>m[1]);
+  assert.deepEqual(external,['scene.js','pour.js','appearance.js','console.js']);
+  const offline=renderOffline(readFileSync(f.reportFile));
+  let prev=0;
+  for(const file of external){
+    const res=await get('/'+file);
+    assert.equal(res.headers['content-type'],previewFiles[file]);
+    const pos=offline.indexOf(res.text.replace(/\r\n?/g,'\n'));
+    assert.ok(pos>prev,file);
+    prev=pos;
+  }
 });
 test('offline build binds the embedded scripts and does not include credentials or remote resources',async t=>{
   const f=await setup(t);

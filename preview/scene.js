@@ -4,11 +4,13 @@
 (() => {
   let renderNumber = 0;
   const colors = {
+    daylight:['#8381e0','#b4bfef','#ffe4cd','#fff8cb','#ffebb1','#aec3e5','#728dcf','#345a9f','#fff3e7','#decaea','#767eb4','#313e76','#3e5389','#6579ac','#283764','#adb5de'],
     morning: ['#76c7f5', '#bae8fe', '#ffedd5', '#ffa885', '#ffdbb1', '#83dce4', '#37aacd', '#1877ad', '#f6ffff', '#ffecda', '#569ab2', '#195777', '#277b79', '#3f9e84', '#194962', '#96cfdf'],
     evening: ['#8e91d1', '#ffb596', '#ffe7a8', '#fff8bb', '#fff7d6', '#e8a697', '#977bb2', '#394689', '#ffe0c1', '#ffab9a', '#916e9b', '#46436e', '#5c5781', '#9d7588', '#22294d', '#ba99b2'],
     night:   ['#102a55', '#284781', '#889ec9', '#fff9de', '#e2eeff', '#5f92c5', '#235588', '#152d59', '#85a2ce', '#526ca8', '#385585', '#203b60', '#1c4362', '#25546e', '#112749', '#5979a8']
   };
   window.drawStardustCoast = function drawStardustCoast(time = 'morning') {
+    if(time==='daylight' && document.documentElement.dataset.theme==='dark')time='night';
     const [high, middle, low, sun, glow, farWater, sea, nearWater, mist, cloudShade, hill, rock, pine, leaf, dark, ridge] =
       colors[time] || colors.morning;
     const stars = time === 'night';

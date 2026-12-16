@@ -3,14 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f4f8fd">
   <meta name="referrer" content="no-referrer">
-  <title>星尘 · 管理演练</title>
+  <title>星尘 · QQ Bot</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cpath fill='%23346cca' d='M23 2C24 16 28 22 43 24C28 26 24 30 22 46C20 31 15 27 1 25C16 22 20 16 23 2'/%3E%3Cpath fill='%23fe896c' d='M38 1Q39 10 47 11Q39 12 38 21Q37 12 29 11Q37 10 38 1'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./theme.css">
   <link rel="stylesheet" href="./desk.css">
+  <link rel="stylesheet" href="./glass.css">
   <script src="./scene.js" defer></script>
+  <script src="./pour.js" defer></script>
+  <script src="./appearance.js" defer></script>
   <script src="./desk.js" defer></script>
 </head>
 <body>
@@ -37,15 +40,15 @@
           <path d="M-22 20C31 72 121 -30 222 26M-22 27C41 80 129 -26 222 34M-22 35C58 82 122 -13 222 45M-22 44C58 83 126 -5 222 53" stroke="currentColor" stroke-width="1.2"/>
           <path d="M154 6Q154 16 164 16Q154 16 154 27Q154 16 143 16Q154 16 154 6" fill="currentColor"/>
         </svg>
-        <span class="avatar">02</span>
-        <span>星尘 <b>·</b> 02<small>本地管理演练</small></span>
+        <span class="avatar" aria-hidden="true">✦</span>
+        <span>星尘 <b>·</b> QQ Bot<small>本地管理演练</small></span>
       </div>
     </div>
   </aside>
   <div id="work">
     <header id="head">
       <button type="button" class="icon-btn menu" id="menu" aria-controls="rail" aria-expanded="false" aria-label="展开导航"></button>
-      <h1 id="pageTitle" tabindex="-1">管理演练</h1>
+      <h1 id="pageTitle" tabindex="-1">管理总览</h1>
       <button type="button" class="lock-badge" id="mode" data-info title="演练范围说明" aria-label="合成数据与演练范围说明"></button>
       <div class="tools">
         <time id="stamp"></time>

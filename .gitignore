@@ -31,6 +31,9 @@ secrets/
 *.gif
 *.webp
 *.png
+!preview/art/gemini.png
+!preview/art/kimi.png
+!preview/art/claude.png
 *.jpeg
 *.jpg
 *.har

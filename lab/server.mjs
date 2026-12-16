@@ -4,10 +4,11 @@ import {randomBytes} from 'node:crypto';
 import {once} from 'node:events';
 import {check,equal} from '../src/foundation.mjs';
 import {createSample} from './sample.mjs';
+import {sharedFiles} from '../preview/catalog.mjs';
 
 const mime={
-  'index.html':'text/html','desk.css':'text/css','desk.js':'text/javascript',
-  'theme.css':'text/css','scene.js':'text/javascript'
+  'index.html':'text/html; charset=utf-8','desk.css':'text/css; charset=utf-8','desk.js':'text/javascript; charset=utf-8',
+  ...sharedFiles
 };
 const head={
   'cache-control':'private, no-store',
@@ -24,15 +25,15 @@ export async function startLab({port=0}={}){
   check(Number.isInteger(port)&&port>=0&&port<=65535,'Invalid lab port');
   const key=randomBytes(32).toString('hex');
   const content=new Map(Object.entries(mime).map(([file,type])=>{
-    const src=(file==='scene.js'||file==='theme.css'?'../preview/':'./')+file;
+    const src=(Object.hasOwn(sharedFiles,file)?'../preview/':'./')+file;
     return ['/'+file,{body:readFileSync(new URL(src,import.meta.url)),type}];
   }));
   const space=createSample();
   const server=createServer({headersTimeout:6000,requestTimeout:9000,maxHeaderSize:8192},async(req,res)=>{
-    const send=(status,data=Buffer.alloc(0),type='application/json')=>{
+    const send=(status,data=Buffer.alloc(0),type='application/json; charset=utf-8')=>{
       if(res.writableEnded||res.destroyed)return;
       const value=Buffer.isBuffer(data)?data:Buffer.from(JSON.stringify(data));
-      res.writeHead(status,{...head,'content-type':type+'; charset=utf-8','content-length':value.length});
+      res.writeHead(status,{...head,'content-type':type,'content-length':value.length});
       res.end(req.method==='HEAD'?undefined:value);
     };
     const deny=(status,error)=>send(status,{error});

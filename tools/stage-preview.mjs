@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { verify } from './verify.mjs';
 import { preview } from '../preview/http.mjs';
+import { previewFiles } from '../preview/catalog.mjs';
 import { check } from '../src/foundation.mjs';
 
 // This command stages a *new* directory and never restarts or changes any service.
@@ -20,7 +21,8 @@ export function stagePreview({folder,destination,port=3202}){
   const save=(name,contents,mode=0o600)=>writeFileSync(join(temp,name),contents,{mode,flag:'wx'});
   try {
     mkdirSync(join(temp,'site'),{mode:0o700});
-    for(const name of ['http.mjs','shape.mjs','ticket.mjs','index.html','theme.css','scene.js','console.js']){
+    mkdirSync(join(temp,'site','art'),{mode:0o700});
+    for(const name of ['http.mjs','shape.mjs','ticket.mjs','catalog.mjs','art/ATTRIBUTION.md',...Object.keys(previewFiles)]){
       const file=new URL('../preview/'+name,import.meta.url);
       check(lstatSync(file).isFile(),'Invalid release asset');
       save('site/'+name,readFileSync(file));
