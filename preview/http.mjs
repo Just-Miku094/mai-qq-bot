@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { decodeReport, MAX_REPORT } from './shape.mjs';
 
 import {previewFiles as types} from './catalog.mjs';
-const headers={
+export const securityHeaders=Object.freeze({
   'X-Content-Type-Options':'nosniff',
   'X-Frame-Options':'DENY',
   'Cross-Origin-Opener-Policy':'same-origin',
@@ -16,8 +16,8 @@ const headers={
   'Referrer-Policy':'no-referrer',
   'Cache-Control':'private, no-store',
   'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; worker-src 'none'"
-};
-function secureRead(file, limit, restricted) {
+});
+export function secureRead(file, limit, restricted) {
   if(!lstatSync(file).isFile())throw new Error('Invalid preview input');
   const fd=openSync(file,constants.O_RDONLY | (constants.O_NOFOLLOW??0) | (constants.O_NONBLOCK??0));
   try{
@@ -30,8 +30,8 @@ function secureRead(file, limit, restricted) {
 }
 // Precompute only the public UI at startup. Never mix the credentials or
 // the operator's report with reusable or compressed content.
-function staticFile(file,type){
-  const raw=secureRead(new URL(file,import.meta.url),512*1024,false);
+export function staticFile(file,type,transform=raw=>raw){
+  const raw=transform(secureRead(new URL(file,import.meta.url),512*1024,false));
   const variants=new Map();
   const add=(encoding,body)=>{
     const tag='"'+createHash('sha256').update(body).digest('hex')+'"';
@@ -44,7 +44,7 @@ function staticFile(file,type){
   add('identity',raw);
   return {type,variants,cache:file!=='index.html'};
 }
-function encodingFor(header,variants){
+export function encodingFor(header,variants){
   if(!header)return 'identity';
   const weights=new Map();
   for(const field of header.toLowerCase().split(',')){
@@ -100,7 +100,7 @@ function serve(report,read,key,strictHost){
   const assets=new Map(Object.entries(types).map(([file,type])=>['/'+file,staticFile(file,type)]));
   const server=createServer({headersTimeout:5000,requestTimeout:8000,maxHeaderSize:8192},async(req,res)=>{
     function send(status,body=Buffer.alloc(0),type='text/plain; charset=utf-8',extra={}) {
-      res.writeHead(status,{...headers,'Content-Type':type,'Content-Length':body.length,...extra,...(status===405?{Allow:'GET, HEAD'}:{})});
+      res.writeHead(status,{...securityHeaders,'Content-Type':type,'Content-Length':body.length,...extra,...(status===405?{Allow:'GET, HEAD'}:{})});
       res.end(req.method==='HEAD'||status===304?undefined:body);
     }
     const h=req.headers;

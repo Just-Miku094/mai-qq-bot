@@ -1,0 +1,48 @@
+[Unit]
+Description=Stardust private aggregate socket
+After=local-fs.target
+RequiresMountsFor=@BASE@
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=@OPERATOR@
+Group=@WEB_USER@
+RuntimeDirectory=stardust-snapshot
+RuntimeDirectoryMode=0750
+WorkingDirectory=@FRONT@
+Environment=STARDUST_REPORT=@BASE@/preview/overview.json
+Environment=STARDUST_SOCKET=/run/stardust-snapshot/report.sock
+EnvironmentFile=-@SETTINGS@/publisher.env
+ExecStart=@RUNTIME@ --no-addons --disable-proto=throw --disallow-code-generation-from-strings @FRONT@/deploy/remote/snapshot.mjs
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@BASE@/migration @BASE@/preview @BASE@/ops
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+IPAddressDeny=any
+IPAddressAllow=localhost
+SystemCallArchitectures=native
+MemoryMax=768M
+TasksMax=80
+LimitCORE=0
+TimeoutStopSec=140
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

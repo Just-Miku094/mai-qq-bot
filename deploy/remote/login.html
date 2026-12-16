@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#e9e5ff">
+  <title>登录 · 星尘 QQ Bot</title>
+  <link rel="stylesheet" href="./login.css">
+  <script src="./login.js" defer></script>
+</head>
+<body>
+  <main>
+    <section class="access">
+      <div class="brand">
+        <svg viewBox="0 0 48 48" aria-hidden="true">
+          <path fill="currentColor" d="M23 2C24 16 28 22 43 24C28 26 24 30 22 46C20 31 15 27 1 25C16 22 20 16 23 2"/>
+          <path fill="#89defc" d="M23 2L22 24L1 25C16 22 20 16 23 2M22 24L43 24C28 26 24 30 22 46"/>
+          <path fill="#ff8964" d="M38 1Q39 10 47 11Q39 12 38 21Q37 12 29 11Q37 10 38 1"/>
+        </svg>
+        <span>星尘<small>STARDUST</small></span>
+      </div>
+      <div class="badge">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5Z M8.5 12l2.4 2.5 5-5.5"/></svg>
+        只读预览
+      </div>
+      <h1>登录控制台</h1>
+      <p class="intro">输入星尘专用口令，查看 QQ Bot 的匿名统计。</p>
+      <form method="post" autocomplete="on">
+        <label for="code">访问口令</label>
+        <div class="input">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10h14v11H5ZM8 10V7a4 4 0 1 1 8 0v3M12 14v3"/></svg>
+          <input id="code" name="password" type="password" inputmode="text" autocomplete="current-password" autocorrect="off" autocapitalize="characters" spellcheck="false" required maxlength="60" placeholder="粘贴或输入专用口令" aria-describedby="feedback">
+          <button id="reveal" aria-label="显示口令" type="button" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12q4-7 10-7t10 7q-4 7-10 7T2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/><path class="slash" d="M3 3l18 18"/></svg>
+          </button>
+        </div>
+        <label class="remember"><input id="stay" type="checkbox"> 在这台设备上保持登录 14 天</label>
+        <button id="enter" type="submit" disabled><span>进入星尘</span>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h18M14 5l7 7-7 7"/></svg>
+        </button>
+        <div class="note" id="feedback" role="status" aria-live="polite">这台设备可以直接连接主机。</div>
+        <noscript>请在浏览器中启用 JavaScript。</noscript>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

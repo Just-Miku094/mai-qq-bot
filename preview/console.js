@@ -19,6 +19,7 @@
   const cnDate = s => /^\d{4}-\d\d-\d\d$/.test(s)?Number(s.slice(5,7))+' 月 '+Number(s.slice(-2))+' 日':'—';
 
   const icons = {
+    logout:'M10 4H5q-2 0-2 2v12q0 2 2 2h5M10 12h11M16 7l5 5-5 5',
     home:'M3 10 12 3l9 7v9a2 2 0 0 1-2 2h-5v-7h-4v7H5a2 2 0 0 1-2-2Z',
     message:'M20.5 11.6a8.7 8.7 0 0 1-9 8.1c-1.5 0-2.5-.2-3.6-.6L3 21l1.4-5A8.2 8.2 0 0 1 3 11.5 8.6 8.6 0 0 1 11.8 3a8.6 8.6 0 0 1 8.7 8.6Z M8 10h8 M8 14h5',
     rooms:'M5 15H3V4h14v10H9l-4 3Z M18 8h3v10h-2v3l-4-3h-5',
@@ -72,14 +73,17 @@
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   const shell = $('#work');
   const tabbar = $('#bottom');
-  const shown = { day:7, rooms:'all', order:'messages', offset:0, verify:'all', time:'morning', hidden:[] };
+  const shown = { day:7, period:'all', rooms:'all', order:'messages', offset:0, verify:'all', time:'morning', hidden:[] };
   const colors = ['blue','coral','teal','violet','gold'];
   const staticMode = Object.hasOwn(window,'STARDUST_SNAPSHOT');
+  const remote=!staticMode&&document.documentElement.dataset.remote==='true'&&location.protocol==='https:';
+  const canPublish=remote&&document.documentElement.dataset.publish==='true';
+  if(remote)shown.period='week';
   let site = 'home', data = null, busy=false, motion=true, locked=false, toastTimer;
   const sum = (rows,k) => total(rows,k);
   const prefs = key => data.preferences[key];
   const regular = () => motion && !reduce.matches;
-  const screen = () => (staticMode?'离线':'只读')+'预览';
+  const screen = () => remote?'远程只读':(staticMode?'离线':'只读')+'预览';
   const n = val => '<strong>'+fmt(val)+'</strong>';
   const btn = (text,page,clazz='jump') => '<button type="button" class="'+clazz+'" data-page="'+page+'">'+text+icon('arrow',16)+'</button>';
   const dot = color => '<span class="dot '+color+'"></span>';
@@ -89,11 +93,12 @@
   const tabs = (label,items) => '<div class="choices" role="group" aria-label="'+label+'">'+items.join('')+'</div>';
   const head = (title,tool='',description='') =>
     '<div class="heading"><div><h2>'+title+'</h2>'+(description?'<p>'+description+'</p>':'')+'</div>'+tool+'</div>';
-  const stats = cards => '<div class="stat-grid">'+cards.map(([label,value,detail,key,color='blue',page])=>{
+  const stats = cards => '<div class="stat-grid">'+cards.map(([label,value,detail,key,color='blue',page,chart])=>{
     const start=page?'<button type="button" data-page="'+page+'"':'<div';
     const display=typeof value==='string'?value:fmt(value);
     return start+' class="stat panel '+color+'"><span class="stat-top"><span class="flair">'+icon(key,18)+'</span>'+label+
-      (page?icon('up',16):'')+'</span><strong style="--digits:'+display.length+'">'+text(display)+'</strong><span class="stat-caption">'+detail+'</span>'+(page?'</button>':'</div>');
+      (page?icon('up',16):'')+'</span><strong style="--digits:'+display.length+'">'+text(display)+'</strong><span class="stat-caption">'+detail+'</span>'+
+      (chart||'')+(page?'</button>':'</div>');
   }).join('')+'</div>';
   const split = (a,b,style='') => '<div class="split '+style+'">'+a+b+'</div>';
   const panel = (html,cls='') => '<section class="panel section '+cls+'">'+html+'</section>';
@@ -112,6 +117,11 @@
       '<button type="button" aria-label="更多页面" aria-controls="rail" aria-expanded="false" id="more">'+icon('more')+'<span>更多</span></button>';
     for(const [id,name] of Object.entries({dismissNav:'close',menu:'menu',refresh:'refresh',finder:'search'})) $('#'+id).innerHTML=icon(name);
     $('#mode').innerHTML=icon('lock',14)+'只读预览';
+    if(remote){
+      $('#refresh').title='更新快照';
+      $('#refresh').setAttribute('aria-label','更新快照');
+      $('#motion').insertAdjacentHTML('afterend','<button class="rail-switch" id="logout" type="button" title="退出登录" aria-label="退出登录">'+icon('logout',18)+'退出登录</button>');
+    }
     if(staticMode){
       $('#refresh').disabled=true;
       $('#refresh').title='离线快照无需刷新';
@@ -175,7 +185,17 @@
     $('#more').classList.toggle('active',pageNames.indexOf(site)>=4);
   }
   let routeId=0;
-  function navigate(next){
+  function historyPage(){
+    const candidate=history.state?.stardust;
+    return pageNames.includes(candidate)?candidate:'home';
+  }
+  function rememberPage(next){
+    try{
+      history.replaceState({stardust:site,top:scrollY},'');
+      history.pushState({stardust:next,top:0},'');
+    }catch{}
+  }
+  function navigate(next,restored){
     if(!data || !pageNames.includes(next))return;
     window.StardustPour?.cancel();
     if(modal.open)modal.close();
@@ -184,12 +204,13 @@
     const direction=Math.sign(pageNames.indexOf(next)-pageNames.indexOf(site));
     const show=()=>{
       if(id!==routeId||!data)return;
-      window.scrollTo({top:0,behavior:'instant'});
+      if(direction&&restored===undefined)rememberPage(next);
       if(direction){
         site=next;
         shown.hidden=[];
         render();
       }
+      window.scrollTo({top:Number.isFinite(restored)?Math.max(0,restored):0,behavior:'instant'});
       $('#pageTitle').focus({preventScroll:true});
     };
     if(regular()&&direction&&document.startViewTransition&&!tablet.matches){
@@ -204,8 +225,11 @@
       show();
       if(regular()&&direction&&body.animate){
         for(const anim of body.getAnimations())anim.cancel();
-        body.animate([{opacity:.28,transform:'translate('+direction*11+'px, 4px)'},{opacity:1,transform:'translate(0,0)'}],
-          {duration:290,easing:'cubic-bezier(.22,.74,.18,1)'});
+        const topLevel=[...body.children].filter(el=>el.getBoundingClientRect().top<innerHeight);
+        topLevel.forEach((item,i)=>item.animate([
+          {opacity:.42,transform:'translate('+direction*(11+i*2)+'px, 6px) scale(.992)'},
+          {opacity:1,transform:'none'}],
+          {duration:310,delay:Math.min(i,3)*26,fill:'backwards',easing:'cubic-bezier(.19,.8,.2,1)'}));
       }
     }
   }
@@ -242,6 +266,10 @@
       '<button type="button" class="secondary" data-cancel-read hidden>取消等待</button>','waiting pending');
   }
   function obtainKey(){
+    if(remote){
+      if(location.hash)history.replaceState(history.state,'',location.pathname);
+      return;
+    }
     const fragment=new URLSearchParams(location.hash.slice(1));
     const key=fragment.get('key');
     if(key!==null){
@@ -254,8 +282,9 @@
     }
     if(!staticMode&&!access)try{ access=sessionStorage.getItem('stardust-preview')||''; }catch{}
   }
-  async function load(){
+  async function load(update=false){
     if(busy)return;
+    update=canPublish&&update===true;
     busy=true;
     const oldAt=data?.at;
     const oldCount=data?.totals.events;
@@ -263,6 +292,7 @@
     let cancelled=false,timedOut=false,delayed;
     $('#refresh').disabled=true;
     $('#refresh').classList.add('spin');
+    if(update)$('#work').insertAdjacentHTML('beforeend','<div class="syncing" role="status">'+icon('refresh',18)+'正在从主机生成并核对快照…</div>');
     body.setAttribute('aria-busy','true');
     try {
       let payload;
@@ -272,19 +302,22 @@
         if(!data)waiting();
         cancelRead=()=>{cancelled=true;controller.abort();};
         delayed=setTimeout(()=>{
+          if(update)return;
           if(data)toast('仍在等待读取，当前数据截至 '+captured());
           else{
             const hint=$('.pending [role=status]');
             if(!hint)return;
-            hint.textContent='主机响应较慢，请保持启动窗口开启。';
+            hint.textContent=remote?'连接较慢，仍在等候主机响应。':'主机响应较慢，请保持启动窗口开启。';
             $('[data-cancel-read]').hidden=false;
           }
         },1400);
-        const timer=setTimeout(()=>{timedOut=true;controller.abort();},11000);
+        const timer=setTimeout(()=>{timedOut=true;controller.abort();},update?140000:11000);
         try{
-          const response=await fetch('/api/overview',{headers:access?{'x-stardust-preview':access}:{},cache:'no-store',
-            credentials:'omit',mode:'same-origin',redirect:'error',signal:controller.signal});
+          const response=await fetch(update?'/api/snapshot':'/api/overview',{method:update?'POST':'GET',
+            headers:update?{'X-Stardust-Intent':'console'}:access?{'x-stardust-preview':access}:{},cache:'no-store',
+            credentials:remote?'same-origin':'omit',mode:'same-origin',redirect:'error',signal:controller.signal});
           if(response.status===401||response.status===403)throw new Error('denied');
+          if(response.status===429)throw new Error('busy');
           if(response.status===503)throw new Error('unavailable');
           if(!response.ok)throw new Error('offline');
           payload=await response.json();
@@ -297,6 +330,8 @@
         toast('暂无新快照，数据截至 '+captured());
         return;
       }
+      if(remote&&leaving)return;
+      if(!data)site=remote?historyPage():'home';
       data=next;
       locked=false;
       for(const e of $$('[data-page],#finder,#more'))e.disabled=false;
@@ -310,17 +345,20 @@
       }
     } catch(err){
       if(err.message==='denied'){
+        if(remote)return leave();
         access='';
         try{sessionStorage.removeItem('stardust-preview');}catch{}
         block('预览凭据已失效或缺失。请从安全入口重新打开星尘。');
       }else if(err.message==='unsafe')block('连接状态不符合只读预览条件，请检查预览文件。');
       else if(staticMode)block('这份离线快照无法读取，请重新导出。');
+      else if(err.message==='busy')toast('主机正在更新或刚完成更新，请稍后读取已有快照。每分钟可更新一次。');
       else if(data)toast((err.message==='stale'?'快照版本不符':timedOut?'主机响应超时':'暂时无法刷新')+'，仍显示 '+captured()+' 的数据');
       else{
         const reason=cancelled?'可以随时重新读取，主机数据保持不变。':
           timedOut?'等候主机响应超时。请确认连接正常后重试。':
           err.message==='unavailable'?'主机暂时没有返回可用的快照。请稍后重试。':
           err.message==='invalid'?'快照字段不完整，请检查数据版本。':
+          remote?'暂时无法连接主机，请检查网络后重试。':
           '无法连接到预览服务。请保持启动窗口开启，或从原入口重新打开。';
         block(reason,true,cancelled?'已取消等待':undefined);
         if(cancelled||retry)$('[data-retry]').focus({preventScroll:true});
@@ -331,6 +369,7 @@
       busy=false;
       $('#refresh').disabled=staticMode||(locked&&!$('[data-retry]'));
       $('#refresh').classList.remove('spin');
+      $('.syncing')?.remove();
       body.setAttribute('aria-busy','false');
     }
   }
@@ -399,7 +438,7 @@
   }
   function distribution(){
     const k=data.activity.kinds;
-    return panel(head('消息构成','<span class="ghost-label">近 7 天</span>')+
+    return panel(head('消息构成','<span class="ghost-label">收发合计 · 近 7 天</span>')+
       ring([['文字',k.text,'blue'],['图片',k.image,'teal'],['语音',k.voice,'coral'],['其他',k.other,'violet']],'消息总数'),'breakdown');
   }
   const labels = {
@@ -415,12 +454,13 @@
       ? c? (c.paused?'小屋已暂停':'活动记录 · '+(Object.hasOwn(labels,c.activity)?labels[c.activity]:'日常活动'))+'<br>'+text(when(c.at,'Asia/Tokyo'))+'（日本时间）':'快照中没有小屋活动数据'
       : days.length?'近 '+days.length+' 天收到 '+n(sum(days,'inbound'))+' 条消息，发出 '+n(sum(days,'outbound'))+' 条。':'快照中还没有近期消息。';
     const toggle=tabs('海景配色',[['morning','晴空'],['evening','暮色'],['night','星夜']].map(([k,t])=>pill(t,k===mood,'data-light="'+k+'"')));
+    const sync=remote?'<button class="primary" type="button" data-refresh-options>'+icon('refresh',17)+'更新快照</button>':'';
     return '<section class="hero'+(cabin?' cabin-view '+mood:' portal-hero')+'">'+html+'<div class="hero-copy">'+
       '<span class="eyebrow"><span></span>'+(cabin?'ENOSHIMA · JAPAN':
         '<b class="hero-brand">STARDUST / QQ BOT</b><time class="hero-stamp" datetime="'+new Date(data.at).toISOString()+
         '" title="北京时间">'+(staticMode?'离线快照':'只读快照')+' · '+text(captured().replace(/^\d{4}\./,''))+'</time>')+'</span>'+
       '<h2>'+(cabin?'江之岛，神奈川':'QQ Bot 控制台')+star+'</h2><p>'+sub+'</p>'+
-      (cabin?toggle:'<div class="hero-actions"><button class="primary" type="button" data-page="rooms">'+icon('rooms',17)+'查看会话</button>'+
+      (cabin?toggle:'<div class="hero-actions">'+sync+'<button class="'+(remote?'secondary':'primary')+'" type="button" data-page="rooms">'+icon('rooms',17)+'查看会话</button>'+
         '<button class="secondary" type="button" data-page="memory">'+icon('memory',17)+'记忆与关系</button>'+
         '<button class="secondary optional-hero" type="button" data-page="voice">'+icon('mic',17)+'表达与语音</button></div>')+'</div>'+
       (cabin?'<span class="place">海景插画 · 非实时天气</span>':'<div class="cover-art" aria-hidden="true"></div>')+'</section>';
@@ -435,15 +475,64 @@
     return '<section class="panel status-row '+(matched?'teal':'coral')+'"><span class="flair">'+icon(matched?'shield':'info',20)+'</span><div><h2>'+(matched?'迁移核对通过':'迁移结果待核对')+'</h2><p>'+
       fmt(data.verification.sources)+' 个来源库 · '+fmt(done)+' / '+fmt(expected)+' 项数量一致 · '+(data.verification.rebuilt?'记忆索引已重建':data.verification.indexMatches?'印象索引一致':'印象索引待复核')+'</p></div>'+btn('查看明细','migration')+'</section>';
   }
-  function home(){
+  function spark(key,active){
+    const days=weekly(),peak=Math.max(1,...days.map(d=>d[key]));
+    const x=i=>4+i*12,y=d=>+(28-23*d[key]/peak).toFixed(2);
+    const path=curve(days.map((d,i)=>[x(i),y(d)]));
+    return '<svg class="spark" viewBox="0 0 80 34" aria-hidden="true">'+
+      '<path fill="currentColor" opacity=".1" d="'+path+' V33 H4Z"/>'+
+      '<path d="'+path+'" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>'+
+      '<circle cx="'+x(active)+'" cy="'+y(days[active])+'" r="3" fill="var(--paper)" stroke="currentColor" stroke-width="2"/></svg>';
+  }
+  function highlights(){
     const t=data.totals;
     const session=data.sessions;
-    return scenic()+stats([
+    if(shown.period==='all'||!weekly().length)return stats([
       ['消息记录',t.events,'已隐藏 '+fmt(t.excluded)+' 条','message','blue','rooms'],
       ['会话',t.rooms,'群聊 '+fmt(session.group)+' · 私聊 '+fmt(session.private),'rooms','teal','rooms'],
       ['人物档案',t.people,'关系记录 '+fmt(data.byCategory.relationship_states)+' 条','people','violet','memory'],
       ['记忆条目',t.notes,'含 '+fmt(data.notes.impression)+' 条人物印象','memory','coral','memory']
-    ])+split(graph('messages'),distribution(),'focus-grid')+statusRow();
+    ]);
+    const days=weekly(),i=days.length-(shown.period==='previous'?2:1);
+    const rows=shown.period==='week'?days:[days[i]];
+    const received=sum(rows,'inbound'),sent=sum(rows,'outbound'),images=sum(rows,'images'),voice=sum(rows,'voice');
+    const share=(v,base,label)=>base?'占'+label+' '+pct(v,base):'暂无'+label;
+    return stats([
+      ['收到消息',received,'仅含可见消息','message','blue','rooms',spark('inbound',i)],
+      ['发出消息',sent,share(sent,received+sent,'收发总数'),'arrow','teal','rooms',spark('outbound',i)],
+      ['收发图片',images,'含收到和发出','photo','violet','rooms',spark('images',i)],
+      ['发出语音',voice,share(voice,sent,'发出消息'),'mic','coral','voice',spark('voice',i)]
+    ]);
+  }
+  function periodCaption(){
+    const days=weekly(),end=days.at(-1)?.date;
+    if(!days.length||shown.period==='all')return icon('data',17)+'累计数据';
+    const label=shown.period==='week'?md(days[0].date)+' – '+md(end):
+      shown.period==='previous'?md(days.at(-2).date)+' 全天':md(end)+' 截至 '+captured().slice(-8,-3);
+    return icon('calendar',17)+text(label);
+  }
+  function overview(){
+    const current=weekly().at(-1)?.date===when(Date.now()).slice(0,10).replaceAll('.','-');
+    const periods=[['all','累计'],['week','近 7 天'],['previous',current?'昨天':'前一天'],['latest',current?'今天':'快照日']];
+    const buttons=periods.map(([mode,label])=>pill(label,shown.period===mode,'data-period="'+mode+'"')).join('');
+    return '<section class="overview" aria-label="数据速览"><div class="period-head"><h2>'+periodCaption()+'</h2>'+
+      '<div class="periods choices" role="group" aria-label="速览范围" style="--slot:'+periods.findIndex(([mode])=>mode===shown.period)+'">'+buttons+
+      '</div></div><div class="highlights" aria-live="polite" aria-atomic="true">'+highlights()+'</div></section>';
+  }
+  function selectPeriod(button){
+    if(!button||shown.period===button.dataset.period)return;
+    shown.period=button.dataset.period;
+    const options=$$('[data-period]');
+    $('.periods').style.setProperty('--slot',options.indexOf(button));
+    for(const item of options)item.setAttribute('aria-pressed',item===button);
+    $('.period-head h2').innerHTML=periodCaption();
+    $('.highlights').innerHTML=highlights();
+    if(regular())$$('.highlights .stat').forEach((card,i)=>card.animate?.([
+      {opacity:.62,transform:'translateY(7px) scale(.984)'},{opacity:1,transform:'none'}
+    ],{duration:300,delay:i*28,easing:'cubic-bezier(.16,.82,.19,1)',fill:'backwards'}));
+  }
+  function home(){
+    return scenic()+overview()+split(graph('messages'),distribution(),'focus-grid')+statusRow();
   }
 
   function roomTable(){
@@ -535,12 +624,21 @@
   function cabin(){
     const c=data.cabin;
     const archive=data.byCategory;
-    return scenic(true)+(c?split(panel(head('生活状态',tag(c.paused?'快照时已暂停':'快照记录','blue'))+
+    const stamp=c?.at??data.at;
+    const clock=(zone,place)=>{
+      const date=when(stamp,zone);
+      return '<div class="local-clock"><span>'+place+'</span><strong>'+text(date.slice(-5))+'</strong><time datetime="'+new Date(stamp).toISOString()+'">'+text(date.slice(0,10))+'</time></div>';
+    };
+    const location=panel('<div class="location-title"><span class="large-icon blue">'+icon('pin',24)+'</span>'+
+      '<div><p>日本 · 神奈川县</p><h2>江之岛</h2></div></div>'+
+      '<div class="local-clocks">'+clock('Asia/Tokyo','日本时间')+clock('Asia/Shanghai','北京时间')+'</div>'+
+      '<div class="location-detail">'+icon('time',17)+(c?'活动记录 · '+(Object.hasOwn(labels,c.activity)?labels[c.activity]:'日常活动'):'快照时间 · 暂无活动记录')+'</div>','location-pane');
+    return location+scenic(true)+(c?split(panel(head('生活状态',tag(c.paused?'快照时已暂停':'快照记录','blue'))+
       bars([['精力',c.energy,'blue'],['心情',c.mood,'coral'],['饥饿度',c.hunger,'gold'],['整洁度',c.cleanliness,'teal']],100)+
       '<p class="caption">满刻度为 100。饥饿度越低，代表越饱。</p>'),
       panel(head('生活片段')+detail([
         ['小屋事件',fmt(c.events),'cabin'],['生活素材候选',fmt(archive['life-feed.candidates']),'saved'],['个人动态记录',fmt(archive['social-topology.ownMoments']),'photo']
-      ])+notice('小屋数据来自迁移快照。切换海景配色只改变本页插画。','teal')),'even'):notice('没有导入小屋状态。切换海景配色只改变本页插画。'));
+      ])+notice('这里展示最近一次记录的状态。生活模拟使用日本时间，消息统计使用北京时间。','teal')),'even'):notice('快照中没有小屋状态，时钟显示的是快照采集时间。'));
   }
   const labelsForCheck = {
     stamp:'快照与设置',exclusions:'排除区间',rooms:'会话',entries:'消息记录',people:'人物档案',
@@ -573,7 +671,11 @@
   }
   function permissions(){
     const channels=[['QQ 接入','message'],['模型服务','cloud'],['Fish Audio','mic'],['消息发送','arrow']];
-    return panel(head('独立只读预览',tag(data.demo?'示例快照':staticMode?'离线快照':'本机快照','blue'))+
+    return (remote?panel(head('远程访问',tag('已登录','teal'))+
+      '<p class="caption">浏览器直接连接主机。使用公共设备时，请在离开前退出登录。</p>'+
+      '<div class="session-actions"><button class="primary" type="button" data-refresh-options>'+icon('refresh',17)+'更新快照</button>'+
+      '<button type="button" data-exit class="secondary">'+icon('logout',17)+'退出登录</button></div>'):'')+
+      panel(head('独立只读预览',tag(data.demo?'示例快照':staticMode?'离线快照':remote?'主机快照':'本机快照','blue'))+
       '<p class="intro">当前仅展示匿名汇总，不读取聊天正文或账号。页面不会接管旧版机器人，也不会把操作写入旧系统。</p>'+
       '<div class="channels">'+channels.map(([name,key],i)=>'<div><span class="flair '+colors[i]+'">'+icon(key)+'</span><div><h3>'+name+'</h3><p>未连接</p></div></div>').join('')+'</div>')+
       split(panel(head('本次快照')+detail([
@@ -582,6 +684,8 @@
       ])+btn('查看迁移核对','migration')),panel(head('使用范围')+
         '<ul class="bounds"><li><h3>仅在本页查看</h3><p>筛选、切换页面和调整动效只影响本机显示。</p></li><li><h3>数据不会实时变化</h3><p>'+
         (staticMode?'当前打开的是离线副本，需要重新导出才能获取更新。':data.demo?'这是固定的示例数据。':
+          canPublish?'点顶部刷新，选择「从主机更新」。主机完成匿名汇总和核对后，页面才会显示新数据。':
+          remote?'点顶部刷新，可读取主机上次发布的快照。':
           '如果启动窗口提示可更新，输入 U 并回车。看到新时间后点顶部刷新，即可读取新汇总。页面刷新不会触发取数。')+
         '</p></li><li><h3>保护预览入口</h3><p>请妥善保管预览链接，不要转发给他人。</p></li></ul>'),'even')+
       (data.readiness?split(panel(head('切换前的核对项')+detail([
@@ -629,6 +733,54 @@
     modal.innerHTML='<button type="button" class="icon-btn close" aria-label="关闭" data-close>'+icon('close')+'</button>'+content;
     modal.setAttribute('aria-label',label);
     modal.showModal();
+  }
+  function refreshOptions(){
+    if(busy){toast('正在获取数据，请稍候。');return;}
+    if(!data||!canPublish)return load();
+    const minutes=Math.floor((Date.now()-data.at)/60000);
+    const age=minutes<0?'北京时间':minutes<1?'刚刚':minutes<60?minutes+' 分钟前':
+      minutes<1440?Math.floor(minutes/60)+' 小时前':Math.floor(minutes/1440)+' 天前';
+    drawer(false);
+    buildDialog('<div class="refresh-box"><span class="large-icon blue">'+icon('refresh',24)+'</span>'+
+      '<h2>更新快照</h2><p class="caption">'+text(captured())+' · '+age+'</p>'+
+      '<div class="sync-list"><button type="button" data-sync>'+icon('cloud',23)+
+      '<span><strong>从主机更新</strong><small>重新汇总并核对，每分钟可更新一次</small></span>'+icon('chevron',17)+'</button>'+
+      '<button type="button" data-read>'+icon('data',22)+'<span><strong>读取已有快照</strong><small>仅载入主机最近发布的统计</small></span>'+icon('chevron',17)+'</button></div>'+
+      '<p class="caption">两种方式都不会修改旧版数据或发送消息。</p></div>','更新快照');
+  }
+  let leaving=false,channel;
+  function leave(){
+    if(leaving)return;
+    leaving=true;
+    cancelRead?.();
+    ++routeId;
+    data=null;
+    document.documentElement.classList.add('covered');
+    body.replaceChildren();
+    $('#stamp').replaceChildren();
+    $('#foot').replaceChildren();
+    modal.replaceChildren();
+    location.replace('/');
+  }
+  function askLogout(){
+    drawer(false);
+    buildDialog('<div class="refresh-box"><span class="large-icon blue">'+icon('logout',23)+'</span><h2>退出登录？</h2>'+
+      '<p class="caption">当前浏览器会回到登录页。下次访问需要再次输入口令。</p>'+
+      '<div class="session-actions"><button type="button" data-confirm-exit class="primary">退出登录</button>'+
+      '<button type="button" data-close class="secondary">取消</button></div><p role="status" class="exit-note"></p></div>','退出登录');
+  }
+  async function logout(button){
+    button.disabled=true;
+    try{
+      const result=await fetch('/logout',{method:'POST',mode:'same-origin',cache:'no-store',redirect:'error',
+        credentials:'same-origin',headers:{'X-Stardust-Intent':'console'},signal:AbortSignal.timeout(9000)});
+      if(![204,401].includes(result.status))throw new Error();
+      channel?.postMessage('logout');
+      leave();
+    }catch{
+      button.disabled=false;
+      if($('.exit-note'))$('.exit-note').textContent='未能退出，请检查网络后重试。';
+    }
   }
   function search(){
     if(!data||modal.open)return;
@@ -702,6 +854,12 @@
     }
     const d=b.dataset;
     if(b.disabled)return;
+    if(remote){
+      if(b.id==='refresh'||Object.hasOwn(d,'refreshOptions'))return refreshOptions();
+      if(Object.hasOwn(d,'sync')||Object.hasOwn(d,'read')){modal.close();return load(Object.hasOwn(d,'sync'));}
+      if(b.id==='logout'||Object.hasOwn(d,'exit'))return askLogout();
+      if(Object.hasOwn(d,'confirmExit'))return logout(b);
+    }
     if(Object.hasOwn(d,'cancelRead')){cancelRead?.();return;}
     if(d.page)return navigate(d.page);
     if(b.id==='refresh'||Object.hasOwn(d,'retry'))return load();
@@ -715,6 +873,7 @@
     if(b.id==='finder')return search();
     if(Object.hasOwn(d,'close'))return modal.close();
     if(!data)return;
+    if(d.period)return selectPeriod(b);
     if(d.days&&shown.day!==Number(d.days)){shown.day=Number(d.days);updateGraph('[data-days="'+d.days+'"]');}
     if(d.sample!=null){
       const active=b.getAttribute('aria-pressed')==='true';
@@ -759,6 +918,11 @@
       if(document.body.classList.contains('drawer'))drawer(false,true);
       clearSample();
       if(event.target.hasAttribute?.('data-sample'))event.target.blur();
+    }else if(event.target.hasAttribute?.('data-period') && ['ArrowLeft','ArrowRight'].includes(event.key)){
+      event.preventDefault();
+      const options=$$('[data-period]');
+      const next=options[(options.indexOf(event.target)+(event.key==='ArrowLeft'?-1:1)+options.length)%options.length];
+      next.focus();selectPeriod(next);
     }else if(event.target.hasAttribute?.('data-sample') && ['ArrowLeft','ArrowRight'].includes(event.key)){
       event.preventDefault();
       const buttons=$$('.sample');
@@ -783,6 +947,27 @@
   tablet.addEventListener('change',()=>drawer(false));
   window.addEventListener('hashchange',()=>{
     if(new URLSearchParams(location.hash.slice(1)).has('key')){obtainKey();load();}
+  });
+  if(remote){
+    try{
+      channel=new BroadcastChannel('stardust-session');
+      channel.onmessage=e=>{if(e.data==='logout')leave();};
+    }catch{}
+    addEventListener('pagehide',()=>{document.documentElement.classList.add('covered');});
+    addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
+    document.addEventListener('visibilitychange',async()=>{
+      if(document.hidden||leaving)return;
+      try{
+        const res=await fetch('/session',{method:'HEAD',mode:'same-origin',credentials:'same-origin',
+          cache:'no-store',redirect:'error',signal:AbortSignal.timeout(9000)});
+        if([401,403].includes(res.status))leave();
+      }catch{}
+    });
+  }
+  try{history.scrollRestoration='manual';}catch{}
+  addEventListener('popstate',event=>{
+    if($('#appearanceDialog')?.open)$('#appearanceDialog').close();
+    if(data)navigate(historyPage(),event.state?.top??0);
   });
   obtainKey();buildNav();load();
   /* actions */

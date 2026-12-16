@@ -47,6 +47,7 @@ secrets/
 *.html
 !preview/index.html
 !lab/index.html
+!deploy/remote/login.html
 coverage/
 .DS_Store
 Thumbs.db

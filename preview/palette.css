@@ -280,3 +280,209 @@ body:has(#appearanceDialog.peek[open]) #bottom{visibility:hidden}
 }
 @media(prefers-reduced-motion:reduce){.look-art button .thumb{transition:none}}
 :root.still .look-art button .thumb{transition:none}
+
+/* The console is the default surface. The older illustrated layout is opt-in. */
+:root[data-palette][data-solid=false]{
+  --paper-glass:color-mix(in srgb,var(--paper) var(--frost-fill,53%),transparent);
+  --pane:var(--paper-glass);
+  --lift:color-mix(in srgb,var(--paper) calc(var(--frost-fill,53%) * .48 + 45%),transparent);
+  --tile:blur(var(--frost-radius,23px)) saturate(143%);
+  --glass:blur(calc(var(--frost-radius,23px) + 6px)) saturate(152%);
+  --glint:#ffffffec;--edge:#ffffff9c;
+  --shadow:inset 0 1.2px 1px var(--glint),inset 0 -1px 3px #ffffff73,0 3px 6px #30345605,0 14px 30px -19px color-mix(in srgb,var(--shade) 28%,transparent);
+  --float:inset 0 1px 1px var(--glint),inset 0 -1px 4px #ffffff42,0 4px 8px -4px #31378a0e,0 15px 39px -16px color-mix(in srgb,var(--shade) 30%,transparent);
+}
+:root[data-theme=dark][data-solid=false]{
+  --edge:#ffffff25;--glint:#ffffff38;
+  --shadow:inset 0 1.2px 1px var(--glint),inset 0 -1px 3px #ffffff0d,0 9px 30px -13px #08052260;
+  --float:inset 0 1px 1px #fff4,inset 0 -1px 4px #ffffff0d,0 16px 40px -14px #05052275
+}
+:root[data-palette][data-solid=false] body::before{
+  background:
+    radial-gradient(ellipse 54% 64% at 1% 21%,color-mix(in srgb,var(--base) 35%,transparent),transparent 91%),
+    radial-gradient(ellipse 55% 69% at 92% -7%,color-mix(in srgb,var(--sky-middle) 57%,transparent),transparent 89%),
+    radial-gradient(ellipse 50% 49% at 25% 106%,color-mix(in srgb,var(--light) 60%,transparent),transparent 100%),
+    radial-gradient(ellipse 69% 72% at 96% 85%,color-mix(in srgb,var(--reflection) 30%,transparent),transparent 86%),
+    linear-gradient(145deg,var(--sky),var(--paper) 40%,var(--sky));
+}
+:root[data-palette][data-solid=false] body::after{
+  background:
+    radial-gradient(ellipse 79% 70% at 84% -24%,transparent 72%,#fff3 85%,#ffffff7a 85.5%,transparent 87%,color-mix(in srgb,var(--reflection) 12%,transparent) 89%,transparent 96%),
+    radial-gradient(ellipse 70% 75% at -4% 96%,color-mix(in srgb,var(--reflection) 18%,transparent),transparent 80%,#fff7 91%,transparent 94%),
+    radial-gradient(ellipse 42% 46% at 78% 64%,color-mix(in srgb,var(--sky-low) 45%,transparent),transparent 89%);
+}
+:root[data-theme=dark][data-solid=false] body::before{
+  background:radial-gradient(ellipse 69% 60% at 4% 14%,color-mix(in srgb,var(--base) 48%,var(--night)),transparent 85%),
+    radial-gradient(ellipse 55% 79% at 98% 65%,color-mix(in srgb,var(--reflection) 34%,var(--night)),transparent 92%),
+    radial-gradient(ellipse 68% 59% at 44% 106%,var(--shade),transparent 91%),var(--night)
+}
+:root[data-theme=dark][data-solid=false] body::after{opacity:.18}
+:root[data-solid=false] :is(.panel,.portal-hero,#rail,#bottom,dialog){-webkit-backdrop-filter:var(--tile)}
+:root[data-solid=false] :is(#rail,#bottom,dialog){
+  backdrop-filter:var(--glass);-webkit-backdrop-filter:var(--glass);
+  background:linear-gradient(135deg,color-mix(in srgb,var(--lift) 91%,var(--glint)),var(--lift) 43%,color-mix(in srgb,var(--lift) 75%,var(--pane)));
+}
+:root[data-solid=false] #page .panel{
+  background:linear-gradient(142deg,color-mix(in srgb,var(--pane) 80%,var(--glint)),var(--pane) 49%,color-mix(in srgb,var(--pane) 86%,var(--soft)));
+  border-color:var(--edge);box-shadow:var(--shadow);backdrop-filter:var(--tile)
+}
+:root[data-solid=false] #page .stat::before{
+  background:radial-gradient(ellipse 86% 130% at 99% 110%,color-mix(in srgb,var(--color) 17%,transparent),transparent 90%)
+}
+:root[data-solid=false] :is(.flair,.large-icon){box-shadow:inset 0 1px 2px var(--glint),0 3px 9px color-mix(in srgb,var(--color) 10%,transparent)}
+:root[data-solid=false] :is(.nav-lens,.theme-knob,.choice[aria-pressed=true]){
+  box-shadow:inset 0 1px 1px var(--glint),0 3px 8px color-mix(in srgb,var(--shade) 8%,transparent);
+}
+:root[data-solid=false] #bottom .nav-lens{
+  background:linear-gradient(140deg,color-mix(in srgb,var(--tint-strong) 50%,var(--pane)),var(--tint-strong));
+  box-shadow:inset 1px 1px 2px var(--glint),inset -1px -1px 4px var(--edge),0 2px 7px var(--soft)
+}
+:root[data-illustrations=false] :is(.cover-art,.hero .panorama,.about-scene,.hero .twinkle,.cabin-view){display:none!important}
+:root[data-illustrations=false] #page .portal-hero{
+  min-height:auto;height:auto;padding:clamp(19px,1.75vw,29px) clamp(20px,2vw,32px);
+  align-items:center;border-radius:var(--rad);
+  background:linear-gradient(120deg,var(--lift),var(--pane) 60%,var(--tint));
+  backdrop-filter:var(--tile);box-shadow:var(--shadow);
+}
+:root[data-illustrations=false] #page .portal-hero::before{
+  background:radial-gradient(ellipse 62% 136% at 82% 112%,color-mix(in srgb,var(--reflection) 18%,transparent),transparent);
+}
+:root[data-illustrations=false][data-solid=true] #page .portal-hero{background:var(--paper)}
+:root[data-illustrations=false][data-solid=true] #page .portal-hero::before{display:none}
+:root[data-illustrations=false] #page .portal-hero::after{box-shadow:none;pointer-events:none}
+:root[data-illustrations=false] #page .portal-hero .hero-copy{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto auto auto;
+  gap:4px 22px;align-items:center;margin:0;padding:0;max-width:none;width:100%
+}
+:root[data-illustrations=false] #page .portal-hero :is(h2,p,.eyebrow){grid-column:1;margin:0;min-width:0}
+:root[data-illustrations=false] #page .portal-hero h2{font-size:clamp(23px,1.9vw,33px);color:var(--ink);line-height:1.4;letter-spacing:-.025em}
+:root[data-illustrations=false] #page .portal-hero .eyebrow{font-size:10.5px;letter-spacing:.16em;color:var(--blue);font-weight:650}
+:root[data-illustrations=false] #page .portal-hero :is(.hero-actions,.lab-shortcuts){
+  grid-column:2;grid-row:1/-1;margin:0;align-self:center;align-items:center;justify-content:flex-end;gap:9px
+}
+:root[data-illustrations=false] #page .portal-hero .secondary{background:var(--lift);box-shadow:var(--shadow)}
+:root[data-illustrations=true][data-remote] .portal-hero .optional-hero{display:none}
+:root[data-illustrations=false] [data-value=gemini]{--swatch:#7553db;--accent2:#919aff}
+:root[data-illustrations=false] [data-value=kimi]{--swatch:#526ba8;--accent2:#adceda}
+:root[data-illustrations=false] [data-value=claude]{--swatch:#d07143;--accent2:#ffc074}
+:root[data-illustrations=false] [data-value=qwen]{--swatch:#345ec0;--accent2:#72d7db}
+:root[data-illustrations=false] [data-value=glm]{--swatch:#42615a;--accent2:#8bc5b4}
+:root[data-illustrations=false] [data-value=grok]{--swatch:#942c54;--accent2:#edb867}
+:root[data-illustrations=false] [data-value=minimax]{--swatch:#ce3f75;--accent2:#ff9677}
+:root[data-illustrations=false] [data-value=none]{--swatch:#4389e0;--accent2:#7fe1ef}
+:root[data-illustrations=false] #appearanceDialog .look-art .thumb{
+  width:100%;height:36px;aspect-ratio:auto;overflow:hidden;
+  background:linear-gradient(132deg,var(--swatch),var(--accent2));
+  box-shadow:inset 0 1px 2px #fff6,inset 0 0 0 1px #ffffff30;
+}
+:root[data-illustrations=false] #appearanceDialog .thumb::before{display:none}
+.frost-control{display:grid;gap:2px;margin:18px 2px 8px;font-size:13px;font-weight:650;color:var(--ink)}
+.frost-control span{display:flex;align-items:center;justify-content:space-between;gap:5px}
+.frost-control output{font-variant-numeric:tabular-nums;color:var(--blue)}
+.frost-control small{font-size:11px;color:var(--muted);font-weight:500}
+#frost{width:100%;height:32px;border-radius:10px;margin:0;accent-color:var(--core);cursor:pointer;touch-action:pan-y}
+#frost:disabled{cursor:default}
+.frost-control:has(:disabled){opacity:.72}
+.overview{display:grid;min-width:0;gap:clamp(11px,1vw,15px)}
+.period-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.period-head h2{font-size:15px;display:flex;align-items:center;gap:8px;margin:0;padding-left:3px;font-weight:640;font-variant-numeric:tabular-nums}
+.period-head h2 .i{color:var(--blue)}
+.period-head .periods{position:relative;isolation:isolate;display:grid;grid-template-columns:repeat(4,1fr);gap:0;border-radius:16px;padding:4px;border:1px solid var(--edge);background:var(--soft);backdrop-filter:var(--tile);box-shadow:inset 0 1px 2px #00000008}
+.period-head .periods:before{
+  box-sizing:border-box;
+  position:absolute;content:"";top:4px;bottom:4px;left:4px;width:calc((100% - 8px)/4);
+  border:1px solid var(--edge);border-radius:12px;box-shadow:var(--shadow);background:var(--lift);z-index:-1;
+  transform:translateX(calc(100% * var(--slot)));transition:transform .37s var(--spring)
+}
+:root .period-head .periods button{min-height:31px;min-width:68px;margin:0;background:transparent;box-shadow:none;border:none;border-radius:12px;z-index:1}
+.period-head [aria-pressed=true]{color:var(--deep);font-weight:700}
+.highlights .stat{container-type:inline-size}
+.spark{position:absolute;right:8%;bottom:26%;width:32%;max-width:109px;color:var(--color);pointer-events:none}
+@container (max-width:154px){.spark{width:28%;bottom:32%;right:7%}}
+@container (max-width:220px){.stat>strong[style*="digits:6"]~.spark,.stat>strong[style*="digits:7"]~.spark{display:none}}
+.location-pane{display:grid;grid-template-columns:1fr auto;grid-template-rows:1fr auto;align-items:center;gap:12px}
+.location-title,.location-detail,.local-clocks{display:flex;align-items:center;gap:14px}
+.location-title h2{font-size:24px;margin:3px 0 0}
+.location-title p,.location-detail,.local-clock time{font-size:13px;color:var(--muted);margin:0}
+.location-detail{grid-column:1;gap:7px}
+.location-title .large-icon{margin:0}
+.local-clocks{grid-column:2;grid-row:1/3;gap:10px}
+.local-clock{background:var(--pane);border:1px solid var(--edge);padding:14px 24px;display:grid;gap:3px;border-radius:18px;box-shadow:var(--shadow)}
+.local-clock span{font-size:13px;font-weight:600;color:var(--blue)}
+.local-clock strong{font-variant-numeric:tabular-nums;font-size:28px;line-height:1.26;letter-spacing:-.02em}
+.covered body{visibility:hidden}
+.sync-list{display:grid;gap:10px;margin-block:22px 16px}
+.sync-list button{
+  color:var(--blue);background:var(--pane);border:1px solid var(--edge);box-shadow:var(--shadow);border-radius:18px;
+  text-align:left;padding:15px;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:13px
+}
+.sync-list button:first-child{background:linear-gradient(135deg,var(--button),var(--tail));color:white}
+.sync-list button strong,.sync-list button small{display:block;color:inherit}
+.sync-list button strong{font-size:15px}
+.sync-list button small{font-size:12px;font-weight:400;margin-top:4px}
+.sync-list button:not(:first-child) small{color:var(--sub)}
+.refresh-box h2{margin-block:3px}
+.refresh-box p{margin-block:6px 0}
+.session-actions{margin-top:17px;display:flex;flex-wrap:wrap;gap:10px}
+.session-actions button{display:flex;align-items:center;gap:7px;padding:9px 15px;min-height:42px}
+.syncing{position:fixed;bottom:28px;left:50%;translate:-50% 0;display:flex;align-items:center;gap:9px;padding:13px 21px;background:var(--lift);color:var(--ink);border:1px solid var(--edge);border-radius:24px;box-shadow:var(--float);backdrop-filter:var(--glass);font-size:13px;white-space:nowrap;z-index:10}
+.syncing svg{animation:round-trip .98s linear infinite}
+@keyframes round-trip{to{transform:rotate(1turn)}}
+@media(max-width:1140px){
+  [data-remote] #page .portal-hero .optional-hero{display:none}
+}
+@media(max-width:980px){
+  [data-remote] #page .portal-hero [data-page=memory]{display:none}
+  :root[data-illustrations=false] #page .portal-hero .optional-hero{display:none}
+}
+@media(max-width:800px){
+  .syncing{bottom:calc(91px + env(safe-area-inset-bottom))}
+  .period-head .periods{padding-block:3px}
+  :root .period-head .periods button{min-width:55px;min-height:35px}
+}
+@media(max-width:660px){
+  :root[data-illustrations=false] #page .portal-hero{padding:18px 19px;min-height:auto}
+  :root[data-illustrations=false] #page .portal-hero .hero-copy{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
+  :root[data-illustrations=false] #page .portal-hero :is(.hero-actions,.lab-shortcuts){margin-top:9px;align-self:stretch;justify-content:flex-start;gap:8px}
+  :root[data-illustrations=false] #page .portal-hero .hero-actions button{min-height:38px;border-radius:14px;font-size:13px;padding:9px 15px}
+  .location-pane{grid-template-columns:1fr;gap:15px}
+  .local-clocks{grid-column:1;grid-row:3;display:grid;grid-template-columns:1fr 1fr}
+  .local-clock{padding:12px 16px}
+}
+@media(max-width:550px){
+  .period-head{gap:5px}
+  .period-head h2{font-size:12px;padding:0;gap:6px}
+  :root .period-head .periods button{font-size:12px;min-width:0;padding-inline:8px}
+  [data-remote] #page .portal-hero .hero-actions button{gap:6px}
+  #dialog:has(.refresh-box){width:min(100%,490px);margin:auto auto 0;border-radius:26px 26px 0 0;padding:24px 20px calc(24px + env(safe-area-inset-bottom));border-bottom:0}
+}
+@media(max-width:420px){
+  .period-head h2{display:none}
+  .period-head .periods{width:100%;padding-block:4px}
+  :root .period-head .periods button{min-height:33px}
+  .period-head:has([data-period=latest][aria-pressed=true]) h2,
+  .period-head:has([data-period=previous][aria-pressed=true]) h2,
+  .period-head:has([data-period=week][aria-pressed=true]) h2{display:flex;order:2;margin-top:6px}
+  #page .portal-hero .hero-actions{width:100%}
+  :root[data-illustrations=false] #page .portal-hero .hero-actions button{flex:1 1 auto}
+  [data-remote] #head .tools{gap:5px}
+}
+@media(max-width:355px){
+  :root[data-illustrations=false] #page .portal-hero{padding:15px}
+  :root[data-illustrations=false] #page .portal-hero .hero-actions button{padding-inline:11px}
+  .sync-list button{padding:12px;gap:8px}
+  .local-clock{padding:11px}
+  .syncing{padding-inline:15px}
+}
+@media (prefers-reduced-motion:reduce){
+  .periods::before,.syncing svg{animation:none!important;transition:none!important}
+}
+.still .periods::before,.still .syncing svg{animation:none!important;transition:none!important}
+@media(forced-colors:active){
+  .periods [aria-pressed=true]{outline:2px solid Highlight}
+  .periods::before{display:none}
+}
+@media print{.session-actions,.syncing,#logout{display:none}}
+@media(forced-colors:active){
+  :root[data-solid=false] :is(#page .panel,#rail,#bottom,dialog,#page .portal-hero){background:Canvas;backdrop-filter:none}
+}

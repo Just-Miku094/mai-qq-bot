@@ -1,0 +1,78 @@
+'use strict';
+(()=>{
+  const root=document.documentElement;
+  const $=q=>document.querySelector(q);
+  const preferred=matchMedia('(prefers-color-scheme: dark)').matches;
+  let art='gemini',dark=preferred;
+  try{
+    if(location.hash)history.replaceState(null,'',location.pathname);
+    const saved=JSON.parse(localStorage.getItem('stardust-appearance-v1'));
+    if(['gemini','kimi','claude','qwen','glm','grok','minimax','none'].includes(saved?.art))art=saved.art;
+    if(['light','dark'].includes(saved?.mode))dark=saved.mode==='dark';
+    if(saved?.solid===true)root.classList.add('solid');
+    if(Number.isInteger(saved?.frost)&&saved.frost>=0&&saved.frost<=100)root.style.setProperty('--fill',(30+saved.frost*.5)+'%');
+    if(localStorage.getItem('stardust-motion')==='off')root.classList.add('still');
+  }catch{}
+  root.dataset.theme=dark?'dark':'light';
+  root.dataset.art=art;
+  $('meta[name=theme-color]').content=dark?'#151931':'#e9e5ff';
+  const field=$('#code'),show=$('#reveal'),button=$('#enter'),hint=$('#feedback');
+  button.disabled=false;
+  function reveal(on){
+    field.type=on?'text':'password';
+    show.setAttribute('aria-pressed',on);
+    show.setAttribute('aria-label',on?'隐藏口令':'显示口令');
+  }
+  show.addEventListener('click',()=>{reveal(field.type==='password');field.focus({preventScroll:true});});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)reveal(false);});
+  addEventListener('pagehide',()=>{reveal(false);field.value='';});
+  addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
+  field.addEventListener('input',()=>field.removeAttribute('aria-invalid'));
+  $('form').addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(button.disabled)return;
+    reveal(false);
+    button.disabled=true;
+    button.setAttribute('aria-busy','true');
+    $('#enter span').textContent='正在验证';
+    hint.classList.remove('warn');
+    hint.textContent='正在连接主机…';
+    const control=new AbortController();
+    const timer=setTimeout(()=>control.abort(),12_000);
+    let accepted=false;
+    try{
+      const res=await fetch('/session',{method:'POST',credentials:'same-origin',mode:'same-origin',
+        redirect:'error',cache:'no-store',signal:control.signal,
+        headers:{'Content-Type':'application/json','X-Stardust-Intent':'console'},
+        body:JSON.stringify({code:field.value.trim(),stay:$('#stay').checked})});
+      if(res.status===204){
+        field.value='';
+        const check=await fetch('/session',{method:'HEAD',credentials:'same-origin',mode:'same-origin',
+          redirect:'error',cache:'no-store',signal:control.signal});
+        if(check.status!==204){hint.textContent='请允许此站点使用 Cookie 后再登录。';return;}
+        accepted=true;
+        hint.textContent='验证成功，正在打开控制台。';
+        document.body.classList.add('welcome');
+        location.replace('/');
+        return;
+      }
+      if(res.status===429){
+        const secs=Math.max(1,Number(res.headers.get('Retry-After'))||60);
+        hint.textContent='尝试次数较多，请在 '+secs+' 秒后重试。';
+      }else if(res.status===401||res.status===400){
+        hint.textContent='口令不匹配，请核对访问卡，重新输入。';
+        field.setAttribute('aria-invalid','true');
+        field.focus();field.select();
+      }else hint.textContent='暂时无法登录，请重新打开访问卡上的网址。';
+    }catch{hint.textContent='主机没有响应，请检查网络后重试。';}
+    finally{
+      clearTimeout(timer);
+      if(!accepted){
+        button.disabled=false;
+        button.removeAttribute('aria-busy');
+        $('#enter span').textContent='进入星尘';
+        hint.classList.add('warn');
+      }
+    }
+  });
+})();

@@ -1,0 +1,102 @@
+import { createServer, createConnection } from 'node:net';
+import { chmodSync, lstatSync, unlinkSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { isAbsolute } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { secureRead } from '../../preview/http.mjs';
+import { decodeReport, MAX_REPORT } from '../../preview/shape.mjs';
+
+const exec=promisify(execFile);
+
+// Two one-byte requests over a private Unix socket. No paths, headers,
+// arguments, output from a command or browser credentials cross this boundary.
+export function snapshotBridge({read,publish,clock=Date.now}){
+  let next=0,updating=false,last;
+  function checked(){
+    const value=decodeReport(read());
+    const body=Buffer.from(JSON.stringify(value));
+    if(value.demo||last&&(value.format<last.format||value.at<last.at||
+        (value.at===last.at&&!last.body.equals(body))))
+      throw new Error('Unexpected snapshot');
+    last={at:value.at,format:value.format,body};
+    return body;
+  }
+  checked();
+  async function respond(action){
+    if(action===0)return checked();
+    if(action!==1||!publish)throw new Error('Unknown operation');
+    if(updating||clock()<next)return Buffer.from('B');
+    next=clock()+60_000;
+    updating=true;
+    try{
+      const before=checked();
+      await publish();
+      const result=checked();
+      if(before.equals(result))throw new Error('Snapshot did not advance');
+      return result;
+    }finally{updating=false;}
+  }
+  const server=createServer({allowHalfOpen:true},socket=>{
+    let action;
+    socket.on('error',()=>socket.destroy());
+    socket.setTimeout(3000,()=>socket.destroy());
+    socket.on('data',chunk=>{
+      if(action!==undefined||chunk.length!==1||chunk[0]>1)return socket.destroy();
+      action=chunk[0];
+    });
+    socket.on('end',async()=>{
+      if(socket.destroyed||action===undefined)return socket.destroy();
+      socket.setTimeout(0);
+      try{socket.end(await respond(action));}
+      catch{socket.end('E');}
+    });
+  });
+  server.maxConnections=12;
+  return server;
+}
+
+export function requestSnapshot(socketPath,update=false){
+  return new Promise((resolve,reject)=>{
+    const client=createConnection(socketPath);
+    let size=0;
+    const chunks=[];
+    const fail=()=>{client.destroy();reject(new Error('Snapshot unavailable'));};
+    client.setTimeout(update?135_000:4500,fail);
+    client.on('error',fail);
+    client.on('connect',()=>client.end(Buffer.of(update?1:0)));
+    client.on('data',chunk=>{
+      size+=chunk.length;
+      if(size>MAX_REPORT)return fail();
+      chunks.push(chunk);
+    });
+    client.on('end',()=>{
+      const body=Buffer.concat(chunks);
+      if(body.equals(Buffer.from('B')))return reject(Object.assign(new Error('Busy'),{code:'BUSY'}));
+      try{
+        if(decodeReport(body).demo)return fail();
+        resolve(body);
+      }catch{fail();}
+    });
+  });
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+  const {STARDUST_REPORT:report,STARDUST_SOCKET:path,STARDUST_PUBLISH:program}=process.env;
+  process.umask(0o077);
+  try{
+    if(!isAbsolute(report)||!isAbsolute(path)||(program&&!isAbsolute(program)))throw new Error();
+    const old=lstatSync(path,{throwIfNoEntry:false});
+    if(old){
+      if(!old.isSocket()||old.uid!==process.getuid())throw new Error();
+      unlinkSync(path);
+    }
+    const bridge=snapshotBridge({read:()=>secureRead(report,MAX_REPORT,true),
+      publish:program?()=>exec(program,[],{timeout:125_000,maxBuffer:4096,windowsHide:true}):undefined});
+    bridge.on('error',()=>{console.error('Snapshot bridge unavailable');process.exitCode=1;});
+    bridge.listen(path,()=>chmodSync(path,0o660));
+    const stop=()=>bridge.close();
+    process.once('SIGTERM',stop);
+    process.once('SIGINT',stop);
+  }catch{console.error('Snapshot bridge unavailable');process.exitCode=1;}
+}

@@ -11,7 +11,7 @@
   const opaqueOS=media('(prefers-reduced-transparency: reduce)');
   const mobile=media('(max-width: 800px)');
   const narrow=media('(max-width: 1000px)');
-  const defaults={mode:'system',accent:'auto',art:'gemini',sound:false,solid:null,wide:false};
+  const defaults={mode:'system',accent:'auto',art:'gemini',sound:false,solid:root.dataset.remote==='true'?false:null,wide:false,illustrations:false,frost:46};
   const themes={
     gemini:'星辉紫',kimi:'月光银',claude:'琥珀橙',qwen:'青花蓝',
     glm:'墨玉灰',grok:'酒红金',minimax:'珊瑚粉',none:'海风蓝'
@@ -30,7 +30,7 @@
   const captions={
     mode:{light:'浅色',system:'跟随系统',dark:'深色'},
     accent:{auto:'自动',breeze:'海蓝',iris:'鸢尾',tide:'松石',rose:'蔷薇'},
-    art:{gemini:'Gemini',kimi:'Kimi',claude:'Claude',qwen:'Qwen',glm:'GLM',grok:'Grok',minimax:'MiniMax',none:'纯风景'}
+    art:{gemini:'Gemini',kimi:'Kimi',claude:'Claude',qwen:'Qwen',glm:'GLM',grok:'Grok',minimax:'MiniMax',none:'海风'}
   };
   const icons={
     back:'M15 5 8 12l7 7',
@@ -56,6 +56,7 @@
       const saved=JSON.parse(localStorage.getItem(tag));
       for(const [k,value] of Object.entries(defaults)){
         const v=saved?.[k];
+        if(k==='frost'){if(Number.isInteger(v)&&v>=0&&v<=100)p.frost=v;continue;}
         if(typeof value==='string'?typeof v==='string'&&Object.hasOwn(captions[k],v):typeof v==='boolean')p[k]=v;
       }
       // Earlier builds wrote "breeze" even when only the light switch was used.
@@ -65,10 +66,18 @@
   const write=()=>{try{localStorage.setItem(tag,JSON.stringify({...p,edition:2}));}catch{}};
   const dark=()=>p.mode==='dark'||p.mode==='system'&&darkOS.matches;
   const motion=()=>!stillOS.matches&&!root.classList.contains('still');
+  function frost(){
+    root.style.setProperty('--frost-fill',(30+p.frost*.5)+'%');
+    root.style.setProperty('--frost-radius',(12+p.frost*.25)+'px');
+    root.style.setProperty('--frost-position',p.frost+'%');
+    if(get('frostLevel'))get('frostLevel').textContent=p.frost+'%';
+  }
   const prefs=()=>{
     root.dataset.accent=p.accent;
     root.dataset.palette=p.accent==='auto'?p.art:p.accent;
     root.dataset.art=p.art;
+    root.dataset.illustrations=String(p.illustrations);
+    frost();
     root.dataset.solid=String(p.solid??opaqueOS.matches);
     root.dataset.rail=p.wide?'wide':'compact';
   };
@@ -102,12 +111,14 @@
   const option=(key,icon,title,desc)=>'<button type="button" class="look-line" role="switch" data-pref="'+key+'">'+
     glyph(icon,18)+'<span>'+title+'<small>'+desc+'</small></span><span class="switch" aria-hidden="true"></span></button>';
   panel.innerHTML='<header><h2 id="look-title">外观与交互</h2><span class="theme-sample"><i aria-hidden="true"></i><span id="paletteName" role="status"></span></span><button type="button" class="icon-btn" id="designClose" aria-label="关闭外观设置">'+glyph('close')+'</button></header>'+
-    '<div class="look-scroll">'+section('mode','明暗模式')+section('art','封面形象')+
-    '<p class="look-explain">只更换外观，机器人角色和模型保持不变。</p>'+
-    section('accent','全局配色')+'<p class="look-explain" id="paletteHint"></p>'+
+    '<div class="look-scroll">'+section('mode','明暗模式')+section('art','主题')+
+    '<label class="frost-control" for="frost"><span>磨砂强度 <output id="frostLevel" for="frost"></output></span>'+
+    '<input type="range" id="frost" min="0" max="100" step="1"><span><small>通透</small><small>柔雾</small></span></label>'+
+    section('accent','强调色')+'<p class="look-explain" id="paletteHint"></p>'+
     '<div class="look-options">'+option('motion','motion','界面动效','液体换肤、切页和状态反馈')+
       option('sound','music','换肤水声','使用本机合成音效，不消耗语音额度')+
       option('solid','glass','降低透明度','增强卡片与背景的对比')+
+      option('illustrations','view','显示旧版插画','在总览和生活模拟中显示原有封面')+
       option('wide','wide','展开侧栏','宽屏显示完整页面名称')+'</div>'+
     '<details class="art-credit"><summary>插画署名与许可</summary>'+
       '<p>海岸由本项目绘制。Gemini、Kimi、Claude、Qwen、GLM、Grok 娘原作为 ZipZipPipe（胖次狐）。MiniMax 娘科幻导播形态原作为 @甶丶（Pixiv 72492206）。设定图由 lmy414 补全，选用已裁切、去背及压缩版本。</p>'+
@@ -117,11 +128,15 @@
     '<button type="button" id="lookPreview">'+glyph('view',17)+'预览效果</button>'+
     '<button type="button" class="primary" id="lookDone">完成</button></footer>'+
     '<div class="preview-tools"><button type="button" id="lookBack" title="返回外观设置" aria-label="返回外观设置">'+glyph('brushes')+'</button>'+
-    '<button type="button" data-slide="-1" aria-label="上一张封面">'+glyph('back')+'</button>'+
+    '<button type="button" data-slide="-1" aria-label="上一个主题">'+glyph('back')+'</button>'+
     '<span id="coverLabel" role="status" aria-live="polite" aria-atomic="true"></span>'+
-    '<button type="button" data-slide="1" aria-label="下一张封面">'+glyph('next')+'</button>'+
+    '<button type="button" data-slide="1" aria-label="下一个主题">'+glyph('next')+'</button>'+
     '<button type="button" id="lookDay"></button><button type="button" id="lookFinish" class="primary">完成</button></div>';
   document.body.append(panel);
+  get('frost').addEventListener('input',e=>{
+    p.frost=e.currentTarget.valueAsNumber;
+    frost();write();
+  });
   function art(){
     const target=document.querySelector('.portal-hero .cover-art');
     if(!target||target.dataset.decoration===p.art)return;
@@ -134,7 +149,7 @@
         path.setAttribute('d',d);return path;
       }));
     }
-    if(motion()&&target.animate&&p.art!=='none'){
+    if(p.illustrations&&motion()&&target.animate&&p.art!=='none'){
       target.getAnimations?.().forEach(a=>a.cancel());
       target.animate([{opacity:0},{opacity:1}],{duration:260,easing:'ease-out'});
     }
@@ -151,7 +166,11 @@
       title.textContent=captions.art[p.art];hint.textContent=colorName;
       caption.replaceChildren(title,hint);
     }
-    get('paletteHint').textContent=auto?'配色随封面自动切换，整个控制台同步更新。':'已固定配色。选「自动」可跟随封面。';
+    get('paletteHint').textContent=auto?'强调色跟随主题。外观不会改变机器人或模型。':'已固定强调色。选择「自动」可恢复主题配色。';
+    get('frost').value=String(p.frost);
+    get('frost').disabled=root.dataset.solid==='true';
+    if(get('frost').disabled)get('frostLevel').textContent='已降低透明度';
+    else get('frostLevel').textContent=p.frost+'%';
     const switchName=isDark?'切换到浅色':'切换到深色';
     const day=get('lookDay');
     if(day.title!==switchName){
@@ -277,7 +296,7 @@
       motionButton.click();
     }else if(target.dataset.pref==='solid'){
       p.solid=root.dataset.solid!=='true';
-    }else if(['sound','wide'].includes(target.dataset.pref)){
+    }else if(['sound','wide','illustrations'].includes(target.dataset.pref)){
       const k=target.dataset.pref;p[k]=!p[k];
     }else return;
     apply();
