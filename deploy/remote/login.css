@@ -92,6 +92,10 @@ label{font-size:14px;font-weight:600}
   .note{margin-top:8px;min-height:16px}
 }
 @keyframes arrive{from{opacity:.2;transform:translateY(14px) scale(.987)}}
+@media(prefers-reduced-motion:no-preference){
+  :root:not(.still) .welcome main{animation:confirm .38s var(--ease) both}
+  @keyframes confirm{from{transform:scale(1)}50%{transform:scale(.985)}to{transform:scale(1)}}
+}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .still *{animation:none!important;transition:none!important}
 @media(forced-colors:active){main{background:Canvas;backdrop-filter:none}#enter{border:1px solid ButtonText}}

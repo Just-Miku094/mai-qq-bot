@@ -200,13 +200,27 @@
     if(meta)meta.content=getComputedStyle(root).backgroundColor;
     if(changed){
       const scene=document.querySelector('.portal-hero .panorama');
-      if(scene)scene.innerHTML=window.drawStardustCoast('daylight');
+      if(scene&&p.illustrations)scene.innerHTML=window.drawStardustCoast('daylight');
     }
     controls();
   };
+  let railTimer;
   function apply(){
     window.StardustPour?.cancel();
+    const changedCover=root.dataset.illustrations!==String(p.illustrations);
+    if(motion()&&!narrow.matches&&root.dataset.rail!==(p.wide?'wide':'compact')){
+      clearTimeout(railTimer);
+      root.classList.add('rail-changing');
+      railTimer=setTimeout(()=>root.classList.remove('rail-changing'),470);
+    }
     prefs();art();setTheme(dark());write();
+    if(changedCover){
+      for(const el of document.querySelectorAll('.hero .panorama')){
+        const time=el.closest('.cabin-view')?
+          ['morning','evening','night'].find(key=>el.parentElement.classList.contains(key)):'daylight';
+        el.innerHTML=p.illustrations?window.drawStardustCoast(time):'';
+      }
+    }
   }
   function pour(){
     window.StardustPour?.cancel();

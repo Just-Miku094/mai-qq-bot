@@ -115,7 +115,7 @@ button,a,input,select,textarea{-webkit-tap-highlight-color:transparent}
 button{touch-action:manipulation}
 button:not(:disabled):active{transform:scale(.968)}
 button:disabled{opacity:.6}
-#work{width:calc(100% - var(--rail));margin-left:var(--rail);transition:width .4s var(--ease),margin-left .4s var(--ease)}
+#work{width:calc(100% - var(--rail));margin-left:var(--rail)}
 #head,#foot,#page{max-width:1500px}
 #head{
   position:sticky;top:0;z-index:3;height:var(--head);gap:13px;isolation:isolate;
@@ -164,7 +164,10 @@ button:disabled{opacity:.6}
   background:linear-gradient(149deg,var(--pane),color-mix(in srgb,var(--pane) 90%,transparent));
   border:1px solid var(--edge);border-radius:29px;backdrop-filter:var(--glass);
   box-shadow:var(--float);padding:18px 9px 12px;scrollbar-width:none;
-  transition:width .4s var(--ease),padding .4s var(--ease);
+}
+@media(min-width:1001px) and (prefers-reduced-motion:no-preference){
+  .rail-changing #rail{transition:width .4s var(--ease),padding .4s var(--ease)}
+  .rail-changing #work{transition:width .4s var(--ease),margin-left .4s var(--ease)}
 }
 #rail::-webkit-scrollbar{display:none}
 #rail .brand{justify-content:center;width:100%;padding:0;flex:none;min-height:40px}

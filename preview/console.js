@@ -448,7 +448,8 @@
   function scenic(cabin=false){
     const days=weekly();
     const mood=shown.time;
-    const html='<div class="panorama" aria-hidden="true">'+window.drawStardustCoast(cabin ? mood : 'daylight')+'</div>';
+    const illustrated=document.documentElement.dataset.illustrations==='true';
+    const html='<div class="panorama" aria-hidden="true">'+(illustrated?window.drawStardustCoast(cabin ? mood : 'daylight'):'')+'</div>';
     const c=data.cabin;
     const sub=cabin
       ? c? (c.paused?'小屋已暂停':'活动记录 · '+(Object.hasOwn(labels,c.activity)?labels[c.activity]:'日常活动'))+'<br>'+text(when(c.at,'Asia/Tokyo'))+'（日本时间）':'快照中没有小屋活动数据'

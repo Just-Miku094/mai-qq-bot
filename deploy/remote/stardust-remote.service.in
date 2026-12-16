@@ -12,7 +12,12 @@ Group=@WEB_USER@
 WorkingDirectory=@FRONT@
 EnvironmentFile=@SETTINGS@/edge.env
 LoadCredential=access:@SETTINGS@/access
-Environment=STARDUST_VERIFIER=%d/access
+# Some systemd versions deliver credentials through a root-owned ACL.
+# Keep the application's strict owner-only file policy in a private tmpfs.
+RuntimeDirectory=stardust-remote
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/bin/install -m 0600 %d/access /run/stardust-remote/access
+Environment=STARDUST_VERIFIER=/run/stardust-remote/access
 Environment=STARDUST_SOCKET=/run/stardust-snapshot/report.sock
 ExecStart=@RUNTIME@ --no-addons --disable-proto=throw --disallow-code-generation-from-strings @FRONT@/deploy/remote/edge.mjs
 UMask=0077

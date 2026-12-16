@@ -18,6 +18,13 @@
   $('meta[name=theme-color]').content=dark?'#151931':'#e9e5ff';
   const field=$('#code'),show=$('#reveal'),button=$('#enter'),hint=$('#feedback');
   button.disabled=false;
+  // A strict cookie may be withheld on the initial navigation from a QR
+  // scanner or an HTTP redirect. Only reuse it after a same-origin check.
+  if(document.referrer||performance.getEntriesByType('navigation')[0]?.redirectCount){
+    fetch('/session',{method:'HEAD',mode:'same-origin',credentials:'same-origin',
+      redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000)})
+      .then(r=>{if(r.status===204&&!field.value)location.replace('/');}).catch(()=>{});
+  }
   function reveal(on){
     field.type=on?'text':'password';
     show.setAttribute('aria-pressed',on);
