@@ -64,7 +64,7 @@ npm start
 | [接口适配](src/ports/README.md) | 仅使用显式注入的 QQ 协议、官方模型接口和 Fish Audio。没有个人客户端会话、自动换号、验证重试或额度探测。 |
 | [日常与提醒](src/routine/README.md) | 聊天和提醒按上海时间。江之岛小屋独立使用东京时间。[天气](src/life/README.md)可选，缺失时按离线状态推进。提醒只接受显式请求，主动联系只给出本地判断。 |
 | [用量](src/usage.mjs) | 只计本服务实际发起的请求和随响应返回的用量。无法取得的供应商余额保持未知。 |
-| [只读控制台](preview/) | 独立进程只加载四个界面文件、匿名汇总与本机预览凭据。没有指令接口、原文检索或外发入口。 |
+| [只读控制台](preview/) | 独立进程只加载允许的界面文件、匿名汇总与本机预览凭据。没有指令接口、原文检索或外发入口。 |
 
 ## 一次性迁移与核对
 
@@ -83,5 +83,11 @@ node tools/rehearse.mjs /path/to/new-snapshot
 - 正式印象文件优先，旧索引只比对。旧操作和发送状态仅存归档摘要，旧端的待发送任务、插件、账号登录状态、服务凭据和附件链接不会变成新的可执行工作。表情目录与可用图片分开，缺少真实字节时无法发送。
 - 迁移目录中的 `stardust.sqlite` 为敏感数据。仅 `overview.json` 通过闭合字段检查后可交给预览。演练只处理内部结构，临时工作库无 QQ 绑定，结束后移除。它不能证明真实模型语气、语音质量或投递可靠性。
 - 新的汇总格式增加匿名互动变化、快照前一小时的语音调用次数、限流记录、旧版时间与支出限制和实际迁入的表情文件数。格式 1 收据仍可验证。演练还会在临时副本里修改再恢复设置、写入并恢复虚构记忆、撤销一次审核，回滚整个事务后重新核对摘要与检索。
+
+### 更新已部署的只读控制台
+
+页面显示上次核验的快照，时间按北京时间标注。获取新数据时先独立迁移、核验和演练。由操作人在主机上运行 `node tools/publish-preview.mjs /path/to/new-snapshot /path/to/root/preview`。回到已经打开的页面，点顶部刷新即可查看时间和记录数量的变化。无需重启机器人、预览或 SSH 隧道。离线文件需要重新导出。
+
+浏览器无法触发迁移。部署方可单独启用[启动窗口的手动取数](HANDOVER.md#手动更新匿名汇总)，普通浏览入口保持只读。
 
 [部署与交接](HANDOVER.md)记录了预览部署、核对步骤和后续切换条件。协议细节参考 [OneBot v11 HTTP 上报](https://github.com/botuniverse/onebot-11/blob/master/communication/http-post.md)、[Gemini 结构化输出](https://ai.google.dev/gemini-api/docs/structured-output)、[Fish Audio TTS](https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech)。

@@ -1,19 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes,createHash } from 'node:crypto';
-import { readFileSync,writeFileSync,mkdtempSync,rmSync,chmodSync } from 'node:fs';
+import { readFileSync,writeFileSync,mkdtempSync,rmSync,chmodSync,existsSync,readdirSync,realpathSync,unlinkSync,symlinkSync,linkSync,mkdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { request } from 'node:http';
-import { once } from 'node:events';
+import { once,EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { buildExample } from '../fixtures/source.mjs';
 import { migrate } from '../tools/migrate.mjs';
+import { stagePreview } from '../tools/stage-preview.mjs';
+import { publishPreview } from '../tools/publish-preview.mjs';
 import { renderOffline } from '../tools/pack.mjs';
 import { preview } from '../preview/http.mjs';
 import { previewFiles, portraits, cssFiles } from '../preview/catalog.mjs';
 import { ticket,authorized } from '../preview/ticket.mjs';
 import { validateReport, decodeReport } from '../preview/shape.mjs';
+import { waitForInput } from '../deploy/tunnel.mjs';
 
 async function setup(t){
   const base=mkdtempSync(join(tmpdir(),'dust-view-'));
@@ -24,7 +28,7 @@ async function setup(t){
   const keyFile=join(f.out,'key');
   const key=randomBytes(32).toString('hex');
   writeFileSync(keyFile,key+'\n',{mode:0o600});
-  return {report,reportFile,keyFile,key};
+  return {report,reportFile,keyFile,key,base:realpathSync(base),input:f};
 }
 async function running(t,config) {
   const s=preview(config);
@@ -91,6 +95,184 @@ test('only exact GET / HEAD assets and authorized same-origin snapshot are reada
   assert.match(ok.headers['cache-control'],/no-store/);
   assert.equal((await get('/api/overview',auth,'HEAD')).text,'');
   assert.doesNotMatch(ok.text,/userId|group:|private:|never-include|example-secret/);
+});
+function makePreview(f,destination){
+  if(process.platform==='linux')return stagePreview({folder:f.input.out,destination});
+  // Only Linux uses the systemd template. Exercise the actual publisher,
+  // renderer and filesystem with a minimal installed directory elsewhere.
+  mkdirSync(destination,{mode:0o700});
+  mkdirSync(join(destination,'site'),{mode:0o700});
+  writeFileSync(join(destination,'site','http.mjs'),readFileSync(new URL('../preview/http.mjs',import.meta.url)));
+  writeFileSync(join(destination,'preview.key'),f.key,{mode:0o600});
+  writeFileSync(join(destination,'overview.json'),JSON.stringify(f.report),{mode:0o600});
+}
+test('one existing tunnel reads the new verified summary and the preview directory has no new files',async t=>{
+  const f=await setup(t);
+  const destination=join(f.base,'preview');
+  makePreview(f,destination);
+  const list=readdirSync(destination);
+  const keyFile=join(destination,'preview.key');
+  const key=readFileSync(keyFile,'utf8').trim();
+  const auth={'x-stardust-preview':ticket(key)};
+  const get=await running(t,{reportFile:join(destination,'overview.json'),keyFile});
+  assert.deepEqual(JSON.parse((await get('/api/overview',auth)).text),f.report);
+  const folder=join(f.base,'next');
+  const next=await migrate({...f.input,out:folder,at:f.report.at+60000});
+  const result=publishPreview({folder,destination});
+  assert.deepEqual(result,{previousAt:f.report.at,at:next.at,events:next.totals.events,checks:13});
+  assert.deepEqual(JSON.parse((await get('/api/overview',auth)).text),next);
+  assert.equal(readFileSync(keyFile,'utf8').trim(),key);
+  assert.deepEqual(readdirSync(destination),list);
+  assert.throws(()=>publishPreview({folder,destination}),/newer/);
+  assert.throws(()=>publishPreview({folder:f.input.out,destination}),/newer/);
+  assert.deepEqual(readdirSync(destination),list);
+  assert.deepEqual(JSON.parse((await get('/api/overview',auth)).text),next);
+});
+test('a failed upload, conflicting writer or unexplained outgoing item leaves the working preview alone',async t=>{
+  const f=await setup(t);
+  const destination=join(f.base,'preview');
+  makePreview(f,destination);
+  const target=join(destination,'overview.json'),lock=join(destination,'.overview.next');
+  const before=readFileSync(target);
+  const folder=join(f.base,'newer');
+  await migrate({...f.input,out:folder,at:f.report.at+1000});
+  writeFileSync(lock,'other writer',{mode:0o600});
+  assert.throws(()=>publishPreview({folder,destination}),{code:'EEXIST'});
+  assert.equal(readFileSync(lock,'utf8'),'other writer');
+  unlinkSync(lock);
+  writeFileSync(join(folder,'overview.json'),JSON.stringify(f.report));
+  assert.throws(()=>publishPreview({folder,destination}));
+  const db=new DatabaseSync(join(f.input.source,'messages.sqlite'));
+  try{db.exec("UPDATE outbox SET state='pending'");}finally{db.close();}
+  const pending=join(f.base,'pending');
+  await migrate({...f.input,out:pending,at:f.report.at+2000});
+  assert.throws(()=>publishPreview({folder:pending,destination}),/legacy output/);
+  assert.throws(()=>publishPreview({folder:pending,destination:pending}),/isolated/);
+  assert.deepEqual(readFileSync(target),before);
+  assert.equal(existsSync(lock),false);
+});
+test('a missing, malformed, unsafe or replayed report is never served as current and recovery needs no restart',async t=>{
+  const f=await setup(t);
+  const get=await running(t,f);
+  const auth={'x-stardust-preview':ticket(f.key)};
+  const path='/api/overview';
+  const blocked=async()=>{
+    assert.equal((await get(path)).status,401);
+    const failure=await get(path,auth);
+    assert.equal(failure.status,503);
+    assert.equal(failure.text,'');
+    assert.equal((await get(path,auth,'POST')).status,405);
+    assert.equal((await get('/.overview.next',auth)).status,404);
+    assert.equal((await get('/')).status,200);
+  };
+  unlinkSync(f.reportFile);
+  await blocked();
+  const write=x=>writeFileSync(f.reportFile,JSON.stringify(x),{mode:0o600});
+  for(const patch of [{demo:true},{at:f.report.at-1},{extra:'private material'},
+    {integrations:{...f.report.integrations,send:true}},{preferences:{...f.report.preferences,wake:99}}]){
+    write({...f.report,...patch});
+    await blocked();
+  }
+  writeFileSync(f.reportFile,'{');
+  await blocked();
+  const later={...f.report,at:f.report.at+5000};
+  write(later);
+  assert.deepEqual(JSON.parse((await get(path,auth)).text),later);
+  write(f.report);
+  await blocked();
+  write(later);
+  assert.equal((await get(path,auth,'HEAD')).status,200);
+});
+test('a public demo cannot upgrade into a private report after startup',async t=>{
+  const f=await setup(t);
+  const demo={...f.report,demo:true};
+  writeFileSync(f.reportFile,JSON.stringify(demo));
+  const get=await running(t,{reportFile:f.reportFile});
+  writeFileSync(f.reportFile,JSON.stringify({...f.report,at:f.report.at+1000}));
+  assert.deepEqual(JSON.parse((await get('/api/overview')).text),demo);
+});
+test('preview reload and publication reject links and loose permissions on the host',{skip:process.platform==='win32'},async t=>{
+  const f=await setup(t);
+  const destination=join(f.base,'preview');
+  makePreview(f,destination);
+  const reportFile=join(destination,'overview.json');
+  const keyFile=join(destination,'preview.key');
+  const get=await running(t,{reportFile,keyFile});
+  const auth={'x-stardust-preview':ticket(readFileSync(keyFile,'utf8').trim())};
+  const folder=join(f.base,'next');
+  await migrate({...f.input,out:folder,at:f.report.at+1000});
+  chmodSync(reportFile,0o644);
+  assert.equal((await get('/api/overview',auth)).status,503);
+  assert.throws(()=>publishPreview({folder,destination}),/permissions/);
+  unlinkSync(reportFile);
+  linkSync(join(folder,'overview.json'),reportFile);
+  assert.equal((await get('/api/overview',auth)).status,503);
+  assert.throws(()=>publishPreview({folder,destination}),/target/);
+  unlinkSync(reportFile);
+  symlinkSync(join(folder,'overview.json'),reportFile);
+  assert.equal((await get('/api/overview',auth)).status,503);
+  assert.throws(()=>publishPreview({folder,destination}),/target/);
+  assert.equal(existsSync(join(destination,'.overview.next')),false);
+});
+function terminal(){
+  const input=new EventEmitter(),logged=[];
+  let closed=false;
+  input.close=()=>{if(!closed){closed=true;input.emit('close');}};
+  const report={at:1000,totals:{events:2}};
+  const session={report,read:async()=>report,closed:new Promise(()=>{})};
+  return {input,logged,session,print:line=>logged.push(line),type:s=>input.emit('line',s)};
+}
+test('publishing requires an explicit terminal command and drops repeated input while a refresh is in flight',async()=>{
+  const ui=terminal();
+  let calls=0;
+  const work=waitForInput({...ui,publish:async()=>{
+    calls++;
+    ui.session.read=async()=>({at:2000,totals:{events:4}});
+  }});
+  ui.type('u extra');
+  ui.type('u;echo foo');
+  assert.equal(calls,0);
+  ui.type(' U ');ui.type('u');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls,1);
+  assert.match(ui.logged.at(-1),/4 条消息记录.*页面点击刷新/);
+  ui.type('');
+  await work;
+  assert.equal(ui.input.listenerCount('line'),0);
+  assert.equal(ui.input.listenerCount('SIGINT'),0);
+});
+test('the read-only launcher never publishes, and failed or unchanged updates do not announce success',async()=>{
+  const view=terminal();
+  view.session.read=()=>assert.fail('a viewer cannot request an update');
+  const exit=waitForInput(view);
+  view.type('u');
+  await exit;
+  for(const publish of [async()=>{},async()=>{throw new Error('private details');}]){
+    const ui=terminal();
+    const running=waitForInput({...ui,publish});
+    ui.type('u');
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.match(ui.logged.at(-1),/无法确认更新/);
+    assert.doesNotMatch(ui.logged.join(''),/private details|页面点击刷新/);
+    ui.input.emit('SIGINT');
+    await running;
+  }
+});
+test('an unavailable terminal read never starts a copy and can be retried in the same window',async()=>{
+  const ui=terminal();
+  let copies=0;
+  const read=ui.session.read;
+  ui.session.read=()=>{throw new Error('closed');};
+  const running=waitForInput({...ui,publish:async()=>{copies++;}});
+  ui.type('U');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(copies,0);
+  ui.session.read=read;
+  ui.type('U');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(copies,1);
+  ui.type('');
+  await running;
 });
 test('reject unexpected text, state or counts before exporting an aggregate',async t=>{
   const f=await setup(t);

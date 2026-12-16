@@ -82,6 +82,12 @@ b,strong{font-weight:650}
 .ghost-label{background:transparent;padding:0;font-size:13px;color:var(--muted)}
 time{color:var(--sub);font-size:13px;margin-right:6px;display:flex;align-items:center;gap:8px}
 .stamp-label{margin-right:4px}
+.hero-brand{font-weight:inherit}
+.hero-stamp{display:none;font:inherit;letter-spacing:.04em;font-variant-numeric:tabular-nums;color:inherit;margin:0}
+@media(max-width:1000px){
+  .hero-brand{display:none}
+  .hero-stamp{display:inline}
+}
 .icon-btn{width:39px;height:39px;border-radius:50%;background:#ffffffd9;border:1px solid var(--stroke);box-shadow:var(--shadow);color:var(--sub);flex:none}
 .spin .i{animation:spin 1.05s linear infinite}
 #page{width:100%;display:grid;gap:var(--space);grid-template-columns:minmax(0,1fr);align-content:start}

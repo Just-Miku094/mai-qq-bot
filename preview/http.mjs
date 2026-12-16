@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { readFileSync, lstatSync } from 'node:fs';
+import { readFileSync, lstatSync, openSync, fstatSync, closeSync, constants } from 'node:fs';
 import { readSecret, authorized } from './ticket.mjs';
 import { pathToFileURL } from 'node:url';
 import { decodeReport, MAX_REPORT } from './shape.mjs';
@@ -16,16 +16,35 @@ const headers={
   'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; worker-src 'none'"
 };
 function secureRead(file, limit, restricted) {
-  const meta=lstatSync(file);
-  if(!meta.isFile() || meta.size>limit || (restricted && process.platform!=='win32' && (meta.mode&0o077)))
-    throw new Error('Invalid preview input permissions');
-  return readFileSync(file);
+  if(!lstatSync(file).isFile())throw new Error('Invalid preview input');
+  const fd=openSync(file,constants.O_RDONLY | (constants.O_NOFOLLOW??0) | (constants.O_NONBLOCK??0));
+  try{
+    const meta=fstatSync(fd);
+    if(!meta.isFile() || meta.size>limit || (restricted && (meta.nlink!==1 ||
+        (process.platform!=='win32' && (meta.mode&0o077)))))
+      throw new Error('Invalid preview input permissions');
+    return readFileSync(fd);
+  }finally{closeSync(fd);}
 }
 export function preview({reportFile='state/demo/overview.json',keyFile}={}) {
-  const report=decodeReport(secureRead(reportFile,MAX_REPORT,true));
+  const read=()=>decodeReport(secureRead(reportFile,MAX_REPORT,true));
+  const report=read();
   const key=keyFile?readSecret(keyFile):'';
   if((!report.demo||keyFile)&&!/^[0-9a-f]{64}$/.test(key))throw new Error('A local preview key is required');
-  const summary=Buffer.from(JSON.stringify(report));
+  let at=report.at,format=report.format,summary=Buffer.from(JSON.stringify(report));
+  // No file watcher, database access or write route. Only an authenticated
+  // request can pick up a new operator-published aggregate. Demos stay static.
+  function current(){
+    if(report.demo)return summary;
+    const next=read();
+    if(next.demo||next.at<at||next.format<format)throw new Error('Unexpected snapshot');
+    const bytes=Buffer.from(JSON.stringify(next));
+    if(next.at===at && !bytes.equals(summary))throw new Error('Conflicting snapshot');
+    at=next.at;
+    format=next.format;
+    summary=bytes;
+    return summary;
+  }
   const assets=new Map(Object.entries(types).map(([file,type])=>['/'+file,{body:secureRead(new URL(file,import.meta.url),512*1024,false),type}]));
   const server=createServer({headersTimeout:5000,requestTimeout:8000,maxHeaderSize:8192},(req,res)=>{
     function send(status,body=Buffer.alloc(0),type='text/plain; charset=utf-8') {
@@ -45,7 +64,9 @@ export function preview({reportFile='state/demo/overview.json',keyFile}={}) {
     if(h['transfer-encoding'] || Number(h['content-length']||0)!==0)return send(400);
     if(req.url==='/api/overview') {
       if(!authorized(key,h['x-stardust-preview']))return send(401);
-      return send(200,summary,'application/json; charset=utf-8');
+      let body;
+      try{body=current();}catch{return send(503);}
+      return send(200,body,'application/json; charset=utf-8');
     }
     const file=assets.get(req.url==='/'?'/index.html':req.url);
     if(!file)return send(404);

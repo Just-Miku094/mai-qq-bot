@@ -9,11 +9,12 @@
   const pct = (v,t) => t ? fmt(100 * num(v) / t) + '%' : '—';
   const ratio = (v,t) => t > 0 ? Math.max(0, Math.min(100, num(v)*100/t)) : 0;
   const total = (list,key) => list.reduce((a,r) => a + num(r[key]),0);
-  const when = (n,zone='Asia/Shanghai') => {
+  const when = (n,zone='Asia/Shanghai',seconds=false) => {
     if (!n || !Number.isFinite(Number(new Date(n)))) return '时间未知';
     return new Intl.DateTimeFormat('zh-CN',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',
-      hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(n).replaceAll('/','.');
+      hour:'2-digit',minute:'2-digit',second:seconds?'2-digit':undefined,hourCycle:'h23'}).format(n).replaceAll('/','.');
   };
+  const captured = () => when(data.at,'Asia/Shanghai',true);
   const md = str => /^(\d{4}-)?\d\d-\d\d$/.test(str) ? str.slice(-5).replace('-', '/') : '—';
   const cnDate = s => /^\d{4}-\d\d-\d\d$/.test(s)?Number(s.slice(5,7))+' 月 '+Number(s.slice(-2))+' 日':'—';
 
@@ -154,10 +155,11 @@
     toastTimer=setTimeout(()=>$('#toast').textContent='',3600);
   }
   function setTop(){
-    const at=when(data.at);
-    $('#stamp').innerHTML=icon('calendar',16)+'<span><span class="stamp-label">快照</span> '+text(at)+'</span>';
+    const at=captured();
+    $('#stamp').innerHTML=icon('calendar',16)+'<span><span class="stamp-label">快照</span> '+text(at.replace(/^\d{4}\./,''))+'</span>';
     $('#stamp').dateTime=new Date(data.at).toISOString();
-    $('#stamp').title='快照时间（北京时间）';
+    $('#stamp').title='数据截至 '+at+'（北京时间）';
+    $('#stamp').setAttribute('aria-label',$('#stamp').title);
     $('#mode').innerHTML=icon('lock',14)+(data.demo?'示例 · ':'')+screen();
     $('#mode').setAttribute('aria-label',screen()+'，查看只读说明');
     $('#mode').title=screen()+'，查看只读说明';
@@ -214,7 +216,8 @@
     for(const e of $$('[data-page],#finder,#more'))e.disabled=true;
     tabbar.hidden=true;
     $('#pageTitle').textContent='星尘';
-    $('#stamp').textContent='';
+    $('#stamp').replaceChildren();
+    for(const key of ['datetime','aria-label','title'])$('#stamp').removeAttribute(key);
     $('#foot').innerHTML='';
     body.innerHTML=panel('<h2>暂时无法打开快照</h2><p>'+label+'</p>'+
       (button?'<button type="button" class="primary" data-retry>重新读取</button>':''),'blocked');
@@ -246,6 +249,7 @@
     if(busy)return;
     busy=true;
     const oldAt=data?.at;
+    const oldCount=data?.totals.events;
     $('#refresh').disabled=true;
     $('#refresh').classList.add('spin');
     body.setAttribute('aria-busy','true');
@@ -263,13 +267,23 @@
           payload=await response.json();
         }finally{clearTimeout(timer);}
       }
-      data=validate(payload);
+      const next=validate(payload);
+      if(data&&(next.at<oldAt||next.format<data.format||next.demo!==data.demo))throw new Error('stale');
+      if(data&&oldAt===next.at){
+        if(JSON.stringify(data)!==JSON.stringify(next))throw new Error('stale');
+        toast('暂无新快照，数据截至 '+captured());
+        return;
+      }
+      data=next;
       locked=false;
       for(const e of $$('#rail [data-page],#bottom [data-page],#mode,#finder,#more'))e.disabled=false;
       tabbar.hidden=false;
       if(oldAt!==data.at)shown.offset=0;
       setTop();render();
-      if(oldAt!=null)toast(oldAt===data.at?'已核对，快照时间没有变化':'已读取更新的快照');
+      if(oldAt!=null){
+        const diff=data.totals.events-oldCount;
+        toast('已更新至 '+captured()+(diff>0?'，新增 '+fmt(diff)+' 条消息记录':diff<0?'，消息记录减少 '+fmt(-diff)+' 条':'，消息记录数未变'));
+      }
     } catch(err){
       if(err.message==='denied'){
         access='';
@@ -277,7 +291,7 @@
         block('预览凭据已失效或缺失。请从安全入口重新打开星尘。');
       }else if(err.message==='unsafe')block('连接状态不符合只读预览条件，请检查预览文件。');
       else if(staticMode)block('这份离线快照无法读取，请重新导出。');
-      else if(data&&err.message!=='invalid') toast('快照读取失败，保留上次内容。');
+      else if(data)toast((err.message==='stale'?'快照版本不符':'暂时无法刷新')+'，仍显示 '+captured()+' 的数据');
       else block(err.message==='invalid'?'快照字段不完整，请检查数据版本。':'请检查本机预览服务或连接是否可用。',true);
     }finally{
       busy=false;
@@ -368,7 +382,9 @@
       : days.length?'近 '+days.length+' 天收到 '+n(sum(days,'inbound'))+' 条消息，发出 '+n(sum(days,'outbound'))+' 条。':'快照中还没有近期消息。';
     const toggle=tabs('海景配色',[['morning','晴空'],['evening','暮色'],['night','星夜']].map(([k,t])=>pill(t,k===mood,'data-light="'+k+'"')));
     return '<section class="hero'+(cabin?' cabin-view '+mood:' portal-hero')+'">'+html+'<div class="hero-copy">'+
-      '<span class="eyebrow"><span></span>'+(cabin?'ENOSHIMA · JAPAN':'STARDUST / QQ BOT')+'</span>'+
+      '<span class="eyebrow"><span></span>'+(cabin?'ENOSHIMA · JAPAN':
+        '<b class="hero-brand">STARDUST / QQ BOT</b><time class="hero-stamp" datetime="'+new Date(data.at).toISOString()+
+        '" title="北京时间">'+(staticMode?'离线快照':'只读快照')+' · '+text(captured().replace(/^\d{4}\./,''))+'</time>')+'</span>'+
       '<h2>'+(cabin?'江之岛，神奈川':'QQ Bot 控制台')+star+'</h2><p>'+sub+'</p>'+
       (cabin?toggle:'<div class="hero-actions"><button class="primary" type="button" data-page="rooms">'+icon('rooms',17)+'查看会话</button>'+
         '<button class="secondary" type="button" data-page="memory">'+icon('memory',17)+'记忆与关系</button>'+
@@ -527,11 +543,12 @@
       '<p class="intro">当前仅展示匿名汇总，不读取聊天正文或账号。页面不会接管旧版机器人，也不会把操作写入旧系统。</p>'+
       '<div class="channels">'+channels.map(([name,key],i)=>'<div><span class="flair '+colors[i]+'">'+icon(key)+'</span><div><h3>'+name+'</h3><p>未连接</p></div></div>').join('')+'</div>')+
       split(panel(head('本次快照')+detail([
-        ['数据时间（北京）',text(when(data.at)),'calendar'],['角色卡',prefs('hasPersona')?'已保留':'未找到','memory'],
+        ['数据时间（北京）',text(captured()),'calendar'],['角色卡',prefs('hasPersona')?'已保留':'未找到','memory'],
         ['旧版暂停标记',prefs('hold')?'有记录':'未发现','shield'],['旧发件箱自动重放','关闭','lock']
       ])+btn('查看迁移核对','migration')),panel(head('使用范围')+
         '<ul class="bounds"><li><h3>仅在本页查看</h3><p>筛选、切换页面和调整动效只影响本机显示。</p></li><li><h3>数据不会实时变化</h3><p>'+
-        (staticMode?'当前打开的是离线副本，需要重新导出才能获取更新。':'手动刷新只读取本机最新的快照，不会向外部服务查询额度。')+
+        (staticMode?'当前打开的是离线副本，需要重新导出才能获取更新。':data.demo?'这是固定的示例数据。':
+          '如果启动窗口提示可更新，输入 U 并回车。看到新时间后点顶部刷新，即可读取新汇总。页面刷新不会触发取数。')+
         '</p></li><li><h3>保护预览入口</h3><p>请妥善保管预览链接，不要转发给他人。</p></li></ul>'),'even')+
       (data.readiness?split(panel(head('切换前的核对项')+detail([
         ['旧版时间限制',data.readiness.timeGuard?'需另行核对':'未启用','time'],

@@ -1,6 +1,6 @@
 {
   "name": "stardust-qq-bot",
-  "version": "0.3.0-preview.4",
+  "version": "0.3.0-preview.5",
   "description": "自托管 QQ Bot 与离线管理工作台",
   "private": true,
   "type": "module",
@@ -10,6 +10,7 @@
     "test": "node --test --test-concurrency=2",
     "migrate": "node tools/migrate.mjs",
     "verify": "node tools/verify.mjs",
+    "publish-preview": "node tools/publish-preview.mjs",
     "rehearse": "node tools/rehearse.mjs",
     "demo": "node tools/demo.mjs",
     "pack": "node tools/pack.mjs",
