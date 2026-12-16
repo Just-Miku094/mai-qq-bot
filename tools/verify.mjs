@@ -12,10 +12,10 @@ export function verify(folder) {
   for(const name of ['receipt.json','overview.json'])check(lstatSync(join(folder,name)).isFile(),'Unexpected receipt file');
   for(const suffix of ['-wal','-shm','-journal'])check(!existsSync(file+suffix),'Unsealed database');
   const receipt=JSON.parse(readFileSync(join(folder,'receipt.json'),'utf8'));
-  check(receipt.format===1&&fileHash(file)===receipt.database,'Verification failed: database digest');
+  check([1,2].includes(receipt.format)&&fileHash(file)===receipt.database,'Verification failed: database digest');
   const db=open(file,{readOnly:true});
   try{
-    const actual=validateReport(overview(db));
+    const actual=validateReport(overview(db,{format:receipt.format}));
     const expected=JSON.parse(readFileSync(join(folder,'overview.json'),'utf8'));
     check(actual.at===receipt.at&&Object.keys(receipt.hashes).length===actual.verification.checks,'Receipt mismatch');
     check(receipt.checkIndex.memory===actual.notes.impression && receipt.checkIndex.searchCount===actual.verification.indexCount &&

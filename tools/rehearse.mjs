@@ -12,6 +12,7 @@ import { advanceHome } from '../src/routine/index.mjs';
 import { verify } from './verify.mjs';
 import { prepareWorkspace } from './workspace.mjs';
 import { fileHash } from './receipt.mjs';
+import { exerciseCopy } from './exercise.mjs';
 
 // Offline structural checks only. No engine, listener, model or TTS is started.
 // Historical mentions and the original random draw aren't reconstructed.
@@ -74,6 +75,7 @@ export function rehearse(folder){
       const held=recover(copy,report.at);
       check(!held.held&&!held.stopped,'Unexpected active work');
       check(!size(copy,"SELECT count(*) FROM service_notes WHERE key='runtime:account'"),'Unexpected account');
+      result.controls=exerciseCopy(copy,report);
       const home=advanceHome(copy,{now:report.at+60000});
       check(home.state.at>0,'Cabin did not load');
       check(size(copy,'SELECT count(*) FROM ledger')===0&&size(copy,'SELECT count(*) FROM schedule')===0,'Unexpected tasks');
@@ -95,7 +97,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   try{console.log(JSON.stringify(rehearse(process.argv[2])));}
   catch(err){
     // Never log SQL arguments, chat text or personal identifiers.
-    const location=err?.stack?.match(/(?:rehearse|workspace|verify|review|search)\.mjs:\d+/)?.[0]??'initialization';
+    const location=err?.stack?.match(/(?:rehearse|workspace|verify|review|search|exercise|settings)\.mjs:\d+/)?.[0]??'initialization';
     console.error('Offline rehearsal halted at '+location+'. No cutover.');process.exitCode=1;
   }
 }

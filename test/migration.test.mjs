@@ -7,7 +7,8 @@ import { buildExample } from '../fixtures/source.mjs';
 import { migrate } from '../tools/migrate.mjs';
 import { verify } from '../tools/verify.mjs';
 import { open,property,size } from '../src/storage.mjs';
-import { digest } from '../src/foundation.mjs';
+import { digest,fingerprint } from '../src/foundation.mjs';
+import { overview } from '../src/review.mjs';
 import { DatabaseSync } from 'node:sqlite';
 
 function fixture(t){
@@ -22,6 +23,11 @@ test('convert seven databases, reopen, compare checksums and preserve boundaries
   const result=await migrate(input);
   assert.equal(hash(),before);
   assert.deepEqual(verify(input.out),result);
+  assert.equal(result.format,2);
+  assert.equal(result.readiness.stickerFiles,0);
+  assert.equal(result.readiness.timeGuard,false);
+  assert.equal(result.readiness.budgetGuard,false);
+  assert.deepEqual(Object.keys(result.readiness.trends),['up','down','steady','unknown']);
   assert.equal(result.totals.events,input.seq);
   assert.equal(result.totals.excluded,2);
   assert.equal(result.totals.notes,43);
@@ -167,4 +173,23 @@ test('historical metadata can corroborate a current note only with complete cons
     for(const term of ['eligible-session','excluded-source-message','history-a.sqlite'])assert.equal(bytes.includes(term),false);
   }
   assert.deepEqual(verify(f.out),withArchives);
+});
+test('current code can verify the original sealed report. A mismatched format or changed counter fails verification',async t=>{
+  const input=fixture(t);
+  const current=await migrate(input);
+  const file=join(input.out,'stardust.sqlite');
+  const store=open(file,{readOnly:true});
+  let old;
+  try{old=overview(store,{format:1});}finally{store.close();}
+  const receipt=join(input.out,'receipt.json'),summary=join(input.out,'overview.json');
+  const proof=JSON.parse(readFileSync(receipt,'utf8'));
+  assert.equal(old.readiness,undefined);
+  assert.deepEqual(old.totals,current.totals);
+  writeFileSync(summary,JSON.stringify(old));
+  assert.throws(()=>verify(input.out),/mismatch/);
+  writeFileSync(receipt,JSON.stringify({...proof,format:1,summary:fingerprint(old)}));
+  assert.deepEqual(verify(input.out),old);
+  old.preferences.wake++;
+  writeFileSync(summary,JSON.stringify(old));
+  assert.throws(()=>verify(input.out),/mismatch/);
 });

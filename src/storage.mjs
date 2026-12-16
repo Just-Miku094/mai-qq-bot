@@ -120,6 +120,17 @@ export function property(db,name,fallback=null) {
 export function setProperty(db,name,value) {
   db.prepare('INSERT INTO stamp VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name,JSON.stringify(value));
 }
+// Every marked workspace must opt in to live use. The in-memory lab also carries a
+// marker, although it deliberately never receives any imported snapshot stamps.
+export function writableRuntime(db,account) {
+  const row=db.prepare("SELECT value FROM service_notes WHERE key='runtime:workspace'").get();
+  const migrated=property(db,'at')!=null;
+  if(row||migrated)check(parse(row?.value)?.offline===false,'A snapshot or rehearsal cannot bind an account');
+  const binding=db.prepare("SELECT value FROM service_notes WHERE key='runtime:account'").get();
+  if(account!==undefined&&(binding||row||migrated)){
+    check(parse(binding?.value)?.account===account,'Separate account binding required');
+  }
+}
 export const exclusions = db => db.prepare('SELECT after_ms,through_ms FROM exclusions ORDER BY after_ms')
   .all().map(r=>[r.after_ms,r.through_ms]);
 export const size = (db,query,...args) => Object.values(db.prepare(query).get(...args))[0];

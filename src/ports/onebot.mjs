@@ -154,3 +154,15 @@ export function normalizeEvent(payload, {now=Date.now(), selfId, maxAgeMs=MAX_AG
     mention:kind==='poke',repliesToMe:false,media:[],upstream,hidden:kind==='recall'};
   return kind!=='message' || contents(payload.message,event,me) ? event : null;
 }
+
+// Keep requests separate from dialogue events. Neither the note nor the
+// platform's action token can be passed on to the bot, the model or the UI.
+export function normalizeFriend(payload,{selfId,now=Date.now()}={}){
+  if(!record(payload)||payload.post_type!=='request'||payload.request_type!=='friend')return null;
+  const me=account(selfId),sender=account(payload.user_id),flag=payload.flag;
+  if(!me||me!==account(payload.self_id)||!sender||sender===me||
+     typeof flag!=='string'||!flag.trim()||flag.length>2048||/[\p{Cc}\p{Cs}]/u.test(flag))return null;
+  const at=Number.isSafeInteger(payload.time)?payload.time*1000:0;
+  if(!Number.isSafeInteger(now)||!Number.isSafeInteger(at)||at<=0||at>now+5000||now-at>MAX_AGE)return null;
+  return {sender,key:fingerprint(['onebot11',me,'friend',sender,flag]),at:Math.min(at,now),now};
+}

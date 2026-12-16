@@ -3,7 +3,7 @@ import { messageId } from './onebot.mjs';
 import { credential, requireValue, PortError, transport } from './transport.mjs';
 import { audioBytes, localImages, outboundSegment, picture, MAX_AUDIO, MAX_PICTURES } from './media.mjs';
 
-export { verifyWebhook, decodeWebhook, normalizeEvent, imageKey, MAX_WEBHOOK_BYTES } from './onebot.mjs';
+export { verifyWebhook, decodeWebhook, normalizeEvent, normalizeFriend, imageKey, MAX_WEBHOOK_BYTES } from './onebot.mjs';
 export { PortError };
 
 const string={type:'string'};

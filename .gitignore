@@ -39,6 +39,7 @@ secrets/
 *.csv
 *.html
 !preview/index.html
+!lab/index.html
 coverage/
 .DS_Store
 Thumbs.db

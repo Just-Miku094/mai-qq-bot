@@ -1,5 +1,5 @@
 import { atomic, check, compact, id, list, masked, parse, scope } from './foundation.mjs';
-import { property, exclusions, size } from './storage.mjs';
+import { property, exclusions, size, writableRuntime } from './storage.mjs';
 import { policy, permitted, decide } from './policy.mjs';
 import { availableVoice, reserveVoice, settleVoice, chooseVoice, stopService, suspended } from './limits.mjs';
 import { stickerFor, noteSticker, forgetMedia,collect,saveImage } from './library.mjs';
@@ -86,6 +86,7 @@ export function recover(db,now=Date.now()) {
 }
 export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>false,capacity=3,maxQueue=64,readMedia,mergeMs}={}) {
   check(db&&ports&&typeof ports.generate==='function'&&typeof ports.send==='function'&&id(selfId),'Explicit local storage, transport and identity required');
+  writableRuntime(db,id(selfId));
   check(Number.isInteger(capacity)&&capacity>0&&capacity<=16&&Number.isInteger(maxQueue)&&maxQueue>0,'Invalid concurrency limits');
   const config=policy(property(db,'policy'));
   const delay=mergeMs??(config.merge?750:0);
@@ -116,7 +117,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
       let file,timer;
       try {
         const signal=AbortSignal.timeout(3500);
-        file=await Promise.race([readMedia(Object.freeze(ref),{signal}),new Promise(resolve=>{timer=setTimeout(resolve,3500);})]);
+        file=await Promise.race([readMedia(Object.freeze(ref),{signal,eventDigest:e.eventDigest}),new Promise(resolve=>{timer=setTimeout(resolve,3500);})]);
       }catch{continue;}
       finally{clearTimeout(timer);}
       if(!allowedNow(e))return;

@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import { createHmac, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { request } from 'node:http';
+import { mkdtemp,realpath,readdir,rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { png as pixel } from '../fixtures/pixel.mjs';
+import { createMediaBridge } from '../src/bridge/index.mjs';
 import { open, setProperty, size } from '../src/storage.mjs';
 import { createRuntime,bindAccount } from '../src/runtime.mjs';
 import { gateway } from '../src/ingress.mjs';
@@ -16,7 +21,7 @@ const selfId='102';
 const start=Date.UTC(2026,0,15,0);
 const services={onebot:{token:'demo',baseUrl:'http://127.0.0.1:4201'},gemini:{key:'demo',model:'gemini-example'},
   fish:{key:'demo',model:'s3-pro',referenceId:'sample'}};
-const png={bytes:Buffer.from('89504e470d0a1a0a0000000d49484452','hex'),mimeType:'image/png'};
+const png={bytes:pixel(),mimeType:'image/png'};
 const sticker={...png,sticker:{description:'挥手打招呼',tags:['挥手'],reaction:true,shareable:true}};
 const audio=Buffer.from('ID3_______');
 const line={text:'风从港口过来了。',japanese:'海から風が来たよ。',sticker:''};
@@ -62,14 +67,16 @@ async function setup(t,overrides={}){
   };
   bindAccount(db,{selfId,now});
   const options={db,selfId,secret,services,fetchImpl,clock,random:()=>0.99,...overrides};
+  if(overrides.directory)options.mediaBridge=createMediaBridge({enabled:true,directory:overrides.directory,selfId,secret,db,clock});
   const runtime=createRuntime(options);
   t.after(async()=>{await runtime.close();db.close();});
   const port=await runtime.listen(0);
   async function wait(){
-    for(let i=0;i<100;i++){
+    const end=performance.now()+5500;
+    while(performance.now()<end){
       const s=runtime.status();
       if(!s.active&&!s.waiting)return;
-      await new Promise(r=>setImmediate(r));
+      await new Promise(r=>setTimeout(r,3));
     }
     throw new Error('runtime still running');
   }
@@ -205,4 +212,110 @@ test('verification challenge survives a restart on the same store without probes
     assert.equal(next.usage().daily.gemini.requests,0);
     assert.equal(next.usage().daily.gemini.hold.code,'verification');
   }finally{await next.close();}
+});
+const friend=(changes={})=>({post_type:'request',request_type:'friend',self_id:102,user_id:103,time:start/1000,
+  flag:'not-a-real-flag',comment:'这条备注不能进入上下文',...changes});
+const manager={role:'owner',person:'101',room:'private:101'};
+test('friend intake is opt-in, has no quick operation and cannot enter conversation, models or the send queue',async t=>{
+  const off=await setup(t);
+  assert.equal(await off.post(friend()),204);
+  assert.equal(off.runtime.social,null);
+  assert.equal(size(off.db,"SELECT count(*) FROM sqlite_schema WHERE name='social_items'"),0);
+  assert.equal(off.calls.length,0);
+  const w=await setup(t,{enableSocial:true});
+  const desk=w.runtime.social;
+  assert.throws(()=>desk.overview(),/authorization/);
+  assert.throws(()=>desk.relationships({...manager,room:'group:11'}),/authorization/);
+  assert.equal(await post(w.port,friend(),{headers:{'x-signature':'invalid'}}),403);
+  for(const opt of [{self_id:108},{user_id:102},{user_id:0},{flag:123},{flag:' '},{flag:'bad\nid'},{flag:'a'.repeat(2050)},
+    {time:start/1000+6},{time:start/1000-121},{request_type:'group'}])assert.equal(await w.post(friend(opt)),204);
+  assert.equal(desk.overview(manager).totals.pending,0);
+  for(const flag of ['one','one','two'])assert.equal(await w.post(friend({flag})),204);
+  const snap=desk.overview(manager);
+  assert.equal(snap.totals.pending,1);
+  assert.equal(snap.friends.length,1);
+  assert.deepEqual(desk.relationships(manager),[]);
+  const [item]=snap.friends;
+  assert.deepEqual(Object.keys(item).sort(),['at','id','label','revision','state']);
+  const tables=['social_items','social_seen','social_events'].map(n=>w.db.prepare('SELECT * FROM '+n).all());
+  assert.doesNotMatch(body(tables),/这条备注|not-a-real-flag|"(?:one|two|103)"/);
+  assert.throws(()=>desk.review({role:'visitor',person:'101'},{...item,op:'approve',actor:manager}),/authorization/);
+  const updated=desk.review(manager,{...item,op:'approve'});
+  assert.equal(updated.state,'approved');
+  assert.throws(()=>desk.review(manager,{...item,op:'ignore'}));
+  assert.equal(desk.review(manager,{...updated,op:'undo'}).state,'pending');
+  assert.equal(w.calls.length,0);
+  for(const table of ['entries','people','ledger','schedule','voice_calls'])assert.equal(size(w.db,'SELECT count(*) FROM '+table),0);
+  await w.runtime.close();
+  assert.throws(()=>desk.overview(manager),/closing/);
+});
+test('blocked, excluded and repeated applications produce no retry loop or permission gain',async t=>{
+  const w=await setup(t,{enableSocial:true});
+  setProperty(w.db,'policy',policy({owner:'101',blocked:['103'],privateDeny:['104']}));
+  w.db.prepare('INSERT INTO exclusions VALUES(?,?)').run(start-2000,start-1000);
+  for(const opt of [{user_id:103},{user_id:104},{user_id:105,time:start/1000-1}]){
+    assert.equal(await w.post(friend(opt)),204);
+  }
+  assert.equal(size(w.db,'SELECT count(*) FROM social_items'),0);
+  assert.equal(await w.post(friend({user_id:105,time:start/1000+5})),204);
+  assert.equal(w.runtime.social.overview(manager).friends[0].at,start);
+  assert.equal(await w.post({...payload(9),message_type:'private',user_id:105}),204);
+  assert.equal(w.calls.length,0);
+});
+async function withBridge(t){
+  const directory=await realpath(await mkdtemp(join(tmpdir(),'sd-inbox-')));
+  t.after(()=>rm(directory,{recursive:true,force:true}));
+  const w=await setup(t,{directory,generate:()=>answer({...line,japanese:''})});
+  const key=digest('example.png');
+  const event=(num,at=start)=>payload(num,at,'看到了吗',[{type:'image',data:{file:'example.png'}}]);
+  const stage=async data=>{
+    const bytes=Buffer.from(body(data));
+    const signature='sha1='+createHmac('sha1',secret).update(bytes).digest('hex');
+    return w.options.mediaBridge.stage({body:bytes,signature,key,bytes:pixel()});
+  };
+  return {...w,directory,key,event,stage};
+}
+test('signed media reaches the matching event and leaves both caches on a signed recall',async t=>{
+  const w=await withBridge(t);
+  assert.equal(await w.stage(w.event(12)),true);
+  assert.equal(await w.post(w.event(12)),204);
+  assert.equal(w.calls[0].b.contents[0].parts[0].inlineData.data,pixel().toString('base64'));
+  assert.equal(size(w.db,'SELECT count(*) FROM clip_store'),1);
+  assert.equal(size(w.db,'SELECT count(*) FROM sightings'),0);
+  const marker=await readdir(w.directory);
+  assert.equal(marker.length,1);assert.ok(marker[0].endsWith('.used'));
+  const recall={post_type:'notice',notice_type:'group_recall',message_id:12,time:start/1000,group_id:11,self_id:102,user_id:101};
+  assert.equal(await post(w.port,recall,{headers:{'x-signature':'invalid'}}),403);
+  assert.deepEqual(await readdir(w.directory),marker);
+  assert.equal(await w.post(recall),204);
+  assert.deepEqual(await readdir(w.directory),[]);
+  assert.equal(size(w.db,'SELECT count(*) FROM clip_store'),0);
+  assert.equal(await w.stage(w.event(12)),false);
+  assert.equal(w.calls.length,2);
+});
+test('different signed bodies with matching media identifiers cannot borrow bytes. Tick purges orphaned data',async t=>{
+  const w=await withBridge(t);
+  const raw=w.event(8);
+  assert.ok(await w.stage(raw));
+  raw.message[1].data.text='另一段签名内容';
+  assert.equal(await w.post(raw),204);
+  assert.equal(w.calls[0].b.contents[0].parts.length,1);
+  assert.equal(size(w.db,'SELECT count(*) FROM clip_store'),0);
+  assert.equal(await w.stage(w.event(9)),true);
+  w.next(121000);
+  const result=await w.runtime.tick();
+  assert.equal(result.removed,2);
+  assert.deepEqual(await readdir(w.directory),[]);
+  assert.equal(w.calls.length,2);
+});
+test('media sources, feature switches and identities must be explicit',t=>{
+  const db=fixture(t);
+  t.after(()=>db.close());
+  bindAccount(db,{selfId});
+  const options={db,secret,selfId,services,fetchImpl:()=>assert.fail('unexpected outbound action')};
+  const mediaBridge=createMediaBridge();
+  assert.throws(()=>createRuntime({...options,mediaBridge,readMedia:()=>null}),/one local/);
+  assert.throws(()=>createRuntime({...options,mediaBridge:{readMedia:()=>null}}),/one local/);
+  assert.throws(()=>createRuntime({...options,enableSocial:'true'}),/switches/);
+  assert.throws(()=>createRuntime({...options,enableReminders:1}),/switches/);
 });

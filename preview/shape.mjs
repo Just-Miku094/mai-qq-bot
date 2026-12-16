@@ -26,8 +26,9 @@ const sum=map=>Object.values(map).reduce((a,b)=>a+b,0);
 export const MAX_REPORT=2*1024*1024;
 export function validateReport(r) {
   const demo=r?.demo===true;
-  fields(r,'format at totals notes state activity peers rooms sessions cabin byCategory verification preferences integrations'+(demo?' demo':''));
-  ok(r.format===1);
+  ok(r?.format===1||r?.format===2);
+  fields(r,'format at totals notes state activity peers rooms sessions cabin byCategory verification preferences integrations'+
+    (r.format===2?' readiness':'')+(demo?' demo':''));
   timestamp(r.at);
   const {totals:t,verification:v,preferences:p}=r;
   measures(t,'events people rooms notes memories versions stickers hiddenStickers aliases edges recalled excluded exclusions decisions selected archives ackRequired');
@@ -39,6 +40,16 @@ export function validateReport(r) {
   ok(t.excluded>=t.recalled && t.excluded<=t.events && t.hiddenStickers<=t.stickers && t.selected<=t.decisions);
   ok(sum(r.peers)===t.people && sum(r.sessions)===t.rooms && sum(r.state)===t.notes && t.memories+r.notes.impression===t.notes);
   ok(sum(r.notes)===t.notes && sum(r.byCategory)<=t.archives && t.ackRequired<=r.byCategory.outbox);
+  if(r.format===2){
+    const q=r.readiness;
+    fields(q,'trends stickerFiles voiceHour fishHold timeGuard budgetGuard');
+    measures(q.trends,'up down steady unknown');
+    ok(sum(q.trends)<=t.events-t.excluded);
+    // A sealed import has no sticker binaries or outbound work.
+    ok(q.stickerFiles===0);
+    count(q.voiceHour);
+    [q.fishHold,q.timeGuard,q.budgetGuard].forEach(flag);
+  }
   fields(r.activity,'days kinds');
   const {days,kinds}=r.activity;
   measures(kinds,'text image voice other');
@@ -91,6 +102,7 @@ export function validateReport(r) {
     ok(res.section===sections[i] && res.source===res.target);
     count(res.source);
     if(Object.hasOwn(expected,res.section))ok(res.target===expected[res.section]);
+    if(r.format===2&&res.section==='voice_calls')ok(r.readiness.voiceHour<=res.target);
   }
   fields(p,'wake cooldown speechHour speechRoom collectHour collectDay collectRoom minSightings speech collect hasPersona hold privateSource');
   [p.wake,p.cooldown,p.speechHour,p.speechRoom,p.collectHour,p.collectDay,p.collectRoom,p.minSightings].forEach(count);

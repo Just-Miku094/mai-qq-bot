@@ -31,6 +31,7 @@ test('offline quarantine and copy boot leave every byte of the evidence untouche
   assert.equal(result.sourceUnchanged,true);
   assert.equal(result.workRemoved,true);
   assert.equal(result.bootCopy,true);
+  assert.deepEqual(result.controls,{settingsRoundTrip:true,historyRoundTrip:true,localReview:true,rolledBack:true});
   assert.equal(fileHash(f.db),before);
   assert.deepEqual(verify(f.out),f.report);
 });

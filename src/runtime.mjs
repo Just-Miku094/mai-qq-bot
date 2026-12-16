@@ -1,6 +1,6 @@
 // Explicit composition root. Importing it never opens sockets, sends messages or reads credentials.
 import { check, id, atomic, parse } from './foundation.mjs';
-import { property,verifyStorage } from './storage.mjs';
+import { property,verifyStorage,writableRuntime } from './storage.mjs';
 import { createPorts } from './ports/index.mjs';
 import { gateway } from './ingress.mjs';
 import { createEngine,recover } from './engine.mjs';
@@ -9,15 +9,15 @@ import { stopService,suspended } from './limits.mjs';
 import { usageOverview,measurePorts,meter } from './usage.mjs';
 import { advanceHome,planReminder,cancelReminder,takeDue,finishReminder } from './routine/index.mjs';
 import {outreachStatus} from './routine/outreach.mjs';
+import {installSocial,acceptFriend,recoverSocial,reviewSocial,ownerDesk,relationshipOverview} from './social/index.mjs';
 
 export function bindAccount(db,{selfId,now=Date.now()}) {
   const account=id(selfId);
   check(account && Number.isSafeInteger(now) && now>0,'Invalid runtime binding');
+  writableRuntime(db);
   check(account!==property(db,'policy')?.owner,'Owner and bot identities must differ');
   check(property(db,'policy')?.owner && property(db,'persona')?.role,'Owner and persona required');
   if(property(db,'at')!=null){
-    const work=parse(db.prepare("SELECT value FROM service_notes WHERE key='runtime:workspace'").get()?.value);
-    check(work?.offline===false,'A snapshot or rehearsal cannot bind an account');
     const gates=property(db,'integration');
     check(!gates?.timeControl&&!gates?.costGuard,'Configure equivalent quiet and spending limits before binding');
   }
@@ -33,12 +33,18 @@ export function bindAccount(db,{selfId,now=Date.now()}) {
 }
 
 const inUse=new WeakSet();
-export function createRuntime({db,selfId,secret,services,fetchImpl,readMedia,clock=Date.now,quiet=()=>false,
-  random,capacity=1,maxQueue,enableReminders=false}={}){
+export function createRuntime({db,selfId,secret,services,fetchImpl,readMedia,mediaBridge,clock=Date.now,quiet=()=>false,
+  random,capacity=1,maxQueue,enableReminders=false,enableSocial=false}={}){
   check(!inUse.has(db),'This connection already has an engine');
   const bound=parse(db.prepare("SELECT value FROM service_notes WHERE key='runtime:account'").get()?.value);
   check(bound?.account===id(selfId)&&id(selfId),'Separate account binding required');
-  if(property(db,'at')!=null)check(parse(db.prepare("SELECT value FROM service_notes WHERE key='runtime:workspace'").get()?.value)?.offline===false,'Offline workspace');
+  writableRuntime(db,id(selfId));
+  check(typeof enableSocial==='boolean'&&typeof enableReminders==='boolean','Explicit feature switches required');
+  check(readMedia===undefined||typeof readMedia==='function','Invalid media reader');
+  if(mediaBridge!==undefined){
+    check(!readMedia&&['readMedia','recall','prune'].every(k=>typeof mediaBridge?.[k]==='function'),'Select one local media source');
+    readMedia=(ref,options)=>options?.eventDigest?mediaBridge.readMedia(ref,options):null;
+  }
   check(typeof fetchImpl==='function' && services?.gemini?.model && services?.gemini?.key &&
     services?.onebot?.baseUrl && services.onebot.token && typeof secret==='string' && secret.length>=16,'Explicit services required');
   check(typeof quiet==='function','Invalid quiet period');
@@ -49,10 +55,25 @@ export function createRuntime({db,selfId,secret,services,fetchImpl,readMedia,clo
   const fish=services.fish;
   const ports=measurePorts(db,{...plain,speak:fish?.key&&fish.model&&fish.referenceId?plain.speak:undefined},clock);
   const engine=createEngine({db,ports,selfId,clock,quiet,readMedia,random,capacity,maxQueue});
-  const inbound=gateway({engine,secret,selfId,clock});
+  if(enableSocial){
+    installSocial(db);
+    recoverSocial(db,{now:clock()});
+  }
+  const inbound=gateway({engine,secret,selfId,clock,
+    onFriend:enableSocial?request=>acceptFriend(db,request):undefined,
+    onRecall:mediaBridge?ref=>mediaBridge.recall(ref):undefined});
   const startup=recover(db,clock());
   inUse.add(db);
   let dispatching=false,stopping=null;
+  const whileOpen=fn=>(actor,request={})=>{
+    check(!engine.status().closing,'Runtime closing');
+    return fn(db,{...request,actor,now:clock()});
+  };
+  // This local interface has no HTTP route. The embedding admin process supplies
+  // an authenticated actor, never a role or account read from the submitted form.
+  const social=enableSocial?Object.freeze({
+    overview:whileOpen(ownerDesk),review:whileOpen(reviewSocial),relationships:whileOpen(relationshipOverview)
+  }):null;
   function reminder(request){
     check(enableReminders&&!engine.status().closing,'Reminders disabled');
     return planReminder(db,{...request,now:clock()});
@@ -65,6 +86,7 @@ export function createRuntime({db,selfId,secret,services,fetchImpl,readMedia,clo
       const home=advanceHome(db,{now,weather});
       const expired=pruneImages(db,now);
       const result={changes:home.events.length,expired,reminder:'idle'};
+      if(mediaBridge)result.removed=await mediaBridge.prune();
       const blocked=()=>engine.status().closing||suspended(db,'onebot',clock())||suspended(db,'gemini',clock())||engine.status().active;
       if(!enableReminders||blocked()||quiet({kind:'reminder',at:now}))return result;
       const [due]=takeDue(db,{now,quiet:quietWindow,limit:1});
@@ -96,7 +118,7 @@ export function createRuntime({db,selfId,secret,services,fetchImpl,readMedia,clo
     return stopping;
   }
   return Object.freeze({
-    startup,reminder,tick,close,cancel:ref=>cancelReminder(db,ref),status:engine.status,
+    startup,reminder,tick,close,social,cancel:ref=>cancelReminder(db,ref),status:engine.status,
     usage:room=>usageOverview(db,{room,now:clock()}),
     outreach:(room,optedIn=false)=>outreachStatus(db,{room,now:clock(),optedIn,
       quiet:engine.status().closing||engine.status().active>0||quiet({room,kind:'outreach',at:clock()})}),

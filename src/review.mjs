@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { check, day, DAY, CHINA, parse, list } from './foundation.mjs';
+import { check, day, DAY, HOUR, CHINA, parse, list } from './foundation.mjs';
 import { property, size, verifyStorage, exclusions } from './storage.mjs';
 import { checkSearch } from './search.mjs';
+import { activityBuckets } from './social/privacy.mjs';
 
 export const imported = ['stamp','exclusions','rooms','entries','people','memberships','names','notes','revisions',
   'stickers','voice_calls','decisions','archive'];
@@ -53,7 +54,8 @@ function aggregate(db,at) {
   return {days,kinds};
 }
 
-export function overview(db){
+export function overview(db,{format=2}={}){
+  check(format===1||format===2,'Unknown report version');
   const count=verifyImport(db);
   const at=property(db,'at');
   const p=property(db,'policy');
@@ -91,7 +93,15 @@ export function overview(db){
   const activities=['desk','sleep','rest','walk','cook','dinner','study','balcony','read','bath','game','music','window','sofa','outside'];
   const cabin=life?{activity:activities.includes(life.activity)?life.activity:'other',energy:life.energy,
     hunger:life.hunger,cleanliness:life.cleanliness,mood:life.mood,paused:life.paused,events:life.events,at:life.at}:null;
-  return {format:1,at,totals,notes,state,activity,peers,rooms:hot,sessions,cabin,byCategory,
+  const configuration=property(db,'integration');
+  const readiness=format===1?{}:{readiness:{
+    trends:activityBuckets(db,at),
+    stickerFiles:amount(db,"clip_store WHERE kind='sticker'"),
+    voiceHour:amount(db,'voice_calls WHERE requested>? AND requested<=?',at-HOUR,at),
+    fishHold:property(db,'fishBlockedUntil',0)>at,
+    timeGuard:configuration?.timeControl===true,budgetGuard:configuration?.costGuard===true
+  }};
+  return {format,at,totals,notes,state,activity,peers,rooms:hot,sessions,cabin,byCategory,...readiness,
     verification:{sources:property(db,'dbCount'),checks:count,indexMatches:snapshot,indexCount:property(db,'indexCount'),provenance:property(db,'provenance'),
       references:list(property(db,'referenceDigests')).length,
       indexDrift:property(db,'indexDrift'),rebuilt:true,indexed:total('note_search'),results},

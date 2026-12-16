@@ -186,7 +186,12 @@
     };
     if(regular()&&direction&&document.startViewTransition&&!tablet.matches){
       document.documentElement.style.setProperty('--shift',direction*17+'px');
-      document.startViewTransition(show);
+      // The browser may skip a visual transition when the next click wins.
+      // Only the current route can render, whether or not its animation ran.
+      const transition=document.startViewTransition(show);
+      transition.ready.catch(error=>{
+        if(!['AbortError','InvalidStateError'].includes(error.name))throw error;
+      });
     } else {
       show();
       if(regular()&&direction&&body.animate){
@@ -209,7 +214,7 @@
       (button?'<button type="button" class="primary" data-retry>重新读取</button>':''),'blocked');
   }
   function validate(d){
-    if(!d || d.format!==1 || !Number.isFinite(d.at) || !Number.isFinite(new Date(d.at).getTime()) ||
+    if(!d || ![1,2].includes(d.format) || !Number.isFinite(d.at) || !Number.isFinite(new Date(d.at).getTime()) ||
       !['totals','preferences','state','notes','sessions','peers','integrations','byCategory','verification'].every(k=>d[k]&&typeof d[k]==='object') ||
       !Array.isArray(d.rooms) || !Array.isArray(d.activity?.days) || !d.activity.kinds ||
       !Array.isArray(d.verification.results)) throw new Error('invalid');
@@ -426,6 +431,7 @@
 
   function memory(){
     const t=data.totals;
+    const a=data.readiness?.trends;
     const labels={fact:'事实',episode:'片段',preference:'偏好',profile:'资料',rule:'约定',project:'项目',commitment:'承诺',impression:'人物印象'};
     if(data.notes.other)labels.other='其他';
     const categories=Object.entries(labels).map(([k,v])=>[v,data.notes[k]]).sort((a,b)=>b[1]-a[1]);
@@ -438,24 +444,34 @@
       panel(head('记忆状态')+ring([['可用',data.state.active,'teal'],['待复核',data.state.review,'coral'],['归档',data.state.archive,'violet']],'全部条目'),'breakdown'),'even')+
       split(panel(head('人物互动分布','','按人物档案中记录的接触次数分组')+bars([['0 – 1 次',data.peers.single],['2 – 9 次',data.peers.repeat],['10 – 49 次',data.peers.steady],['50 次及以上',data.peers.close]],t.people)),
         panel(head('关系记录')+detail([['人物与会话的关联',fmt(t.edges),'people'],['关系状态',fmt(data.byCategory.relationship_states),'heart'],['历史对话轮次',fmt(data.byCategory.turns),'message'],[data.verification.rebuilt?'已重建的记忆索引':'印象搜索索引',fmt(data.verification.indexed??data.verification.indexCount),'search']])+
-        notice('已按会话区分记忆。预览只展示汇总数据，无法查看原文或个人资料。')),'even');
+        notice('已按会话区分记忆。预览只展示汇总数据，无法查看原文或个人资料。')),'even')+
+      (a?split(panel(head('近期互动变化','','近七天与此前七天相比')+bars([
+        ['发言增多',a.up,'teal'],['发言减少',a.down,'blue'],['次数相同',a.steady,'violet'],['样本较少',a.unknown,'gold']
+      ],a.up+a.down+a.steady+a.unknown||1)),panel(head('统计口径')+
+        '<ul class="bounds"><li><h3>按会话分别统计</h3><p>同一个人在不同会话中分开计数。每条记录只反映发言次数的变化。</p></li>'+
+        '<li><h3>过滤不可见的消息</h3><p>只统计允许范围内的普通发言，跳过机器人、撤回和排除时段。两周合计不足三条的记录归入样本较少。</p></li></ul>'),'even'):'');
   }
 
   function voice(){
     const t=data.totals;
+    const q=data.readiness;
     const voices=sum(weekly(),'voice'),sent=sum(weekly(),'outbound');
     return stats([
       ['近七日发出语音',voices,sent?'占发出消息的 '+pct(voices,sent):'暂无发出记录','mic','blue'],
-      ['表情收藏',t.stickers,'隐藏 '+fmt(t.hiddenStickers)+' 项','sticker','teal'],
+      ['表情目录',t.stickers,'隐藏 '+fmt(t.hiddenStickers)+' 项','sticker','teal'],
       ['唤醒概率',fmt(prefs('wake'))+'%','普通群聊的基础设置','voice','violet'],
       ['回应决策',t.selected,'共 '+fmt(t.decisions)+' 条决策记录','message','coral']
     ])+split(graph('speech'),panel(head('语音设置',tag(prefs('speech')?'已启用':'未启用',prefs('speech')?'teal':'violet'))+
       detail([['冷却时间',fmt(prefs('cooldown')/1000)+' 秒','time'],['每小时总上限',fmt(prefs('speechHour'))+' 次','shield'],
-        ['单会话每小时',fmt(prefs('speechRoom'))+' 次','rooms']])+notice('来自迁移时的设置，预览不会调用 Fish Audio。')),'focus-grid')+
+        ['单会话每小时',fmt(prefs('speechRoom'))+' 次','rooms'],
+        ...(q?[['快照前一小时调用',fmt(q.voiceHour)+' 次','mic'],['限流暂停',q.fishHold?'暂停中':'未记录','shield']]:[])])+
+        notice('这些是快照中的本地记录。供应商余额未知，预览不会调用 Fish Audio。')),'focus-grid')+
       split(panel(head('表情收藏规则',tag(prefs('collect')?'自动收藏':'手动收藏','blue'))+detail([
         ['最少出现次数',fmt(prefs('minSightings'))+' 次'],['单会话每小时上限',fmt(prefs('collectRoom'))+' 个'],['每小时总上限',fmt(prefs('collectHour'))+' 个'],['每日总上限',fmt(prefs('collectDay'))+' 个']
-      ])),panel(head('表情记录')+detail([['可见收藏',fmt(Math.max(0,t.stickers-t.hiddenStickers)),'sticker'],
-        ['隐藏收藏',fmt(t.hiddenStickers),'lock'],['观察记录',fmt(data.byCategory.sticker_observations),'data']])+'<p class="caption">这里核对的是收藏目录和规则，不会加载图片或请求外部链接。</p>'),'even');
+      ])),panel(head('表情记录')+detail([['可见目录项',fmt(Math.max(0,t.stickers-t.hiddenStickers)),'sticker'],
+        ['隐藏目录项',fmt(t.hiddenStickers),'lock'],['观察记录',fmt(data.byCategory.sticker_observations),'data'],
+        ['随快照迁入原图',q?fmt(q.stickerFiles)+' 张':'未统计','photo']])+
+        '<p class="caption">收藏目录只保留描述与标签。缺少可信原图时，新版不能发送这些表情，也不会打开旧链接。</p>'),'even');
   }
 
   function cabin(){
@@ -508,7 +524,17 @@
       ])+btn('查看迁移核对','migration')),panel(head('使用范围')+
         '<ul class="bounds"><li><h3>仅在本页查看</h3><p>筛选、切换页面和调整动效只影响本机显示。</p></li><li><h3>数据不会实时变化</h3><p>'+
         (staticMode?'当前打开的是离线副本，需要重新导出才能获取更新。':'手动刷新只读取本机最新的快照，不会向外部服务查询额度。')+
-        '</p></li><li><h3>保护预览入口</h3><p>请妥善保管预览链接，不要转发给他人。</p></li></ul>'),'even');
+        '</p></li><li><h3>保护预览入口</h3><p>请妥善保管预览链接，不要转发给他人。</p></li></ul>'),'even')+
+      (data.readiness?split(panel(head('切换前的核对项')+detail([
+        ['旧版时间限制',data.readiness.timeGuard?'需另行核对':'未启用','time'],
+        ['旧版支出限制',data.readiness.budgetGuard?'需另行核对':'未启用','shield'],
+        ['原图随快照迁入',fmt(data.readiness.stickerFiles)+' 张','sticker'],
+        ['待复核记忆',fmt(data.state.review)+' 条','memory']
+      ])+notice('确认切换前仍由旧版服务。迁移核对通过后，正式接管仍需停写并做最终核对。')),
+        panel(head('管理演练',tag('独立入口','blue'))+
+          '<p class="intro">演练台使用单独的虚构数据。可以练习恢复记忆、调整语音上限、审核好友申请和动态草稿。</p>'+
+          '<p class="caption">在本机源码目录运行 <code>npm run lab</code> 打开。关闭演练后改动会清空。</p>'+
+          notice('此预览没有管理写入接口，演练台也不能读取本页的快照。','teal')),'even'):'');
   }
   /* views */
   function render(){

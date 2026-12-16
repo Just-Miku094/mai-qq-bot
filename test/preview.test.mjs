@@ -69,7 +69,8 @@ test('only exact GET / HEAD assets and authorized same-origin snapshot are reada
     assert.ok(!res.headers['access-control-allow-origin']);
   }
   for(const path of ['/api/overview?key='+f.key,'/overview.json','/preview.key','/ticket.mjs','/http.mjs','/shape.mjs',
-    '/stardust.sqlite','/../config.json','/%2e%2e/','/src/engine.mjs','/onebot','/.git/config','//api/overview'])
+    '/stardust.sqlite','/../config.json','/%2e%2e/','/src/engine.mjs','/onebot','/.git/config','//api/overview',
+    '/api/lab','/desk.js','/lab','/lab/start.mjs','/lab/index.html'])
     assert.equal((await get(path,auth)).status,404,path);
   for(const method of ['POST','DELETE','OPTIONS','PUT','PATCH']){
     assert.equal((await get('/api/overview',auth,method)).status,405);
@@ -93,7 +94,10 @@ test('reject unexpected text, state or counts before exporting an aggregate',asy
     x=>x.verification.results[1].section='sensitive',x=>x.verification.results[0].target++,
     x=>x.integrations.send=true,x=>x.preferences.owner='101',x=>x.cabin.activity='unapproved',
     x=>x.activity.days.splice(1,1),x=>x.totals.people++,x=>x.totals.events='123',x=>x.totals.recalled=88,
-    x=>x.activity.days[0].date=x.activity.days[1].date,x=>x.preferences.cooldown=-1,x=>x.demo='yes'
+    x=>x.activity.days[0].date=x.activity.days[1].date,x=>x.preferences.cooldown=-1,x=>x.demo='yes',
+    x=>x.readiness.stickerFiles=1,x=>x.readiness.trends.up=x.totals.events+1,x=>x.readiness.trends.label='person',
+    x=>x.readiness.voiceHour=123456,x=>x.readiness.fishHold='false',x=>x.readiness.timeGuard=0,
+    x=>x.readiness.path='file',x=>x.format=1,x=>delete x.readiness
   ]){
     const draft=structuredClone(f.report);hack(draft);
     assert.throws(()=>validateReport(draft));

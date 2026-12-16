@@ -71,7 +71,7 @@ export async function migrate({source,life,out,at=Date.now(),evidence=[]}) {
       .map(r=>[r.section,r.source_digest]));
     db.close();db=null;
     writeFileSync(join(work,'overview.json'),JSON.stringify(summary,null,2)+'\n',{mode:0o600});
-    writeFileSync(join(work,'receipt.json'),JSON.stringify({format:1,at,hashes,checkIndex,summary:fingerprint(summary),
+    writeFileSync(join(work,'receipt.json'),JSON.stringify({format:summary.format,at,hashes,checkIndex,summary:fingerprint(summary),
       database:fileHash(file)},null,2)+'\n',{mode:0o600});
     check(!existsSync(target),'Destination appeared while migrating');
     renameSync(work,target);

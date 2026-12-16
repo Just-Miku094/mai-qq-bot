@@ -10,6 +10,7 @@
 - 支持[消息段](https://github.com/botuniverse/onebot-11/blob/master/message/segment.md)数组和 [CQ 字符串](https://github.com/botuniverse/onebot-11/blob/master/message/string.md)。保留自身被提及的标记，引用只保留 `replyTo`。应通过同会话的上游消息号确认引用对象。匿名或无法安全解释的消息、没有指向本账号的戳一戳会被忽略。
 - [撤回](https://github.com/botuniverse/onebot-11/blob/master/event/notice.md)使用 `kind=recall`，`upstream` 为目标消息号。外层应用要在匹配的会话和作者范围内处理撤回。事件 `key` 供外层去重。没有消息号的戳一戳以发送人及秒级时间为标识，同人同秒的重复戳合并。
 - `imageKey(segment)` 对非闪照的 `file`、`file_id`、`md5` 中第一个非空字段取 SHA-256。仅有 URL 时该函数返回空串，事件以消息及位置生成备用键。键只标识引用，不证明实际图像内容相同。
+- 单独开启本地审核时，网关在验签后用 `normalizeFriend` 校验申请类型、目标账号、申请人、时间及操作标识。只将去重摘要、申请人和时间交给本地表。申请人只保存带本库密钥的摘要，不保留备注、操作标识或可执行请求。
 
 ## 显式客户端
 
