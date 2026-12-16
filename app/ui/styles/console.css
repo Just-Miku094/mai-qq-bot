@@ -409,6 +409,9 @@ html[data-contrast='high'] .horizon { display: none; }
 #shell .pc7-deck-title h3 { font-size: var(--fs-lg); }
 #shell .pc7-deck-title h3 span { font-weight: 500; font-size: var(--fs-sm); color: var(--muted); padding-left: 5px; }
 #shell .pc7-deck-sub { font-size: var(--fs-sm); }
+#shell .pc7-sync { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; color: var(--console-accent); }
+#shell .pc7-sync.is-warning { color: color-mix(in srgb, #e78a26 60%, var(--text)); font-weight: 600; }
+#shell .pc7-refresh-btn[aria-busy="true"] { cursor: progress; opacity: .76; }
 #shell .pc7-gauge-grid { gap: 12px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 #shell .pc7-gauge-card {
   background: color-mix(in srgb, var(--bg-3) 61%, transparent);

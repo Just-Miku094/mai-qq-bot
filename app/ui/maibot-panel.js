@@ -5,6 +5,9 @@
 // 保存串行排队、先同步抓草稿再异步落盘；定时刷新不覆盖正在编辑的输入框。
 
 import { api } from './core/api.js';
+import { acceptQuota, quotaResetLabel, quotaSyncInfo, refreshProQuota } from './core/pro-quota.js';
+import { QARegistry } from './core/registry.js';
+import { state } from './core/state.js';
 import { esc } from './core/dom.js';
 
 (function maibotPanel() {
@@ -51,6 +54,7 @@ import { esc } from './core/dom.js';
   function proTurboBoxHtml(status) {
     const pt = status?.proTurbo || {};
     const q = pt.quota || {};
+    const sync = quotaSyncInfo(q);
     const r = pt.router || {};
     const wp = pt.warmPool || {};
     const disk = pt.disk || {};
@@ -63,7 +67,7 @@ import { esc } from './core/dom.js';
         return `<div class="quota-tank"><div class="hint">${esc(name)}：暂未获取</div></div>`;
       }
       const pct = Math.max(0, Math.min(100, Number(tank.remainingPct) || 0));
-      const resetNote = customNote || (tank.resetCountdown ? `${tank.resetCountdown}后重置` : (Number.isFinite(tank.minutesToReset) ? `${tank.minutesToReset} 分钟后重置` : '重置时间未知'));
+      const resetNote = customNote || quotaResetLabel(tank);
       return `<div class="quota-tank">
         <div class="quota-label"><span>${esc(name)}</span><b>${pct.toFixed(1)}%</b></div>
         <div class="quota-track">
@@ -76,23 +80,24 @@ import { esc } from './core/dom.js';
     const gWkOfficial = wk.gemini?.source === 'google_official' && wk.gemini.remainingPct != null;
     const gWkNote = wk.gemini
       ? (gWkOfficial
-        ? `${wk.gemini.resetCountdown || '7d'}后重置 · 周进度 ${Number(wk.gemini.weekElapsedPct || 0).toFixed(1)}% vs 已用 ${Number(wk.gemini.usedPct || 0).toFixed(1)}% · ${wk.gemini.paceLabel || '官方周限额'}`
+        ? `${quotaResetLabel(wk.gemini)}${wk.gemini.weekElapsedPct == null ? '' : ` · 周进度 ${Number(wk.gemini.weekElapsedPct).toFixed(1)}%`} · 已用 ${Number(wk.gemini.usedPct || 0).toFixed(1)}% · ${wk.gemini.paceLabel || '官方周限额'}`
         : `未返回官方周桶 · 近 7 天观测燃耗 ${Number(wk.gemini.burned7dTanks || 0).toFixed(2)} 罐（${Number(wk.gemini.burned7dPct || 0).toFixed(1)}%）`)
       : '';
     const cWkNote = wk.claude
-      ? `${wk.claude.resetCountdown || '7d'}后重置 · 周进度 ${Number(wk.claude.weekElapsedPct || 0).toFixed(1)}% vs 已用 ${Number(wk.claude.usedPct || 0).toFixed(1)}% · ${wk.claude.paceLabel || '周余量充沛'}`
+      ? `${quotaResetLabel(wk.claude)}${wk.claude.weekElapsedPct == null ? '' : ` · 周进度 ${Number(wk.claude.weekElapsedPct).toFixed(1)}%`} · 已用 ${Number(wk.claude.usedPct || 0).toFixed(1)}% · ${wk.claude.paceLabel || '周余量充沛'}`
       : '';
     const mib = Number.isFinite(Number(disk.ephemeralMiB)) ? `${Number(disk.ephemeralMiB).toFixed(1)} MiB` : '—';
     return `
       <div id="maibot-pro-turbo-box" class="quota-overview">
         <div class="quota-header">
           <strong class="quota-name">双擎星涡 · ${tierBadge} 双周期算力调度舱（5h × 7d）</strong>
-          <span class="hint">活力档位：${paceLabel}</span>
+          <span class="hint">${sync.warning ? '上次记录' : '活力档位'} · ${paceLabel}</span>
         </div>
+        <div class="hint pc7-sync${sync.warning ? ' is-warning' : ''}" role="status" aria-atomic="true">${esc(sync.text)}</div>
         <div class="quota-grid">
-          ${bar('Gemini 4 主油箱 · 5h 实时', q.gemini, 'gemini')}
+          ${bar('Gemini 4 主油箱 · 5h', q.gemini, 'gemini')}
           ${bar(gWkOfficial ? 'Gemini 4 · 官方总周限额' : 'Gemini 4 周视界 · 本地观测', wk.gemini, 'gemini-week', gWkNote, gWkOfficial)}
-          ${bar('Claude 5.5 副油箱 · 5h 实时', q.claude, 'claude')}
+          ${bar('Claude 5.5 副油箱 · 5h', q.claude, 'claude')}
           ${bar('Claude & GPT · 官方总周限额', wk.claude, 'claude-week', cWkNote, true)}
         </div>
         <div class="hint quota-note">
@@ -102,7 +107,7 @@ import { esc } from './core/dom.js';
           ACP 缓存占用 ${esc(mib)}
         </div>
         <div class="settings-actions u-mt-8">
-          <button type="button" class="btn btn-small" id="maibot-pro-refresh">刷新真实配额</button>
+          <button type="button" class="btn btn-small" id="maibot-pro-refresh"${sync.busy ? ' aria-disabled="true" aria-busy="true"' : ''}>${sync.busy ? '同步中…' : '刷新真实配额'}</button>
           <button type="button" class="btn btn-small" id="maibot-pro-prune">清理过期 ACP 缓存</button>
           <span class="muted" id="maibot-pro-note"></span>
         </div>
@@ -154,36 +159,46 @@ import { esc } from './core/dom.js';
     if (!document.getElementById('settings-api') || document.getElementById('maibot-acp-card')) return;
     const card = document.createElement('div');
     card.id = 'maibot-acp-card';
+    if (acceptQuota(status?.proTurbo)) QARegistry.after('proQuota');
+    const current = state.status?.proTurbo;
+    if (status && current && status.proTurbo?.isAcp === current.isAcp) status.proTurbo = { ...status.proTurbo, ...current };
     card.innerHTML = acpHtml(status);
     heading.insertAdjacentElement('afterend', card);
     const result = card.querySelector('#maibot-acp-result');
     const say = (text) => { if (result) result.textContent = text; };
 
-    const bindProTurboButtons = () => {
-      const note = card.querySelector('#maibot-pro-note');
-      const setNote = (t) => { if (note) note.textContent = t; };
-      card.querySelector('#maibot-pro-refresh')?.addEventListener('click', async () => {
-        setNote('查询 Google AI Pro 真实配额中…');
-        try {
-          const r = await api('/api/maibot/pro-turbo/refresh', { method: 'POST', body: '{}' });
-          const box = card.querySelector('#maibot-pro-turbo-box');
-          if (box && r?.proTurbo) {
-            box.outerHTML = proTurboBoxHtml({ acp: status?.acp, proTurbo: r.proTurbo });
-            bindProTurboButtons();
-            const n2 = card.querySelector('#maibot-pro-note');
-            if (n2) n2.textContent = r.proTurbo.quota?.available ? '已刷新实时配额' : `未连线：${r.proTurbo.quota?.reason || '离线'}`;
-          }
-        } catch (error) { setNote(`刷新失败：${error?.message || error}`); }
-      });
-      card.querySelector('#maibot-pro-prune')?.addEventListener('click', async () => {
-        setNote('清理 24 小时前过期 ACP 产物中…');
-        try {
-          const r = await api('/api/maibot/pro-turbo/prune', { method: 'POST', body: JSON.stringify({ maxAgeHours: 24 }) });
-          setNote(`已清理 ${Number(r?.result?.removedCount) || 0} 项，释放 ${Number(r?.result?.freedMiB) || 0} MiB（剩余 ${Number(r?.disk?.ephemeralMiB) || 0} MiB）`);
-        } catch (error) { setNote(`清理失败：${error?.message || error}`); }
-      });
+    // 只替换额度卡，保留模型设置的输入和未保存改动。按钮通过固定外层委托。
+    const original = status?.proTurbo;
+    const updateBox = () => {
+      const box = card.querySelector('#maibot-pro-turbo-box');
+      const pt = state.status?.proTurbo;
+      if (!box || !pt) return;
+      const key = JSON.stringify([pt.quota, state.quotaRefresh.error, Boolean(state.quotaRefresh.pending)]);
+      if (box.dataset.quotaKey === key) return;
+      const active = box.contains(document.activeElement) ? document.activeElement.id : '';
+      const note = box.querySelector('#maibot-pro-note')?.textContent || '';
+      box.outerHTML = proTurboBoxHtml({ acp: status?.acp, proTurbo: { ...original, ...pt } });
+      card.querySelector('#maibot-pro-turbo-box').dataset.quotaKey = key;
+      card.querySelector('#maibot-pro-note').textContent = note;
+      if (active) document.getElementById(active)?.focus({ preventScroll: true });
     };
-    bindProTurboButtons();
+    card.addEventListener('quota-change', updateBox);
+    card.addEventListener('click', async event => {
+      if (event.target.closest('#maibot-pro-refresh')) {
+        await refreshProQuota();
+        return;
+      }
+      if (!event.target.closest('#maibot-pro-prune')) return;
+      const setNote = (text) => {
+        const note = card.querySelector('#maibot-pro-note');
+        if (note) note.textContent = text;
+      };
+      setNote('清理 24 小时前过期 ACP 产物中…');
+      try {
+        const r = await api('/api/maibot/pro-turbo/prune', { method: 'POST', body: JSON.stringify({ maxAgeHours: 24 }) });
+        setNote(`已清理 ${Number(r?.result?.removedCount) || 0} 项，释放 ${Number(r?.result?.freedMiB) || 0} MiB（剩余 ${Number(r?.disk?.ephemeralMiB) || 0} MiB）`);
+      } catch (error) { setNote(`清理失败：${error?.message || error}`); }
+    });
 
     card.querySelector('#maibot-acp-test')?.addEventListener('click', async () => {
       const d = acpDraft(card);
@@ -559,6 +574,9 @@ import { esc } from './core/dom.js';
     timer = setTimeout(() => ensureAll().catch(() => {}), 30);
   }
 
+  QARegistry.onAfter('proQuota', () => {
+    document.getElementById('maibot-acp-card')?.dispatchEvent(new Event('quota-change'));
+  });
   const observer = new MutationObserver(scheduleEnsure);
   observer.observe(document.documentElement, { childList: true, subtree: true });
   document.addEventListener('DOMContentLoaded', scheduleEnsure, { once: true });

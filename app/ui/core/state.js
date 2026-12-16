@@ -23,6 +23,7 @@ const state = {
   config: null,
   personaTemplates: {},
   status: null,
+  quotaRefresh: { pending: null, error: '' },
   paused: false,
   autoFollowRunning: true,
   settingsSection: 'api',

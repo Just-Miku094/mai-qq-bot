@@ -21,6 +21,12 @@ export function bindProTurboRuntime(heartFlow) {
 export function startProTurboRuntime(getConfigFn) {
   // 单独跑 node --test 时可能没有通过测试启动脚本重定向 HOME。
   const inTest = process.env.NODE_TEST_CONTEXT || process.execArgv.some((arg) => arg.startsWith('--test'));
+  // 查询只信任已生效的本机配置，忽略刷新请求中的路径、参数或环境变量。
+  defaultProQuotaRadar.getUsageCommand = inTest ? null : () => {
+    const api = getConfigFn?.()?.api;
+    if (api?.apiFormat !== 'acp' || api.acp?.remoteCwd) return '';
+    return normalizeAcpConfig(api).command;
+  };
   if (!inTest && process.env.QQ_AGENT_SKIP_ACP_AUTO_PRUNE !== '1') {
     defaultProQuotaRadar.startBackgroundLoop({
       getActiveSessionIds: () => defaultAcpSessionPool.activeSessionIds()
@@ -36,6 +42,7 @@ export function startProTurboRuntime(getConfigFn) {
 }
 
 export async function stopProTurboRuntime() {
+  defaultProQuotaRadar.getUsageCommand = null;
   defaultProQuotaRadar.stopBackgroundLoop();
   await closeWarmAcpPool();
 }
@@ -202,7 +209,11 @@ export function registerMaibotRoutes(router, deps) {
 
   router.add('POST', '/api/maibot/pro-turbo/refresh', async (req, res) => {
     if (!keyEndpointAllowed(req)) return json(res, 403, UNTRUSTED);
-    return json(res, 200, { ok: true, proTurbo: await buildProTurboStatus({ forceQuota: true }) });
+    const body = await readBody(req).catch(() => ({}));
+    const proTurbo = await buildProTurboStatus({ forceQuota: body?.ifNeeded !== true });
+    const ok = Boolean(proTurbo.quota?.available && !proTurbo.quota?.stale);
+    // 上游 401 与控制台登录无关。带回缓存、错误码和原时间，客户端可继续展示并重试。
+    return json(res, 200, { ok, proTurbo });
   });
 
   router.add('POST', '/api/maibot/pro-turbo/prune', async (req, res) => {

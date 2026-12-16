@@ -61,7 +61,7 @@ function readBucketFraction(bucket) {
 }
 
 export function formatDurationZh(minutes) {
-  if (!Number.isFinite(Number(minutes))) return '未知';
+  if (minutes == null || !Number.isFinite(Number(minutes))) return '未知';
   const total = Math.max(0, Math.round(Number(minutes)));
   if (total < 60) return `${total}分钟`;
   if (total < 1440) {

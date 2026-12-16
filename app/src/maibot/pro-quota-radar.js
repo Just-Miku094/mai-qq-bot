@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { readAgyUsage } from './agy-quota.js';
 import { ProWeeklyLedger, formatDurationZh, normalizeResetTime, parseResetMinutes as ledgerParseResetMinutes } from './pro-weekly-ledger.js';
 
 const CLOUD_CODE_BASE = 'https://daily-cloudcode-pa.googleapis.com/v1internal';
@@ -99,13 +100,24 @@ export function computeQuotaPace(gemini, claude = null) {
 function readAccessToken(homeDir) {
   try {
     const file = path.join(homeDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
-    if (!fs.existsSync(file)) return '';
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const tok = parsed?.token?.access_token || parsed?.access_token || parsed?.accessToken || '';
-    return typeof tok === 'string' ? tok.trim() : '';
+    const tok = parsed?.token?.access_token || parsed?.access_token || parsed?.accessToken;
+    if (typeof tok !== 'string' || !tok.trim()) return null;
+    const raw = parsed?.token?.expiry ?? parsed?.expiry ?? parsed?.token?.expiry_date ?? parsed?.expiry_date;
+    const expiry = typeof raw === 'number' ? raw * (raw < 1e11 ? 1000 : 1) : Date.parse(raw);
+    return { value: tok.trim(), expiry: Number.isFinite(expiry) ? expiry : 0 };
   } catch {
-    return '';
+    return null;
   }
+}
+
+function quotaErrorCode(error) {
+  if (error?.status === 401) return 'quota_auth_expired';
+  if (error?.status === 403) return 'quota_forbidden';
+  if (error?.status === 429) return 'quota_rate_limited';
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return 'quota_timeout';
+  const safe = ['no_oauth_token', 'quota_auth_expired', 'quota_cli_unavailable', 'quota_renewal_failed', 'quota_timeout', 'no_quota_info'];
+  return safe.includes(error?.message) ? error.message : 'quota_unavailable';
 }
 
 function dirSizeBytes(targetPath) {
@@ -305,12 +317,15 @@ export function pruneConversationSummariesDb(cliRoot, protectedIds = new Set(), 
 }
 
 export class ProQuotaRadar {
-  constructor({ homeDir = os.homedir(), fetchImpl = fetch, now = () => Date.now(), log = console.log, ledgerPath = '' } = {}) {
+  constructor({ homeDir = os.homedir(), fetchImpl = fetch, now = () => Date.now(), log = console.log, ledgerPath = '', getUsageCommand = null, readUsage = readAgyUsage } = {}) {
     this.homeDir = homeDir;
     this.fetch = fetchImpl;
     this.now = now;
     this.log = log;
     this.nextAllowedRefreshAt = 0;
+    this.retryAt = 0;
+    this.getUsageCommand = getUsageCommand;
+    this.readUsage = readUsage;
     this.cached = null;
     this.tierCache = { at: 0, tierId: '', tierName: '', project: '' };
     this.weeklyLedger = new ProWeeklyLedger({ filePath: ledgerPath });
@@ -363,7 +378,9 @@ export class ProQuotaRadar {
           claude: this.#refreshWeeklyCountdown(this.cached.weekly.claude, now)
         }
       : null;
-    const expired = gRes.expired || cRes.expired;
+    const weekExpired = [weekly?.gemini, weekly?.claude].some(bucket =>
+      bucket?.source === 'google_official' && Date.parse(bucket.resetTime) <= now);
+    const expired = gRes.expired || cRes.expired || weekExpired || now - this.cached.fetchedAt >= 30 * 60_000;
     return {
       ...this.cached,
       gemini: gRes.tank,
@@ -384,152 +401,187 @@ export class ProQuotaRadar {
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(5000)
     });
-    if (!res.ok) throw new Error(`CloudCode ${endpoint} HTTP ${res.status}`);
+    if (!res.ok) throw Object.assign(new Error('quota_http_error'), { status: res.status });
     return await res.json();
   }
 
-  async fetchQuotaSnapshot({ force = false } = {}) {
-    const now = this.now();
-    const cachedSnap = this.getCached();
-    if (!force && cachedSnap && cachedSnap.available && !cachedSnap.stale && now < this.nextAllowedRefreshAt) {
-      return cachedSnap;
-    }
-    if (this.inFlight) return await this.inFlight;
-
-    const accessToken = readAccessToken(this.homeDir);
-    if (!accessToken) {
-      return {
-        available: false,
-        reason: 'no_oauth_token',
-        fetchedAt: 0,
-        tierId: '',
-        tierName: '',
-        gemini: null,
-        claude: null,
-        weekly: null,
-        pace: null
-      };
-    }
-
-    this.inFlight = (async () => {
+  async #loadCloudQuota(accessToken, force, now) {
+    if (force || !this.tierCache.tierName || now - this.tierCache.at >= TIER_TTL_MS) {
       try {
-        if (force || !this.tierCache.tierName || now - this.tierCache.at >= TIER_TTL_MS) {
-          try {
-            const lc = await this.#postCloudCode('loadCodeAssist', { metadata: { ideType: 'ANTIGRAVITY' } }, accessToken);
-            const tier = lc?.paidTier || lc?.currentTier || {};
-            this.tierCache = {
-              at: now,
-              tierId: String(tier.id || ''),
-              tierName: String(tier.name || tier.id || ''),
-              project: typeof lc?.cloudaicompanionProject === 'string' ? lc.cloudaicompanionProject : ''
-            };
-          } catch {
-            /* tier 识别失败不影响模型池余量查询 */
-          }
-        }
-
-        const projectBody = this.tierCache.project ? { project: this.tierCache.project } : {};
-        const [data, firstSummary] = await Promise.all([
-          this.#postCloudCode('fetchAvailableModels', projectBody, accessToken),
-          this.#postCloudCode('retrieveUserQuotaSummary', projectBody, accessToken).catch(() => null)
-        ]);
-        let officialSummary = firstSummary;
-        const hasGeminiBucket = (sum) => {
-          const grps = Array.isArray(sum?.groups) ? sum.groups : [];
-          for (const g of grps) {
-            for (const b of Array.isArray(g?.buckets) ? g.buckets : []) {
-              const id = String(b?.bucketId || '').toLowerCase();
-              if (id === 'gemini-weekly' || id === '1p-weekly' || id === 'gemini-5h' || id === '1p-5h') return true;
-            }
-          }
-          return false;
+        const lc = await this.#postCloudCode('loadCodeAssist', { metadata: { ideType: 'ANTIGRAVITY' } }, accessToken);
+        const tier = lc?.paidTier || lc?.currentTier || {};
+        this.tierCache = {
+          at: now,
+          tierId: String(tier.id || ''),
+          tierName: String(tier.name || tier.id || ''),
+          project: typeof lc?.cloudaicompanionProject === 'string' ? lc.cloudaicompanionProject : ''
         };
-        if (officialSummary && !hasGeminiBucket(officialSummary) && USER_AGENT_CHAIN[1] && USER_AGENT_CHAIN[1] !== USER_AGENT_CHAIN[0]) {
-          const retrySummary = await this.#postCloudCode('retrieveUserQuotaSummary', projectBody, accessToken, USER_AGENT_CHAIN[1]).catch(() => null);
-          if (retrySummary && hasGeminiBucket(retrySummary)) {
-            officialSummary = retrySummary;
-          }
-        }
-        const models = data?.models || {};
-        let gemini = extractTank(
-          models,
-          (k) => k.startsWith('gemini-') && !k.includes('tab_'),
-          ['gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-sonar', 'gemini-3.8-flash-tiered', 'gemini-3-flash', 'gemini-2.5-flash'],
-          now
-        );
-        let claude = extractTank(
-          models,
-          (k) => k.startsWith('claude-'),
-          ['claude-sonnet-5-5-medium', 'claude-sonnet-5-5-low', 'claude-opus-5-5-medium'],
-          now
-        );
-        const { refinedGemini5h, refinedClaude5h, weekly } = this.weeklyLedger.recordAndSummarize({
-          gemini5h: gemini,
-          claude5h: claude,
-          officialSummary,
-          now
-        });
-        if (refinedGemini5h) {
-          gemini = {
-            sampleModel: gemini?.sampleModel || 'gemini-4-hydrogen',
-            remainingFraction: refinedGemini5h.remainingFraction,
-            remainingPct: refinedGemini5h.remainingPct,
-            resetTime: refinedGemini5h.resetTime || gemini?.resetTime || null,
-            minutesToReset: refinedGemini5h.minutesToReset ?? gemini?.minutesToReset ?? null,
-            resetCountdown: refinedGemini5h.resetCountdown || gemini?.resetCountdown || '未知'
-          };
-        }
-        if (refinedClaude5h) {
-          claude = {
-            sampleModel: claude?.sampleModel || 'claude-sonnet-5-5',
-            remainingFraction: refinedClaude5h.remainingFraction,
-            remainingPct: refinedClaude5h.remainingPct,
-            resetTime: refinedClaude5h.resetTime || claude?.resetTime || null,
-            minutesToReset: refinedClaude5h.minutesToReset ?? claude?.minutesToReset ?? null,
-            resetCountdown: refinedClaude5h.resetCountdown || claude?.resetCountdown || '未知'
-          };
-        }
-        const pace = computeQuotaPace(gemini, claude);
-        this.cached = {
-          available: Boolean(gemini || claude),
-          reason: gemini || claude ? 'ok' : 'no_quota_info',
-          fetchedAt: now,
-          tierId: this.tierCache.tierId,
-          tierName: this.tierCache.tierName || 'Antigravity',
-          modelCount: Object.keys(models).length,
-          gemini,
-          claude,
-          weekly,
-          pace
-        };
-        this.nextAllowedRefreshAt = now + Math.round(
-          QUOTA_ON_DEMAND_MIN_MS + Math.random() * (QUOTA_ON_DEMAND_MAX_MS - QUOTA_ON_DEMAND_MIN_MS)
-        );
-        return this.getCached();
       } catch (error) {
-        if (this.cached && now - this.cached.fetchedAt < 30 * 60_000) {
-          return { ...this.cached, stale: true, lastError: String(error?.message || error).slice(0, 120) };
-        }
-        return {
-          available: false,
-          reason: String(error?.message || error).slice(0, 120),
-          fetchedAt: 0,
-          tierId: this.tierCache.tierId,
-          tierName: this.tierCache.tierName,
-          gemini: null,
-          claude: null,
-          weekly: null,
-          pace: null
-        };
-      } finally {
-        this.inFlight = null;
+        if (error?.status === 401) throw error;
+        /* tier 识别失败不影响模型池余量查询 */
       }
-    })();
+    }
 
-    return await this.inFlight;
+    const projectBody = this.tierCache.project ? { project: this.tierCache.project } : {};
+    const [modelResult, summaryResult] = await Promise.allSettled([
+      this.#postCloudCode('fetchAvailableModels', projectBody, accessToken),
+      this.#postCloudCode('retrieveUserQuotaSummary', projectBody, accessToken)
+    ]);
+    const data = modelResult.value;
+    let officialSummary = summaryResult.value;
+    if (modelResult.reason?.status === 401 || summaryResult.reason?.status === 401) {
+      throw modelResult.reason?.status === 401 ? modelResult.reason : summaryResult.reason;
+    }
+    if (!data && !officialSummary) throw modelResult.reason || summaryResult.reason;
+    const hasGeminiBucket = (sum) => {
+      const grps = Array.isArray(sum?.groups) ? sum.groups : [];
+      for (const g of grps) {
+        for (const b of Array.isArray(g?.buckets) ? g.buckets : []) {
+          const id = String(b?.bucketId || '').toLowerCase();
+          if (id === 'gemini-weekly' || id === '1p-weekly' || id === 'gemini-5h' || id === '1p-5h') return true;
+        }
+      }
+      return false;
+    };
+    if (officialSummary && !hasGeminiBucket(officialSummary) && USER_AGENT_CHAIN[1] && USER_AGENT_CHAIN[1] !== USER_AGENT_CHAIN[0]) {
+      const retrySummary = await this.#postCloudCode('retrieveUserQuotaSummary', projectBody, accessToken, USER_AGENT_CHAIN[1]).catch(() => null);
+      if (retrySummary && hasGeminiBucket(retrySummary)) {
+        officialSummary = retrySummary;
+      }
+    }
+    return { models: data?.models || {}, officialSummary };
   }
 
-  /** 仅在真实聊天调用模型时惰性顺手刷新（15~25 分钟随机冷却），无人聊天时对 Google 零请求。 */
+  async #loadQuota(force, now) {
+    const token = readAccessToken(this.homeDir);
+    if (!token) throw new Error('no_oauth_token');
+    const expired = token.expiry > 0 && token.expiry <= now;
+    if (!expired) {
+      try {
+        return await this.#loadCloudQuota(token.value, force, now);
+      } catch (error) {
+        if (error?.status !== 401) throw error;
+      }
+    }
+
+    // 长时间无人聊天时 agy 不会续期。仅在过期或实际 401 时委托 CLI 做一次只读查询。
+    // 若聊天进程在查询期间已经更新凭据，则直接复用，避免并发刷新同一账户。
+    const newerToken = () => {
+      const latest = readAccessToken(this.homeDir);
+      return latest && latest.value !== token.value && (!latest.expiry || latest.expiry > this.now()) ? latest.value : '';
+    };
+    const updated = newerToken();
+    if (updated) return this.#loadCloudQuota(updated, force, now);
+    const command = this.getUsageCommand?.();
+    if (!command) throw new Error('quota_auth_expired');
+    try {
+      const officialSummary = await this.readUsage(command, this.homeDir);
+      if (!officialSummary?.buckets?.length) throw new Error('no_quota_info');
+      return { models: {}, officialSummary };
+    } catch (error) {
+      // 某些旧版 CLI 只完成了登录刷新，尚不支持 JSON 用量输出。
+      const renewed = newerToken();
+      if (renewed) return this.#loadCloudQuota(renewed, force, now);
+      throw error;
+    }
+  }
+
+  async fetchQuotaSnapshot({ force = false } = {}) {
+    if (this.inFlight) return this.inFlight;
+    const now = this.now();
+    const cachedSnap = this.getCached();
+    if (now < this.retryAt && (!force || cachedSnap?.lastError === 'quota_rate_limited')) return cachedSnap;
+    if (!force && cachedSnap?.available && !cachedSnap.stale && now < this.nextAllowedRefreshAt) return cachedSnap;
+
+    this.inFlight = this.#refresh(force, now);
+    try {
+      return await this.inFlight;
+    } finally {
+      this.inFlight = null;
+    }
+  }
+
+  async #refresh(force, startedAt) {
+    try {
+      const { models, officialSummary } = await this.#loadQuota(force, startedAt);
+      const now = this.now();
+      let gemini = extractTank(
+        models,
+        (k) => k.startsWith('gemini-') && !k.includes('tab_'),
+        ['gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-hydrogen-sonar', 'gemini-3.8-flash-tiered', 'gemini-3-flash', 'gemini-2.5-flash'],
+        now
+      );
+      let claude = extractTank(
+        models,
+        (k) => k.startsWith('claude-'),
+        ['claude-sonnet-5-5-medium', 'claude-sonnet-5-5-low', 'claude-opus-5-5-medium'],
+        now
+      );
+      const { refinedGemini5h, refinedClaude5h, weekly } = this.weeklyLedger.recordAndSummarize({
+        gemini5h: gemini,
+        claude5h: claude,
+        officialSummary,
+        now
+      });
+      if (refinedGemini5h) {
+        gemini = {
+          sampleModel: gemini?.sampleModel || 'gemini-4-hydrogen',
+          remainingFraction: refinedGemini5h.remainingFraction,
+          remainingPct: refinedGemini5h.remainingPct,
+          resetTime: refinedGemini5h.resetTime || gemini?.resetTime || null,
+          minutesToReset: refinedGemini5h.minutesToReset ?? gemini?.minutesToReset ?? null,
+          resetCountdown: refinedGemini5h.resetCountdown || gemini?.resetCountdown || '未知'
+        };
+      }
+      if (refinedClaude5h) {
+        claude = {
+          sampleModel: claude?.sampleModel || 'claude-sonnet-5-5',
+          remainingFraction: refinedClaude5h.remainingFraction,
+          remainingPct: refinedClaude5h.remainingPct,
+          resetTime: refinedClaude5h.resetTime || claude?.resetTime || null,
+          minutesToReset: refinedClaude5h.minutesToReset ?? claude?.minutesToReset ?? null,
+          resetCountdown: refinedClaude5h.resetCountdown || claude?.resetCountdown || '未知'
+        };
+      }
+      if (!gemini && !claude && weekly.gemini?.source !== 'google_official' && !weekly.claude) {
+        throw new Error('no_quota_info');
+      }
+      const pace = computeQuotaPace(gemini, claude);
+      this.cached = {
+        available: true,
+        reason: 'ok',
+        attemptedAt: now,
+        fetchedAt: now,
+        tierId: this.tierCache.tierId,
+        tierName: this.tierCache.tierName || 'Antigravity',
+        modelCount: Object.keys(models).length,
+        gemini,
+        claude,
+        weekly,
+        pace
+      };
+      this.retryAt = 0;
+      this.nextAllowedRefreshAt = now + Math.round(
+        QUOTA_ON_DEMAND_MIN_MS + Math.random() * (QUOTA_ON_DEMAND_MAX_MS - QUOTA_ON_DEMAND_MIN_MS)
+      );
+    } catch (error) {
+      const lastError = quotaErrorCode(error);
+      const attemptedAt = this.now();
+      this.retryAt = attemptedAt + (lastError === 'quota_rate_limited' ? 5 * 60_000 : 60_000);
+      this.nextAllowedRefreshAt = this.retryAt;
+      // /api/status 也必须读到失败原因。保留最后一次成功的时间和数值，禁止把旧数据标作刚刚同步。
+      this.cached = {
+        ...(this.cached?.available ? this.cached : {
+          available: false, fetchedAt: 0, tierId: this.tierCache.tierId, tierName: this.tierCache.tierName,
+          gemini: null, claude: null, weekly: null, pace: null
+        }),
+        stale: true, reason: lastError, lastError, attemptedAt, retryAt: this.retryAt
+      };
+    }
+    return this.getCached();
+  }
+
+  /** 聊天触发惰性刷新（成功后冷却 15~25 分钟），没有定时网络轮询。 */
   maybeRefreshOnActivity() {
     const now = this.now();
     if (this.inFlight) return;

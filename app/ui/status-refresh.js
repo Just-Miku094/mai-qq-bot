@@ -13,6 +13,7 @@ import {
   renderBanner
 } from './app.js';
 import { api } from './core/api.js';
+import { reconcileQuotaPoll } from './core/pro-quota.js';
 import { syncModelReplacementStatus } from './pages/model-replacement.js';
 import { setStatusLabel, updateOnebotStatusLine } from './core/dom-util.js';
 import { $, esc } from './core/dom.js';
@@ -41,7 +42,9 @@ QARegistry.override('refreshStatus', async function refreshStatus(options = {}) 
   }
   statusInFlight = true;
   try {
-    state.status = await api('/api/status');
+    const priorQuota = state.status?.proTurbo?.quota;
+    state.status = reconcileQuotaPoll(await api('/api/status'), priorQuota);
+    QARegistry.after('proQuota');
     const s = state.status;
     await syncModelReplacementStatus(s);
     // 版本号（package.json 的 version）：侧栏一直显示，控制页的版本徽标也用它。

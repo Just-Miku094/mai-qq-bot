@@ -324,12 +324,10 @@ async function loadOverview() {
         sub: `近 7 天 ${fmtNum(calls7d)} 次调用 · 联网 ${fmtNum(status?.webSearchCount)} 次`
       })}
       ${isAcpPro ? kpi({
-        icon: 'sparkles', label: '缓存与算力效率',
+        id: 'overview-quota', icon: 'sparkles', label: '缓存与算力效率',
         value: `${cacheHit.toFixed(1)} <span class="kpi-unit">%</span>`,
-        sub: `${esc(proQ?.tierName || 'Google AI Pro')} 订阅免单价 · ${fmtNum(usageToday.totalTokens)} tok`
-          + (proQ?.gemini?.remainingPct != null ? ` · 主池 ${proQ.gemini.remainingPct}%` : '')
-          + (proQ?.weekly?.claude?.remainingPct != null ? ` · 周副池 ${proQ.weekly.claude.remainingPct}%` : ''),
-        chip: { text: proQ?.pace?.label || 'Pro 订阅', cls: 'ok' }
+        sub: `${esc(proQ?.tierName || 'Google AI Pro')} 订阅免单价 · ${fmtNum(usageToday.totalTokens)} tok`,
+        chip: { text: proQ?.stale ? '额度待同步' : proQ?.pace?.label || 'Pro 订阅', cls: proQ?.stale ? 'warn' : 'ok' }
       }) : kpi({
         icon: 'coins', label: '今日花费（估算）',
         value: `¥${todayCost.toFixed(3)}`,

@@ -6,7 +6,8 @@
 //   ③ 4 合 1 记忆中枢统一顶栏（人物画像 / 长期语义卡 / 会话记忆 / 人物印象）与侧栏低频模块智能收纳；
 //   ④ 设置页 26 项「核心常用 / 全部」一键精简滤镜（搜索或点开自动展开）。
 import { switchTab } from './app.js';
-import { api } from './core/api.js';
+import { quotaResetLabel, quotaSyncInfo, refreshProQuota } from './core/pro-quota.js';
+import { QARegistry } from './core/registry.js';
 import { $, esc } from './core/dom.js';
 import { setHtmlIfChanged } from './core/dom-util.js';
 import { iconSvg } from './core/icons.js';
@@ -33,7 +34,8 @@ import { state } from './core/state.js';
   ];
 
   let syncTimer = null;
-  let refreshing = false;
+  let quotaView = '';
+  let hadQuota = false;
   let navExpanded = readStorage(NAV_FOLD_KEY, '0') === '1';
   let settingsShowAll = readStorage(SETTINGS_ALL_KEY, '0') === '1';
 
@@ -90,6 +92,7 @@ import { state } from './core/state.js';
 
   function buildCockpitDeckHtml(pt, { variant = 'overview' } = {}) {
     const q = pt?.quota || null;
+    const sync = quotaSyncInfo(q);
     const wk = q?.weekly || null;
     const wp = pt?.warmPool || {};
     const router = pt?.router || {};
@@ -113,12 +116,11 @@ import { state } from './core/state.js';
     const gWOfficial = gW?.source === 'google_official' && gW.remainingPct != null;
     const gWPct = gWOfficial ? clampPct(gW.remainingPct) : null;
     const cWPct = cW && cW.remainingPct != null ? clampPct(cW.remainingPct) : null;
-    const gWeekElapsed = gWOfficial && Number.isFinite(Number(gW.weekElapsedPct)) ? clampPct(gW.weekElapsedPct) : null;
-    const weekElapsed = cW && Number.isFinite(Number(cW.weekElapsedPct)) ? clampPct(cW.weekElapsedPct) : null;
+    const gWeekElapsed = gWOfficial && gW.weekElapsedPct != null && Number.isFinite(Number(gW.weekElapsedPct)) ? clampPct(gW.weekElapsedPct) : null;
+    const weekElapsed = cW?.weekElapsedPct != null && Number.isFinite(Number(cW.weekElapsedPct)) ? clampPct(cW.weekElapsedPct) : null;
 
     // 总览只放重置时间和摘要，详细的周进度放在用量页；无数据时不推测重置时间。
-    const resetLabel = bucket => bucket?.resetCountdown ? `${bucket.resetCountdown}后重置` : '等待同步';
-    const gaugeNote = (bucket, note) => `<div class="pc7-gauge-foot"><span>${esc(resetLabel(bucket))}</span><span>${esc(note)}</span></div>`;
+    const gaugeNote = (bucket, note) => `<div class="pc7-gauge-foot"><span>${esc(quotaResetLabel(bucket))}</span><span>${esc(note)}</span></div>`;
     const weekNote = (bucket, elapsed) => {
       const pace = bucket?.paceLabel || '本周剩余额度';
       const parts = [pace];
@@ -140,13 +142,15 @@ import { state } from './core/state.js';
           <span class="pc7-deck-ico">${iconSvg('sparkles', { size: 15 })}</span>
           <div>
             <h3>剩余额度 <span>${esc(tierName)}</span></h3>
-            <div class="pc7-deck-sub">${esc(paceText)} · 缓存命中 ${esc(cacheRate)} · ACP 命中 ${Number(wp.warmHits) || 0} 次</div>
+            <div class="pc7-deck-sub">
+              <span class="pc7-sync${sync.warning ? ' is-warning' : ''}" role="status" aria-atomic="true">${esc(sync.text)}</span><span class="pc7-metrics">${sync.warning || sync.busy || !q?.available ? '' : ` · ${esc(paceText)} · 缓存命中 ${esc(cacheRate)} · ACP 命中 ${Number(wp.warmHits) || 0} 次`}</span>
+            </div>
           </div>
         </div>
         <div class="pc7-deck-actions">
           ${bankedBadge}
-          <button type="button" class="btn btn-small pc7-refresh-btn" data-pc7-refresh="1"${refreshing ? ' disabled' : ''}>
-            ${iconSvg('refresh', { size: 13 })}<span>${refreshing ? '刷新中…' : '刷新额度'}</span>
+          <button type="button" class="btn btn-small pc7-refresh-btn" data-pc7-refresh="1"${sync.busy ? ' aria-disabled="true" aria-busy="true"' : ''}>
+            ${iconSvg('refresh', { size: 13 })}<span>${sync.busy ? '同步中…' : '刷新额度'}</span>
           </button>
           ${variant === 'overview' ? '<button type="button" class="btn btn-small btn-quiet" data-pc7-jump="usage">用量明细 →</button>' : ''}
         </div>
@@ -235,25 +239,56 @@ import { state } from './core/state.js';
       pt?.voice, q.available, q.tierName, q.pace?.label, q.pace?.quotaMult,
       q.weekly?.bankedResetsCount, q.weekly?.claude?.resetCountdown, q.weekly?.gemini?.resetCountdown,
       state.status?.cacheHitRate,
-      refreshing
+      q.lastError, q.reason, q.attemptedAt, Boolean(state.quotaRefresh.pending), state.quotaRefresh.error
     ]);
   }
 
-  async function triggerQuotaRefresh() {
-    if (refreshing) return;
-    refreshing = true;
-    syncDecks();
-    try {
-      const res = await api('/api/maibot/pro-turbo/refresh', { method: 'POST', body: '{}' });
-      if (res?.proTurbo) {
-        if (!state.status) state.status = {};
-        state.status.proTurbo = { ...(state.status.proTurbo || {}), ...res.proTurbo };
+  function updateDeck(deck, pt, sig, variant) {
+    if (deck.dataset.pc7Sig === sig) return;
+    const html = buildCockpitDeckHtml(pt, { variant });
+    if (!deck.dataset.pc7Sig) {
+      deck.innerHTML = html;
+    } else {
+      // 轮询时原位更新标题、提示和按钮。保留按下中的按钮、键盘焦点及读屏播报节点。
+      const tpl = document.createElement('template');
+      tpl.innerHTML = html;
+      for (const selector of ['h3 span', '.pc7-sync', '.pc7-metrics', '.pc7-refresh-btn span']) {
+        const current = deck.querySelector(selector);
+        const next = tpl.content.querySelector(selector);
+        if (current.textContent !== next.textContent) current.textContent = next.textContent;
+        current.className = next.className;
       }
-    } catch { /* 静默保留上次遥测 */ } finally {
-      refreshing = false;
-      syncDecks();
-      syncTopbarFuel();
+      const button = deck.querySelector('[data-pc7-refresh]');
+      for (const attr of ['aria-disabled', 'aria-busy']) {
+        if (state.quotaRefresh.pending) button.setAttribute(attr, 'true');
+        else button.removeAttribute(attr);
+      }
+      const badge = '.pc7-deck-actions .pc7-pill';
+      deck.querySelector(badge)?.remove();
+      const nextBadge = tpl.content.querySelector(badge);
+      if (nextBadge) button.before(nextBadge);
+      for (const selector of ['.pc7-gauge-grid', '.pc7-deck-bottom']) {
+        const old = deck.querySelector(selector);
+        const next = tpl.content.querySelector(selector);
+        if (!old.isEqualNode(next)) old.replaceWith(next);
+      }
     }
+    deck.dataset.pc7Sig = sig;
+  }
+
+  function syncQuotaOnEntry() {
+    const pt = proTurboData();
+    const tab = state.tab;
+    const visible = !document.hidden && pt?.isAcp && (tab === 'overview' || tab === 'usage');
+    const view = visible ? tab : '';
+    const lostCache = hadQuota && !pt?.quota;
+    hadQuota = Boolean(pt?.quota);
+    if (view === quotaView && !lostCache) return;
+    quotaView = view;
+    const q = pt?.quota;
+    if (!view || (q?.available && !q.stale)) return;
+    // 首次进入、切回额度页或重新显示窗口时按需加载。普通轮询和 DOM 重绘不发起查询。
+    void refreshProQuota({ ifNeeded: true });
   }
 
   function bindDeckEvents(el) {
@@ -263,7 +298,7 @@ import { state } from './core/state.js';
       const target = ev.target instanceof Element ? ev.target : null;
       if (!target) return;
       if (target.closest('[data-pc7-refresh]')) {
-        triggerQuotaRefresh();
+        void refreshProQuota();
         return;
       }
       const jump = target.closest('[data-pc7-jump]');
@@ -306,6 +341,14 @@ import { state } from './core/state.js';
       return;
     }
     const sig = deckSignatureOf(pt);
+    const chip = $('#overview-quota .chip');
+    const sync = quotaSyncInfo(pt.quota);
+    if (chip) {
+      const label = sync.warning ? '额度待同步' : pt.quota?.pace?.label || 'Pro 订阅';
+      if (chip.textContent !== label) chip.textContent = label;
+      chip.classList.toggle('warn', Boolean(sync.warning));
+      chip.classList.toggle('ok', !sync.warning);
+    }
 
     const ov = $('#overview-page');
     if (ov && ov.dataset.ready) {
@@ -319,14 +362,12 @@ import { state } from './core/state.js';
         else ov.insertBefore(deck, ov.firstChild);
         bindDeckEvents(deck);
       }
-      if (deck.dataset.pc7Sig !== sig) {
-        deck.innerHTML = buildCockpitDeckHtml(pt, { variant: 'overview' });
-        deck.dataset.pc7Sig = sig;
-      }
+      updateDeck(deck, pt, sig, 'overview');
     }
 
     const us = $('#usage-page');
-    if (us && us.querySelector('.pane-head, .usage-summary, .usage-card, .kpi-grid')) {
+    // 用量骨架也有 .usage-card，过早挂载会把刚按下的刷新按钮连同骨架一起移除。
+    if (us && us.querySelector('#usage-refresh-btn, .empty-hint')) {
       let deck = $('#pc7-usage-deck');
       if (!deck) {
         deck = document.createElement('section');
@@ -337,10 +378,7 @@ import { state } from './core/state.js';
         else us.insertBefore(deck, us.firstChild);
         bindDeckEvents(deck);
       }
-      if (deck.dataset.pc7Sig !== sig) {
-        deck.innerHTML = buildCockpitDeckHtml(pt, { variant: 'usage' });
-        deck.dataset.pc7Sig = sig;
-      }
+      updateDeck(deck, pt, sig, 'usage');
       if (pt.isAcp) foldLegacyPricingPanels(us);
     }
   }
@@ -349,18 +387,22 @@ import { state } from './core/state.js';
     const pt = proTurboData();
     const q = pt?.quota;
     const usageLabel = $('#usage-label');
-    if (!usageLabel || !pt?.isAcp || !q?.available) return;
-    const g5 = q.gemini?.remainingPct != null ? `G4 ${q.gemini.remainingPct}%` : '';
-    const gW = q.weekly?.gemini?.source === 'google_official' && q.weekly.gemini.remainingPct != null
+    if (!usageLabel || !pt?.isAcp) return;
+    const sync = quotaSyncInfo(q);
+    const g5 = q?.gemini?.remainingPct != null ? `G4 ${q.gemini.remainingPct}%` : '';
+    const gW = q?.weekly?.gemini?.source === 'google_official' && q.weekly.gemini.remainingPct != null
       ? `G周 ${q.weekly.gemini.remainingPct}%` : '';
-    const cW = q.weekly?.claude?.remainingPct != null ? `C周 ${q.weekly.claude.remainingPct}%` : '';
+    const cW = q?.weekly?.claude?.remainingPct != null ? `C周 ${q.weekly.claude.remainingPct}%` : '';
     const hit = Number.isFinite(Number(state.status?.cacheHitRate))
       ? `缓存 ${(Number(state.status.cacheHitRate) * 100).toFixed(0)}%`
       : '';
-    const nextText = [g5, gW, cW, hit].filter(Boolean).join(' · ');
+    const nextText = [sync.warning ? '额度待同步' : (!q?.available ? '额度同步中' : ''), g5, gW, cW, hit].filter(Boolean).join(' · ');
     if (nextText && nextText !== usageLabel.textContent) {
       usageLabel.textContent = nextText;
-      usageLabel.title = nextText + ' · 查看用量与额度';
+    }
+    const title = nextText + ' · ' + sync.text + ' · 查看用量与额度';
+    if (usageLabel.title !== title) {
+      usageLabel.title = title;
     }
   }
 
@@ -545,6 +587,7 @@ import { state } from './core/state.js';
     try {
       syncDecks();
       syncTopbarFuel();
+      syncQuotaOnEntry();
       syncMemoryHubAndLivingNav();
       syncSidebarCompactor();
       syncSettingsStreamliner();
@@ -578,7 +621,11 @@ import { state } from './core/state.js';
     }
   }
   document.addEventListener('DOMContentLoaded', () => { bindObservers(); scheduleSync(); }, { once: true });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleSync(); });
+  QARegistry.onAfter('proQuota', scheduleSync);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) quotaView = '';
+    else scheduleSync();
+  });
   if (document.readyState !== 'loading') bindObservers();
   document.addEventListener('input', (ev) => {
     if (ev.target && ev.target.id === 'settings-search') scheduleSync();
