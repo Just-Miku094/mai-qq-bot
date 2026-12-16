@@ -11,13 +11,31 @@
   const opaqueOS=media('(prefers-reduced-transparency: reduce)');
   const mobile=media('(max-width: 800px)');
   const narrow=media('(max-width: 1000px)');
-  const defaults={mode:'system',accent:'breeze',art:'gemini',sound:false,solid:null,wide:false};
+  const defaults={mode:'system',accent:'auto',art:'gemini',sound:false,solid:null,wide:false};
+  const themes={
+    gemini:'星辉紫',kimi:'月光银',claude:'琥珀橙',qwen:'青花蓝',
+    glm:'墨玉灰',grok:'酒红金',minimax:'珊瑚粉',none:'海风蓝'
+  };
+  // Small, decorative marks only. Never change a bot's name or account badge.
+  const motifs={
+    gemini:['M16 1Q18 17 32 18Q18 21 16 37Q14 21 1 18Q14 16 16 1','M34 0Q35 7 42 8Q35 9 34 16Q33 9 26 8Q33 7 34 0'],
+    kimi:['M26 3C6 5 14 34 35 25A17 17 0 1 1 26 3','M30 3Q31 12 40 13Q31 14 30 23Q29 14 20 13Q29 12 30 3'],
+    claude:['M21 18C12-3 30-3 21 18C29-3 42 10 23 19C44 11 44 29 23 21C42 30 29 43 21 22C30 43 12 43 21 22C12 43 0 30 19 21C-2 29-2 11 19 19C0 10 12-3 21 18','M26 20a5 5 0 1 1-10 0 5 5 0 1 1 10 0'],
+    qwen:['M3 25C-1 20 4 13 11 15C15 1 35 5 32 17C40 15 44 26 34 28H8Q5 28 3 25','M7 31H26Q34 32 26 35H7Z'],
+    glm:['M5 12L16 1H31L20 12H28L13 31H3L16 12ZM31 22L41 32 31 40 22 32Z','M17 5H25L16 10H10ZM31 26L36 32 31 36 27 32Z'],
+    grok:['M20 15Q8 5 1 10Q6 14 5 20Q14 18 14 27Q20 27 21 35Q22 27 28 27Q28 18 37 20Q36 14 41 10Q30 7 22 15L21 9Z','M22 13L26 19 21 26 16 19Z'],
+    minimax:['M2 17Q4 13 6 17V23Q4 27 2 23ZM10 10Q12 6 14 10V30Q12 34 10 30ZM18 5Q20 1 22 5V35Q20 39 18 35ZM26 11Q28 7 30 11V29Q28 33 26 29ZM34 16Q36 12 38 16V24Q36 28 34 24Z'],
+    none:['M1 14Q9 7 20 14T41 14V19Q31 26 20 19T1 19Z','M1 25Q9 18 20 25T41 25V30Q31 37 20 30T1 30Z']
+  };
   const captions={
     mode:{light:'浅色',system:'跟随系统',dark:'深色'},
-    accent:{breeze:'海蓝',iris:'鸢尾',tide:'松石',rose:'蔷薇'},
-    art:{gemini:'Gemini',kimi:'Kimi',claude:'Claude',none:'纯风景'}
+    accent:{auto:'自动',breeze:'海蓝',iris:'鸢尾',tide:'松石',rose:'蔷薇'},
+    art:{gemini:'Gemini',kimi:'Kimi',claude:'Claude',qwen:'Qwen',glm:'GLM',grok:'Grok',minimax:'MiniMax',none:'纯风景'}
   };
   const icons={
+    back:'M15 5 8 12l7 7',
+    next:'m9 5 7 7-7 7',
+    view:'M2 12S6 5 12 5s10 7 10 7-4 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
     light:'M16.8 12a4.8 4.8 0 1 1-9.6 0 4.8 4.8 0 1 1 9.6 0M12 1.4v2.1M12 20.5v2.1M22.6 12h-2.1M3.5 12H1.4M19.5 4.5 18 6M6 18l-1.5 1.5M19.5 19.5 18 18M6 6 4.5 4.5',
     dark:'M21 13.2A9.1 9.1 0 1 1 10.8 3a7.5 7.5 0 0 0 10.2 10.2ZM17.5 2v4.5M15.25 4.25h4.5M21.5 8.5v.2',
     system:'M4 4.5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-10a2 2 0 0 1 2-2ZM8 21.5h8M12 18.5v3',
@@ -40,13 +58,16 @@
         const v=saved?.[k];
         if(typeof value==='string'?typeof v==='string'&&Object.hasOwn(captions[k],v):typeof v==='boolean')p[k]=v;
       }
+      // Earlier builds wrote "breeze" even when only the light switch was used.
+      if(saved?.edition!==2&&p.accent==='breeze')p.accent='auto';
     }catch{}
   }
-  const write=()=>{try{localStorage.setItem(tag,JSON.stringify(p));}catch{}};
+  const write=()=>{try{localStorage.setItem(tag,JSON.stringify({...p,edition:2}));}catch{}};
   const dark=()=>p.mode==='dark'||p.mode==='system'&&darkOS.matches;
   const motion=()=>!stillOS.matches&&!root.classList.contains('still');
   const prefs=()=>{
     root.dataset.accent=p.accent;
+    root.dataset.palette=p.accent==='auto'?p.art:p.accent;
     root.dataset.art=p.art;
     root.dataset.solid=String(p.solid??opaqueOS.matches);
     root.dataset.rail=p.wide?'wide':'compact';
@@ -76,34 +97,67 @@
   styleButton.setAttribute('aria-controls',panel.id);
   const section=(key,title)=>'<fieldset class="look-'+key+'"><legend>'+title+'</legend><div class="look-group">'+
     Object.entries(captions[key]).map(([value,name])=>'<button type="button" data-look="'+key+'" data-value="'+value+
-      '" title="'+name+'">'+(key==='art'?'<span class="thumb" aria-hidden="true"></span>':key==='mode'?glyph(value,16):'<span class="dot-swatch" aria-hidden="true">'+glyph('tick',14)+'</span>')+
+      '" title="'+(key==='art'?name+' · '+themes[value]:name)+'">'+(key==='art'?'<span class="thumb" aria-hidden="true"></span>':key==='mode'?glyph(value,16):'<span class="dot-swatch" aria-hidden="true">'+glyph('tick',14)+'</span>')+
       '<span>'+name+'</span></button>').join('')+'</div></fieldset>';
   const option=(key,icon,title,desc)=>'<button type="button" class="look-line" role="switch" data-pref="'+key+'">'+
     glyph(icon,18)+'<span>'+title+'<small>'+desc+'</small></span><span class="switch" aria-hidden="true"></span></button>';
-  panel.innerHTML='<header><h2 id="look-title">外观与交互</h2><button type="button" class="icon-btn" id="designClose" aria-label="关闭外观设置">'+glyph('close')+'</button></header>'+
-    '<div class="look-scroll">'+section('mode','界面主题')+section('accent','强调色')+section('art','封面插画')+
-    '<p class="look-explain">插画只用于装饰，不会更换机器人角色或模型。</p>'+
+  panel.innerHTML='<header><h2 id="look-title">外观与交互</h2><span class="theme-sample"><i aria-hidden="true"></i><span id="paletteName" role="status"></span></span><button type="button" class="icon-btn" id="designClose" aria-label="关闭外观设置">'+glyph('close')+'</button></header>'+
+    '<div class="look-scroll">'+section('mode','明暗模式')+section('art','封面形象')+
+    '<p class="look-explain">只更换外观，机器人角色和模型保持不变。</p>'+
+    section('accent','全局配色')+'<p class="look-explain" id="paletteHint"></p>'+
     '<div class="look-options">'+option('motion','motion','界面动效','液体换肤、切页和状态反馈')+
       option('sound','music','换肤水声','使用本机合成音效，不消耗语音额度')+
       option('solid','glass','降低透明度','增强卡片与背景的对比')+
       option('wide','wide','展开侧栏','宽屏显示完整页面名称')+'</div>'+
     '<details class="art-credit"><summary>插画署名与许可</summary>'+
-      '<p>海岸由本项目绘制。Gemini、Kimi、Claude 娘原作为 ZipZipPipe（胖次狐），设定图由 lmy414 补全，选用已裁切、去背及压缩版本。</p>'+
+      '<p>海岸由本项目绘制。Gemini、Kimi、Claude、Qwen、GLM、Grok 娘原作为 ZipZipPipe（胖次狐）。MiniMax 娘科幻导播形态原作为 @甶丶（Pixiv 72492206）。设定图由 lmy414 补全，选用已裁切、去背及压缩版本。</p>'+
       '<p>github.com/lmy414/ai-chan-sheets<br>补全和相应裁切版本按 CC BY-NC-SA 4.0 提供，保留署名，限非商业用途，衍生素材相同方式共享。原角色权利归原作者。</p>'+
       '<p>creativecommons.org/licenses/by-nc-sa/4.0/</p></details></div>'+
-    '<footer><button type="button" id="lookReset">'+glyph('reset',15)+'恢复默认</button><button type="button" class="primary" id="lookDone">完成</button></footer>';
+    '<footer><button type="button" id="lookReset">'+glyph('reset',15)+'恢复默认</button>'+
+    '<button type="button" id="lookPreview">'+glyph('view',17)+'预览效果</button>'+
+    '<button type="button" class="primary" id="lookDone">完成</button></footer>'+
+    '<div class="preview-tools"><button type="button" id="lookBack" title="返回外观设置" aria-label="返回外观设置">'+glyph('brushes')+'</button>'+
+    '<button type="button" data-slide="-1" aria-label="上一张封面">'+glyph('back')+'</button>'+
+    '<span id="coverLabel" role="status" aria-live="polite" aria-atomic="true"></span>'+
+    '<button type="button" data-slide="1" aria-label="下一张封面">'+glyph('next')+'</button>'+
+    '<button type="button" id="lookDay"></button><button type="button" id="lookFinish" class="primary">完成</button></div>';
   document.body.append(panel);
   function art(){
     const target=document.querySelector('.portal-hero .cover-art');
     if(!target||target.dataset.decoration===p.art)return;
     target.dataset.decoration=p.art;
+    const glyph=target.closest('.portal-hero').querySelector('.twinkle');
+    if(glyph){
+      glyph.dataset.motif=p.art;
+      glyph.replaceChildren(...motifs[p.art].map(d=>{
+        const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+        path.setAttribute('d',d);return path;
+      }));
+    }
     if(motion()&&target.animate&&p.art!=='none'){
-      target.animate([{opacity:0,translate:'0 7px'},{opacity:1,translate:'0 0'}],{duration:360,easing:'cubic-bezier(.2,.8,.2,1)'});
+      target.getAnimations?.().forEach(a=>a.cancel());
+      target.animate([{opacity:0},{opacity:1}],{duration:260,easing:'ease-out'});
     }
   }
   function controls(){
     const isDark=root.dataset.theme==='dark';
+    const auto=p.accent==='auto';
+    const label=auto?themes[p.art]:captions.accent[p.accent];
+    if(get('paletteName').textContent!==label)get('paletteName').textContent=label;
+    const caption=get('coverLabel');
+    const colorName=(auto?'':'固定 · ')+label;
+    if(caption.firstElementChild?.textContent!==captions.art[p.art]||caption.lastElementChild?.textContent!==colorName){
+      const title=document.createElement('strong'),hint=document.createElement('small');
+      title.textContent=captions.art[p.art];hint.textContent=colorName;
+      caption.replaceChildren(title,hint);
+    }
+    get('paletteHint').textContent=auto?'配色随封面自动切换，整个控制台同步更新。':'已固定配色。选「自动」可跟随封面。';
     const switchName=isDark?'切换到浅色':'切换到深色';
+    const day=get('lookDay');
+    if(day.title!==switchName){
+      day.setAttribute('aria-label',switchName);day.title=switchName;
+      day.innerHTML=glyph(isDark?'light':'dark');
+    }
     switcher.setAttribute('aria-label',switchName);switcher.title=switchName;
     switcher.setAttribute('aria-pressed',String(isDark));
     fold.setAttribute('aria-expanded',String(p.wide));
@@ -124,7 +178,7 @@
     const changed=root.dataset.theme!==mode;
     root.dataset.theme=mode;
     const meta=document.querySelector('meta[name="theme-color"]');
-    if(meta)meta.content=isDark?'#101629':'#e8f0fc';
+    if(meta)meta.content=getComputedStyle(root).backgroundColor;
     if(changed){
       const scene=document.querySelector('.portal-hero .panorama');
       if(scene)scene.innerHTML=window.drawStardustCoast('daylight');
@@ -149,6 +203,25 @@
     }catch{if(version===switchId&&next===dark())commit();}
   }
   let switchId=0;
+  const slide=step=>{
+    const keys=Object.keys(captions.art);
+    p.art=keys[(keys.indexOf(p.art)+step+keys.length)%keys.length];
+    apply();
+  };
+  let panelOffset=0;
+  function peek(on){
+    const content=panel.querySelector('.look-scroll');
+    if(on)panelOffset=content.scrollTop;
+    panel.classList.toggle('peek',on);
+    panel.setAttribute('aria-labelledby',on?'coverLabel':'look-title');
+    if(!on)content.scrollTop=panelOffset;
+    (on?panel.querySelector('[data-slide="1"]'):get('lookPreview')).focus({preventScroll:true});
+    if(motion()&&panel.animate){
+      panel.getAnimations().forEach(a=>a.cancel());
+      panel.animate([{opacity:.4,transform:'translateY(10px) scale(.98)'},{opacity:1,transform:'none'}],
+        {duration:225,easing:'cubic-bezier(.2,.82,.2,1)'});
+    }
+  }
   function open(){
     if(panel.open||document.querySelector('dialog[open]'))return;
     window.StardustPour?.cancel();
@@ -160,6 +233,26 @@
   switcher.addEventListener('click',pour);
   styleButton.addEventListener('click',open);
   fold.addEventListener('click',()=>{p.wide=!p.wide;apply();});
+  panel.addEventListener('keydown',ev=>{
+    if(ev.altKey||ev.ctrlKey||ev.metaKey||ev.shiftKey||ev.isComposing)return;
+    if(panel.classList.contains('peek')){
+      if(!['ArrowLeft','ArrowRight','Escape'].includes(ev.key))return;
+      ev.preventDefault();ev.stopPropagation();
+      if(ev.key==='Escape')peek(false);
+      else slide(ev.key==='ArrowLeft'?-1:1);
+      return;
+    }
+    const b=ev.target.closest('button[data-look]');
+    if(!b)return;
+    const group=[...b.parentElement.querySelectorAll('button')];
+    const i=group.indexOf(b),n=group.length;
+    const delta={ArrowLeft:-1,ArrowRight:1,Home:-i,End:n-1-i};
+    if(b.dataset.look==='art')Object.assign(delta,{ArrowUp:-4,ArrowDown:4});
+    if(!Object.hasOwn(delta,ev.key))return;
+    ev.preventDefault();ev.stopPropagation();
+    const next=group[(i+delta[ev.key]+n)%n];
+    next.focus();next.click();
+  });
   panel.addEventListener('click',ev=>{
     const target=ev.target.closest('button');
     if(!target){
@@ -170,7 +263,10 @@
       return;
     }
     if(target.disabled)return;
-    if(['designClose','lookDone'].includes(target.id))return panel.close();
+    if(['designClose','lookDone','lookFinish'].includes(target.id))return panel.close();
+    if(target.id==='lookPreview'||target.id==='lookBack')return peek(target.id==='lookPreview');
+    if(target.dataset.slide)return slide(target.dataset.slide==='1'?1:-1);
+    if(target.id==='lookDay'){p.mode=dark()?'light':'dark';return apply();}
     if(target.id==='lookReset'){
       p={...defaults};if(!motion()&&!stillOS.matches)motionButton.click();
     }else if(target.dataset.look){
@@ -186,7 +282,11 @@
     }else return;
     apply();
   });
-  panel.addEventListener('close',()=>{styleButton.focus({preventScroll:true});});
+  panel.addEventListener('close',()=>{
+    panel.classList.remove('peek');
+    panel.setAttribute('aria-labelledby','look-title');
+    styleButton.focus({preventScroll:true});
+  });
   darkOS.addEventListener('change',()=>{if(p.mode==='system'){window.StardustPour?.cancel();setTheme(dark());}});
   opaqueOS.addEventListener('change',()=>{prefs();controls();});
   stillOS.addEventListener('change',()=>{window.StardustPour?.cancel();queueMicrotask(controls);});

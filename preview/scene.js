@@ -10,9 +10,12 @@
     night:   ['#102a55', '#284781', '#889ec9', '#fff9de', '#e2eeff', '#5f92c5', '#235588', '#152d59', '#85a2ce', '#526ca8', '#385585', '#203b60', '#1c4362', '#25546e', '#112749', '#5979a8']
   };
   window.drawStardustCoast = function drawStardustCoast(time = 'morning') {
-    if(time==='daylight' && document.documentElement.dataset.theme==='dark')time='night';
+    // Only the cover takes the palette. The separate coast view keeps its time of day.
+    const cover=time==='daylight';
+    if(cover && document.documentElement.dataset.theme==='dark')time='night';
+    const base=colors[time]||colors.morning;
     const [high, middle, low, sun, glow, farWater, sea, nearWater, mist, cloudShade, hill, rock, pine, leaf, dark, ridge] =
-      colors[time] || colors.morning;
+      cover?base.map((value,i)=>'var(--coast-'+i+','+value+')'):base;
     const stars = time === 'night';
     const noon = time === 'morning';
     const gold = stars ? '#ffe9ab' : '#ffca8e';

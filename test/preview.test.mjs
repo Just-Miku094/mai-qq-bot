@@ -6,11 +6,12 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { request } from 'node:http';
 import { once } from 'node:events';
+import { runInNewContext } from 'node:vm';
 import { buildExample } from '../fixtures/source.mjs';
 import { migrate } from '../tools/migrate.mjs';
 import { renderOffline } from '../tools/pack.mjs';
 import { preview } from '../preview/http.mjs';
-import { previewFiles, portraits } from '../preview/catalog.mjs';
+import { previewFiles, portraits, cssFiles } from '../preview/catalog.mjs';
 import { ticket,authorized } from '../preview/ticket.mjs';
 import { validateReport, decodeReport } from '../preview/shape.mjs';
 
@@ -63,7 +64,7 @@ test('only exact GET / HEAD assets and authorized same-origin snapshot are reada
   const get=await running(t,f);
   const auth={'x-stardust-preview':ticket(f.key)};
   assert.equal((await get('/api/overview',{'x-stardust-preview':f.key})).status,401);
-  for(const path of ['/','/index.html','/theme.css','/scene.js','/console.js','/glass.css','/appearance.js','/pour.js']){
+  for(const path of ['/','/index.html','/theme.css','/scene.js','/console.js','/glass.css','/palette.css','/appearance.js','/pour.js']){
     const res=await get(path);
     assert.equal(res.status,200);
     assert.doesNotMatch(res.text,new RegExp(f.key));
@@ -114,7 +115,7 @@ test('each illustrated cover is served in its original byte form and participate
   const f=await setup(t);
   const get=await running(t,f);
   const page=renderOffline(readFileSync(f.reportFile));
-  assert.deepEqual(portraits,['art/gemini.png','art/kimi.png','art/claude.png']);
+  assert.deepEqual(portraits,['art/gemini.png','art/kimi.png','art/claude.png','art/qwen.png','art/glm.png','art/grok.png','art/minimax.png']);
   assert.equal((page.match(/data:image\/png;base64,/g)||[]).length,portraits.length);
   for(const name of portraits){
     const res=await get('/'+name);
@@ -130,6 +131,38 @@ test('each illustrated cover is served in its original byte form and participate
   assert.doesNotMatch(page,/url\(["']?\.\/art\//);
   assert.match(page,/ZipZipPipe/);
   assert.match(page,/CC BY-NC-SA 4\.0/);
+});
+test('both front ends share all palette assets and do not load undeclared covers',()=>{
+  const load=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
+  const css=cssFiles.map(file=>load('preview/'+file)).join('\n');
+  for(const file of ['preview/index.html','lab/index.html']){
+    const sheets=[...load(file).matchAll(/<link rel="stylesheet" href="\.\/([^"]+)"/g)].map(m=>m[1]);
+    assert.deepEqual(sheets.filter(n=>n!=='desk.css'),cssFiles);
+    assert.equal(sheets.at(-1),'palette.css');
+  }
+  const art=[...css.matchAll(/url\(["']?\.\/(art\/[a-z]+\.png)/g)].map(m=>m[1]);
+  assert.deepEqual(art.sort(),[...portraits].sort());
+  for(const file of portraits){
+    const key=file.slice(4,-4);
+    assert.ok(css.includes('[data-palette='+key+']'));
+    assert.ok(css.includes('[data-art='+key+'] .cover-art'));
+    assert.ok(css.includes('[data-value='+key+'] .thumb'));
+    assert.ok(load('preview/art/ATTRIBUTION.md').includes(file.slice(4)));
+  }
+});
+test('cover colors change independently of the time selected on the coast page',()=>{
+  const code=readFileSync(new URL('../preview/scene.js',import.meta.url),'utf8');
+  const dataset={theme:'light',art:'claude'};
+  const window={};
+  runInNewContext(code,{window,document:{documentElement:{dataset}}},{timeout:1500});
+  const draw=time=>window.drawStardustCoast(time).replaceAll(/c\d+-/g,'coast-');
+  const coastalViews=['morning','evening','night'].map(draw);
+  const light=draw('daylight');
+  assert.match(light,/var\(--coast-0,/);
+  for(const art of coastalViews)assert.doesNotMatch(art,/var\(--coast-/);
+  Object.assign(dataset,{theme:'dark',art:'glm'});
+  assert.deepEqual(['morning','evening','night'].map(draw),coastalViews);
+  assert.notEqual(draw('daylight'),light);
 });
 test('the appearance controller runs after its rendering helpers in both preview builds',async t=>{
   const f=await setup(t);

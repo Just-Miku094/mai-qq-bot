@@ -61,7 +61,7 @@
       svg.appendChild(p);
       return p;
     };
-    const blue=dark?'#66dafa':'#70b8ee';
+    const blue=dark?'var(--water-rim,#66dafa)':'var(--water-rim,#70b8ee)';
     const glow=path(blue,14,.075);
     const shadow=path('#102e52',6,.26,1.5);
     const glass=path(blue,4,.52);

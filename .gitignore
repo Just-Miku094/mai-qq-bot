@@ -34,6 +34,10 @@ secrets/
 !preview/art/gemini.png
 !preview/art/kimi.png
 !preview/art/claude.png
+!preview/art/glm.png
+!preview/art/grok.png
+!preview/art/qwen.png
+!preview/art/minimax.png
 *.jpeg
 *.jpg
 *.har
