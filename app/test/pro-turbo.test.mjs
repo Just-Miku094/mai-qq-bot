@@ -31,45 +31,17 @@ test.after(() => {
 });
 
 test('ProQuotaRadar parses Google AI Pro dual tanks, computes sprint/failover pace, and leaks zero tokens', async () => {
-  const fakeHome = fs.mkdtempSync(path.join(tmpDir, 'home-'));
-  const cliDir = path.join(fakeHome, '.gemini', 'antigravity-cli');
-  fs.mkdirSync(cliDir, { recursive: true });
-  fs.writeFileSync(path.join(cliDir, 'antigravity-oauth-token'), JSON.stringify({
-    token: { access_token: 'ya29.TOP_SECRET_OAUTH_TOKEN_12345', refresh_token: '1//TOP_SECRET_REFRESH' },
-    id_token_email: 'secret@example.com'
-  }));
-
   const now = Date.parse('2026-12-10T18:30:00Z');
-  const mockFetch = async (url) => {
-    if (String(url).includes('loadCodeAssist')) {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          currentTier: { id: 'free-tier', name: 'Antigravity' },
-          paidTier: { id: 'g1-pro-tier', name: 'Google AI Pro' }
-        })
-      };
-    }
-    if (String(url).includes('fetchAvailableModels')) {
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          models: {
-            'gemini-4-hydrogen-sonar': { quotaInfo: { remainingFraction: 0.829, resetTime: '2026-12-10T18:55:00Z' } },
-            'claude-sonnet-5-5-medium': { quotaInfo: { remainingFraction: 1.0, resetTime: '2026-12-10T23:30:00Z' } }
-          }
-        })
-      };
-    }
-    return { ok: false, status: 404, json: async () => ({}) };
-  };
-
-  const radar = new ProQuotaRadar({ homeDir: fakeHome, fetchImpl: mockFetch, now: () => now, log: () => {} });
-  const snap = await radar.fetchQuotaSnapshot({ force: true });
+  const radar = new ProQuotaRadar({
+    ledgerPath: null, getUsageCommand: () => 'stub', now: () => now,
+    readUsage: async () => ({ buckets: [
+      { bucketId: 'gemini-5h', remainingFraction: 0.829, resetTime: '2026-12-10T18:55:00Z' },
+      { bucketId: '3p-5h', remainingFraction: 1, resetTime: '2026-12-10T23:30:00Z' }
+    ], secret: 'TOP_SECRET' })
+  });
+  const snap = await radar.refreshManually();
   assert.equal(snap.available, true);
-  assert.equal(snap.tierName, 'Google AI Pro');
+  assert.equal(snap.tierName, 'Antigravity');
   assert.equal(snap.gemini.remainingPct, 82.9);
   assert.equal(snap.gemini.minutesToReset, 25);
   assert.equal(snap.claude.remainingPct, 100);
@@ -329,7 +301,7 @@ test('fetchBilibiliSearch recovers automatically from HTTP 412 via anonymous fin
   assert.equal(items[0].id, 'BV1Test412Fix');
 });
 
-test('ProWeeklyLedger & ProQuotaRadar parse retrieveUserQuotaSummary (3p-weekly + 3p-5h), track 7d burn without double-counting, and leak zero secrets', async () => {
+test('ProWeeklyLedger & ProQuotaRadar parse the official usage summary (3p-weekly + 3p-5h), track 7d burn without double-counting, and leak zero secrets', async () => {
   const { ProWeeklyLedger, parseOfficialQuotaSummary } = await import('../src/maibot/pro-weekly-ledger.js');
   const { ProQuotaRadar } = await import('../src/maibot/pro-quota-radar.js');
 
@@ -339,7 +311,6 @@ test('ProWeeklyLedger & ProQuotaRadar parse retrieveUserQuotaSummary (3p-weekly 
   fs.mkdirSync(cliDir, { recursive: true });
   const secretToken = 'ya29.super-secret-oauth-token-do-not-leak';
   const secretProject = 'projects/secret-companion-proj-999';
-  fs.writeFileSync(path.join(cliDir, 'antigravity-oauth-token'), JSON.stringify({ access_token: secretToken }), 'utf8');
 
   try {
     const now = Date.parse('2026-12-10T03:00:00Z');
@@ -390,39 +361,18 @@ test('ProWeeklyLedger & ProQuotaRadar parse retrieveUserQuotaSummary (3p-weekly 
     });
     assert.equal(s3.weekly.gemini.burned7dPct, 7);
 
-    // ProQuotaRadar end-to-end with mocked Cloud Code PA endpoints
     const radar = new ProQuotaRadar({
-      homeDir: fakeHome,
-      ledgerPath: path.join(tmpDir, 'radar-ledger.json'),
-      now: () => now,
-      fetchImpl: async (url) => {
-        if (String(url).includes('loadCodeAssist')) {
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({
-              paidTier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
-              cloudaicompanionProject: secretProject
-            })
-          };
-        }
-        if (String(url).includes('retrieveUserQuotaSummary')) {
-          return { ok: true, status: 200, json: async () => summaryPayload };
-        }
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            models: {
-              'gemini-4-hydrogen-sonar': { quotaInfo: { remainingFraction: 0.964, resetTime: '2026-12-10T06:00:00Z' } },
-              'claude-sonnet-5-5-low': { quotaInfo: { remainingFraction: 1, resetTime: '2026-12-10T07:00:00Z' } }
-            }
-          })
-        };
-      }
+      homeDir: fakeHome, ledgerPath: path.join(tmpDir, 'radar-ledger.json'), now: () => now,
+      getUsageCommand: () => 'stub',
+      readUsage: async () => ({
+        buckets: [
+          ...summaryPayload.groups[0].buckets,
+          { bucketId: 'gemini-5h', remainingFraction: 0.964, resetTime: '2026-12-10T06:00:00Z' }
+        ],
+        privateData: [secretProject, secretToken]
+      })
     });
-
-    const snap = await radar.fetchQuotaSnapshot({ force: true });
+    const snap = await radar.refreshManually();
     assert.equal(snap.available, true);
     assert.equal(snap.claude.remainingPct, 96.8);
     assert.equal(snap.weekly.claude.remainingPct, 98.4);
@@ -506,50 +456,29 @@ test('extractMemoizedSessionUsage caches unchanged (mtimeMs, size) and invalidat
   clearSessionUsageMemo();
 });
 
-test('ProQuotaRadar startBackgroundLoop runs zero periodic quota timer and maybeRefreshOnActivity throttles on-demand calls', async () => {
-  let clock = 1_800_000_000_000;
-  let fetchCount = 0;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-radar-lazy-'));
-  process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 退出时临时目录可能仍有打开的句柄 */ } });
-  fs.mkdirSync(path.join(dir, '.gemini', 'antigravity-cli'), { recursive: true });
-  fs.writeFileSync(path.join(dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ access_token: 'mock-tok' }));
-
+test('ProQuotaRadar has no network timer and only queries on explicit refresh', async () => {
+  let calls = 0;
   const radar = new ProQuotaRadar({
-    homeDir: dir,
-    now: () => clock,
-    log: () => {},
-    fetchImpl: async () => {
-      fetchCount += 1;
-      return new Response(JSON.stringify({ models: { 'gemini-4-hydrogen': { quotaInfo: { remainingFraction: 0.9 } } } }), { status: 200 });
+    homeDir: tmpDir, ledgerPath: null, getUsageCommand: () => 'stub',
+    readUsage: async () => {
+      calls++;
+      return { buckets: [{ bucketId: 'gemini-5h', remainingFraction: 0.9 }] };
     }
   });
-
   radar.startBackgroundLoop();
-  assert.equal(radar.quotaTimer, null, 'must not create a 24/7 periodic quota polling timer');
-  assert.equal(fetchCount, 0, 'must not hit Google quota endpoint automatically on startup');
-  radar.stopBackgroundLoop();
-
-  // First real chat activity triggers lazy refresh
-  radar.maybeRefreshOnActivity();
-  await new Promise((r) => setTimeout(r, 30));
-  const afterFirst = fetchCount;
-  assert.ok(afterFirst >= 1, 'activity should trigger initial on-demand refresh');
-
-  // Calling again 2 minutes later is strictly throttled (0 extra requests)
-  clock += 2 * 60_000;
-  radar.maybeRefreshOnActivity();
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(fetchCount, afterFirst, 'subsequent activity within 15m cooldown must not refetch');
-
-  // After 30 minutes, next real activity refreshes once
-  clock += 30 * 60_000;
-  radar.maybeRefreshOnActivity();
-  await new Promise((r) => setTimeout(r, 30));
-  assert.ok(fetchCount > afterFirst, 'activity after cooldown should refresh on demand');
+  try {
+    for (let i = 0; i < 16; i++) {
+      assert.equal(radar.getCached(), null);
+      assert.equal(radar.getUsable(), null);
+    }
+    assert.equal(calls, 0);
+    await radar.refreshManually();
+    assert.equal(radar.getUsable().gemini.remainingPct, 90);
+    assert.equal(calls, 1);
+  } finally { radar.stopBackgroundLoop(); }
 });
 
-
-test('ProQuotaRadar & ProWeeklyLedger handle official gemini-weekly + gemini-5h, UA fallback, and proto3 zero-omission', async () => {
+test('ProQuotaRadar & ProWeeklyLedger handle official gemini-weekly + gemini-5h and proto3 zero-omission', async () => {
   const { ProWeeklyLedger, parseOfficialQuotaSummary } = await import('../src/maibot/pro-weekly-ledger.js');
   const { ProQuotaRadar } = await import('../src/maibot/pro-quota-radar.js');
   const { routeAcpCognitiveCall } = await import('../src/maibot/cognitive-router.js');
@@ -591,71 +520,23 @@ test('ProQuotaRadar & ProWeeklyLedger handle official gemini-weekly + gemini-5h,
   assert.equal(fb.weekly.gemini.remainingPct, null);
   assert.equal(fb.weekly.gemini.remainingFraction, null);
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-agent-ua-fallback-'));
-  const fakeHome = path.join(tmpDir, 'home');
-  const cliDir = path.join(fakeHome, '.gemini', 'antigravity-cli');
-  fs.mkdirSync(cliDir, { recursive: true });
-  fs.writeFileSync(path.join(cliDir, 'antigravity-oauth-token'), JSON.stringify({ access_token: 'tok-test' }), 'utf8');
-  try {
-    let curNow = now;
-    const seenUas = [];
-    const radar = new ProQuotaRadar({
-      homeDir: fakeHome,
-      ledgerPath: null,
-      now: () => curNow,
-      fetchImpl: async (url, init) => {
-        const ua = init?.headers?.['User-Agent'] || '';
-        if (String(url).includes('loadCodeAssist')) {
-          return { ok: true, status: 200, json: async () => ({ paidTier: { id: 'g1-pro-tier', name: 'Google AI Pro' }, cloudaicompanionProject: 'proj-1' }) };
-        }
-        if (String(url).includes('retrieveUserQuotaSummary')) {
-          seenUas.push(ua);
-          if (seenUas.length === 1) {
-            return { ok: true, status: 200, json: async () => ({ groups: [zeroSummary.groups[1]] }) };
-          }
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({
-              groups: [
-                {
-                  displayName: 'Gemini Models',
-                  buckets: [
-                    { bucketId: 'gemini-weekly', window: 'weekly', resetTime: '2026-12-13T01:00:00Z', remainingFraction: 0.3857 },
-                    { bucketId: 'gemini-5h', window: '5h', resetTime: '2026-12-11T19:30:00Z', remainingFraction: 0.825 }
-                  ]
-                },
-                zeroSummary.groups[1]
-              ]
-            })
-          };
-        }
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            models: {
-              'gemini-4-hydrogen-medium': { quotaInfo: { remainingFraction: 0.825, resetTime: '2026-12-11T19:30:00Z' } },
-              'claude-sonnet-5-5-medium': { quotaInfo: { remainingFraction: 1, resetTime: '2026-12-11T21:00:00Z' } }
-            }
-          })
-        };
-      }
-    });
-    const snap = await radar.fetchQuotaSnapshot({ force: true });
-    assert.equal(seenUas.length, 2);
-    assert.equal(snap.gemini.remainingPct, 82.5);
-    assert.equal(snap.weekly.gemini.source, 'google_official');
-    assert.equal(snap.weekly.gemini.remainingPct, 38.6);
-    assert.equal(snap.gemini.minutesToReset, 120);
+  let curNow = now;
+  const radar = new ProQuotaRadar({
+    ledgerPath: null, now: () => curNow, getUsageCommand: () => 'stub',
+    readUsage: async () => ({ buckets: zeroSummary.groups.flatMap(g => g.buckets).map(b =>
+      b.bucketId === 'gemini-5h' ? { ...b, remainingFraction: 0.825 } : b) })
+  });
+  const snap = await radar.refreshManually();
+  assert.equal(snap.gemini.remainingPct, 82.5);
+  assert.equal(snap.weekly.gemini.source, 'google_official');
+  assert.equal(snap.weekly.gemini.remainingPct, 38.6);
+  assert.equal(snap.gemini.minutesToReset, 120);
 
-    curNow = Date.parse('2026-12-11T19:35:00Z');
-    const cachedLater = radar.getCached();
-    assert.equal(cachedLater.stale, true);
-    assert.equal(cachedLater.gemini.minutesToReset, 0);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  curNow = Date.parse('2026-12-11T19:35:00Z');
+  const cachedLater = radar.getCached();
+  assert.equal(cachedLater.stale, true);
+  assert.equal(cachedLater.gemini.minutesToReset, 0);
+  assert.equal(radar.getUsable(), null);
 
   const api = { apiFormat: 'acp', model: 'gemini-4-hydrogen', acp: { model: 'gemini-4-hydrogen' } };
   const stayGemini = routeAcpCognitiveCall({

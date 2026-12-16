@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { acpChatCompletion, normalizeAcpConfig, prewarmAcpFromConfig } from './acp-client.js';
+import { acpChatCompletion, normalizeAcpConfig } from './acp-client.js';
 import { defaultAcpSessionPool, getAcpSessionPoolStats } from './acp-session-pool.js';
 import { closeWarmAcpPool, getWarmAcpPoolStats } from './acp-warm-pool.js';
 import { getCognitiveRouterStats } from './cognitive-router.js';
@@ -15,7 +15,7 @@ import {
 } from './pro-quota-radar.js';
 
 export function bindProTurboRuntime(heartFlow) {
-  heartFlow?.vitality?.setUpstreamQuotaProvider?.(() => defaultProQuotaRadar.getCached());
+  heartFlow?.vitality?.setUpstreamQuotaProvider?.(() => defaultProQuotaRadar.getUsable());
 }
 
 export function startProTurboRuntime(getConfigFn) {
@@ -32,13 +32,7 @@ export function startProTurboRuntime(getConfigFn) {
       getActiveSessionIds: () => defaultAcpSessionPool.activeSessionIds()
     });
   }
-  try {
-    const api = getConfigFn?.()?.api;
-    if (api?.apiFormat === 'acp') {
-      const t = setTimeout(() => { void prewarmAcpFromConfig(api); }, 1500);
-      t.unref?.();
-    }
-  } catch { /* ignore prewarm error */ }
+  // 不在服务启动时预热模型。真正的对话按需建立 ACP 连接。
 }
 
 export async function stopProTurboRuntime() {
@@ -76,23 +70,10 @@ const UNTRUSTED = { error: '请求来源不被信任，已拒绝。' };
 
 let acpTestRunning = false;
 
-/** 读取 agy 登录邮箱：只取邮箱字段，绝不返回任何令牌内容。 */
-export function readAgyAccount(home = os.homedir()) {
-  const file = path.join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
-  try {
-    if (!fs.existsSync(file)) return { loggedIn: false, account: '' };
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const email = String(data?.id_token_email || data?.email || data?.token?.email || '').trim();
-    return { loggedIn: true, account: email.slice(0, 120) };
-  } catch {
-    return { loggedIn: false, account: '' };
-  }
-}
-
-export function acpStatusOf(cfg, home = os.homedir()) {
+/** 登录由官方 CLI 管理。状态页仅检查可执行程序，不读取用户凭据。 */
+export function acpStatusOf(cfg) {
   const api = cfg?.api || {};
   const acp = normalizeAcpConfig(api);
-  const acct = readAgyAccount(home);
   let commandExists = false;
   try { commandExists = fs.existsSync(acp.command); } catch { commandExists = false; }
   return {
@@ -106,9 +87,7 @@ export function acpStatusOf(cfg, home = os.homedir()) {
     coldHeavyIdleMinutes: acp.coldHeavyIdleMinutes,
     coldHeavyTokens: acp.coldHeavyTokens,
     sessionPool: getAcpSessionPoolStats(),
-    timeoutMs: acp.timeoutMs,
-    loggedIn: acct.loggedIn,
-    account: acct.account
+    timeoutMs: acp.timeoutMs
   };
 }
 
@@ -178,11 +157,11 @@ export function registerMaibotRoutes(router, deps) {
     return json(res, 200, { ok: true, status });
   });
 
-  const buildProTurboStatus = async ({ forceQuota = false } = {}) => {
+  const buildProTurboStatus = async ({ manual = false } = {}) => {
     const useLiveHome = testHome === os.homedir();
-    const quota = useLiveHome
-      ? await defaultProQuotaRadar.fetchQuotaSnapshot({ force: forceQuota }).catch(() => defaultProQuotaRadar.getCached())
-      : { available: false, reason: 'isolated_test_home', fetchedAt: 0, tierId: '', tierName: '', gemini: null, claude: null, pace: null };
+    const quota = !useLiveHome
+      ? { available: false, reason: 'isolated_test_home', fetchedAt: 0, gemini: null, claude: null, pace: null }
+      : manual ? await defaultProQuotaRadar.refreshManually() : defaultProQuotaRadar.getCached();
     return {
       isAcp: String(getConfig()?.api?.apiFormat || '') === 'acp',
       quota,
@@ -202,18 +181,20 @@ export function registerMaibotRoutes(router, deps) {
       heartflow: heartFlow.status(),
       learners: styleDistiller.status(),
       factVerifier: { enabled: cfgNow?.maibot?.factVerifier?.enabled !== false },
-      acp: acpStatusOf(cfgNow, testHome),
-      proTurbo: await buildProTurboStatus({ forceQuota: false })
+      acp: acpStatusOf(cfgNow),
+      proTurbo: await buildProTurboStatus()
     });
   });
 
   router.add('POST', '/api/maibot/pro-turbo/refresh', async (req, res) => {
     if (!keyEndpointAllowed(req)) return json(res, 403, UNTRUSTED);
     const body = await readBody(req).catch(() => ({}));
-    const proTurbo = await buildProTurboStatus({ forceQuota: body?.ifNeeded !== true });
-    const ok = Boolean(proTurbo.quota?.available && !proTurbo.quota?.stale);
-    // 上游 401 与控制台登录无关。带回缓存、错误码和原时间，客户端可继续展示并重试。
-    return json(res, 200, { ok, proTurbo });
+    // 旧版页面可能在打开、恢复可见性或轮询时提交 ifNeeded，统一只读本地缓存。
+    const manual = body?.manual === true && body?.ifNeeded !== true;
+    const proTurbo = await buildProTurboStatus({ manual });
+    const q = proTurbo.quota;
+    const ok = Boolean(manual && q?.available && !q.stale && !q.throttled);
+    return json(res, 200, { ok, proTurbo, ...(manual ? {} : { code: 'manual_required' }) });
   });
 
   router.add('POST', '/api/maibot/pro-turbo/prune', async (req, res) => {

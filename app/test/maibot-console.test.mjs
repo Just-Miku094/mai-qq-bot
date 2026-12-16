@@ -4,41 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-const { acpStatusOf, readAgyAccount, sanitizeAcpTestOverride } = await import('../src/maibot/console-routes.js');
+const { acpStatusOf, sanitizeAcpTestOverride } = await import('../src/maibot/console-routes.js');
 
-function fakeHome(tokenBody) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'maibot-console-'));
-  if (tokenBody !== undefined) {
-    const dir = path.join(home, '.gemini', 'antigravity-cli');
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'antigravity-oauth-token'), tokenBody);
-  }
-  return home;
-}
-
-test('readAgyAccount：只返回邮箱，不泄露令牌内容', () => {
-  const home = fakeHome(JSON.stringify({
-    access_token: 'ya29.SECRET_ACCESS', refresh_token: '1//SECRET_REFRESH', id_token_email: 'bot@example.com'
-  }));
-  const result = readAgyAccount(home);
-  assert.deepEqual(result, { loggedIn: true, account: 'bot@example.com' });
-  assert.ok(!JSON.stringify(result).includes('SECRET'));
-});
-
-test('readAgyAccount：没有令牌文件 / 文件损坏都当未登录，不抛错', () => {
-  assert.deepEqual(readAgyAccount(fakeHome()), { loggedIn: false, account: '' });
-  assert.deepEqual(readAgyAccount(fakeHome('not json')), { loggedIn: false, account: '' });
-});
-
-test('acpStatusOf：状态里只有展示字段，没有令牌', () => {
-  const home = fakeHome(JSON.stringify({ access_token: 'ya29.SECRET', id_token_email: 'a@b.c' }));
-  const status = acpStatusOf({ api: { apiFormat: 'acp', acp: { command: '/nonexistent/agy', model: 'gemini-4-hydrogen' } } }, home);
+test('ACP 状态只显示配置与程序可用性，不读取或返回账号及登录凭据', () => {
+  const status = acpStatusOf({ api: { apiFormat: 'acp', acp: { command: '/nonexistent/agy', model: 'gemini-4-hydrogen' } } });
   assert.equal(status.active, true);
-  assert.equal(status.loggedIn, true);
-  assert.equal(status.account, 'a@b.c');
   assert.equal(status.commandExists, false);
-  assert.ok(!JSON.stringify(status).includes('SECRET'));
-  assert.equal(acpStatusOf({ api: { apiFormat: 'openai' } }, home).active, false);
+  assert.equal(status.account, undefined);
+  assert.equal(status.loggedIn, undefined);
+  assert.equal(acpStatusOf({ api: { apiFormat: 'openai' } }).active, false);
+  const routes = fs.readFileSync('src/maibot/console-routes.js', 'utf8');
+  assert.doesNotMatch(routes, /antigravity-oauth-token|readAgyAccount|prewarmAcpFromConfig/);
 });
 
 test('sanitizeAcpTestOverride：只放行绝对路径的 agy/dsh/ssh，超时夹在 5~60 秒', () => {

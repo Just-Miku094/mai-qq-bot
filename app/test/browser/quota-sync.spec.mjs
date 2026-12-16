@@ -49,20 +49,23 @@ async function simulated(page, initial, respond) {
   return { requests, errors, data };
 }
 
-test('首次打开自动补查，重复点击共用一笔查询，切到用量页和设置页显示同一份结果', async ({ page }) => {
+test('首次打开只看缓存，手动查询共用一笔请求，用量页与设置页同步结果', async ({ page }) => {
   const gate = barrier();
   const { requests, errors } = await simulated(page, null, async index => {
     if (index === 1) await gate.wait;
     return quota(70 - index, index);
   });
   const deck = page.locator(overview);
+  await expect(deck.locator('.pc7-sync')).toContainText('点击「刷新额度」');
+  expect(requests).toHaveLength(0);
+  await deck.locator(refresh).click();
   try {
     await expect(deck.locator('.pc7-sync')).toContainText('正在同步额度');
     await expect(deck.locator(refresh)).toHaveAttribute('aria-busy', 'true');
     await deck.locator(refresh).evaluate(b => { b.click(); b.click(); });
-    expect(requests).toEqual([{ ifNeeded: true }]);
+    expect(requests).toEqual([{ manual: true }]);
   } finally { gate.ready(); }
-  await expect(deck.locator('.pc7-sync')).toContainText('已同步');
+  await expect(deck.locator('.pc7-sync')).toContainText('上次同步');
   await expect(deck.locator('.is-gemini .pc7-gauge-val')).toHaveText('69.0%');
   await expect(deck.locator('.is-claude .pc7-gauge-foot')).toContainText('未提供重置时间');
   await deck.locator('[data-pc7-jump="usage"]').click();
@@ -84,21 +87,21 @@ test('首次打开自动补查，重复点击共用一笔查询，切到用量�
   await expect(page.locator('#cfg-acp-model')).toHaveValue('draft-value');
   await expect(page.locator('#usage-label')).toContainText('G4 67%');
   await expect(detail.locator('.is-gemini .pc7-gauge-val')).toHaveText('67.0%');
-  expect(requests).toEqual([{ ifNeeded: true }, { ifNeeded: false }, { ifNeeded: false }]);
+  expect(requests).toEqual([{ manual: true }, { manual: true }, { manual: true }]);
   expect(errors).toEqual([]);
 });
 
-test('手机端续期失败会标出上次成功时间，轮询不抹掉提示，手动重试可恢复', async ({ page }) => {
+test('手机端登录失效会标出上次成功时间，轮询不抹掉提示，手动重试可恢复', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 780 });
   const prev = quota(53.4);
   const { requests, errors } = await simulated(page, prev, index => index === 1
-    ? { ...prev, attemptedAt: prev.fetchedAt + 5000, stale: true, lastError: 'quota_renewal_failed' }
+    ? { ...prev, attemptedAt: prev.fetchedAt + 5000, stale: true, lastError: 'quota_login_required' }
     : quota(48.8, 9));
   expect(requests).toHaveLength(0);
   const deck = page.locator(overview);
   await deck.locator(refresh).click();
   const label = deck.locator('.pc7-sync');
-  await expect(label).toContainText('自动续期失败');
+  await expect(label).toContainText('检查 agy 登录');
   await expect(label).toContainText('上次同步');
   await expect(label).toContainText('09:02:03');
   await expect(deck.locator('.is-gemini .pc7-gauge-val')).toHaveText('53.4%');
@@ -108,7 +111,7 @@ test('手机端续期失败会标出上次成功时间，轮询不抹掉提示�
   await expect(page.locator('#console-login')).not.toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
   await deck.locator(refresh).click();
-  await expect(label).toContainText('已同步');
+  await expect(label).toContainText('上次同步');
   await expect(label).toContainText('09:02:12');
   await expect(deck.locator('.is-gemini .pc7-gauge-val')).toHaveText('48.8%');
   await expect(page.locator('#usage-label')).not.toContainText('额度待同步');
@@ -147,17 +150,34 @@ test('旧轮询晚于手动刷新返回仍使用新额度，断网不清空最�
   expect(requests).toHaveLength(2);
 });
 
-test('后台缓存重置时当前页面补查一次，轻量轮询不会连续请求上游', async ({ page }) => {
-  const { requests, data, errors } = await simulated(page, quota(76), () => quota(32, 50));
+test('打开过期记录、切页、切换可见性、后台缓存重置和轻量轮询均不发起查询', async ({ page }) => {
+  const { requests, data, errors } = await simulated(page, { ...quota(76), stale: true }, () => quota(32, 50));
   const deck = page.locator(overview);
   await expect(deck.locator('.is-gemini .pc7-gauge-val')).toHaveText('76.0%');
+  await expect(deck.locator('.pc7-sync')).toContainText('请手动刷新');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await deck.locator('[data-pc7-jump="usage"]').click();
+  await expect(page.locator(usage)).toBeVisible();
+  await switchTo(page, 'overview');
   data.quota = null;
-  await page.evaluate(() => window.QARegistry.dispatch('refreshStatus', { light: true }));
-  await expect(deck.locator('.is-gemini .pc7-gauge-val')).toHaveText('32.0%');
   for (let i = 0; i < 3; i++) {
     await page.evaluate(() => window.QARegistry.dispatch('refreshStatus', { light: true }));
   }
-  await expect(deck.locator('.pc7-sync')).toContainText('已同步');
-  expect(requests).toEqual([{ ifNeeded: true }]);
+  await expect(deck.locator('.pc7-sync')).toContainText('点击「刷新额度」');
+  expect(requests).toHaveLength(0);
+  await deck.locator(refresh).click();
+  await expect(deck.locator('.is-gemini .pc7-gauge-val')).toHaveText('32.0%');
+  expect(requests).toEqual([{ manual: true }]);
   expect(errors).toEqual([]);
+});
+
+test('手动查询处于冷却时保留原时间并给出明确提示', async ({ page }) => {
+  const q = quota(35);
+  const { requests } = await simulated(page, q, () => ({ ...q, throttled: true }));
+  const deck = page.locator(overview);
+  await deck.locator(refresh).click();
+  await expect(deck.locator('.pc7-sync')).toContainText('查询间隔未满');
+  await expect(deck.locator('.pc7-sync')).toContainText('09:02:03');
+  await expect(deck.locator('.is-gemini .pc7-gauge-val')).toHaveText('35.0%');
+  expect(requests).toEqual([{ manual: true }]);
 });

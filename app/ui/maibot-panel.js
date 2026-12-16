@@ -59,7 +59,7 @@ import { esc } from './core/dom.js';
     const wp = pt.warmPool || {};
     const disk = pt.disk || {};
     const sp = status?.acp?.sessionPool || {};
-    const tierBadge = q.tierName ? esc(q.tierName) : 'Google AI Pro';
+    const tierBadge = q.tierName ? esc(q.tierName) : 'Antigravity';
     const paceLabel = q.pace?.label ? `${esc(q.pace.label)}（${Number(q.pace.quotaMult) || 1}×）` : '等待配额遥测';
     const wk = q.weekly || {};
     const bar = (name, tank, tone, customNote = '', shieldMark = false) => {
@@ -117,7 +117,7 @@ import { esc } from './core/dom.js';
   function acpHtml(status) {
     const s = status?.acp || {};
     const channel = s.active ? 'ACP（官方 agy 直连）' : 'HTTP（OpenAI / Anthropic 兼容）';
-    const login = s.loggedIn ? `已登录${s.account ? `：${esc(s.account)}` : ''}` : '未检测到 agy 登录';
+    const login = '登录由官方 agy 管理，额度仅手动查询';
     return `
       <div class="field u-mt-14">
         <label>MaiBot ACP 通道（官方 agy acp · 双擎星涡调度）</label>
@@ -173,7 +173,7 @@ import { esc } from './core/dom.js';
       const box = card.querySelector('#maibot-pro-turbo-box');
       const pt = state.status?.proTurbo;
       if (!box || !pt) return;
-      const key = JSON.stringify([pt.quota, state.quotaRefresh.error, Boolean(state.quotaRefresh.pending)]);
+      const key = JSON.stringify([pt.quota, state.quotaRefresh.error, state.quotaRefresh.notice, Boolean(state.quotaRefresh.pending)]);
       if (box.dataset.quotaKey === key) return;
       const active = box.contains(document.activeElement) ? document.activeElement.id : '';
       const note = box.querySelector('#maibot-pro-note')?.textContent || '';

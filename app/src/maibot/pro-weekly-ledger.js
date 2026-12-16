@@ -1,5 +1,5 @@
 // Google AI Pro 双周期（5h 瞬时 × 7d 周视界）配额解析与持久化滚动燃耗账本（2026-12-10）。
-// - 原生解析官方 Cloud Code PA v1internal:retrieveUserQuotaSummary（3p-weekly / 3p-5h / bankedResets）；
+// - 解析本机 agy usage 返回的短周期和周配额，统计仅代表实际采样。
 // - 对 Google AI Pro 一方无周硬顶的 Gemini 4（5h × 33.6 轮滚动制）持久化记录 7 日真实燃耗罐数与每日曲线；
 // - 绝不存储或暴露 OAuth 令牌、Project ID 等任何敏感字段。
 import fs from 'node:fs';
@@ -140,7 +140,7 @@ function enrich5hBucket(bucket, now) {
 }
 
 /**
- * 解析官方 Cloud Code PA v1internal:retrieveUserQuotaSummary 响应。
+ * 解析归一化后的额度摘要，支持旧账本及官方 CLI 的四个额度窗口。
  */
 export function parseOfficialQuotaSummary(summary, now = Date.now()) {
   const result = {
@@ -184,6 +184,23 @@ export function parseOfficialQuotaSummary(summary, now = Date.now()) {
   return result;
 }
 
+// 仅保存四项额度的数字和时间。忽略命令原文、账户、描述和未知字段。
+function snapshotOf(summary, fetchedAt) {
+  if (!Number.isFinite(fetchedAt) || fetchedAt <= 0) return null;
+  const parsed = parseOfficialQuotaSummary(summary, fetchedAt);
+  const buckets = [];
+  for (const [bucketId, entry] of [
+    ['gemini-5h', parsed.gemini5h], ['3p-5h', parsed.claude5h],
+    ['gemini-weekly', parsed.geminiWeekly], ['3p-weekly', parsed.claudeWeekly]
+  ]) {
+    if (!entry) continue;
+    const reset = Date.parse(entry.resetTime);
+    buckets.push({ bucketId, remainingFraction: entry.remainingFraction,
+      resetTime: Number.isFinite(reset) ? new Date(reset).toISOString() : null });
+  }
+  return buckets.length ? { fetchedAt, buckets } : null;
+}
+
 function emptyState() {
   return { version: 1, last: { gemini: null, claude: null }, days: {} };
 }
@@ -214,6 +231,7 @@ export class ProWeeklyLedger {
         if (parsed && typeof parsed === 'object') {
           this.state = {
             version: 1,
+            snapshot: snapshotOf(parsed.snapshot, parsed.snapshot?.fetchedAt),
             last: {
               gemini: parsed?.last?.gemini || null,
               claude: parsed?.last?.claude || null
@@ -283,15 +301,32 @@ export class ProWeeklyLedger {
     }
   }
 
-  recordAndSummarize({ gemini5h = null, claude5h = null, officialSummary = null, now = Date.now() } = {}) {
+  lastSnapshot() {
+    const st = this.#load();
+    if (st.snapshot) return st.snapshot;
+    // 旧文件只有两项短周期记录。按原始时间展示，不能由此推算周额度。
+    const buckets = [];
+    const at = Math.max(Number(st.last?.gemini?.at) || 0, Number(st.last?.claude?.at) || 0);
+    for (const [bucketId, item] of [['gemini-5h', st.last?.gemini], ['3p-5h', st.last?.claude]]) {
+      if (item?.at !== at || !Number.isFinite(item?.remainingFraction)) continue;
+      buckets.push({ bucketId, remainingFraction: item.remainingFraction, resetTime: item.resetTime });
+    }
+    const snapshot = snapshotOf({ buckets }, at);
+    return snapshot ? { ...snapshot, legacy: true } : null;
+  }
+
+  recordAndSummarize({ gemini5h = null, claude5h = null, officialSummary = null, now = Date.now(), readOnly = false } = {}) {
     const parsed = parseOfficialQuotaSummary(officialSummary, now);
     const effectiveGemini5h = parsed.gemini5h || gemini5h;
     const effectiveClaude5h = parsed.claude5h || claude5h;
 
-    this.#accumulate('gemini', effectiveGemini5h, now);
-    this.#accumulate('claude', effectiveClaude5h, now);
-    this.#pruneDays(now);
-    this.#save();
+    if (!readOnly) {
+      this.#accumulate('gemini', effectiveGemini5h, now);
+      this.#accumulate('claude', effectiveClaude5h, now);
+      this.#pruneDays(now);
+      this.#load().snapshot = snapshotOf(officialSummary, now);
+      this.#save();
+    }
 
     const st = this.#load();
     const dailySeries = [];

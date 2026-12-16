@@ -49,6 +49,9 @@ export async function readAgyUsage(command, homeDir, execute = run) {
     // execFile 的异常可能携带 stdout/stderr。不能让这些信息进入状态或日志。
     if (error?.killed) throw new Error('quota_timeout');
     if (['ENOENT', 'EACCES'].includes(error?.code)) throw new Error('quota_cli_unavailable');
-    throw new Error('quota_renewal_failed');
+    const detail = String(error?.stderr || '').slice(0, 2048);
+    if (/\b429\b|rate.limit|too many requests/i.test(detail)) throw new Error('quota_rate_limited');
+    if (/\b401\b|not logged in|sign in|agy login/i.test(detail)) throw new Error('quota_login_required');
+    throw new Error('quota_unavailable');
   }
 }

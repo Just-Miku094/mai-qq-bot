@@ -9,12 +9,10 @@ const quotaTime = new Intl.DateTimeFormat('zh-CN', {
 });
 
 const QUOTA_MESSAGES = {
-  no_oauth_token: '未检测到登录，请在服务器登录 agy',
-  quota_auth_expired: '登录已过期，请在服务器检查 agy 登录',
-  quota_renewal_failed: '自动续期失败，请检查 agy 登录后重试',
-  quota_cli_unavailable: '无法调用 agy，请检查本机程序路径',
+  quota_login_required: '请在服务器检查 agy 登录后再手动刷新',
+  quota_cli_unavailable: '请检查本机 agy 程序路径和 ACP 设置',
+  quota_cooldown: '查询间隔未满，请稍后再试',
   quota_rate_limited: '额度查询受限，请稍后重试',
-  quota_forbidden: '当前账户无权查询额度',
   quota_timeout: '额度查询超时，请重试',
   no_quota_info: '上游未返回额度，请稍后重试',
   quota_unavailable: '额度服务暂时不可用，请稍后重试',
@@ -37,8 +35,9 @@ function quotaSyncInfo(q) {
   const cached = time ? ' · 上次同步 ' + time : '';
   if (sync.pending) return { busy: true, text: '正在同步额度…' + cached };
   if (code) return { warning: true, text: (QUOTA_MESSAGES[code] || QUOTA_MESSAGES.quota_unavailable) + cached };
-  if (q?.stale) return { warning: true, text: '数据已过期，请刷新' + cached };
-  return { text: time ? '已同步 ' + time : (q?.available ? '已获取额度' : '等待同步') };
+  if (sync.notice) return { text: sync.notice + cached };
+  if (q?.stale) return { warning: true, text: '旧记录，请手动刷新' + cached };
+  return { text: time ? '上次同步 ' + time + ' · 仅手动更新' : (q?.available ? '上次查询结果' : '点击「刷新额度」查询，平时只读本机记录') };
 }
 
 function quotaResetLabel(bucket) {
@@ -58,7 +57,10 @@ function reconcileQuotaPoll(next, previous) {
   if (current.quota !== previous && quotaStamp(current.quota) > quotaStamp(fresh.quota)) {
     fresh.quota = current.quota;
   }
-  if (quotaStamp(fresh.quota) > quotaStamp(current.quota)) state.quotaRefresh.error = '';
+  if (quotaStamp(fresh.quota) > quotaStamp(current.quota)) {
+    state.quotaRefresh.error = '';
+    state.quotaRefresh.notice = '';
+  }
   return next;
 }
 
@@ -73,17 +75,23 @@ function acceptQuota(pt) {
   return true;
 }
 
-function refreshProQuota({ ifNeeded = false } = {}) {
+function refreshProQuota() {
   const sync = state.quotaRefresh;
   if (sync.pending) return sync.pending;
   sync.error = '';
+  sync.notice = '';
   sync.pending = api('/api/maibot/pro-turbo/refresh', {
-    method: 'POST', body: JSON.stringify({ ifNeeded }),
-    signal: typeof AbortSignal !== 'undefined' ? AbortSignal.timeout?.(40_000) : undefined
+    method: 'POST', body: JSON.stringify({ manual: true }),
+    signal: typeof AbortSignal !== 'undefined' ? AbortSignal.timeout?.(20_000) : undefined
   }).then(result => {
     const pt = result?.proTurbo;
     if (!pt?.quota) {
       sync.error = 'quota_unavailable';
+      return;
+    }
+    if (pt.quota.throttled) {
+      sync.notice = '查询间隔未满，请稍后再试';
+      if (pt.quota.lastError || pt.quota.stale) sync.error = pt.quota.lastError || 'quota_cooldown';
       return;
     }
     if (acceptQuota(pt) && result.ok === false && !pt.quota.lastError && !pt.quota.stale) {

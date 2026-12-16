@@ -34,8 +34,6 @@ import { state } from './core/state.js';
   ];
 
   let syncTimer = null;
-  let quotaView = '';
-  let hadQuota = false;
   let navExpanded = readStorage(NAV_FOLD_KEY, '0') === '1';
   let settingsShowAll = readStorage(SETTINGS_ALL_KEY, '0') === '1';
 
@@ -105,7 +103,7 @@ import { state } from './core/state.js';
     const c5 = q?.claude || null;
     const gW = wk?.gemini || null;
     const cW = wk?.claude || null;
-    const tierName = q?.tierName || 'Google AI Pro';
+    const tierName = q?.tierName || 'Antigravity';
     const paceText = q?.pace?.label ? `${q.pace.label} · ${Number(q.pace.quotaMult) || 1}×` : '等待数据';
     const voiceRate = Number(voice.maxPerHour) > 0 ? ` · ${Number(voice.maxPerHour)} 次/时` : '';
     const voiceName = voice.provider === 'fish' ? 'Fish Audio' : voice.provider || '语音';
@@ -149,7 +147,7 @@ import { state } from './core/state.js';
         </div>
         <div class="pc7-deck-actions">
           ${bankedBadge}
-          <button type="button" class="btn btn-small pc7-refresh-btn" data-pc7-refresh="1"${sync.busy ? ' aria-disabled="true" aria-busy="true"' : ''}>
+          <button type="button" class="btn btn-small pc7-refresh-btn" title="仅手动查询官方额度，每分钟最多一次" data-pc7-refresh="1"${sync.busy ? ' aria-disabled="true" aria-busy="true"' : ''}>
             ${iconSvg('refresh', { size: 13 })}<span>${sync.busy ? '同步中…' : '刷新额度'}</span>
           </button>
           ${variant === 'overview' ? '<button type="button" class="btn btn-small btn-quiet" data-pc7-jump="usage">用量明细 →</button>' : ''}
@@ -239,7 +237,7 @@ import { state } from './core/state.js';
       pt?.voice, q.available, q.tierName, q.pace?.label, q.pace?.quotaMult,
       q.weekly?.bankedResetsCount, q.weekly?.claude?.resetCountdown, q.weekly?.gemini?.resetCountdown,
       state.status?.cacheHitRate,
-      q.lastError, q.reason, q.attemptedAt, Boolean(state.quotaRefresh.pending), state.quotaRefresh.error
+      q.lastError, q.reason, q.attemptedAt, Boolean(state.quotaRefresh.pending), state.quotaRefresh.error, state.quotaRefresh.notice
     ]);
   }
 
@@ -276,20 +274,6 @@ import { state } from './core/state.js';
     deck.dataset.pc7Sig = sig;
   }
 
-  function syncQuotaOnEntry() {
-    const pt = proTurboData();
-    const tab = state.tab;
-    const visible = !document.hidden && pt?.isAcp && (tab === 'overview' || tab === 'usage');
-    const view = visible ? tab : '';
-    const lostCache = hadQuota && !pt?.quota;
-    hadQuota = Boolean(pt?.quota);
-    if (view === quotaView && !lostCache) return;
-    quotaView = view;
-    const q = pt?.quota;
-    if (!view || (q?.available && !q.stale)) return;
-    // 首次进入、切回额度页或重新显示窗口时按需加载。普通轮询和 DOM 重绘不发起查询。
-    void refreshProQuota({ ifNeeded: true });
-  }
 
   function bindDeckEvents(el) {
     if (el.dataset.pc7Bound) return;
@@ -396,7 +380,7 @@ import { state } from './core/state.js';
     const hit = Number.isFinite(Number(state.status?.cacheHitRate))
       ? `缓存 ${(Number(state.status.cacheHitRate) * 100).toFixed(0)}%`
       : '';
-    const nextText = [sync.warning ? '额度待同步' : (!q?.available ? '额度同步中' : ''), g5, gW, cW, hit].filter(Boolean).join(' · ');
+    const nextText = [sync.warning ? '额度待同步' : (!q?.available ? (sync.busy ? '额度同步中' : '手动查询额度') : ''), g5, gW, cW, hit].filter(Boolean).join(' · ');
     if (nextText && nextText !== usageLabel.textContent) {
       usageLabel.textContent = nextText;
     }
@@ -587,7 +571,6 @@ import { state } from './core/state.js';
     try {
       syncDecks();
       syncTopbarFuel();
-      syncQuotaOnEntry();
       syncMemoryHubAndLivingNav();
       syncSidebarCompactor();
       syncSettingsStreamliner();
@@ -623,8 +606,7 @@ import { state } from './core/state.js';
   document.addEventListener('DOMContentLoaded', () => { bindObservers(); scheduleSync(); }, { once: true });
   QARegistry.onAfter('proQuota', scheduleSync);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) quotaView = '';
-    else scheduleSync();
+    if (!document.hidden) scheduleSync();
   });
   if (document.readyState !== 'loading') bindObservers();
   document.addEventListener('input', (ev) => {
