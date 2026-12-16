@@ -54,7 +54,7 @@ import { esc } from './core/dom.js';
   function proTurboBoxHtml(status) {
     const pt = status?.proTurbo || {};
     const q = pt.quota || {};
-    const sync = quotaSyncInfo(q);
+    const sync = quotaSyncInfo(q, pt.acpHold);
     const r = pt.router || {};
     const wp = pt.warmPool || {};
     const disk = pt.disk || {};
@@ -107,7 +107,8 @@ import { esc } from './core/dom.js';
           ACP 缓存占用 ${esc(mib)}
         </div>
         <div class="settings-actions u-mt-8">
-          <button type="button" class="btn btn-small" id="maibot-pro-refresh"${sync.busy ? ' aria-disabled="true" aria-busy="true"' : ''}>${sync.busy ? '同步中…' : '刷新真实配额'}</button>
+          ${pt.acpHold && !pt.acpHold.retryAt ? `<button type="button" class="btn btn-small" id="maibot-acp-resume" data-paused-at="${Number(pt.acpHold.pausedAt)}">已处理，恢复 ACP</button>` : ''}
+          <button type="button" class="btn btn-small" id="maibot-pro-refresh"${sync.blocked ? ' disabled' : ''}${sync.busy ? ' aria-disabled="true" aria-busy="true"' : ''}>${sync.busy ? '同步中…' : '刷新真实配额'}</button>
           <button type="button" class="btn btn-small" id="maibot-pro-prune">清理过期 ACP 缓存</button>
           <span class="muted" id="maibot-pro-note"></span>
         </div>
@@ -133,7 +134,7 @@ import { esc } from './core/dom.js';
         <label class="checkbox-row"><input type="checkbox" id="cfg-acp-fresh" ${s.freshSession !== false ? 'checked' : ''} />
           <span>每轮强制新开会话（关闭则按群/私聊复用专属会话：慢聊最长保活至空闲换窗时长，冷场 >6 分钟且 ≥60k tokens 自动减负换窗）</span></label>
         <div class="settings-actions">
-          <button type="button" class="btn btn-small" id="maibot-acp-test">测试 ACP</button>
+          <button type="button" class="btn btn-small" id="maibot-acp-test"${status?.proTurbo?.acpHold ? ' disabled' : ''}>测试 ACP</button>
           <button type="button" class="btn btn-small btn-primary" id="maibot-acp-enable">启用 ACP 通道</button>
           <button type="button" class="btn btn-small" id="maibot-acp-http">切回 HTTP</button>
           <span class="muted" id="maibot-acp-result"></span>
@@ -173,7 +174,9 @@ import { esc } from './core/dom.js';
       const box = card.querySelector('#maibot-pro-turbo-box');
       const pt = state.status?.proTurbo;
       if (!box || !pt) return;
-      const key = JSON.stringify([pt.quota, state.quotaRefresh.error, state.quotaRefresh.notice, Boolean(state.quotaRefresh.pending)]);
+      const testButton = card.querySelector('#maibot-acp-test');
+      if (testButton) testButton.disabled = Boolean(pt.acpHold);
+      const key = JSON.stringify([pt.acpHold, pt.quota, state.quotaRefresh.error, state.quotaRefresh.notice, Boolean(state.quotaRefresh.pending)]);
       if (box.dataset.quotaKey === key) return;
       const active = box.contains(document.activeElement) ? document.activeElement.id : '';
       const note = box.querySelector('#maibot-pro-note')?.textContent || '';
@@ -184,6 +187,24 @@ import { esc } from './core/dom.js';
     };
     card.addEventListener('quota-change', updateBox);
     card.addEventListener('click', async event => {
+      const resume = event.target.closest('#maibot-acp-resume');
+      if (resume) {
+        if (!window.confirm('确认已在官方客户端处理验证或权限问题？恢复后只接收新请求，不会发送测试或补发旧消息。')) return;
+        const pausedAt = Number(resume.dataset.pausedAt);
+        resume.disabled = true;
+        try {
+          const result = await api('/api/maibot/acp/resume', { method: 'POST', body: JSON.stringify({ confirm: true, pausedAt }) });
+          if (!result?.ok) throw new Error('请检查最新暂停状态');
+          const pt = state.status?.proTurbo;
+          if (pt?.acpHold?.pausedAt === pausedAt) pt.acpHold = null;
+          QARegistry.after('proQuota');
+          say('已解除本机暂停，未发送测试请求。');
+        } catch (error) {
+          resume.disabled = false;
+          say(`恢复失败：${error?.message || error}`);
+        }
+        return;
+      }
       if (event.target.closest('#maibot-pro-refresh')) {
         await refreshProQuota();
         return;

@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { modelHttpError } from '../llm/model-http-error.js';
+import { defaultAcpAccess, isAcpAccessStop } from './acp-access.js';
 import { AcpToolMcpServer } from './acp-mcp-server.js';
 import { compactAcpSystemPrompt } from './compact-acp.js';
 import {
@@ -207,6 +207,7 @@ export class AcpStdioConnection {
   }
 
   start(command, args, cwd, env = {}) {
+    defaultAcpAccess.assertOpen();
     fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
     this.proc = spawn(command, args, {
       cwd,
@@ -237,7 +238,10 @@ export class AcpStdioConnection {
         this.pending.delete(msg.id);
         clearTimeout(entry.timer);
         if (msg.error) {
-          entry.reject(new Error(`ACP ${entry.method} failed: ${JSON.stringify(msg.error)}`));
+          const error = new Error(`ACP ${entry.method} failed: ${JSON.stringify(msg.error)}`);
+          error.status = msg.error.data?.status || msg.error.status || msg.error.code;
+          error.data = msg.error.data;
+          entry.reject(defaultAcpAccess.capture(error));
         } else {
           entry.resolve(msg.result);
         }
@@ -281,6 +285,7 @@ export class AcpStdioConnection {
   }
 
   request(method, params, timeoutMs = 60000, signal = null) {
+    if (method !== 'session/close') defaultAcpAccess.assertOpen();
     if (this.closed || !this.proc?.stdin?.writable) {
       return Promise.reject(new Error(`ACP connection is closed before ${method}`));
     }
@@ -400,7 +405,10 @@ async function applySessionConfigOptions(conn, session, sessionId, cfg, thinking
         sessionId,
         configId: effortOpt.id,
         value: requestedEffort
-      }, Math.min(15000, cfg.timeoutMs), signal).catch(() => { /* ignore optional effort failure */ });
+      }, Math.min(15000, cfg.timeoutMs), signal).catch(err => {
+        const failure = defaultAcpAccess.capture(err);
+        if (isAcpAccessStop(failure)) throw failure;
+      });
     }
   }
 }
@@ -472,36 +480,12 @@ export function isAllowedAcpToolPermission(toolCall, mcpServer = null) {
 export function isAcpUpstreamVerificationChallenge({ rawContentText = '', toolCalls = [], usage = null } = {}) {
   if (Array.isArray(toolCalls) && toolCalls.length > 0) return false;
   if (Number(usage?.prompt_tokens) > 0) return false;
-  return /^⚠\s*Verification Required\b/i.test(String(rawContentText || '').trim());
+  return /^⚠\uFE0F?\s*(?:Verification|Validation)[ _-]+Required\b/i.test(String(rawContentText || '').trim());
 }
 
-function sleepWithSignal(ms, signal) {
-  if (ms <= 0) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason || new Error('ACP request aborted'));
-      return;
-    }
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason || new Error('ACP request aborted'));
-    };
-    const timer = setTimeout(() => {
-      if (signal) signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    timer.unref?.();
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
-/**
- * Execute one OpenAI-shaped chatCompletion turn over standard ACP v1 + MCP.
- * Automatically evicts wedged pooled sessions and retries up to 2 times with backoff
- * when upstream emits a transient 403 "⚠ Verification Required" challenge.
- */
+// 仅供显式调用。服务启动不预热，暂停期间也不能建立新连接。
 export function prewarmAcpFromConfig(api = {}) {
-  if (!isAcpApi(api)) return null;
+  if (!isAcpApi(api) || defaultAcpAccess.status()) return null;
   const cfg = normalizeAcpConfig(api);
   if (!isWarmPoolEnabled(cfg)) return null;
   return defaultAcpWarmPool.prewarm({
@@ -515,6 +499,7 @@ export function prewarmAcpFromConfig(api = {}) {
 }
 
 export async function acpChatCompletion(opts = {}) {
+  defaultAcpAccess.assertOpen();
   const quota = defaultProQuotaRadar.getUsable();
   const hasTools = Array.isArray(opts.tools) && opts.tools.length > 0;
   const routed = routeAcpCognitiveCall({
@@ -529,41 +514,17 @@ export async function acpChatCompletion(opts = {}) {
     ...(routed.effortOverride ? { thinking: { ...(opts.thinking || {}), mode: routed.effortOverride } } : {})
   };
 
-  const maxRetries = 2;
-  let claudeFailoverTried = false;
-  let activeBase = baseOpts;
-  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    const attemptOpts = attempt === 0
-      ? activeBase
-      : {
-          ...activeBase,
-          api: {
-            ...(activeBase.api || {}),
-            acp: { ...(activeBase.api?.acp || {}), freshSession: true }
-          }
-        };
-    try {
-      return await acpChatCompletionOnce(attemptOpts);
-    } catch (err) {
-      if (err?.code === 'ACP_VERIFICATION_REQUIRED' && attempt < maxRetries && !opts.signal?.aborted) {
-        const customDelay = Number(opts?.api?.acp?.verificationRetryDelayMs);
-        const delayMs = Number.isFinite(customDelay) && customDelay >= 0
-          ? customDelay
-          : (attempt === 0 ? 3500 : 7500);
-        console.warn(`[acp] 检测到上游 ⚠ Verification Required 临时校验拦截，${delayMs}ms 后启用新会话重试（${attempt + 1}/${maxRetries}）`);
-        await sleepWithSignal(delayMs, opts.signal);
-        continue;
-      }
-      if (!claudeFailoverTried && !opts.signal?.aborted && shouldFailoverAcpErrorToClaude(err, { api: activeBase.api, quota })) {
-        claudeFailoverTried = true;
-        const failoverApi = buildClaudeFailoverApi(activeBase.api);
-        recordCognitiveFailover(routed.model, failoverApi.model);
-        console.warn(`[acp] Gemini 通道遇限流/容量抖动，自动热切独立 Claude 副油箱（${failoverApi.model}）补救一次`);
-        activeBase = { ...activeBase, api: failoverApi };
-        return await acpChatCompletionOnce(activeBase);
-      }
-      throw err;
-    }
+  try {
+    return await acpChatCompletionOnce(baseOpts);
+  } catch (err) {
+    // 验证、拒绝访问和限流的优先级高于任何重试和模型切换。
+    const failure = defaultAcpAccess.capture(err);
+    if (opts.signal?.aborted || isAcpAccessStop(failure)
+      || !shouldFailoverAcpErrorToClaude(failure, { api: baseOpts.api, quota })) throw failure;
+    const failoverApi = buildClaudeFailoverApi(baseOpts.api);
+    recordCognitiveFailover(routed.model, failoverApi.model);
+    console.warn('[acp] 上游服务暂不可用，尝试一次备用模型');
+    return acpChatCompletionOnce({ ...baseOpts, api: failoverApi });
   }
 }
 
@@ -767,6 +728,8 @@ async function acpChatCompletionOnce({
           prompt: plan.promptBlocks
         }, cfg.timeoutMs, signal);
       } catch (resumeErr) {
+        const failure = defaultAcpAccess.capture(resumeErr);
+        if (isAcpAccessStop(failure)) throw failure;
         // Fallback transparently to a fresh full seed if resume failed before any tool call was captured.
         if (signal?.aborted || (mcpServer && mcpServer.getToolCalls().length > 0)) throw resumeErr;
         defaultAcpSessionPool.invalidate(sessionKey, { isFallback: true });
@@ -788,26 +751,14 @@ async function acpChatCompletionOnce({
     const rawContentText = textChunks.join('').trim()
       || String(promptResult?.text || promptResult?.output || '').trim();
 
-    if (isAcpUpstreamVerificationChallenge({ rawContentText, toolCalls, usage })) {
-      if (usePool) {
-        defaultAcpSessionPool.invalidate(sessionKey, { isFallback: true });
-        if (markedInFlight) {
-          defaultAcpSessionPool.markInFlight(sessionKey, false);
-          markedInFlight = false;
-        }
-      }
-      if (activeSessionId) {
-        await conn.request('session/close', { sessionId: activeSessionId }, 3000).catch(() => { /* ignore close error */ });
-      }
-      const err = modelHttpError(
-        'ACP 上游返回 403 Verification Required（Google Cloud Code 临时校验拦截）',
-        403,
-        rawContentText
-      );
-      err.code = 'ACP_VERIFICATION_REQUIRED';
-      throw err;
+    const challenge = isAcpUpstreamVerificationChallenge({ rawContentText, toolCalls, usage });
+    const serviceNotice = !toolCalls.length && !usage?.prompt_tokens
+      && /^⚠\uFE0F?\s*(?:rate[ _-]?limit|too many requests|resource_exhausted|quota exceeded|permission denied|authentication required|HTTP\s+(?:401|403|429)\b)/i.test(rawContentText);
+    if (challenge || serviceNotice) {
+      // 先暂停，避免在异步释放会话时交给另一轮任务。没有工具调用，不重放本轮。
+      if (usePool) defaultAcpSessionPool.invalidate(sessionKey);
+      throw defaultAcpAccess.capture(new Error(rawContentText));
     }
-
     if (cfg.freshSession || !usePool || effectiveMode === 'stateless' || effectiveCloseAfter) {
       await conn.request('session/close', { sessionId: activeSessionId }, 5000).catch(() => { /* ignore close error */ });
     }
@@ -841,7 +792,7 @@ async function acpChatCompletionOnce({
     };
   } catch (err) {
     workerTainted = true;
-    throw err;
+    throw defaultAcpAccess.capture(err);
   } finally {
     if (markedInFlight) defaultAcpSessionPool.markInFlight(sessionKey, false);
     clearTimeout(cancelAfterCaptureTimer);

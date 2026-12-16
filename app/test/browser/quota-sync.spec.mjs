@@ -25,10 +25,10 @@ function barrier() {
   return { wait, ready };
 }
 
-async function simulated(page, initial, respond) {
+async function simulated(page, initial, respond, acpHold = null) {
   const requests = [];
   const errors = collectPageErrors(page);
-  const data = { quota: initial, isAcp: true };
+  const data = { quota: initial, isAcp: true, acpHold };
   await login(page);
   for (const prefix of ['', 'maibot/']) {
     await page.route('**/api/' + prefix + 'status', async route => {
@@ -48,6 +48,54 @@ async function simulated(page, initial, respond) {
   await expect(page.locator(overview)).toBeVisible();
   return { requests, errors, data };
 }
+
+test('验证暂停阻止查额与测试，取消确认不恢复，只能确认当前记录且不探活', async ({ page }) => {
+  const hold = { code: 'ACP_VERIFICATION_REQUIRED', pausedAt: 101, retryAt: 0 };
+  const { requests, errors, data } = await simulated(page, quota(45), () => quota(46), hold);
+  const resumes = [];
+  await page.route('**/api/maibot/acp/resume', async route => {
+    resumes.push(route.request().postDataJSON());
+    data.acpHold = null;
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.route('**/api/maibot/acp/test', async route => {
+    requests.push('test');
+    await route.abort();
+  });
+  await expect(page.locator(overview)).toContainText('请在官方客户端完成验证');
+  await expect(page.locator(overview).locator(refresh)).toBeDisabled();
+  await switchTo(page, 'settings');
+  await page.locator('#settings-sidebar [data-section="api"]').click();
+  const resume = page.locator('#maibot-acp-resume');
+  await expect(page.locator('#maibot-pro-refresh')).toBeDisabled();
+  await expect(page.locator('#maibot-acp-test')).toBeDisabled();
+  await page.locator('#cfg-acp-model').fill('keep-draft');
+  page.once('dialog', dialog => dialog.dismiss());
+  await resume.click();
+  expect(resumes).toEqual([]);
+  page.once('dialog', dialog => dialog.accept());
+  await resume.click();
+  await expect(resume).toHaveCount(0);
+  await expect(page.locator('#cfg-acp-model')).toHaveValue('keep-draft');
+  await expect(page.locator('#maibot-acp-test')).toBeEnabled();
+  await expect(page.locator('#maibot-pro-refresh')).toBeEnabled();
+  expect(resumes).toEqual([{ confirm: true, pausedAt: 101 }]);
+  expect(requests).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test('限流提示等待时间，手机也不提供提前恢复或查询入口', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 820 });
+  const { requests, errors } = await simulated(page, null, () => null, {
+    code: 'ACP_RATE_LIMITED', pausedAt: Date.now(), retryAt: Date.now() + 600_000
+  });
+  await expect(page.locator(overview)).toContainText('后可接收新请求');
+  await expect(page.locator(overview).locator(refresh)).toBeDisabled();
+  await expect(page.locator('#maibot-acp-resume')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  expect(requests).toEqual([]);
+  expect(errors).toEqual([]);
+});
 
 test('首次打开只看缓存，手动查询共用一笔请求，用量页与设置页同步结果', async ({ page }) => {
   const gate = barrier();

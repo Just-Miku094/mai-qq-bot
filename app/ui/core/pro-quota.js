@@ -24,7 +24,7 @@ function quotaStamp(q) {
   return Number(q?.attemptedAt || q?.fetchedAt) || 0;
 }
 
-function quotaSyncInfo(q) {
+function quotaSyncInfo(q, hold = state.status?.proTurbo?.acpHold) {
   const sync = state.quotaRefresh;
   const code = sync.error || q?.lastError || (q?.available === false ? q.reason || 'quota_unavailable' : '');
   const stamp = Number(q?.fetchedAt);
@@ -33,6 +33,17 @@ function quotaSyncInfo(q) {
     ? quotaTime.format(date)
     : '';
   const cached = time ? ' · 上次同步 ' + time : '';
+  if (hold) {
+    const until = Number(hold.retryAt);
+    const limited = until > 0 && Number.isFinite(new Date(until).getTime());
+    const action = hold.code === 'ACP_STATE_UNREADABLE' || hold.persisted === false
+      ? '请检查本机暂停记录'
+      : hold.code === 'ACP_ACCESS_DENIED' ? '请检查官方登录与权限' : '请在官方客户端完成验证';
+    const label = limited ? 'ACP 限流' : 'ACP 已暂停';
+    const text = limited ? label + ' · ' + quotaTime.format(new Date(until)) + ' 后可接收新请求'
+      : label + ' · ' + action + '，再到设置的模型 API 手动恢复';
+    return { warning: true, blocked: true, label, text: text + cached };
+  }
   if (sync.pending) return { busy: true, text: '正在同步额度…' + cached };
   if (code) return { warning: true, text: (QUOTA_MESSAGES[code] || QUOTA_MESSAGES.quota_unavailable) + cached };
   if (sync.notice) return { text: sync.notice + cached };
@@ -76,6 +87,7 @@ function acceptQuota(pt) {
 }
 
 function refreshProQuota() {
+  if (state.status?.proTurbo?.acpHold) return;
   const sync = state.quotaRefresh;
   if (sync.pending) return sync.pending;
   sync.error = '';
@@ -85,6 +97,10 @@ function refreshProQuota() {
     signal: typeof AbortSignal !== 'undefined' ? AbortSignal.timeout?.(20_000) : undefined
   }).then(result => {
     const pt = result?.proTurbo;
+    if (pt?.acpHold && state.status?.proTurbo) {
+      state.status.proTurbo.acpHold = pt.acpHold;
+      return;
+    }
     if (!pt?.quota) {
       sync.error = 'quota_unavailable';
       return;

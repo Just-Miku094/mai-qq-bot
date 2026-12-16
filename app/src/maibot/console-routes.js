@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { acpChatCompletion, normalizeAcpConfig } from './acp-client.js';
+import { defaultAcpAccess } from './acp-access.js';
 import { defaultAcpSessionPool, getAcpSessionPoolStats } from './acp-session-pool.js';
 import { closeWarmAcpPool, getWarmAcpPoolStats } from './acp-warm-pool.js';
 import { getCognitiveRouterStats } from './cognitive-router.js';
@@ -58,6 +59,7 @@ export function getFastProTurboSummary(cfg = {}) {
   const quota = defaultProQuotaRadar.getCached();
   return {
     isAcp,
+    acpHold: defaultAcpAccess.status(),
     quota,
     router: getCognitiveRouterStats(),
     warmPool: getWarmAcpPoolStats(),
@@ -110,7 +112,7 @@ export function sanitizeAcpTestOverride(body, baseApi = {}) {
 export function registerMaibotRoutes(router, deps) {
   const {
     json, readBody, getConfig, keyEndpointAllowed, store, chatAllowed, resolvePersona,
-    styleDistiller, heartFlow, testHome = os.homedir()
+    styleDistiller, heartFlow, testHome = os.homedir(), acpAccess = defaultAcpAccess
   } = deps;
 
   // 静默语感蒸馏（shadow / active 控制与预览）
@@ -161,9 +163,10 @@ export function registerMaibotRoutes(router, deps) {
     const useLiveHome = testHome === os.homedir();
     const quota = !useLiveHome
       ? { available: false, reason: 'isolated_test_home', fetchedAt: 0, gemini: null, claude: null, pace: null }
-      : manual ? await defaultProQuotaRadar.refreshManually() : defaultProQuotaRadar.getCached();
+      : manual && !acpAccess.status() ? await defaultProQuotaRadar.refreshManually() : defaultProQuotaRadar.getCached();
     return {
       isAcp: String(getConfig()?.api?.apiFormat || '') === 'acp',
+      acpHold: acpAccess.status(),
       quota,
       router: getCognitiveRouterStats(),
       warmPool: getWarmAcpPoolStats(),
@@ -193,7 +196,7 @@ export function registerMaibotRoutes(router, deps) {
     const manual = body?.manual === true && body?.ifNeeded !== true;
     const proTurbo = await buildProTurboStatus({ manual });
     const q = proTurbo.quota;
-    const ok = Boolean(manual && q?.available && !q.stale && !q.throttled);
+    const ok = Boolean(manual && !proTurbo.acpHold && q?.available && !q.stale && !q.throttled);
     return json(res, 200, { ok, proTurbo, ...(manual ? {} : { code: 'manual_required' }) });
   });
 
@@ -210,8 +213,23 @@ export function registerMaibotRoutes(router, deps) {
     return json(res, 200, { ok: true, result, disk: inspectAgyDiskUsage({ homeDir: testHome }) });
   });
 
+  router.add('POST', '/api/maibot/acp/resume', async (req, res) => {
+    if (!keyEndpointAllowed(req)) return json(res, 403, UNTRUSTED);
+    const body = await readBody(req).catch(() => ({}));
+    try {
+      if (body?.confirm !== true || !acpAccess.resume(body.pausedAt)) {
+        return json(res, 409, { ok: false, error: '当前暂停状态已变化或仍在限流，请重新查看。' });
+      }
+    } catch {
+      return json(res, 500, { ok: false, error: '无法清除暂停记录，请检查本机数据目录。' });
+    }
+    // 只解除本机状态，绝不顺手测试、查额度或重放积压消息。
+    return json(res, 200, { ok: true });
+  });
+
   router.add('POST', '/api/maibot/acp/test', async (req, res) => {
     if (!keyEndpointAllowed(req)) return json(res, 403, UNTRUSTED);
+    if (acpAccess.status()) return json(res, 409, { ok: false, error: 'ACP 暂停中，未发送测试请求。' });
     const body = await readBody(req).catch(() => ({}));
     const checked = sanitizeAcpTestOverride(body, getConfig()?.api || {});
     if (checked.error) return json(res, 400, { ok: false, error: checked.error });

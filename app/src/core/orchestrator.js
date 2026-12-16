@@ -1,6 +1,7 @@
 import { withDecisionTrace, traceDecision } from './decision-trace.js';
 import path from 'node:path';
 import { isRetryableError } from '../llm/llm.js';
+import { isAcpAccessStop } from '../maibot/acp-access.js';
 import { resolveDirectDelayWithImageGrace } from '../llm/midrun-inbox.js';
 import { resolveContextTier } from '../llm/prompt.js';
 import { resolvePersona } from '../personas.js';
@@ -1050,6 +1051,7 @@ export class Orchestrator {
             // 「本轮跑超时」不能当可重试：同一批上下文再跑 1-2 次只会把模型费用翻倍，
             // 且非发送类工具的副作用（写记忆/提醒/生图）可能被重复执行。
             retryable: !timeClosed
+              && !isAcpAccessStop(error)
               && controller.signal.reason?.message !== 'Run deadline exceeded'
               && (isRetryableError(error) || controller.signal.aborted)
           });

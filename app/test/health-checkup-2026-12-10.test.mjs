@@ -15,7 +15,7 @@ const { StickerManager } = await import('../src/onebot/sticker-manager.js');
 const { loadConfig } = await import('../src/core/config.js');
 const { buildToolDefs, executeTool } = await import('../src/tools/tools-core.js');
 
-test('cognitive-router: 403 Verification Required fails over from Gemini to independent Claude tank', () => {
+test('cognitive-router: account verification must stop all model failover', () => {
   const api = { model: 'gemini-4-hydrogen', acp: { model: 'gemini-4-hydrogen' } };
   const quota = {
     gemini: { remainingFraction: 0.92 },
@@ -23,8 +23,8 @@ test('cognitive-router: 403 Verification Required fails over from Gemini to inde
     weekly: { claude: { remainingFraction: 0.76 } }
   };
   const err = new Error('模型请求失败：ACP 上游返回 403 Verification Required（Google Cloud Code 临时校验拦截）');
-  assert.equal(shouldFailoverAcpErrorToClaude(err, { api, quota }), true);
-  assert.equal(shouldFailoverAcpErrorToClaude(new Error('VALIDATION_REQUIRED'), { api, quota }), true);
+  assert.equal(shouldFailoverAcpErrorToClaude(err, { api, quota }), false);
+  assert.equal(shouldFailoverAcpErrorToClaude(new Error('VALIDATION_REQUIRED'), { api, quota }), false);
   // Still refuses failover when Claude 5h tank < 10%
   assert.equal(
     shouldFailoverAcpErrorToClaude(err, { api, quota: { ...quota, claude: { remainingFraction: 0.05 } } }),

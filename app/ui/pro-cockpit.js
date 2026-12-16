@@ -147,7 +147,7 @@ import { state } from './core/state.js';
         </div>
         <div class="pc7-deck-actions">
           ${bankedBadge}
-          <button type="button" class="btn btn-small pc7-refresh-btn" title="仅手动查询官方额度，每分钟最多一次" data-pc7-refresh="1"${sync.busy ? ' aria-disabled="true" aria-busy="true"' : ''}>
+          <button type="button" class="btn btn-small pc7-refresh-btn" title="${sync.blocked ? '暂停期间不查询额度' : '仅手动查询官方额度，每分钟最多一次'}" data-pc7-refresh="1"${sync.blocked ? ' disabled' : ''}${sync.busy ? ' aria-disabled="true" aria-busy="true"' : ''}>
             ${iconSvg('refresh', { size: 13 })}<span>${sync.busy ? '同步中…' : '刷新额度'}</span>
           </button>
           ${variant === 'overview' ? '<button type="button" class="btn btn-small btn-quiet" data-pc7-jump="usage">用量明细 →</button>' : ''}
@@ -220,6 +220,7 @@ import { state } from './core/state.js';
     const q = pt?.quota || {};
     return JSON.stringify([
       pt?.isAcp,
+      pt?.acpHold,
       q.fetchedAt,
       q.gemini?.remainingPct,
       q.gemini?.minutesToReset,
@@ -328,7 +329,7 @@ import { state } from './core/state.js';
     const chip = $('#overview-quota .chip');
     const sync = quotaSyncInfo(pt.quota);
     if (chip) {
-      const label = sync.warning ? '额度待同步' : pt.quota?.pace?.label || 'Pro 订阅';
+      const label = sync.label || (sync.warning ? '额度待同步' : pt.quota?.pace?.label || 'Pro 订阅');
       if (chip.textContent !== label) chip.textContent = label;
       chip.classList.toggle('warn', Boolean(sync.warning));
       chip.classList.toggle('ok', !sync.warning);
@@ -380,7 +381,7 @@ import { state } from './core/state.js';
     const hit = Number.isFinite(Number(state.status?.cacheHitRate))
       ? `缓存 ${(Number(state.status.cacheHitRate) * 100).toFixed(0)}%`
       : '';
-    const nextText = [sync.warning ? '额度待同步' : (!q?.available ? (sync.busy ? '额度同步中' : '手动查询额度') : ''), g5, gW, cW, hit].filter(Boolean).join(' · ');
+    const nextText = [sync.label || (sync.warning ? '额度待同步' : (!q?.available ? (sync.busy ? '额度同步中' : '手动查询额度') : '')), g5, gW, cW, hit].filter(Boolean).join(' · ');
     if (nextText && nextText !== usageLabel.textContent) {
       usageLabel.textContent = nextText;
     }

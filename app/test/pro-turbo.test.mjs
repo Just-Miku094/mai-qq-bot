@@ -117,7 +117,9 @@ test('CognitiveRouter routes chat->Hydrogen, qzone->Carbon, judge->Claude Tank B
   assert.equal(rFailover.model, 'claude-sonnet-5-5');
   assert.equal(rFailover.tier, 'failover-claude');
 
-  assert.equal(shouldFailoverAcpErrorToClaude(new Error('HTTP 429 RESOURCE_EXHAUSTED'), { api: baseApi, quota: richQuota }), true);
+  assert.equal(shouldFailoverAcpErrorToClaude(new Error('HTTP 429 RESOURCE_EXHAUSTED'), { api: baseApi, quota: richQuota }), false);
+  assert.equal(shouldFailoverAcpErrorToClaude(new Error('HTTP 503'), { api: baseApi, quota: richQuota }), true);
+  assert.equal(shouldFailoverAcpErrorToClaude(new Error('HTTP 503 VALIDATION_REQUIRED'), { api: baseApi, quota: richQuota }), false);
   assert.equal(shouldFailoverAcpErrorToClaude(new Error('invalid json syntax'), { api: baseApi, quota: richQuota }), false);
   assert.equal(buildClaudeFailoverApi(baseApi).model, 'claude-sonnet-5-5');
   const st = getCognitiveRouterStats();

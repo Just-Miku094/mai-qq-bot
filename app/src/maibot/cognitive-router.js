@@ -4,9 +4,9 @@
 //   2. 好友空间互动决策（qzone）走均衡型 gemini-4-carbon（low）；
 //   3. 后台纯 JSON 提炼/评分任务（judge：长期记忆、语感黑话、贴纸审图、记忆整理等）优先收割独立且常年闲置的
 //      Claude 5.5 副油箱（claude-sonnet-5-5 low），副油箱不足时回落极速 gemini-4-neon（low），0% 消耗 Hydrogen；
-//   4. 当 Gemini 主油箱触底（<4%）或上游突发 429/503 容量抖动时，单次无缝热切 Claude 5.5 副油箱兜底不掉话。
+//   4. 明确的验证、权限和限流响应全通道停止，不换模型或新建会话。
 
-const FAILOVER_ERR_RE = /\b(429|503)\b|verification required|临时校验拦截|validation_required|quota|rate[\s_-]?limit|resource_exhausted|capacity|overloaded|too many requests/i;
+import { acpRestriction } from './acp-access.js';
 
 const routerStats = {
   chatHydrogen: 0,
@@ -183,9 +183,10 @@ export function routeAcpCognitiveCall({
 }
 
 /**
- * 当 Gemini 通道突发 429/503/限流/容量不足时，判断是否可立刻无缝热切至独立 Claude 5.5 副油箱补救一次。
+ * 只对明确的临时服务不可用尝试一次备用模型。
  */
 export function shouldFailoverAcpErrorToClaude(error, { api = {}, quota = null } = {}) {
+  if (acpRestriction(error)) return false;
   const acp = api?.acp && typeof api.acp === 'object' ? api.acp : {};
   const cfg = acp.cognitiveRouter && typeof acp.cognitiveRouter === 'object' ? acp.cognitiveRouter : {};
   if (cfg.enabled === false || cfg.failoverToClaude === false) return false;
@@ -200,9 +201,7 @@ export function shouldFailoverAcpErrorToClaude(error, { api = {}, quota = null }
     : null;
   if (claudeWeeklyRem !== null && claudeWeeklyRem < 0.03) return false;
   const status = Number(error?.status || error?.statusCode || 0);
-  if (status === 429 || status === 503) return true;
-  const msg = String(error?.message || error || '');
-  return FAILOVER_ERR_RE.test(msg);
+  return status === 503 || /\b503\b/.test(String(error?.message || error || ''));
 }
 
 export function buildClaudeFailoverApi(api = {}) {

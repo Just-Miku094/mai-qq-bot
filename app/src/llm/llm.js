@@ -15,6 +15,7 @@ import { stripLoneSurrogates } from '../core/util.js';
 import { normalizeThinkingIntent, resolveThinkingPatch, modelServiceById, modelServiceOfBaseUrl, effectiveThinkingRaw, hostOf } from '../core/provider-presets.js';
 import { MAGPIE_PROVIDER_ID, resolveMagpieApiKey } from '../core/magpie-provider.js';
 import { isAcpApi, acpChatCompletion } from '../maibot/acp-client.js';
+import { isAcpAccessStop } from '../maibot/acp-access.js';
 import { resolveModelPrice, priceAt } from '../pricing/model-prices.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { assertTimeAllowed, watchTimeWindow } from '../core/time-gate.js';
@@ -127,6 +128,7 @@ function isCapacityDead(error) {
 }
 
 export function isRetryableError(error) {
+  if (isAcpAccessStop(error)) return false;
   if (error?.code === 'TIME_CONTROL_INACTIVE') return false;
   const msg = String(error?.message ?? error ?? '');
 
@@ -316,6 +318,7 @@ async function runCompletionWithRetries(args, retries) {
 
 /** 主模型不可用时，是否值得换兜底模型再试：可重试类故障，外加认证/欠费/权限类（换服务商可能就能用）。 */
 function isFallbackWorthy(error) {
+  if (isAcpAccessStop(error)) return false;
   if (isRetryableError(error)) return true;
   const msg = String(error?.message ?? error ?? '');
   if (/HTTP\s*(401|402|403)/i.test(msg)) return true;
@@ -830,6 +833,7 @@ export async function chatCompletion({
       originBaseUrl: String(api.baseUrl || '')
     };
   } catch (error) {
+    if (isAcpAccessStop(error)) throw error;
     if (controller.signal.reason?.code === 'TIME_CONTROL_INACTIVE') throw controller.signal.reason;
     if (signal?.aborted) throw signal.reason ?? new Error('Run cancelled');
     if (controller.signal.aborted) throw new Error(`模型请求超时（${timeoutMs}ms）`);
