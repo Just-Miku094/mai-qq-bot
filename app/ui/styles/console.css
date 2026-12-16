@@ -1,0 +1,704 @@
+/* 控制台工作区。外观页的配色、背景、字号和材质仍是基础值。 */
+:root {
+  --console-gap: 16px;
+  --console-line: color-mix(in srgb, var(--border) 80%, transparent);
+  --console-accent: color-mix(in srgb, var(--accent) 68%, var(--text));
+  --console-haze: color-mix(in srgb, var(--accent) 7%, var(--bg));
+  --console-paper: var(--bg-2);
+  --console-elevation: 0 2px 4px #12183406, 0 10px 32px -18px #10163832;
+}
+:root[data-glass]:not([data-contrast='high']) {
+  --console-paper: color-mix(in srgb, var(--bg-2) 86%, transparent);
+}
+:root[data-theme='dark'] {
+  --console-elevation: 0 8px 28px -18px #0009;
+}
+:root[data-contrast='high'] { --console-line: var(--border); }
+html[data-glass='liquid'][data-background='none']:not([data-contrast='high']) {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(88% 66% at 12% -4%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 85%),
+    radial-gradient(65% 70% at 110% 34%, color-mix(in srgb, #ab86eb 11%, transparent), transparent),
+    radial-gradient(55% 36% at 28% 108%, color-mix(in srgb, #85c9dd 10%, transparent), transparent);
+}
+html[data-glass='liquid'][data-background='none']:not([data-contrast='high']) body {
+  background: transparent;
+}
+#shell {
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+#shell .btn { border-radius: var(--r-input); }
+#shell .btn:not(.btn-small) { min-height: 36px; }
+#shell .btn-small { min-height: 32px; }
+#shell .btn:not(.btn-danger, .btn-primary, .btn-soft, .btn-warn, .active, :hover) {
+  box-shadow: none;
+}
+html[data-theme='light'][data-scheme='default'] :is(#shell, #console-login) .btn.btn-primary:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 77%, #132b65);
+  border-color: transparent;
+  color: #fff;
+}
+#shell .btn.btn-primary:not(:disabled) {
+  color: var(--accent-fg);
+  box-shadow: 0 4px 10px -4px color-mix(in srgb, var(--accent) 65%, transparent);
+}
+:root :is(button, a, input, select, textarea, summary, [role='button']):focus-visible {
+  outline: 2px solid var(--console-accent);
+  outline-offset: 2px;
+}
+#shell .pane-head h2 { letter-spacing: .015em; font-weight: 670; }
+#shell .pane-head { align-items: center; }
+#shell #banner:not(.hidden) { border-radius: var(--r-card); overflow-wrap: anywhere; }
+#shell :is(.list-pane, .settings-sidebar, .settings-card, .panel, .kpi-grid, .usage-card, .pc7-deck) {
+  border-color: var(--console-line);
+}
+html[data-glass] #shell :is(.panel, .kpi-grid, .usage-card, .pc7-deck, .settings-card, .list-pane, .settings-sidebar) {
+  background: var(--console-paper);
+  box-shadow: var(--console-elevation);
+  border: 1px solid var(--console-line);
+  border-radius: var(--r-xl);
+}
+/* 纯色渐变上省去重复采样，保留自定义背景与主动开启的折射。 */
+html[data-background='none'][data-glass='liquid']:not([data-refract='1']) #shell
+  :is(.panel, .usage-card, .settings-card, .pc7-deck, .kpi-grid, .settings-sidebar, .list-pane, .save-bar) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html[data-glass='liquid'] #shell #settings-form {
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+}
+html[data-glass] #shell #settings-sidebar {
+  background: var(--console-paper);
+  box-shadow: var(--console-elevation);
+  border-radius: var(--r-xl);
+  border: 1px solid var(--console-line);
+}
+#shell .panel-titles h3,
+#shell .settings-card > h3 { font-size: var(--fs-lg); }
+#shell .panel-sub,
+#shell .setup-detail,
+#shell .kpi-sub,
+#shell .settings-menu-item { font-size: var(--fs-sm); }
+#shell .settings-menu-item.active { color: var(--console-accent); }
+#shell .settings-card { padding: 20px 22px; }
+#shell .settings-card .opt-desc { line-height: 1.75; }
+#shell .save-bar {
+  mask: none;
+  -webkit-mask: none;
+  background: var(--bg-2);
+  pointer-events: auto;
+  border: 1px solid var(--console-line);
+  border-radius: var(--r-card);
+  box-shadow: 0 -4px 24px -12px #161c4430;
+  padding: 9px 12px;
+}
+#shell #save-cfg-btn { min-height: 36px; padding-inline: 20px; }
+#shell .dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; margin: 0; }
+#shell .dot.dot-on { background: #199b72; }
+#shell .dot.dot-off { background: #dd606c; }
+#shell .dot.dot-wait { background: #cf8b3b; }
+#shell .dot.dot-on::after { display: none; }
+#shell :is(.top-status, .ac6-mob-title-btn) .dot { margin-inline: 4px 0; }
+#shell #topbar {
+  position: relative;
+  inset: auto;
+  align-self: stretch;
+  width: auto;
+  max-width: none;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+#shell #topbar::after { display: none; }
+#topbar #ac6-pc-breadcrumb { flex-shrink: 0; }
+#topbar .ac6-crumb-title { font-size: var(--fs-lg); }
+@media (min-width: 901px) and (max-width: 1170px) {
+  html:not([data-side-rail]) #topbar #model-label { display: none; }
+  html:not([data-side-rail]) #topbar #usage-label { max-width: 14ch; }
+}
+#topbar .ac6-crumb-sub { font-size: var(--fs-sm); }
+#topbar .ac6-crumb-ico,
+#shell .pc7-deck-ico {
+  color: var(--console-accent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--bg-2));
+  border: 0;
+  border-radius: var(--r-input);
+  height: 34px;
+  width: 34px;
+}
+#topbar .top-status { gap: 3px; }
+#topbar .top-status > .muted {
+  background: transparent;
+  padding: 6px;
+  border: 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  border-radius: var(--r-sm);
+}
+#topbar .top-status > .muted:hover { color: var(--text); background: var(--hover); }
+#topbar #aichan-topbar-actions { flex-shrink: 0; gap: 8px; }
+#topbar #aichan-topbar-actions > .btn {
+  background: var(--console-paper);
+  border: 1px solid var(--console-line);
+  color: var(--text);
+  min-height: 36px;
+  font-size: var(--fs-sm);
+  box-shadow: var(--shadow-card);
+}
+#topbar #aichan-topbar-actions > .btn:is(:hover, .is-on, [aria-expanded='true']) {
+  color: var(--console-accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+@media (min-width: 901px) {
+  html[data-glass='liquid'] #shell { padding: 14px; gap: 14px; }
+  html[data-side-rail='1'] #shell,
+  html[data-ac6-zen='1'] #shell {
+    display: grid;
+    grid-template-columns: var(--side-w-rail) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  #shell #sidebar { position: relative; z-index: 65; }
+  html[data-glass='liquid'][data-sidebar-style='follow'] #shell #sidebar {
+    background: var(--console-paper);
+    box-shadow: var(--console-elevation), inset 0 0 0 1px var(--console-line);
+  }
+  html[data-side-rail='1'] #shell #sidebar[data-side-open] {
+    box-shadow: 0 15px 45px -12px #141f4c41;
+    background-color: var(--bg-2);
+  }
+  #sidebar .tab .ico { width: 20px; height: 20px; }
+  #sidebar .tab .ico-svg { width: 19px; height: 19px; }
+  #sidebar .side-head { padding: 3px 6px 12px; }
+  #sidebar .side-head .brand-mark { height: 32px; width: 32px; }
+  #sidebar .pc7-nav-fold-btn { border: 0; min-height: 34px; margin: 2px 3px; }
+  #sidebar .pc7-nav-fold-btn small { font-size: var(--fs-lg); }
+  #sidebar .pc7-nav-fold-btn:hover { background: var(--accent-soft); }
+  #sidebar .side-foot { gap: 5px; }
+  /* 两种宽度共用相同高度和图标位置。按下到松开之间，导航列表不能移动。 */
+  html:is([data-side-rail='1'], [data-ac6-zen='1']) #shell #sidebar .side-foot {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr);
+    grid-template-rows: repeat(2, 34px);
+    grid-template-areas: 'pin mode' 'theme pause';
+    gap: 8px 10px;
+    flex: 0 0 auto;
+    padding: 10px 0 0;
+    align-items: center;
+    min-width: var(--side-w-inner);
+  }
+  #sidebar #theme-btn { grid-area: theme; justify-self: center; }
+  #sidebar #side-pin-btn { grid-area: pin; justify-self: center; }
+  #sidebar .runtime-control { grid-area: mode; }
+  #sidebar #pause-btn { grid-area: pause; justify-content: center; }
+  #sidebar .side-pill { background: color-mix(in srgb, var(--accent-side) 13%, transparent); }
+  html[data-side-rail='1'] #sidebar:not([data-side-open]) .side-pill { width: 40px; }
+  #shell #topbar { min-height: 48px; height: auto; padding: 2px 16px 8px; gap: 12px; }
+  #shell #banner:not(.hidden) { margin: 4px 14px 12px; }
+  #workspace > #layout { margin-top: 6px; }
+  #shell :is(.overview-pane, .control-pane, .usage-pane, .asset-pane, .plugins-pane, .detail-pane),
+  #shell #view-settings #settings-form { padding-top: 6px; padding-inline: 16px; }
+  #shell .settings-menu-item { min-height: 38px; font-size: var(--fs-md); }
+  #settings-sidebar .pc7-sf-btn { min-height: 31px; font-size: var(--fs-sm); }
+  #shell #settings-sidebar { padding: 14px; }
+  #shell #settings-form > .settings-card { max-width: 960px; }
+  #shell #settings-form .save-bar { max-width: 960px; }
+  #shell #settings-form { scroll-padding-block: 12px 78px; }
+  #shell .empty-hint { border-radius: var(--r-xl); background: var(--console-paper); border-color: var(--border); }
+}
+@media (min-width: 901px) and (max-width: 1310px) {
+  #topbar .ac6-crumb-sub, #topbar .ac6-crumb-sep, #topbar #search-count-label { display: none; }
+}
+@media (min-width: 901px) and (max-width: 1080px) {
+  #topbar #aichan-cmdk-btn kbd, #topbar .aichan-cmdk-label { display: none; }
+  #topbar #aichan-cmdk-btn { width: 36px; }
+  #topbar .ac6-crumb-ico { display: none; }
+}
+
+/* 总览，衔接实时状态与可交互的看板。 */
+#overview-page > .pane-head { flex-direction: row; flex-wrap: nowrap; margin: 0 0 14px; }
+#overview-page > .pane-head > div { display: flex; align-items: baseline; gap: 14px; }
+#overview-page .pane-head .pane-sub { margin: 0; }
+#overview-page > .pane-head > .btn { padding-inline: 14px; }
+#overview-page > .panel,
+#overview-page > .grid-2,
+#overview-page .kpi-grid,
+#shell .pc7-deck { margin-bottom: var(--console-gap); }
+#overview-page .grid-2 { gap: var(--console-gap); }
+#shell .aichan-hero {
+  --shore-ink: #202e54;
+  --shore-muted: #49597e;
+  --shore-mist: #edf1ff;
+  --shore-veil: #e1eaff;
+  --shore-sky: #7c98e3;
+  --shore-peach: #ffd9d9;
+  position: relative;
+  display: flex;
+  isolation: isolate;
+  align-items: center;
+  min-height: 216px;
+  border-radius: var(--r-float);
+  padding: 26px clamp(24px, 3vw, 46px);
+  border: 0;
+  margin: 0 0 var(--console-gap);
+  background: var(--shore-mist);
+  box-shadow: var(--console-elevation);
+  color: var(--shore-ink);
+  overflow: hidden;
+}
+[data-theme='dark'] #shell .aichan-hero {
+  --shore-ink: #f5f6ff;
+  --shore-muted: #c7d4f2;
+  --shore-mist: #1c2647;
+  --shore-veil: #243560;
+  --shore-sky: #2c3371;
+  --shore-peach: #c391b1;
+}
+.horizon, .horizon::after, .horizon-sky, .horizon-coast {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+}
+.horizon {
+  z-index: -1;
+  overflow: hidden;
+  background: linear-gradient(180deg, var(--shore-sky), var(--shore-peach) 63%, #7d95d9);
+}
+.horizon::after {
+  content: '';
+  background: linear-gradient(100deg, var(--shore-mist) 0%, var(--shore-veil) 27%, transparent 65%);
+}
+.horizon-sky {
+  background:
+    radial-gradient(ellipse at 68% 52%, #ffcaca99, transparent 34%),
+    radial-gradient(ellipse at 87% -55%, #666adc, transparent 76%);
+}
+.horizon-coast {
+  width: 77%;
+  left: auto;
+  background: url('/assets/coast.svg') center / 100% 100% no-repeat;
+}
+[data-theme='dark'] .horizon-coast { filter: brightness(.84) saturate(.94); }
+.horizon-star {
+  position: absolute;
+  left: 72%;
+  top: 22%;
+  width: 12px;
+  height: 18px;
+  background: #fff;
+  clip-path: polygon(50% 0%, 60% 41%, 100% 50%, 60% 59%, 50% 100%, 40% 59%, 0% 50%, 40% 41%);
+}
+#shell .aichan-hero-main { gap: 9px; width: 54%; }
+#shell .aichan-hero-kicker {
+  font-size: var(--fs-sm);
+  letter-spacing: .04em;
+  color: var(--shore-muted);
+  gap: 9px;
+}
+.hero-signal { background: #24ac81; box-shadow: 0 0 0 4px #25ae831f; width: 8px; height: 8px; border-radius: 50%; }
+[data-connection='offline'] .hero-signal { background: #df6a73; box-shadow: 0 0 0 4px #df6a7321; }
+[data-connection='paused'] .hero-signal { background: #e4a041; box-shadow: 0 0 0 4px #e4a04122; }
+.hero-separator { width: 1px; height: 12px; background: currentColor; opacity: .42; }
+#shell .aichan-hero-title {
+  color: var(--shore-ink);
+  font-size: clamp(var(--fs-2xl), 2.25vw, 2.5em);
+  letter-spacing: .01em;
+  font-weight: 700;
+  line-height: 1.3;
+  text-wrap: balance;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  padding: 0;
+}
+#shell .aichan-hero-model { color: var(--shore-muted); font-size: var(--fs-md); }
+#shell .aichan-hero-model span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+#shell .aichan-hero-actions { margin-top: 12px; gap: 9px; }
+#shell .aichan-hero-actions .btn {
+  height: 38px;
+  font-size: var(--fs-md);
+  line-height: 1.2;
+  padding-inline: 15px;
+  display: inline-flex;
+  gap: 7px;
+  justify-content: center;
+  align-items: center;
+}
+#shell .aichan-hero-actions .btn:not(.btn-primary) {
+  background-color: color-mix(in srgb, var(--bg-2) 80%, transparent);
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--bg-2) 50%, transparent);
+}
+#shell .aichan-hero-actions [data-hero-switch-theme] { width: 38px; padding: 0; }
+#shell button.aichan-hero-art {
+  display: flex;
+  justify-content: center;
+  align-items: end;
+  position: absolute;
+  inset: auto 3% 0 auto;
+  width: 23%;
+  height: 100%;
+  border-radius: 0;
+  overflow: visible;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+#shell .aichan-hero-art .aichan-hero-aura {
+  inset: 0;
+  filter: none;
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--ac-swatch) 28%, transparent), transparent 67%);
+}
+#shell .aichan-hero-art .aichan-hero-portrait {
+  height: 96%;
+  width: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  animation: none;
+  transform: none;
+  filter: drop-shadow(0 6px 16px #2f315449);
+}
+#shell .aichan-hero-art:focus-visible { outline-offset: -5px; border-radius: var(--r-xl); }
+html[data-contrast='high'] #shell .aichan-hero { --shore-mist: var(--bg-2); --shore-ink: var(--text); --shore-muted: var(--text); border: 1px solid var(--border); }
+html[data-contrast='high'] .horizon { display: none; }
+
+/* 额度、运行概览与辅助入口。 */
+#shell .pc7-deck { padding: 19px 22px 15px; background: var(--console-paper); border-radius: var(--r-xl); }
+/* 宽表局部滚动，保留区块标题，不把整页的工具栏推到屏幕外。 */
+#usage-page .usage-wrap { max-width: 1320px; }
+#usage-page .usage-wrap > [data-block] { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+#usage-page .usage-h3 { position: sticky; left: 0; width: fit-content; max-width: 100%; }
+#usage-page .usage-days { flex-wrap: wrap; }
+#usage-page .usage-card { overflow-wrap: anywhere; }
+#usage-page .usage-head { min-height: 32px; margin-bottom: var(--console-gap); }
+#usage-page .usage-cards { margin-bottom: var(--console-gap); }
+#settings-form .model-rows-table :is(td, th) { width: auto; min-width: 0; }
+#settings-form .model-rows-table :is(td, th):last-child { width: 5.1em; }
+#settings-form .model-rows-table input { min-width: 0; }
+#price-advanced .search-options { flex-wrap: wrap; }
+#price-advanced :is(#price-feed-status, .hint, code) { overflow-wrap: anywhere; }
+#overview-refresh[aria-disabled='true'] { opacity: .67; cursor: progress; }
+@media (min-width: 901px) and (max-width: 1140px) {
+  html:not([data-side-rail]) #shell .aichan-hero-main { width: 70%; }
+  html:not([data-side-rail]) #shell .aichan-hero-actions { flex-wrap: nowrap; gap: 6px; }
+  html:not([data-side-rail]) #shell .aichan-hero-actions .btn { padding-inline: 10px; }
+  html:not([data-side-rail]) #shell .aichan-hero-actions .btn:not([data-hero-switch-theme]) svg { display: none; }
+  html:not([data-side-rail]) #shell button.aichan-hero-art { width: 30%; inset-inline-end: 1%; }
+}
+@media (max-width: 600px) {
+  #settings-form .model-rows-table :is(td, th) { padding-inline: 3px; }
+  #settings-form .model-rows-table .mr-del { padding-inline: 6px; }
+  #settings-form .model-rows-table input { padding-inline: 6px; }
+  #usage-page .usage-cards { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; }
+  #usage-page .usage-card { padding: 13px; }
+  #usage-page .usage-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  #usage-page .usage-days { width: 100%; display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); }
+  #usage-page .usage-days .btn { padding-inline: 2px; justify-content: center; }
+}
+#shell .pc7-deck::before { display: none; }
+#shell .pc7-deck-head { gap: 12px; align-items: center; margin-bottom: 17px; }
+#shell .pc7-deck-title { align-items: center; gap: 12px; }
+#shell .pc7-deck-title h3 { font-size: var(--fs-lg); }
+#shell .pc7-deck-title h3 span { font-weight: 500; font-size: var(--fs-sm); color: var(--muted); padding-left: 5px; }
+#shell .pc7-deck-sub { font-size: var(--fs-sm); }
+#shell .pc7-gauge-grid { gap: 12px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#shell .pc7-gauge-card {
+  background: color-mix(in srgb, var(--bg-3) 61%, transparent);
+  padding: 14px 16px;
+  border: 0;
+  transform: none;
+  min-width: 0;
+}
+#shell .pc7-gauge-top { flex-wrap: wrap; align-items: baseline; gap: 2px 6px; margin-bottom: 9px; }
+#shell .pc7-gauge-name { font-size: var(--fs-md); }
+#shell .pc7-gauge-val { font-size: var(--fs-xl); font-weight: 650; }
+#shell .pc7-bar { height: 6px; }
+.pc7-bar .is-gemini { background: linear-gradient(90deg,#5b7cfa,#789dfa); }
+.pc7-bar .is-cyan { background: linear-gradient(90deg,#208ab7,#60bad3); }
+.pc7-bar .is-claude { background: linear-gradient(90deg,#dc765a,#eea387); }
+.pc7-bar .is-violet { background: linear-gradient(90deg,#8e6ee0,#b597ed); }
+#shell .pc7-gauge-foot { margin-top: 9px; line-height: 1.6; overflow-wrap: anywhere; text-wrap: pretty; }
+#shell .pc7-gauge-foot span { display: block; }
+#shell .pc7-gauge-foot span:first-child { font-weight: 500; color: color-mix(in srgb, var(--text) 70%, var(--muted)); }
+#settings-form :is(#settings-tts, #settings-asr, #settings-imagegen) { scroll-margin-top: 20px; }
+#shell .archive-filter { padding: 12px; gap: 8px; }
+#shell #session-list .archive-filter { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+#shell .archive-filter #session-search { grid-column: 1/-1; width: 100%; }
+#shell .archive-filter select { min-width: 0; padding-inline: 10px 26px; }
+#shell .archive-filter :is(input, select) { min-height: 36px; font-size: var(--fs-sm); }
+#shell .list-placeholder, #shell #chat-items .list-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 52px 20px;
+  border: 0;
+  text-align: center;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  line-height: 1.65;
+}
+#shell .list-placeholder strong { font-size: var(--fs-md); font-weight: 600; color: var(--text); }
+#shell :is(.list-placeholder, .empty-hint)::before, #shell #chat-items .list-head::before {
+  content: '';
+  margin: 0 auto 6px;
+  width: 42px;
+  height: 38px;
+  background: var(--console-accent);
+  border: none;
+  border-radius: 0;
+  opacity: .72;
+  mask: url('/assets/notes.svg') center / contain no-repeat;
+}
+#shell .pc7-deck-bottom { margin-top: 12px; padding-top: 0; border-top: 0; align-items: center; }
+#shell .pc7-synergy-pills { justify-content: flex-start; }
+#shell .pc7-pill-btn {
+  padding: 6px 9px;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+}
+#shell .pc7-pill-btn b { color: var(--console-accent); font-weight: 550; }
+#shell .pc7-pill-btn:hover { color: var(--console-accent); background: var(--accent-soft); }
+#shell .kpi-grid .kpi { background: transparent; padding: 18px 20px; }
+#shell .kpi-grid .kpi:hover { background: var(--hover); }
+#shell .kpi-head { color: var(--muted); gap: 8px; }
+#shell .kpi-label { font-size: var(--fs-md); font-weight: 500; }
+#shell .kpi-value { margin-block: 12px 7px; font-family: inherit; line-height: 1.3; font-weight: 650; }
+#shell .kpi-sub { overflow-wrap: anywhere; }
+#shell .kpi-grid .kpi-ico { border-radius: var(--r-sm); }
+#shell .panel { padding: 18px 22px; }
+#shell .panel-head { gap: 10px; }
+#shell .panel-ico { margin-top: 2px; color: var(--console-accent); }
+#shell .setup-list { gap: 2px; }
+#shell .setup-row { padding: 10px 6px; background: none; border: 0; border-radius: 0; }
+#shell .setup-row + .setup-row { border-top: 1px solid var(--console-line); }
+#shell .setup-label { font-size: var(--fs-md); }
+#shell .setup-row .setup-action { margin-left: auto; }
+@media (min-width: 901px) {
+  /* 缩小角落热区，气泡关闭时不接管背后按钮的点击。 */
+  #aichan-dock .aichan-bubble { pointer-events: none; font-size: var(--fs-sm); }
+  #aichan-dock { right: 16px; bottom: 16px; }
+  #aichan-dock.above-savebar { bottom: 86px; }
+  #aichan-dock .aichan-figure-btn {
+    width: 50px;
+    height: 50px;
+    padding: 2px;
+    overflow: hidden;
+    border-radius: 50%;
+    background: var(--console-haze);
+    box-shadow: 0 0 0 3px var(--bg-2), 0 5px 16px #23306024;
+  }
+  #aichan-dock .aichan-figure-btn img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center top;
+    filter: none;
+    border-radius: 50%;
+    animation: none;
+  }
+  #aichan-dock.is-minimized .aichan-figure-btn { width: 31px; height: 31px; }
+  #aichan-dock .aichan-figure-tag { display: none; }
+  #aichan-dock .aichan-dock-close { z-index: 1; top: -10px; right: -6px; }
+  #aichan-dock:focus-within .aichan-dock-close { opacity: 1; pointer-events: auto; }
+  #aichan-dock:focus-within:not(.is-minimized) .aichan-bubble { opacity: 1; transform: none; }
+  html:not([data-ac6-zen='1']) body:has(> .aichan-dock:not(.is-minimized)) #view-overview .setup-action { margin-right: 40px; }
+}
+/* 首屏与登录共用海岸线，不从站外加载图片。 */
+html dialog#console-login {
+  width: min(408px, calc(100vw - 32px));
+  padding: 0;
+  color: var(--text);
+  background: var(--bg-2);
+  border: 1px solid var(--console-line);
+  border-radius: var(--r-float);
+  box-shadow: 0 26px 80px -28px #0e193a59;
+}
+#console-login::backdrop {
+  background: radial-gradient(ellipse at 20% 5%, var(--console-haze), transparent 74%),
+              radial-gradient(ellipse at 95% 62%, color-mix(in srgb, #ac99f6 16%, var(--bg)), var(--bg) 64%);
+  backdrop-filter: none;
+}
+#console-login::before {
+  content: '';
+  display: block;
+  aspect-ratio: 970 / 260;
+  background: url('/assets/coast.svg') center / cover no-repeat,
+              linear-gradient(172deg, #5c7be0 7%, #ffd1cb 66%, #9d8fd5);
+}
+html[data-theme='dark'] #console-login::before { filter: brightness(.8); }
+#console-login #console-login-form { padding: 22px clamp(18px, 5vw, 28px) 26px; gap: 12px; }
+#console-login h2#console-login-title { display: flex; gap: 10px; align-items: center; font-size: var(--fs-xl); margin-bottom: 6px; }
+#console-login-title::before { content: ''; width: 30px; height: 30px; background: url('/mark.svg') center / cover; }
+#console-login-form .pw-row { display: flex; align-items: center; gap: 10px; }
+#console-login-form .pw-row .btn { flex-shrink: 0; }
+#console-login #console-login-error:empty { display: none; }
+#console-login :is(input, button.btn) { border-radius: var(--r-input); min-height: 42px; }
+#console-login button[type='submit'] { margin-top: 6px; font-weight: 600; }
+@media (max-height: 430px) { #console-login::before { display: none; } }
+
+#aichan-cmdk-modal .aichan-cmdk-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: min(82dvh, calc(100dvh - 48px));
+}
+#aichan-cmdk-modal .aichan-cmdk-head { padding: 14px 18px; }
+#aichan-cmdk-modal .aichan-cmdk-head:focus-within { border-bottom-color: var(--accent-border); }
+#aichan-cmdk-modal .cmdk-close { border: 0; padding: 0; background: none; color: var(--console-accent); cursor: pointer; }
+#aichan-cmdk-modal .cmdk-close span { display: none; }
+#aichan-cmdk-modal .aichan-cmdk-list { flex: 1 1 auto; min-height: 0; }
+#aichan-cmdk-modal .aichan-cmdk-item { flex-shrink: 0; }
+@media (max-width: 900px) {
+  #aichan-cmdk-modal .aichan-cmdk-head { padding: 10px 14px; }
+  #aichan-cmdk-modal .cmdk-close { min-width: 40px; min-height: 40px; font-size: var(--fs-md); }
+  #aichan-cmdk-modal .cmdk-close span { display: inline; }
+  #aichan-cmdk-modal .cmdk-close kbd { display: none; }
+}
+@media (max-width: 760px) {
+  #session-detail .session-mobile-back { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; min-height: 36px; margin-left: 0; }
+  #layout .view > .list-pane { scroll-padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px)); }
+}
+.aichan-cmdk-panel .aichan-cmdk-head input { font-size: var(--fs-lg); min-width: 0; }
+.aichan-cmdk-overlay .aichan-cmdk-panel,
+.aichan-popover,
+.ac6-sheet {
+  border-radius: var(--r-float);
+  border-color: var(--console-line);
+  background: color-mix(in srgb, var(--bg-2) 96%, transparent);
+  box-shadow: var(--shadow-lg);
+}
+.aichan-cmdk-list, .ac6-sheet-body, .aichan-popover { overscroll-behavior: contain; }
+.aichan-cmdk-list .aichan-cmdk-item { padding: 10px 14px; gap: 14px; }
+.aichan-cmdk-list .aichan-cmdk-item.is-active { background: var(--accent-soft); }
+.aichan-cmdk-list .aichan-cmdk-item.is-active strong { color: var(--console-accent); }
+.aichan-cmdk-copy strong, .aichan-popover .aichan-pick-meta strong { font-size: var(--fs-md); }
+.aichan-cmdk-copy small, .aichan-popover .aichan-pick-meta small { font-size: var(--fs-sm); }
+.aichan-pop-head [data-theme-close] { width: 34px; height: 34px; flex: 0 0 34px; }
+.ac6-sheet .ac6-nav-tile { border-color: transparent; background: var(--bg-3); }
+.ac6-sheet .ac6-nav-tile.is-on { color: var(--console-accent); border-color: var(--accent-border); background: var(--accent-soft); }
+.ac6-sheet .ac6-sheet-body { min-height: 0; }
+.ac6-sheet :is(.ac6-ctrl-pill, .ac6-sheet-head .btn) { min-height: 36px; }
+@media (max-width: 1140px) {
+  #shell .pc7-gauge-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  #shell .kpi-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  #shell .kpi-grid .kpi { grid-column: span 2; }
+  #shell .kpi-grid .kpi:nth-last-child(-n+2) { grid-column: span 3; }
+}
+@media (max-width: 900px) {
+  :root { --console-gap: 13px; }
+  #shell #topbar { padding: calc(9px + env(safe-area-inset-top, 0px)) 14px 9px; min-height: 60px; }
+  #shell #banner:not(.hidden) { margin: 0 14px 8px; font-size: var(--fs-sm); padding: 8px 10px; max-height: 22dvh; overflow-y: auto; }
+  #shell .ac6-mob-title-btn { background: none; border: 0; padding-left: 0; flex: 0 1 auto; }
+  #shell .ac6-mob-brand { width: 30px; height: 30px; }
+  #shell .ac6-mob-title-text { font-size: var(--fs-lg); }
+  #shell #topbar #aichan-topbar-actions > .btn { min-height: 39px; border-radius: var(--r-card); }
+  #shell :is(.overview-pane, .control-pane, .usage-pane, .asset-pane, .plugins-pane, .detail-pane) { padding-top: 6px; }
+  #overview-page > .pane-head h2 { display: none; }
+  #overview-page > .pane-head { margin-bottom: 8px; }
+  #shell #overview-refresh { min-height: 34px; padding-inline: 10px; }
+  #shell #settings-sidebar { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; padding: 10px; border-radius: var(--r-xl); width: auto; margin: 0 12px; }
+  #shell #settings-sidebar > :not(.settings-search, .pc7-settings-filter) { grid-column: 1/-1; }
+  #shell #settings-sidebar > .settings-search { margin: 0; min-width: 0; width: 100%; }
+  #shell #settings-sidebar .pc7-settings-filter { margin: 0; align-self: center; height: 40px; }
+  #shell #settings-sidebar .pc7-sf-btn { padding: 0 7px; white-space: nowrap; }
+  #shell #settings-sidebar .settings-menu { padding: 0; gap: 5px; margin: 0; }
+  #shell #settings-sidebar .settings-menu-item { border-radius: var(--r-input); min-height: 38px; padding: 7px 12px; }
+  #shell #settings-form { padding: 12px 12px 0; scroll-padding-block: 14px 78px; }
+  #shell .settings-card { padding: 15px; }
+  #shell .save-bar { padding: 8px 10px; }
+  #shell #save-cfg-btn { min-height: 40px; }
+  #shell .aichan-hero { min-height: 193px; padding: 20px; }
+  #shell .aichan-hero-main { width: 100%; gap: 7px; }
+  #shell .aichan-hero-art { right: 2%; }
+  #shell .aichan-hero-kicker, #shell .aichan-hero-title, #shell .aichan-hero-model { padding: 0; max-width: 64%; }
+  #shell .aichan-hero-model { font-size: var(--fs-sm); }
+  #shell .aichan-hero-actions { position: relative; z-index: 1; margin-top: 11px; display: flex; flex-flow: row nowrap; gap: 7px; width: fit-content; }
+  #shell .aichan-hero-actions .btn { height: 40px; padding: 0 11px; width: auto; }
+  #shell button.aichan-hero-art { inset: auto 1% 0 auto; width: 30%; }
+  #shell .pc7-deck { padding: 15px; }
+  #shell .pc7-gauge-card { padding: 11px 12px; }
+  #shell .panel { padding: 15px; }
+  #shell .panel-body { padding-left: 0; }
+  #shell .btn-small { min-height: 36px; }
+  #shell #view-settings { gap: 0; }
+  #shell #settings-sidebar .side-pill { display: none; }
+  .ac6-bottom-dock {
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    border-color: var(--console-line);
+    background: color-mix(in srgb, var(--bg-2) 92%, transparent);
+    backdrop-filter: blur(10px) saturate(128%);
+    -webkit-backdrop-filter: blur(10px) saturate(128%);
+  }
+  .aichan-sheet-grabber, .ac6-sheet-head, .aichan-pop-head { user-select: none; touch-action: none; }
+  .ac6-sheet .aichan-sheet-grabber, .aichan-popover .aichan-sheet-grabber { padding-block: 8px 9px; margin: -8px 0; }
+}
+@media (max-width: 620px) {
+  #shell .aichan-hero { padding: 18px 15px 14px; min-height: 0; border-radius: var(--r-xl); }
+  .horizon-coast { width: 140%; right: -40%; height: 78%; }
+  .horizon::after {
+    background: linear-gradient(90deg, var(--shore-mist), transparent 93%),
+      linear-gradient(0deg, var(--shore-mist) 17%, transparent 43%);
+  }
+  #shell button.aichan-hero-art { inset: 5px 1% 55px auto; width: 35%; height: auto; }
+  #shell .aichan-hero-art .aichan-hero-portrait { height: 100%; mask-image: linear-gradient(black 80%, transparent); }
+  #shell .aichan-hero-kicker { font-size: var(--fs-xs); gap: 7px; letter-spacing: 0; }
+  #shell .aichan-hero-title { font-size: var(--fs-2xl); }
+  #shell .aichan-hero-main { gap: 6px; }
+  #shell .aichan-hero-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) 40px;
+    gap: 6px;
+    margin-top: 13px;
+  }
+  #shell .aichan-hero-actions .btn { font-size: var(--fs-sm); padding: 0 2px; min-width: 0; }
+  #shell .aichan-hero-actions [data-hero-tab] svg, #shell .aichan-hero-actions [data-open-settings] svg { display: none; }
+  #shell .pc7-deck { padding: 14px 13px 11px; }
+  #shell .pc7-deck-head { display: grid; grid-template-columns: 1fr auto; gap: 10px 4px; margin-bottom: 10px; }
+  #shell .pc7-deck-title { display: contents; }
+  #shell .pc7-deck-title > div { display: contents; }
+  #shell .pc7-deck-title .pc7-deck-ico { display: none; }
+  #shell .pc7-deck-title h3 { grid-area: 1/1; }
+  #shell .pc7-deck-title h3 span { display: block; padding: 0; font-size: var(--fs-xs); }
+  #shell .pc7-deck-sub { grid-area: 2/1/3/-1; font-size: var(--fs-xs); }
+  #shell .pc7-deck-actions { grid-area: 1/2; gap: 5px; flex-wrap: wrap; justify-content: end; }
+  #shell .pc7-deck-actions .btn { padding: 0 7px; }
+  #shell .pc7-gauge-grid { gap: 7px; }
+  #shell .pc7-gauge-name { width: 100%; font-size: var(--fs-sm); }
+  #shell .pc7-gauge-name small { margin-left: 1px; }
+  #shell .pc7-gauge-val { font-size: var(--fs-xl); }
+  #shell .pc7-gauge-foot { font-size: var(--fs-xs); }
+  #shell .pc7-gauge-card { padding: 10px; }
+  #shell .pc7-deck-bottom { align-items: stretch; gap: 5px; margin-top: 8px; }
+  #shell .pc7-synergy-pills { gap: 3px; }
+  #shell .pc7-pill-btn { font-size: var(--fs-xs); padding: 6px 5px; min-height: 36px; }
+  #shell .kpi-grid .kpi { grid-column: span 3; padding: 13px 14px; }
+  #shell .kpi-grid .kpi:last-child { grid-column: 1 / -1; }
+  #shell .kpi-label { font-size: var(--fs-sm); }
+  #shell .kpi-value { font-size: var(--fs-xl); margin-block: 8px 4px; }
+  #shell .kpi-sub { font-size: var(--fs-xs); }
+  #shell .setup-row { padding-inline: 0; gap: 8px; }
+  #shell .panel-head { flex-wrap: wrap; }
+  .ac6-sheet-body .ac6-nav-bento { gap: 8px; }
+  .ac6-sheet-body .ac6-nav-tile { min-height: 62px; padding-inline: 9px; gap: 8px; }
+  .ac6-sheet-body .ac6-nav-tile-copy small { font-size: var(--fs-xs); }
+}
+@media (max-width: 365px) {
+  #shell .pc7-deck-actions .btn { font-size: var(--fs-xs); padding-inline: 5px; }
+  #shell .pc7-gauge-name small { display: block; }
+  #shell .aichan-hero-actions { grid-template-columns: repeat(3, minmax(0, 1fr)) 36px; }
+  #shell .aichan-hero-kicker { max-width: 71%; gap: 5px; }
+  #shell #settings-sidebar .pc7-sf-btn { padding-inline: 4px; }
+  .ac6-sheet-body .ac6-nav-tile-ico { display: none; }
+}

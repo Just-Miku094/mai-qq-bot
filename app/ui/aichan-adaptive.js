@@ -9,6 +9,8 @@ import { switchTab } from './app.js';
 import { $, esc } from './core/dom.js';
 import { iconSvg } from './core/icons.js';
 import { state } from './core/state.js';
+import { bindSheetDrag, dismissSurface, presentSurface } from './core/surfaces.js';
+import { setHtmlIfChanged } from './core/dom-util.js';
 import { getPersona } from './aichan-theme.js';
 
 const AC6_ZEN_KEY = 'qqa-ac6-zen';
@@ -175,6 +177,16 @@ function ac6ApplyZen(next, persist = true) {
 
 function ac6EnhanceTelemetryClicks() {
   const onebotEl = $('#onebot-label');
+  for (const field of [onebotEl, $('#model-label')]) {
+    if (!field || field.dataset.keyboardLink) continue;
+    field.dataset.keyboardLink = '1';
+    field.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        field.click();
+      }
+    });
+  }
   if (onebotEl && !onebotEl.dataset.ac6Link) {
     onebotEl.dataset.ac6Link = '1';
     onebotEl.classList.add('ac6-telemetry-link');
@@ -260,10 +272,10 @@ function ac6SyncTopbar() {
 
   const crumb = $('#ac6-pc-breadcrumb');
   if (crumb) {
-    crumb.innerHTML = `
+    setHtmlIfChanged(crumb, `
       <span class="ac6-crumb-ico" aria-hidden="true">${iconSvg(meta.icon, { size: 15 })}</span>
       <strong class="ac6-crumb-title">${esc(meta.title)}</strong>
-      ${meta.sub ? `<span class="ac6-crumb-sep" aria-hidden="true">·</span><span class="ac6-crumb-sub">${esc(meta.sub)}</span>` : ''}`;
+      ${meta.sub ? `<span class="ac6-crumb-sep" aria-hidden="true">·</span><span class="ac6-crumb-sub">${esc(meta.sub)}</span>` : ''}`);
   }
 
   const mobBtn = $('#ac6-mob-title-btn');
@@ -273,12 +285,12 @@ function ac6SyncTopbar() {
     const detailTitle = isDetail && activeView ? (ac6DetailTitles.get(activeView.id) || '') : '';
     const displayTitle = detailTitle || meta.title;
     const isPaused = Boolean(state.paused || $('#pause-btn')?.classList.contains('is-paused'));
-    mobBtn.innerHTML = `
+    setHtmlIfChanged(mobBtn, `
       <img class="ac6-mob-brand" src="/mark.svg" alt="" />
       <span class="ac6-mob-title-text">${esc(displayTitle)}</span>
       <span class="dot ${esc(dotCls)} ac6-mob-dot" aria-hidden="true"></span>
       ${isPaused ? '<span class="ac6-mob-pause-tag">暂停</span>' : ''}
-      <span class="ac6-mob-caret" aria-hidden="true">▾</span>`;
+      <span class="ac6-mob-caret" aria-hidden="true">▾</span>`);
     mobBtn.setAttribute('aria-expanded', ac6ActiveSheet === 'status' ? 'true' : 'false');
   }
 }
@@ -333,21 +345,29 @@ function ac6SyncBottomDock() {
   const dock = ac6EnsureBottomDock();
   const activeTab = ac6ActiveTabMeta().id;
   const persona = ac6CurrentAvatar();
-  const coveredTabs = new Set(AC6_DOCK_TABS.flatMap((it) => it.match));
-  const moreActive = ac6ActiveSheet === 'nav' || !coveredTabs.has(activeTab);
-
-  dock.innerHTML = AC6_DOCK_TABS.map((item) => {
-    const isMore = item.id === '__more__';
-    const isOn = isMore ? moreActive : item.match.includes(activeTab);
-    const glyph = isMore
-      ? `<span class="ac6-dock-avatar"><img src="${esc(persona.avatar)}" alt="" /></span>`
-      : `<span class="ac6-dock-ico">${iconSvg(item.icon, { size: 19 })}</span>`;
-    return `
-      <button type="button" class="ac6-dock-item${isOn ? ' is-on' : ''}" data-ac6-dock="${esc(item.id)}" aria-current="${isOn ? 'page' : 'false'}">
-        ${glyph}
-        <span class="ac6-dock-label">${esc(item.label)}</span>
-      </button>`;
-  }).join('');
+  const index = ac6ActiveSheet === 'nav' ? -1 : AC6_DOCK_TABS.findIndex(item => item.match.includes(activeTab));
+  const activeIndex = index < 0 ? AC6_DOCK_TABS.length - 1 : index;
+  // 轮询和焦点切换只移动滑块，保留触屏按下的按钮和读屏的焦点。
+  if (!dock.childElementCount) {
+    dock.innerHTML = AC6_DOCK_TABS.map(item => {
+      const glyph = item.id === '__more__'
+        ? '<span class="ac6-dock-avatar"><img alt="" /></span>'
+        : `<span class="ac6-dock-ico">${iconSvg(item.icon, { size: 20 })}</span>`;
+      return `<button type="button" class="ac6-dock-item" data-ac6-dock="${esc(item.id)}">
+        ${glyph}<span class="ac6-dock-label">${esc(item.label)}</span></button>`;
+    }).join('');
+  }
+  dock.dataset.selected = String(activeIndex);
+  const img = dock.querySelector('img');
+  if (img && img.getAttribute('src') !== persona.avatar) img.setAttribute('src', persona.avatar);
+  dock.querySelectorAll('[data-ac6-dock]').forEach((button, i) => {
+    button.classList.toggle('is-on', i === activeIndex);
+    button.setAttribute('aria-current', i === activeIndex ? 'page' : 'false');
+    if (button.dataset.ac6Dock === '__more__') {
+      button.setAttribute('aria-haspopup', 'dialog');
+      button.setAttribute('aria-expanded', String(ac6ActiveSheet === 'nav'));
+    }
+  });
 }
 
 function ac6QuickControlsHtml() {
@@ -400,6 +420,7 @@ function ac6EnsureNavSheet() {
   sheet.className = 'ac6-sheet hidden';
   sheet.setAttribute('role', 'dialog');
   sheet.setAttribute('aria-label', '星喵全模块领航舱');
+  bindSheetDrag(sheet, ac6CloseSheets);
   document.body.appendChild(sheet);
 
   sheet.addEventListener('click', (ev) => {
@@ -417,6 +438,15 @@ function ac6EnsureNavSheet() {
     }
   });
   return sheet;
+}
+
+function ac6RenderSheetContent(sheet, html) {
+  const scroll = sheet.querySelector('.ac6-sheet-body')?.scrollTop || 0;
+  const index = [...sheet.querySelectorAll('button')].indexOf(document.activeElement);
+  if (!setHtmlIfChanged(sheet, html)) return;
+  const body = sheet.querySelector('.ac6-sheet-body');
+  if (body) body.scrollTop = scroll;
+  if (index >= 0) sheet.querySelectorAll('button')[index]?.focus({ preventScroll: true });
 }
 
 function ac6RenderNavSheet() {
@@ -466,7 +496,7 @@ function ac6RenderNavSheet() {
       </div>
     </div>` : '';
 
-  sheet.innerHTML = `
+  ac6RenderSheetContent(sheet, `
     <div class="aichan-sheet-grabber" aria-hidden="true"><span></span></div>
     <div class="ac6-sheet-head">
       <div class="ac6-sheet-persona">
@@ -479,7 +509,7 @@ function ac6RenderNavSheet() {
       <button type="button" class="btn btn-small btn-quiet" data-ac6-close-sheet="1" aria-label="关闭抽屉">关闭</button>
     </div>
     ${ac6QuickControlsHtml()}
-    <div class="ac6-sheet-body">${groupsHtml}${extraHtml}</div>`;
+    <div class="ac6-sheet-body">${groupsHtml}${extraHtml}</div>`);
 }
 
 function ac6EnsureStatusSheet() {
@@ -490,6 +520,7 @@ function ac6EnsureStatusSheet() {
   sheet.className = 'ac6-sheet ac6-status-sheet hidden';
   sheet.setAttribute('role', 'dialog');
   sheet.setAttribute('aria-label', '实时遥测与快捷控制');
+  bindSheetDrag(sheet, ac6CloseSheets);
   document.body.appendChild(sheet);
 
   sheet.addEventListener('click', (ev) => {
@@ -518,7 +549,7 @@ function ac6RenderStatusSheet() {
   const searchText = $('#search-count-label')?.textContent?.trim() || '搜索：-';
   const versionText = $('#app-version')?.textContent?.trim() || '';
 
-  sheet.innerHTML = `
+  ac6RenderSheetContent(sheet, `
     <div class="aichan-sheet-grabber" aria-hidden="true"><span></span></div>
     <div class="ac6-sheet-head">
       <div class="ac6-sheet-title-wrap">
@@ -561,7 +592,7 @@ function ac6RenderStatusSheet() {
           <span class="ac6-tele-go">明细 →</span>
         </button>`;
       })()}
-    </div>`;
+    </div>`);
 }
 
 function ac6ToggleSheet(kind) {
@@ -569,25 +600,25 @@ function ac6ToggleSheet(kind) {
     ac6CloseSheets();
     return;
   }
+  if (kind !== 'nav' && kind !== 'status') return;
   ac6CloseSheets();
-  const bd = ac6EnsureBackdrop();
-  if (kind === 'nav') {
-    ac6RenderNavSheet();
-    $('#ac6-nav-sheet')?.classList.remove('hidden');
-  } else if (kind === 'status') {
-    ac6RenderStatusSheet();
-    $('#ac6-status-sheet')?.classList.remove('hidden');
-  }
-  bd.classList.remove('hidden');
+  const nav = kind === 'nav';
+  if (nav) ac6RenderNavSheet();
+  else ac6RenderStatusSheet();
+  const sheet = $(nav ? '#ac6-nav-sheet' : '#ac6-status-sheet');
+  presentSurface(sheet, ac6CloseSheets, {
+    mask: ac6EnsureBackdrop(),
+    opener: $(nav ? '[data-ac6-dock="__more__"]' : '#ac6-mob-title-btn'),
+    focus: sheet.querySelector('[data-ac6-close-sheet]')
+  });
   ac6ActiveSheet = kind;
   ac6SyncTopbar();
   ac6SyncBottomDock();
 }
 
 function ac6CloseSheets() {
-  $('#ac6-nav-sheet')?.classList.add('hidden');
-  $('#ac6-status-sheet')?.classList.add('hidden');
-  $('#ac6-sheet-backdrop')?.classList.add('hidden');
+  if (!ac6ActiveSheet) return;
+  dismissSurface($(ac6ActiveSheet === 'nav' ? '#ac6-nav-sheet' : '#ac6-status-sheet'));
   ac6ActiveSheet = '';
   ac6SyncTopbar();
   ac6SyncBottomDock();
@@ -606,6 +637,7 @@ function ac6EnterDetail(viewId, title) {
   if (!view) return;
   const cleanTitle = String(title || '').trim();
   if (cleanTitle) ac6DetailTitles.set(viewId, cleanTitle);
+  view.dataset.drill = 'in';
   view.classList.add('mobile-detail-open');
   const barTitle = view.querySelector(':scope > .ac6-detail-backbar .ac6-backbar-title');
   if (barTitle) barTitle.textContent = ac6DetailTitles.get(viewId) || '详情';
@@ -617,6 +649,7 @@ function ac6EnterDetail(viewId, title) {
 function ac6ExitDetail(viewId) {
   const view = document.getElementById(viewId);
   if (!view) return;
+  view.dataset.drill = 'out';
   view.classList.remove('mobile-detail-open');
   ac6DetailTitles.delete(viewId);
   ac6SyncTopbar();
@@ -732,10 +765,10 @@ function ac6SyncAll() {
 
 function ac6ScheduleSync() {
   if (ac6SyncTimer) return;
-  ac6SyncTimer = setTimeout(() => {
+  ac6SyncTimer = requestAnimationFrame(() => {
     ac6SyncTimer = null;
     ac6SyncAll();
-  }, 40);
+  });
 }
 
 function ac6ObserveDom() {
@@ -757,7 +790,7 @@ function ac6ObserveDom() {
   document.addEventListener('qqa:appearance', () => ac6ScheduleSync());
 
   document.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Escape' && ac6ActiveSheet) {
+    if (ev.key === 'Escape' && !ev.isComposing && ac6ActiveSheet) {
       ac6CloseSheets();
       return;
     }

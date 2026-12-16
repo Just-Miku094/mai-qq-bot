@@ -109,13 +109,21 @@ function panel(title, sub, body, { icon = '', actions = '' } = {}) {
     </section>`;
 }
 
+let overviewRequest = 0;
+
 async function loadOverview() {
   const box = document.getElementById('overview-page');
   if (!box) return;
+  const request = ++overviewRequest;
+  box.setAttribute('aria-busy', 'true');
   if (!box.dataset.ready) {
-    box.innerHTML = '<div class="hint overview-loading">正在读取总览…</div>';
+    box.innerHTML = '<div class="hint overview-loading" role="status">正在读取总览…</div>';
+  } else {
+    const button = box.querySelector('#overview-refresh');
+    // 原生 disabled 会让触发刷新的键盘焦点丢失。
+    button?.setAttribute('aria-disabled', 'true');
   }
-  // 六个数据源各自独立：任何一个失败都不该让整页空着
+  // 各数据源独立失败，保留仍能展示的部分。
   const [status, usage, incidents, snowluma, host, config, health] = await Promise.all([
     api('/api/status').catch(() => null),
     api('/api/usage/stats?range=7d').catch(() => null),
@@ -126,6 +134,8 @@ async function loadOverview() {
     api('/api/health').catch(() => null)
   ]);
 
+  if (request !== overviewRequest) return;
+  box.setAttribute('aria-busy', 'false');
   const onebot = status?.onebot || {};
   const usageToday = status?.usage || {};
   const selfName = onebot?.self?.nickname ? String(onebot.self.nickname) : '';
@@ -281,12 +291,16 @@ async function loadOverview() {
       + `${Number(storage.maxTotalBytes) > 0 && storage.bytes >= Number(storage.maxTotalBytes) * 0.8 ? ' · 接近上限' : ''}`
     : '';
 
+  const previousHero = box.querySelector('.aichan-hero');
+  const previousDeck = box.querySelector('#pc7-overview-deck');
+  const hadFocus = document.activeElement?.id === 'overview-refresh';
+  const updatedAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
   box.dataset.ready = '1';
   box.innerHTML = `
     <div class="pane-head">
       <div>
         <h2>总览</h2>
-        <div class="pane-sub">机器人、协议端与这台机器的当前状态 · 数据每次打开这一页时刷新</div>
+        <div class="pane-sub" role="status">${status ? `更新于 ${esc(updatedAt)}` : '暂时无法读取运行状态'}</div>
       </div>
       <button class="btn btn-small" id="overview-refresh">${iconSvg('refresh', { size: 15 })}<span>刷新</span></button>
     </div>
@@ -382,12 +396,18 @@ async function loadOverview() {
       : '<div class="hint">没读到主机信息（接口不可用）。</div>', { icon: 'cpu' })}
   `;
 
+  const heading = box.querySelector('.pane-head');
+  if (previousHero) heading?.after(previousHero);
+  if (previousDeck) (previousHero || heading)?.after(previousDeck);
+  if (hadFocus) box.querySelector('#overview-refresh')?.focus({ preventScroll: true });
   applyIcons(box);
   animateKpiCounters(box);
   box.querySelectorAll('[data-setup-tab]').forEach((el) => {
     el.addEventListener('click', () => switchTab(el.dataset.setupTab));
   });
-  document.getElementById('overview-refresh')?.addEventListener('click', () => { delete box.dataset.ready; loadOverview(); });
+  document.getElementById('overview-refresh')?.addEventListener('click', () => {
+    if (box.getAttribute('aria-busy') !== 'true') loadOverview();
+  });
   // 「去更新 / 看详情」不在这里绑定：它带 data-open-settings="onebot"，由 app.js 里那**一个**
   // 全局委托处理（老写法是自己 switchTab + 派发一个 qa-settings-section 事件，而那个事件全仓
   // 没有任何监听者 —— 换分区这件事从来没发生）。

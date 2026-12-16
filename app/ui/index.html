@@ -27,6 +27,8 @@
   <link rel="stylesheet" href="/styles/social-connectome.css" />
   <link rel="stylesheet" href="/styles/cockpit.css" />
   <link rel="stylesheet" href="/styles/memory.css" />
+  <link rel="stylesheet" href="/styles/console.css" />
+  <link rel="stylesheet" href="/styles/motion.css" />
   <link rel="stylesheet" href="/styles/utilities.css" />
   <link rel="stylesheet" href="/styles/values.css" />
   <script>
@@ -390,9 +392,9 @@
     </div>
   </div>
 
-  <dialog id="console-login">
+  <dialog id="console-login" aria-labelledby="console-login-title">
     <form id="console-login-form">
-      <h2>QQ Agent Linux</h2>
+      <h2 id="console-login-title">QQ Agent Linux</h2>
       <!-- 浏览器要求密码表单带用户名框（可隐藏），否则 F12 里会有一条 DOM 提示。
            控制台登录本来就是单令牌，放个隐藏占位即可。 -->
       <input id="console-account" type="text" name="username" value="console" autocomplete="username" hidden aria-hidden="true" tabindex="-1" />
@@ -402,7 +404,7 @@
         <button class="btn btn-small" id="console-token-peek" type="button" title="显示 / 隐藏刚输入的 Token">显示</button>
       </div>
       <p id="console-login-error" role="alert"></p>
-      <button class="btn" type="submit">登录</button>
+      <button class="btn btn-primary" type="submit">登录</button>
     </form>
   </dialog>
 
@@ -458,6 +460,7 @@
   <script type="module" src="/core/glass-refract.js"></script>
   <script type="module" src="/core/segment.js"></script>
   <script type="module" src="/core/nav-pill.js"></script>
+  <script type="module" src="/core/surfaces.js"></script>
   <script type="module" src="/core/side-nav.js"></script>
   <script type="module" src="/core/registry.js"></script>
   <script type="module" src="/core/dom.js"></script>

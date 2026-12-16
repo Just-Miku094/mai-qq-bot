@@ -54,7 +54,7 @@ const SECTION_SEARCH_TERMS = {
   memory: '记忆 印象 交接 人物',
   api: '模型 API Key 温度 上下文 预算 提供商',
   search: '搜索 联网 Key',
-  asr: '语音 转文字 识别 转写',
+  asr: '语音 转文字 识别 转写 回复 合成 tts fish audio 图片生成',
   'token-saver': 'Token 节省 上下文 预算',
   moments: '每日 动态 说说 日报 早报',
   'qzone-interactions': '动态 互动 点赞 评论 空间',
@@ -92,21 +92,24 @@ function startListPoller() {
   }, refreshIntervalMs());
 }
 
-// ── 模型目录（多提供商；面板式选择 + 图片输入能力徽标） ──
-// ── 两栏悬停下拉：左供应商 / 右模型 ──
-// 目录的"点击外部 / Esc 收起"监听器只在全局注册一次（renderSettings 每次重渲染都会
-// 重建 DOM，若在这里注册会随渲染次数无限叠加、并引用已脱离文档的旧节点）。
-// 事件触发时按 id 现查当前元素，天然跟随最新 DOM。
+async function selectSettingsSection(section) {
+  if (section === state.settingsSection) return;
+  if ((state.settingsDirty || hasUnsavedModelReplacement())
+    && !await askForConfirmation('当前分区有未保存的改动，切换后会丢失。确定切换？')) return;
+  state.settingsSection = section;
+  state.settingsDirty = false;
+  state.modelReplacementDirty = {};
+  state.modelReplacementTriggerDirty = {};
+  renderSettings();
+}
+
 function renderSettingsSidebar() {
   const s = state.status;
   const sidebar = $('#settings-sidebar');
   if (!sidebar) return;
-  // 分组（2026-10-08）：分区平铺一长条最劝退，按"对话 / 记忆与人设 / 运行 / 平台 /
-  // 系统"五组归位，每组一个小标题。分组只影响侧栏观感，分区 id 与行为一个都没动
-  // （ui-smoke 断言 .settings-menu-item[data-section=...] 仍在，锚点不受影响）。
   const menu = [
     ['对话与人格', [['persona', '人设'], ['chat', '聊天设置'], ['messageTypes', '消息类型'], ['mute', '主动禁言'], ['allow', '聊天白名单'], ['memory', '记忆']]],
-    ['模型与服务', [['api', '模型 API'], ['search', '搜索服务'], ['asr', '语音转文字'], ['token-saver', 'Token 节省']]],
+    ['模型与服务', [['api', '模型 API'], ['search', '搜索服务'], ['asr', '语音识别与回复'], ['token-saver', 'Token 节省']]],
     ['自动行为', [['moments', '每日动态'], ['qzone-interactions', '动态互动'], ['reminders', '定时提醒'], ['life-feed', '见闻'], ['groupGame', '群游戏'], ['time-control', '时间控制'], ['experiments', '实验功能']]],
     ['平台', [['platform', '平台能力'], ['onebot', 'OneBot'], ['mcp', 'MCP'], ['knowledge', '知识库'], ['memes', '梗库'], ['moderation', '群管理']]],
     ['系统', [['appearance', '外观'], ['desktop', '系统']]]
@@ -132,18 +135,7 @@ function renderSettingsSidebar() {
     </div>
     <div class="hint" id="settings-search-empty" hidden>没有匹配的设置</div>`;
   sidebar.querySelectorAll('.settings-menu-item').forEach((el) => {
-    el.addEventListener('click', async () => {
-      if (el.dataset.section === state.settingsSection) return;
-      // 切分区会整块重绘表单：未保存的输入直接丢失，给一次确认（2026-10-30 全项目审查）。
-      if ((state.settingsDirty || hasUnsavedModelReplacement())
-        && !await askForConfirmation('当前分区有未保存的改动，切换后会丢失。确定切换？')) return;
-      state.settingsSection = el.dataset.section;
-      state.settingsDirty = false;
-      state.modelReplacementDirty = {};
-      state.modelReplacementTriggerDirty = {};
-      renderSettingsSidebar();
-      renderSettings();
-    });
+    el.addEventListener('click', () => selectSettingsSection(el.dataset.section));
   });
   const search = $('#settings-search');
   if (search) {
@@ -318,9 +310,11 @@ function bindDirtyTracking() {
 function renderSettingsImpl() {
   const c = state.config;
   const box = $('#settings-form');
+  const previous = box.dataset.section;
+  box.dataset.section = state.settingsSection || 'api';
+  if (previous && previous !== box.dataset.section) box.scrollTop = 0;
   renderSettingsSidebar();
-  box.innerHTML = `
-    ${renderSettingsSection(c)}`;
+  box.innerHTML = renderSettingsSection(c);
   cardifySettings(box);
   markSwitchRows(box);
   bindDirtyTracking();
@@ -1795,5 +1789,5 @@ function openPriceDialog({ model, vendor } = {}) {
 export {
   openBlocklistModal, openModelAddModal, openModelDeleteModal, openModelPicker, openPriceDialog,
   openWhitelistPicker, renderSettingsImpl, renderTimeRuleEditor, resetMenuReveal, resolveTheme,
-  startListPoller, syncPriceDialogBilling, syncThinkingUi
+  selectSettingsSection, startListPoller, syncPriceDialogBilling, syncThinkingUi
 };

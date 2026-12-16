@@ -32,7 +32,7 @@ import { initSelectMenus } from './core/select-menu.js';
 import { appearanceAttrs, appearancePatch, appearanceVars, resolveAppearance } from './core/appearance.js';
 import { applyWithReveal } from './core/theme-transition.js';
 // 侧栏那两个"参照控制台"的效果（悬停展开的图标条 + 会滑动的选中块）：实现在 core/side-nav.js
-import { initSideNav, syncSideNav } from './core/side-nav.js';
+import { activateView, initSideNav, syncSideNav } from './core/side-nav.js';
 import { initGlassRefract } from './core/glass-refract.js';
 import { pendingSessionDetail, refreshIntervalMs, startUpdateProgressTicker, state } from './core/state.js';
 
@@ -55,7 +55,7 @@ import { loadSocialTopologyPage } from './pages/social-topology.js';
 import { renderExperimentalSettingsSectionImpl } from './pages/moments.js';
 import { loadSessionDetail, loadSessions } from './pages/sessions.js';
 import {
-  renderSettingsImpl, resetMenuReveal, resolveTheme, startListPoller, syncPriceDialogBilling
+  renderSettingsImpl, resetMenuReveal, resolveTheme, selectSettingsSection, startListPoller, syncPriceDialogBilling
 } from './pages/settings.js';
 import {
   ignoreUpdateVersion, pauseAutoUpdate, refreshStatusImpl, renderLifecycleOverviewImpl,
@@ -275,6 +275,19 @@ function renderBanner() {
   }
 }
 
+// 搜索、状态栏和页内快捷入口使用与设置菜单相同的未保存确认。
+async function showSettingsSection(section, anchor) {
+  if (state.tab === 'settings') {
+    await selectSettingsSection(section);
+  } else {
+    state.settingsSection = section;
+    await switchTab('settings');
+  }
+  if (anchor && state.tab === 'settings' && state.settingsSection === section) {
+    document.getElementById(anchor)?.scrollIntoView?.({ block: 'start' });
+  }
+}
+
 function switchTab(name) {
   // 点击当前已激活的**设置**页签时不要 loadSettings()：那会重建表单，把用户刚改、
   // 尚未保存的输入静默冲掉（2026-10-31 盲审 P2）。其它页签保持原有刷新语义，
@@ -293,8 +306,7 @@ function switchTab(name) {
   // 离开插件页时停掉扫码轮询：设置块会随着页面切换消失，但定时器原本会继续
   // 每 3 秒打一次 /api/plugins/call，最长打到二维码过期。
   if (state.tab === 'plugins' && name !== 'plugins') stopQrPoll();
-  $$('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
-  $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
+  activateView(name, state.tab);
   state.tab = name;
   // 侧栏：把"会滑动的选中块"挪到新页签上，并同步 aria-current（都按 .active 现推，见 core/side-nav.js）
   syncSideNav();
@@ -317,7 +329,7 @@ function switchTab(name) {
   if (name === 'settings') {
     // 进设置页时忘掉"这个分区已经露过脸"：用户可能手动把菜单滚走了，当前项得再带进视野一次
     resetMenuReveal();
-    loadSettings();
+    return loadSettings();
   }
 }
 
@@ -1660,8 +1672,7 @@ async function init() {
     // 入口不限于按钮：总览页的「去更新 / 看详情」是 <a href="#">，不拦默认行为就会把
     // 地址栏改成 `#` 并塞一条历史记录（对 <button> 调 preventDefault 无副作用）。
     ev.preventDefault();
-    state.settingsSection = btn.dataset.openSettings;
-    switchTab('settings');
+    showSettingsSection(btn.dataset.openSettings, btn.dataset.settingsAnchor);
   });
 
   // 「发现新版本」弹窗的三个按钮
@@ -1777,5 +1788,5 @@ export {
   getAppearancePref, getThemePref, loadFriendFeaturePage,
   loadIdentityFeaturePage, loadIncidentFeaturePage, loadSettings, modelModalShell, refreshStatus,
   renderBanner, renderControlHub, renderExperimentalSettingsSection, renderLifecycleOverview,
-  renderSettings, renderThinkingSeg, setAppearance, switchTab, thinkingStops, updateProgressElapsed
+  renderSettings, renderThinkingSeg, setAppearance, showSettingsSection, switchTab, thinkingStops, updateProgressElapsed
 };

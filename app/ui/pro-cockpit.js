@@ -10,6 +10,7 @@ import { api } from './core/api.js';
 import { $, esc } from './core/dom.js';
 import { setHtmlIfChanged } from './core/dom-util.js';
 import { iconSvg } from './core/icons.js';
+import { positionNavPill } from './core/nav-pill.js';
 import { state } from './core/state.js';
 
 (function proCockpitV7() {
@@ -35,7 +36,6 @@ import { state } from './core/state.js';
   let refreshing = false;
   let navExpanded = readStorage(NAV_FOLD_KEY, '0') === '1';
   let settingsShowAll = readStorage(SETTINGS_ALL_KEY, '0') === '1';
-  let lastTopbarText = '';
 
   function readStorage(key, fallback = '') {
     try {
@@ -103,7 +103,10 @@ import { state } from './core/state.js';
     const gW = wk?.gemini || null;
     const cW = wk?.claude || null;
     const tierName = q?.tierName || 'Google AI Pro';
-    const paceText = q?.pace?.label ? `${q.pace.label} · ${Number(q.pace.quotaMult) || 1}×` : '实时观测中';
+    const paceText = q?.pace?.label ? `${q.pace.label} · ${Number(q.pace.quotaMult) || 1}×` : '等待数据';
+    const voiceRate = Number(voice.maxPerHour) > 0 ? ` · ${Number(voice.maxPerHour)} 次/时` : '';
+    const voiceName = voice.provider === 'fish' ? 'Fish Audio' : voice.provider || '语音';
+    const liveVoice = voice.enabled === false ? '未启用' : (voice.model || '未设置') + voiceRate;
 
     const g5Pct = g5 && g5.remainingPct != null ? clampPct(g5.remainingPct) : null;
     const c5Pct = c5 && c5.remainingPct != null ? clampPct(c5.remainingPct) : null;
@@ -113,14 +116,19 @@ import { state } from './core/state.js';
     const gWeekElapsed = gWOfficial && Number.isFinite(Number(gW.weekElapsedPct)) ? clampPct(gW.weekElapsedPct) : null;
     const weekElapsed = cW && Number.isFinite(Number(cW.weekElapsedPct)) ? clampPct(cW.weekElapsedPct) : null;
 
-    const gWSub = gW
-      ? (gWOfficial
-        ? `${gW.resetCountdown || '7d'}后重置 · 周进 ${Number(gW.weekElapsedPct || 0).toFixed(1)}% / 已用 ${Number(gW.usedPct || 0).toFixed(1)}% · ${gW.paceLabel || '官方周限额'}`
-        : `未返回官方周桶 · 近 7 天观测燃耗 ${Number(gW.burned7dTanks || 0).toFixed(2)} 罐（${Number(gW.burned7dPct || 0).toFixed(1)}%）`)
-      : '等待官方 gemini-weekly 遥测';
-    const cWSub = cW
-      ? `${cW.resetCountdown || '7d'}后重置 · 周进 ${Number(cW.weekElapsedPct || 0).toFixed(1)}% / 已用 ${Number(cW.usedPct || 0).toFixed(1)}% · ${cW.paceLabel || '周余量充沛'}`
-      : '等待官方 3p-weekly 遥测';
+    // 总览只放重置时间和摘要，详细的周进度放在用量页；无数据时不推测重置时间。
+    const resetLabel = bucket => bucket?.resetCountdown ? `${bucket.resetCountdown}后重置` : '等待同步';
+    const gaugeNote = (bucket, note) => `<div class="pc7-gauge-foot"><span>${esc(resetLabel(bucket))}</span><span>${esc(note)}</span></div>`;
+    const weekNote = (bucket, elapsed) => {
+      const pace = bucket?.paceLabel || '本周剩余额度';
+      const parts = [pace];
+      if (variant === 'usage' && elapsed != null) parts.push(`本周已过 ${fmtPct(elapsed)}`);
+      if (variant === 'usage' && bucket?.usedPct != null) parts.push(`已用 ${fmtPct(bucket.usedPct)}`);
+      return gaugeNote(bucket, parts.join(' · '));
+    };
+    const gWSub = gW && !gWOfficial
+      ? `<div class="pc7-gauge-foot">近 7 天用量估算 ${fmtPct(gW.burned7dPct)}，暂无官方周额度</div>`
+      : weekNote(gW, gWeekElapsed);
 
     const bankedBadge = Number(wk?.bankedResetsCount) > 0
       ? `<span class="pc7-pill is-ok">库存重置券 ×${Number(wk.bankedResetsCount)}</span>`
@@ -131,32 +139,32 @@ import { state } from './core/state.js';
         <div class="pc7-deck-title">
           <span class="pc7-deck-ico">${iconSvg('sparkles', { size: 15 })}</span>
           <div>
-            <h3>双周期星际算力舱 · ${esc(tierName)}（5h 瞬时 × 7d 总周视界）</h3>
-            <div class="pc7-deck-sub">活力引擎：${esc(paceText)} · 缓存命中 ${esc(cacheRate)} · 温驻 ACP ${wp.activeSlot ? '热机待命' : '休眠 0MB'}（命中 ${Number(wp.warmHits) || 0} 次）</div>
+            <h3>剩余额度 <span>${esc(tierName)}</span></h3>
+            <div class="pc7-deck-sub">${esc(paceText)} · 缓存命中 ${esc(cacheRate)} · ACP 命中 ${Number(wp.warmHits) || 0} 次</div>
           </div>
         </div>
         <div class="pc7-deck-actions">
           ${bankedBadge}
           <button type="button" class="btn btn-small pc7-refresh-btn" data-pc7-refresh="1"${refreshing ? ' disabled' : ''}>
-            ${iconSvg('refresh', { size: 13 })}<span>${refreshing ? '刷新中…' : '刷新双周期额度'}</span>
+            ${iconSvg('refresh', { size: 13 })}<span>${refreshing ? '刷新中…' : '刷新额度'}</span>
           </button>
-          ${variant === 'overview' ? '<button type="button" class="btn btn-small btn-quiet" data-pc7-jump="usage">算力明细 →</button>' : ''}
+          ${variant === 'overview' ? '<button type="button" class="btn btn-small btn-quiet" data-pc7-jump="usage">用量明细 →</button>' : ''}
         </div>
       </div>
 
       <div class="pc7-gauge-grid">
         <div class="pc7-gauge-card is-gemini">
           <div class="pc7-gauge-top">
-            <span class="pc7-gauge-name">Gemini 4 主油箱 <small>5h 实时</small></span>
+            <span class="pc7-gauge-name">Gemini 4 <small>5 小时</small></span>
             <strong class="pc7-gauge-val">${g5Pct !== null ? fmtPct(g5Pct) : '—'}</strong>
           </div>
           <div class="pc7-bar"><div class="pc7-bar-fill is-gemini" data-meter-pct="${g5Pct ?? 0}"></div></div>
-          <div class="pc7-gauge-foot">${esc(g5?.resetCountdown ? `${g5.resetCountdown}后满血重置` : '等待同步')} · 主对话 H ${Number(router.chatHydrogen) || 0} / 空间 C ${Number(router.qzoneCarbon) || 0}</div>
+          ${gaugeNote(g5, `对话 ${Number(router.chatHydrogen) || 0} · 空间 ${Number(router.qzoneCarbon) || 0}`)}
         </div>
 
         <div class="pc7-gauge-card is-gemini-week">
           <div class="pc7-gauge-top">
-            <span class="pc7-gauge-name">Gemini 4 总周限额 <small>${gWOfficial ? esc(`官方 ${gW.bucketId || 'gemini-weekly'}`) : '本地 7d 观测'}</small></span>
+            <span class="pc7-gauge-name">Gemini 4 <small title="${gWOfficial ? esc(gW.bucketId || 'gemini-weekly') : ''}">${gWOfficial ? '本周' : '近 7 天估算'}</small></span>
             <strong class="pc7-gauge-val">${gWPct !== null ? fmtPct(gWPct) : (gW ? `${Number(gW.burned7dTanks || 0).toFixed(2)}罐` : '—')}</strong>
           </div>
           ${gWPct !== null ? `<div class="pc7-bar">
@@ -164,21 +172,21 @@ import { state } from './core/state.js';
             <span class="pc7-bar-shield pc7-bar-reserve" title="22% 周余量护盾线"></span>
             ${gWeekElapsed !== null ? `<span class="pc7-bar-time" data-meter-offset="${Math.max(2, Math.min(98, 100 - gWeekElapsed))}" title="本周剩余时间线（已过 ${gWeekElapsed}%）"></span>` : ''}
           </div>` : ''}
-          <div class="pc7-gauge-foot">${esc(gWSub)}</div>
+          ${gWSub}
         </div>
 
         <div class="pc7-gauge-card is-claude">
           <div class="pc7-gauge-top">
-            <span class="pc7-gauge-name">Claude 5.5 副油箱 <small>5h 精算桶</small></span>
+            <span class="pc7-gauge-name">Claude 5.5 <small>5 小时</small></span>
             <strong class="pc7-gauge-val">${c5Pct !== null ? fmtPct(c5Pct) : '—'}</strong>
           </div>
           <div class="pc7-bar"><div class="pc7-bar-fill is-claude" data-meter-pct="${c5Pct ?? 0}"></div></div>
-          <div class="pc7-gauge-foot">${esc(c5?.resetCountdown ? `${c5.resetCountdown}后满血重置` : '等待同步')} · 后台收割 ${Number(router.judgeClaudeTank) || 0} 次${Number(router.failoverClaude) ? ` · 护盾切源 ${Number(router.failoverClaude)}` : ''}</div>
+          ${gaugeNote(c5, `后台调用 ${Number(router.judgeClaudeTank) || 0} 次${Number(router.failoverClaude) ? ` · 切换 ${Number(router.failoverClaude)}` : ''}`)}
         </div>
 
         <div class="pc7-gauge-card is-claude-week">
           <div class="pc7-gauge-top">
-            <span class="pc7-gauge-name">Claude &amp; GPT 总周限额 <small>官方 3p-weekly</small></span>
+            <span class="pc7-gauge-name">Claude &amp; GPT <small title="3p-weekly">本周</small></span>
             <strong class="pc7-gauge-val">${cWPct !== null ? fmtPct(cWPct) : '—'}</strong>
           </div>
           <div class="pc7-bar">
@@ -186,7 +194,7 @@ import { state } from './core/state.js';
             <span class="pc7-bar-shield pc7-bar-reserve" title="22% 主对话应急护盾保留线"></span>
             ${weekElapsed !== null ? `<span class="pc7-bar-time" data-meter-offset="${Math.max(2, Math.min(98, 100 - weekElapsed))}" title="本周剩余时间线（已过 ${weekElapsed}%）"></span>` : ''}
           </div>
-          <div class="pc7-gauge-foot">${esc(cWSub)}</div>
+          ${weekNote(cW, weekElapsed)}
         </div>
       </div>
 
@@ -194,13 +202,13 @@ import { state } from './core/state.js';
         ${buildSparklineHtml(wk?.dailySeries)}
         <div class="pc7-synergy-pills">
           <button type="button" class="pc7-pill-btn" data-open-settings="api">
-            <span>⚡ 温驻 ACP</span><b>${wp.activeSlot ? '49ms 热机' : '0MB 休眠'}</b>
+            ${iconSvg('zap', { size: 14 })}<span>ACP</span><b>${wp.activeSlot ? '就绪' : '休眠'}</b>
           </button>
-          <button type="button" class="pc7-pill-btn" data-open-settings="api">
-            <span>🎙 Fish 原声</span><b>${esc(voice.model || 's3-pro-free')} · ${Number(voice.maxPerHour) || 80}/h</b>
+          <button type="button" class="pc7-pill-btn" data-open-settings="asr" data-settings-anchor="settings-tts">
+            ${iconSvg('signal', { size: 14 })}<span>${esc(voiceName)}</span><b>${esc(liveVoice)}</b>
           </button>
           <button type="button" class="pc7-pill-btn" data-pc7-jump="social">
-            <span>✦ 社交星图</span><b>六维共鸣</b>
+            ${iconSvg('sparkles', { size: 14 })}<span>社交星图</span>
           </button>
         </div>
       </div>`;
@@ -219,11 +227,13 @@ import { state } from './core/state.js';
       q.weekly?.gemini?.remainingPct,
       q.weekly?.gemini?.burned7dPct,
       q.weekly?.claude?.remainingPct,
-      q.stale,
+      q.stale, q.gemini?.resetCountdown, q.claude?.resetCountdown,
       pt?.warmPool?.warmHits,
       pt?.warmPool?.activeSlot,
       pt?.router?.chatHydrogen,
-      pt?.router?.judgeClaudeTank,
+      pt?.router?.judgeClaudeTank, pt?.router?.qzoneCarbon, pt?.router?.failoverClaude,
+      pt?.voice, q.available, q.tierName, q.pace?.label, q.pace?.quotaMult,
+      q.weekly?.bankedResetsCount, q.weekly?.claude?.resetCountdown, q.weekly?.gemini?.resetCountdown,
       state.status?.cacheHitRate,
       refreshing
     ]);
@@ -290,7 +300,11 @@ import { state } from './core/state.js';
 
   function syncDecks() {
     const pt = proTurboData();
-    if (!pt || (!pt.isAcp && !pt.quota?.available)) return;
+    if (!pt || (!pt.isAcp && !pt.quota?.available)) {
+      $('#pc7-overview-deck')?.remove();
+      $('#pc7-usage-deck')?.remove();
+      return;
+    }
     const sig = deckSignatureOf(pt);
 
     const ov = $('#overview-page');
@@ -318,7 +332,7 @@ import { state } from './core/state.js';
         deck = document.createElement('section');
         deck.id = 'pc7-usage-deck';
         deck.className = 'pc7-deck';
-        const head = us.querySelector('.pane-head');
+        const head = us.querySelector('.usage-cards, .usage-head, .pane-head');
         if (head) head.insertAdjacentElement('afterend', deck);
         else us.insertBefore(deck, us.firstChild);
         bindDeckEvents(deck);
@@ -344,10 +358,9 @@ import { state } from './core/state.js';
       ? `缓存 ${(Number(state.status.cacheHitRate) * 100).toFixed(0)}%`
       : '';
     const nextText = [g5, gW, cW, hit].filter(Boolean).join(' · ');
-    if (nextText && nextText !== lastTopbarText) {
+    if (nextText && nextText !== usageLabel.textContent) {
       usageLabel.textContent = nextText;
-      usageLabel.title = 'Google AI Pro 双周期算力实时余量（点击查看算力舱）';
-      lastTopbarText = nextText;
+      usageLabel.title = nextText + ' · 查看用量与额度';
     }
   }
 
@@ -440,11 +453,15 @@ import { state } from './core/state.js';
       }
     });
 
-    // 整个侧栏都受 MutationObserver 观察，同值重写会每 45ms 唤醒一次自身。
+    // 整个侧栏都受 MutationObserver 观察，避免同值重写再次唤醒自身。
     setHtmlIfChanged(toggle, navExpanded
       ? '<span>收起低频与诊断</span><small>▴</small>'
       : `<span>展开全部模块（+${foldedCount}）</span><small>▾</small>`);
     toggle.setAttribute('aria-expanded', navExpanded ? 'true' : 'false');
+    const action = navExpanded ? '收起低频模块' : '展开全部模块';
+    toggle.setAttribute('aria-label', action);
+    toggle.title = action;
+    if (tabs.querySelector(':scope > .side-pill')) positionNavPill(tabs);
   }
 
   function syncSettingsStreamliner() {
@@ -458,7 +475,7 @@ import { state } from './core/state.js';
       bar.className = 'pc7-settings-filter';
       bar.innerHTML = `
         <button type="button" class="pc7-sf-btn" data-pc7-sf="core">核心常用</button>
-        <button type="button" class="pc7-sf-btn" data-pc7-sf="all">全部 26 项</button>`;
+        <button type="button" class="pc7-sf-btn" data-pc7-sf="all">全部</button>`;
       const searchBox = sidebar.querySelector('.settings-search');
       if (searchBox) searchBox.insertAdjacentElement('afterend', bar);
       else sidebar.insertBefore(bar, menu);
@@ -507,6 +524,21 @@ import { state } from './core/state.js';
       }
       el.classList.toggle('pc7-adv-hidden', !anyVisible);
     }
+    // 低频项开合改变了 offsetTop，滑块和手机横向滚动需按最终布局重算。
+    if (menu.querySelector('.side-pill')) {
+      positionNavPill(menu, { activeSelector: ':scope > .settings-menu-item.active' });
+    }
+    const active = menu.querySelector('.settings-menu-item.active:not([hidden])');
+    const count = bar.querySelector('[data-pc7-sf="all"]');
+    const label = '全部 ' + items.length + ' 项';
+    if (count && count.textContent !== label) count.textContent = label;
+    const key = active ? active.dataset.section + '/' + showAllEffective : '';
+    if (menu.dataset.revealed !== key) {
+      menu.dataset.revealed = key;
+      if (active && menu.scrollWidth > menu.clientWidth + 1) {
+        menu.scrollLeft = Math.max(0, active.offsetLeft - (menu.clientWidth - active.offsetWidth) / 2);
+      }
+    }
   }
 
   function syncAll() {
@@ -523,8 +555,11 @@ import { state } from './core/state.js';
 
   function scheduleSync() {
     if (typeof document !== 'undefined' && document.hidden) return;
-    clearTimeout(syncTimer);
-    syncTimer = setTimeout(syncAll, 45);
+    if (syncTimer) return;
+    syncTimer = requestAnimationFrame(() => {
+      syncTimer = null;
+      syncAll();
+    });
   }
 
   let observersBound = false;

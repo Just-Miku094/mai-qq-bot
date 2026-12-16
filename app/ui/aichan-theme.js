@@ -5,7 +5,9 @@
 //   ④ 右下角实时情绪看板娘（在线微笑 / 点击轻笑 / 暂停鼓腮 / 离线委屈 / 自动避让设置页保存条）。
 'use strict';
 
-import { currentAppearance, setAppearance, switchTab } from './app.js';
+import { currentAppearance, setAppearance, showSettingsSection, switchTab } from './app.js';
+import { bindSheetDrag, dismissSurface, presentSurface } from './core/surfaces.js';
+import { iconSvg } from './core/icons.js';
 import { $, esc } from './core/dom.js';
 import { state } from './core/state.js';
 
@@ -130,13 +132,15 @@ const MODEL_AVATARS = [
 const SETTINGS_SECTIONS = [
   { id: 'persona', label: '人设与角色卡', group: '对话与人格', keywords: '人设 角色卡 02 语气 规则' },
   { id: 'chat', label: '聊天设置', group: '对话与人格', keywords: '聊天 回复 主动 拟人化 活跃 表情 节奏' },
-  { id: 'messageTypes', label: '消息类型与语音', group: '对话与人格', keywords: '语音 tts fish audio 图片 视频 合并转发' },
+  { id: 'messageTypes', label: '消息类型', group: '对话与人格', keywords: '图片 视频 合并转发' },
   { id: 'mute', label: '主动禁言', group: '对话与人格', keywords: '禁言 免打扰' },
   { id: 'allow', label: '聊天白名单', group: '对话与人格', keywords: '白名单 群聊 私聊' },
   { id: 'memory', label: '记忆设置', group: '对话与人格', keywords: '记忆 整理 印象 handoff' },
   { id: 'api', label: '模型 API 与 ACP', group: '模型与服务', keywords: 'api acp maibot agy 模型 密钥' },
   { id: 'search', label: '搜索服务', group: '模型与服务', keywords: '搜索 联网 梗查询' },
-  { id: 'asr', label: '语音转文字', group: '模型与服务', keywords: 'asr 语音识别 听写' },
+  { id: 'asr', label: '语音回复', group: '模型与服务', keywords: 'tts fish audio 合成 发语音 音色', anchor: 'settings-tts' },
+  { id: 'asr', label: '语音转文字', group: '模型与服务', keywords: 'asr 语音识别 听写', anchor: 'settings-asr' },
+  { id: 'asr', label: '图片生成', group: '模型与服务', keywords: '生图 绘图', anchor: 'settings-imagegen' },
   { id: 'token-saver', label: 'Token 节省', group: '模型与服务', keywords: 'token 压缩 省流 缓存' },
   { id: 'moments', label: '每日动态', group: '自动行为', keywords: '说说 空间 动态' },
   { id: 'qzone-interactions', label: '动态互动', group: '自动行为', keywords: '点赞 评论 好友动态' },
@@ -250,6 +254,7 @@ function triggerWink(message) {
   winkTimer = setTimeout(() => {
     winkTimer = null;
     syncMascotDock();
+    syncOverviewHero();
   }, 2600);
   syncMascotDock(message || defaultDockMessage(persona), true);
 }
@@ -264,8 +269,8 @@ function syncTopbarControls() {
     wrap.className = 'aichan-topbar-actions';
     wrap.innerHTML = `
       <button type="button" class="btn btn-small aichan-cmdk-btn" id="aichan-cmdk-btn" title="快速跳转页面与设置（Ctrl+K）" aria-label="快速跳转">
-        <span class="aichan-star-glyph" aria-hidden="true">✦</span>
-        <span class="aichan-cmdk-label">跳转</span>
+        ${iconSvg('search', { size: 16 })}
+        <span class="aichan-cmdk-label">快速跳转</span>
         <kbd>Ctrl K</kbd>
       </button>
       <button type="button" class="btn btn-small aichan-switcher-btn" id="aichan-switcher-btn" aria-haspopup="dialog" aria-expanded="false" title="切换 AI 娘主题与看板娘">
@@ -308,6 +313,7 @@ function ensurePopover() {
   pop.setAttribute('role', 'dialog');
   pop.setAttribute('aria-label', 'AI 娘主题工坊');
   document.body.appendChild(pop);
+  bindSheetDrag(pop, closePopover);
   pop.addEventListener('click', (ev) => {
     const target = ev.target instanceof Element ? ev.target : null;
     const card = target?.closest('[data-aichan-pick]');
@@ -322,7 +328,9 @@ function ensurePopover() {
       writeStorage(STORAGE_DOCK, dockMinimized ? 'min' : 'open');
       syncMascotDock();
       renderPopover();
+      $('#aichan-pop-dock-toggle')?.focus({ preventScroll: true });
     }
+    if (target?.closest('[data-open-settings], [data-theme-close]')) closePopover();
   });
   return pop;
 }
@@ -347,9 +355,9 @@ function renderPopover() {
     <div class="aichan-pop-head">
       <div>
         <strong>AI 娘主题工坊</strong>
-        <span>点击任意姐妹即刻切换专属配色与看板娘</span>
+        <span>选择配色和看板娘，即时预览</span>
       </div>
-      <span class="aichan-pop-dot" aria-hidden="true">✦</span>
+      <button type="button" class="icon-btn" aria-label="关闭主题工坊" data-theme-close>${iconSvg('close', { size: 17 })}</button>
     </div>
     <div class="aichan-pick-grid">${cards}</div>
     <div class="aichan-pop-foot">
@@ -367,17 +375,13 @@ function openPopover() {
   renderPopover();
   const pop = ensurePopover();
   const bd = ensurePopoverBackdrop();
-  pop.classList.remove('hidden');
-  bd.classList.remove('hidden');
+  presentSurface(pop, closePopover, { mask: bd, focus: pop.querySelector('.is-on') });
   popoverOpen = true;
   $('#aichan-switcher-btn')?.setAttribute('aria-expanded', 'true');
 }
 
 function closePopover() {
-  const pop = $('#aichan-popover');
-  if (pop) pop.classList.add('hidden');
-  const bd = $('#aichan-popover-backdrop');
-  if (bd) bd.classList.add('hidden');
+  dismissSurface($('#aichan-popover'));
   popoverOpen = false;
   $('#aichan-switcher-btn')?.setAttribute('aria-expanded', 'false');
 }
@@ -432,10 +436,11 @@ function syncMascotDock(customText = '', bounce = false) {
 
   const nextSrc = resolveMoodImage(persona);
   if (img && img.getAttribute('src') !== nextSrc) img.setAttribute('src', nextSrc);
-  if (tag) tag.textContent = persona.shortName;
+  if (tag && tag.textContent !== persona.shortName) tag.textContent = persona.shortName;
   if (bubble) {
-    bubble.textContent = customText || defaultDockMessage(persona);
-    if (customText) bubble.classList.add('is-shown');
+    const message = customText || defaultDockMessage(persona);
+    if (bubble.textContent !== message) bubble.textContent = message;
+    bubble.classList.toggle('is-shown', Boolean(customText || winkTimer));
   }
   dock.classList.toggle('is-minimized', dockMinimized);
   const inSettings = Boolean($('#view-settings')?.classList.contains('active'));
@@ -462,13 +467,13 @@ function syncOverviewHero() {
 
   const persona = getPersona();
   const modelText = state.status?.orchestrator?.model || $('#model-label')?.textContent?.replace(/^模型：/, '') || '';
-  const modelAi = matchModelAiChan(modelText);
-  const isPaused = Boolean(state.paused);
-  const connected = Boolean(state.status?.onebot?.connected ?? !$('#onebot-dot')?.classList.contains('dot-off'));
-  const statusLine = isPaused
-    ? '控制台当前已暂停回复 · 可随时一键恢复'
-    : (connected ? 'OneBot 协议端已稳定在线 · AI 娘值勤中' : '等待协议端连线中 · 请留意总览体检');
-
+  const paused = Boolean(state.paused);
+  const connected = Boolean(state.status?.onebot?.connected ?? $('#onebot-dot')?.classList.contains('dot-on'));
+  const observing = state.status?.orchestrator?.mode === 'observe';
+  const name = String(state.status?.onebot?.self?.nickname || '').trim();
+  const statusLine = paused ? '已暂停回复' : !connected ? '正在等待连接'
+    : observing ? '正在观察消息' : (name ? `${name} 在线` : '机器人在线');
+  const mode = paused ? 'paused' : connected ? 'online' : 'offline';
   let hero = box.querySelector('.aichan-hero');
   if (!hero) {
     hero = document.createElement('section');
@@ -495,28 +500,55 @@ function syncOverviewHero() {
     });
   }
 
-  hero.innerHTML = `
+  // 状态与表情会独立刷新，保留按钮、焦点和已经完成入场的海景。
+  hero.dataset.connection = mode;
+  if (!hero.firstElementChild) hero.innerHTML = `
+    <div class="horizon" aria-hidden="true">
+      <span class="horizon-sky"></span>
+      <span class="horizon-coast"></span>
+      <span class="horizon-star"></span>
+    </div>
     <div class="aichan-hero-main">
       <div class="aichan-hero-kicker">
-        <img class="aichan-star-img" src="/assets/ai-chan/gemini-star.png" alt="" />
-        <span>AI 娘星喵领航台 · ${esc(persona.name)}值班中</span>
+        <span class="hero-signal"></span>
+        <span data-hero-connection></span>
+        <span class="hero-separator" aria-hidden="true"></span>
+        <span data-hero-name></span>
       </div>
-      <h3 class="aichan-hero-title">${esc(statusLine)}</h3>
+      <h3 class="aichan-hero-title"></h3>
       <div class="aichan-hero-model">
-        <img class="aichan-model-avatar" src="${esc(modelAi.avatar)}" alt="" />
-        <span>当前主力模型：<b>${esc(modelText || '未配置')}</b><em>（${esc(modelAi.name)}）</em></span>
+        ${iconSvg('cpu', { size: 15 })}<span></span>
       </div>
       <div class="btn-cluster aichan-hero-actions">
-        <button type="button" class="btn btn-small btn-primary" data-hero-tab="sessions">查看会话</button>
-        <button type="button" class="btn btn-small btn-soft" data-hero-tab="people-memory">人物记忆</button>
-        <button type="button" class="btn btn-small" data-open-settings="persona">调教人设</button>
-        <button type="button" class="btn btn-small btn-quiet" data-hero-switch-theme="1">换 AI 娘主题</button>
+        <button type="button" class="btn btn-primary" data-hero-tab="sessions">${iconSvg('chat', { size: 16 })}查看会话</button>
+        <button type="button" class="btn" data-hero-tab="people-memory">${iconSvg('users', { size: 16 })}人物记忆</button>
+        <button type="button" class="btn" data-open-settings="persona">${iconSvg('sliders', { size: 16 })}调整人设</button>
+        <button type="button" class="btn" data-hero-switch-theme="1" title="切换主题" aria-label="切换主题">${iconSvg('palette', { size: 17 })}</button>
       </div>
     </div>
-    <button type="button" class="aichan-hero-art" data-hero-poke="1" title="点点和${esc(persona.shortName)}互动" aria-label="和${esc(persona.name)}互动">
-      <div class="aichan-hero-aura" data-persona-swatch="${esc(persona.swatch)}"></div>
-      <img class="aichan-hero-portrait" src="${esc(resolveMoodImage(persona))}" alt="" />
+    <button type="button" class="aichan-hero-art" data-hero-poke="1">
+      <span class="aichan-hero-aura"></span>
+      <img class="aichan-hero-portrait" alt="" />
     </button>`;
+  const label = (selector, text, title = false) => {
+    const node = hero.querySelector(selector);
+    if (node.textContent !== text) node.textContent = text;
+    if (title && node.title !== text) node.title = text;
+  };
+  label('[data-hero-connection]', paused ? '暂停中' : connected ? 'OneBot 已连接' : 'OneBot 未连接');
+  label('[data-hero-name]', persona.shortName + '值班');
+  label('.aichan-hero-title', statusLine, true);
+  label('.aichan-hero-model span', modelText || '尚未选择模型', true);
+  const art = hero.querySelector('[data-hero-poke]');
+  if (art.dataset.persona !== persona.id) {
+    art.dataset.persona = persona.id;
+    art.title = `和${persona.shortName}打招呼`;
+    art.setAttribute('aria-label', `和${persona.name}互动`);
+    art.querySelector('.aichan-hero-aura').dataset.personaSwatch = persona.swatch;
+  }
+  const portrait = art.querySelector('img');
+  const nextSrc = resolveMoodImage(persona);
+  if (portrait.getAttribute('src') !== nextSrc) portrait.setAttribute('src', nextSrc);
 }
 
 function syncAppearanceShowcase() {
@@ -595,10 +627,7 @@ function buildCmdkItems() {
       title: `设置 · ${sec.label}`,
       sub: sec.group,
       search: `${sec.label} ${sec.group} ${sec.keywords} ${sec.id}`.toLowerCase(),
-      run: () => {
-        state.settingsSection = sec.id;
-        switchTab('settings');
-      }
+      run: () => showSettingsSection(sec.id, sec.anchor)
     });
   }
   for (const persona of AICHAN_ROSTER) {
@@ -644,8 +673,8 @@ function ensureCmdkModal() {
     <div class="aichan-cmdk-panel">
       <div class="aichan-cmdk-head">
         <img class="aichan-cmdk-avatar" id="aichan-cmdk-avatar" src="" alt="" />
-        <input type="search" id="aichan-cmdk-input" placeholder="输入页面名、设置项或 AI 娘名称（如：人设、语音、Gemini）…" autocomplete="off" />
-        <kbd>Esc</kbd>
+        <input type="search" id="aichan-cmdk-input" role="combobox" aria-label="搜索页面、设置和主题" aria-autocomplete="list" aria-controls="aichan-cmdk-list" aria-expanded="true" placeholder="搜索页面、设置和主题" autocomplete="off" />
+        <button type="button" class="cmdk-close" aria-label="关闭快捷搜索"><kbd>Esc</kbd><span>取消</span></button>
       </div>
       <div class="aichan-cmdk-list" id="aichan-cmdk-list" role="listbox"></div>
       <div class="aichan-cmdk-foot">
@@ -655,7 +684,7 @@ function ensureCmdkModal() {
   document.body.appendChild(modal);
 
   modal.addEventListener('click', (ev) => {
-    if (ev.target === modal) {
+    if (ev.target === modal || ev.target.closest?.('.cmdk-close')) {
       closeCmdk();
       return;
     }
@@ -675,22 +704,36 @@ function ensureCmdkModal() {
   });
 
   $('#aichan-cmdk-input')?.addEventListener('keydown', (ev) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
     if (ev.key === 'ArrowDown') {
       ev.preventDefault();
-      if (cmdkFiltered.length) cmdkCursor = (cmdkCursor + 1) % cmdkFiltered.length;
-      renderCmdkList();
+      moveCmdkCursor(1);
     } else if (ev.key === 'ArrowUp') {
       ev.preventDefault();
-      if (cmdkFiltered.length) cmdkCursor = (cmdkCursor - 1 + cmdkFiltered.length) % cmdkFiltered.length;
-      renderCmdkList();
+      moveCmdkCursor(-1);
     } else if (ev.key === 'Enter') {
       ev.preventDefault();
       const picked = cmdkFiltered[cmdkCursor];
+      if (!picked) return;
       closeCmdk();
-      if (picked) picked.run(ev);
+      picked.run(ev);
     }
   });
   return modal;
+}
+
+function moveCmdkCursor(step) {
+  if (!cmdkFiltered.length) return;
+  const old = $('#aichan-cmdk-list .is-active');
+  old?.classList.remove('is-active');
+  old?.setAttribute('aria-selected', 'false');
+  cmdkCursor = (cmdkCursor + step + cmdkFiltered.length) % cmdkFiltered.length;
+  const next = $('#ac-option-' + cmdkCursor);
+  if (!next) return;
+  next.classList.add('is-active');
+  next.setAttribute('aria-selected', 'true');
+  $('#aichan-cmdk-input')?.setAttribute('aria-activedescendant', next.id);
+  next.scrollIntoView?.({ block: 'nearest' });
 }
 
 function renderCmdkList() {
@@ -698,14 +741,17 @@ function renderCmdkList() {
   if (!list) return;
   const query = String($('#aichan-cmdk-input')?.value || '').trim().toLowerCase();
   const all = buildCmdkItems();
-  cmdkFiltered = query ? all.filter((it) => it.search.includes(query)) : all.slice(0, 14);
+  cmdkFiltered = query ? all.filter(it => it.search.includes(query)) : all;
+  list.scrollTop = 0;
   if (cmdkCursor >= cmdkFiltered.length) cmdkCursor = 0;
   if (!cmdkFiltered.length) {
+    $('#aichan-cmdk-input')?.removeAttribute('aria-activedescendant');
     list.innerHTML = '<div class="aichan-cmdk-empty">没有找到匹配的页面或设置，试试换个关键词~</div>';
     return;
   }
-  list.innerHTML = cmdkFiltered.slice(0, 18).map((it, idx) => `
-    <button type="button" class="aichan-cmdk-item${idx === cmdkCursor ? ' is-active' : ''}" data-cmdk-idx="${idx}" role="option" aria-selected="${idx === cmdkCursor}">
+  $('#aichan-cmdk-input')?.setAttribute('aria-activedescendant', 'ac-option-' + cmdkCursor);
+  list.innerHTML = cmdkFiltered.map((it, idx) => `
+    <button type="button" id="ac-option-${idx}" tabindex="-1" class="aichan-cmdk-item${idx === cmdkCursor ? ' is-active' : ''}" data-cmdk-idx="${idx}" role="option" aria-selected="${idx === cmdkCursor}">
       <span class="aichan-cmdk-kind">${esc(it.kind)}</span>
       <span class="aichan-cmdk-copy"><strong>${esc(it.title)}</strong><small>${esc(it.sub)}</small></span>
     </button>`).join('');
@@ -720,14 +766,12 @@ function openCmdk() {
   if (input) input.value = '';
   cmdkCursor = 0;
   renderCmdkList();
-  modal.classList.remove('hidden');
+  presentSurface(modal, closeCmdk, { focus: input });
   cmdkOpen = true;
-  input?.focus();
 }
 
 function closeCmdk() {
-  const modal = $('#aichan-cmdk-modal');
-  if (modal) modal.classList.add('hidden');
+  dismissSurface($('#aichan-cmdk-modal'));
   cmdkOpen = false;
 }
 
@@ -737,12 +781,12 @@ function observeConsoleDom() {
   const schedule = () => {
     if (scheduled) return;
     scheduled = true;
-    setTimeout(() => {
+    requestAnimationFrame(() => {
       scheduled = false;
       syncMascotDock();
       syncOverviewHero();
       syncAppearanceShowcase();
-    }, 40);
+    });
   };
 
   const watch = (el, opts) => {
@@ -754,6 +798,9 @@ function observeConsoleDom() {
   watch($('#settings-form'), { childList: true });
   watch($('#view-settings'), { attributes: true, attributeFilter: ['class'] });
   watch($('#onebot-dot'), { attributes: true, attributeFilter: ['class'] });
+  watch($('#model-label'), { childList: true });
+  watch($('#onebot-label'), { childList: true, characterData: true, subtree: true });
+  watch($('#runtime-mode'), { attributes: true });
   watch($('#pause-btn'), { attributes: true, childList: true, characterData: true, attributeFilter: ['class'] });
 
   document.addEventListener('qqa:appearance', () => {
@@ -771,10 +818,11 @@ function observeConsoleDom() {
   });
 
   document.addEventListener('keydown', (ev) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
     if ((ev.ctrlKey || ev.metaKey) && String(ev.key || '').toLowerCase() === 'k') {
       ev.preventDefault();
       if (cmdkOpen) closeCmdk();
-      else openCmdk();
+      else if (!document.querySelector('dialog[open], .model-modal-overlay:not(.closing)')) openCmdk();
     } else if (ev.key === 'Escape') {
       if (cmdkOpen) closeCmdk();
       else if (popoverOpen) closePopover();

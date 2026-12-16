@@ -1,0 +1,178 @@
+/* 页面状态同步生效，过渡只负责像素。连点时浏览器从当前帧反向衔接。
+   避免在滚动容器上保留 transform 或 will-change，避免阻塞滚动和固定定位。 */
+:root {
+  --console-settle: cubic-bezier(.18,.8,.18,1);
+  --console-spring: cubic-bezier(.22,1.24,.4,1);
+  --console-leave: cubic-bezier(.36,0,.75,.6);
+}
+
+#layout > .view.active,
+#layout > .view.active .overview-pane > *,
+:is(#ac6-nav-sheet, #ac6-status-sheet, #aichan-popover, #ac6-sheet-backdrop, #aichan-popover-backdrop),
+#aichan-cmdk-modal .aichan-cmdk-panel { animation: none; }
+#layout > .view:not(.active),
+:is(#ac6-nav-sheet, #ac6-status-sheet, #aichan-popover, #ac6-sheet-backdrop, #aichan-popover-backdrop, #aichan-cmdk-modal).hidden {
+  pointer-events: none;
+}
+:is(#ac6-nav-sheet, #ac6-status-sheet, #aichan-popover)[data-dragging] {
+  transition: none;
+  translate: 0 var(--pull, 0px);
+}
+
+@media (max-width: 900px) {
+  #ac6-bottom-dock[data-selected='1'] { --slot: 1; }
+  #ac6-bottom-dock[data-selected='2'] { --slot: 2; }
+  #ac6-bottom-dock[data-selected='3'] { --slot: 3; }
+  #ac6-bottom-dock[data-selected='4'] { --slot: 4; }
+  #ac6-bottom-dock[data-selected]::before {
+    content: '';
+    position: absolute;
+    left: 6px;
+    inset-block: 4px;
+    width: calc((100% - 20px) / 5);
+    transform: translateX(calc((100% + 2px) * var(--slot, 0)));
+    pointer-events: none;
+    background: var(--accent-soft);
+    border-radius: var(--r-xl);
+  }
+  #ac6-bottom-dock .ac6-dock-item { z-index: 1; }
+  #ac6-bottom-dock .is-on { background: transparent; color: var(--console-accent); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion]) {
+    --enter-x: 0px;
+    --enter-y: 15px;
+    --panel-in: 0 -10px;
+  }
+  html:not([data-motion]) #layout[data-travel='back'] { --enter-y: -15px; }
+  html:not([data-motion]) #layout[data-travel] > .view.active {
+    animation: consolePageIn 265ms var(--console-settle);
+  }
+  html:not([data-motion]) #layout:not([data-travel]) .horizon-coast {
+    animation: consoleHorizon 650ms var(--console-settle);
+  }
+  html:not([data-motion]) .horizon-star { animation: consoleStar 700ms 110ms var(--console-settle) backwards; }
+  @media (hover: hover) and (pointer: fine) {
+    html:not([data-motion]) .horizon-coast {
+      transform-origin: 68% 60%;
+      transition: scale 560ms var(--console-settle);
+    }
+    html:not([data-motion]) .aichan-hero:hover .horizon-coast { scale: 1.016; }
+    html:not([data-motion]) .aichan-hero-actions .btn { transition: translate 190ms var(--console-settle), box-shadow 180ms ease; }
+    html:not([data-motion]) .aichan-hero-actions .btn:hover { translate: 0 -2px; }
+    html:not([data-motion]) .aichan-hero-actions .btn:active { translate: none; }
+  }
+  html:not([data-motion]) #settings-form[data-section] > .settings-card {
+    animation: consoleStep 235ms var(--console-settle);
+  }
+  html:not([data-motion]) #ac6-bottom-dock::before {
+    transition: transform 285ms var(--console-settle);
+  }
+  html:not([data-motion]) .ac6-dock-ico { transition: transform 250ms var(--console-spring); }
+  html:not([data-motion]) .is-on .ac6-dock-ico { transform: translateY(-1px) scale(1.08); }
+  html:not([data-motion]) :is(.ac6-nav-tile, .aichan-pick-card, .aichan-cmdk-item, .pc7-pill-btn) {
+    transition: background-color 150ms ease, border-color 150ms ease, scale 170ms var(--console-settle);
+  }
+  html:not([data-motion]) :is(.ac6-nav-tile, .aichan-pick-card, .aichan-cmdk-item, .pc7-pill-btn):active {
+    scale: .975;
+    transition-duration: 75ms;
+  }
+
+  @media (max-width: 900px) {
+    html:not([data-motion]) {
+      --enter-x: 22px;
+      --enter-y: 0px;
+      --panel-in: 0 40px;
+    }
+    html:not([data-motion]) #layout[data-travel='back'] { --enter-x: -22px; --enter-y: 0px; }
+    html:not([data-motion]) .view[data-drill='in'].mobile-detail-open > .detail-pane,
+    html:not([data-motion]) .view[data-drill='out']:not(.mobile-detail-open) > .list-pane {
+      animation: consolePageIn 255ms var(--console-settle);
+      --enter-x: 28px;
+    }
+    html:not([data-motion]) .view[data-drill='out'] > .list-pane { --enter-x: -18px; }
+  }
+
+  /* 两页共享一个网格位置，旧页在新页下面淡出。旧浏览器只做新页入场。 */
+  @supports (transition-behavior: allow-discrete) {
+    html:not([data-motion]) #layout {
+      display: grid;
+      grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    }
+    html:not([data-motion]) #layout > .view {
+      grid-area: 1 / 1;
+      opacity: 0;
+      translate: calc(-.45 * var(--enter-x)) calc(-.45 * var(--enter-y));
+      transition: translate 140ms var(--console-leave), opacity 110ms ease-out, display 140ms allow-discrete;
+    }
+    html:not([data-motion]) #layout[data-travel] > .view.active,
+    html:not([data-motion]) #layout > .view.active {
+      z-index: 1;
+      opacity: 1;
+      translate: none;
+      animation: none;
+      transition: translate 275ms var(--console-settle), opacity 185ms ease-out;
+    }
+    @starting-style {
+      html:not([data-motion]) #layout[data-travel] > .view.active {
+        opacity: .24;
+        translate: var(--enter-x) var(--enter-y);
+      }
+    }
+
+    /* 遮罩和面板同帧收尾。下拉时手指直接接管位置，短拖会自然归位。 */
+    html:not([data-motion]) :is(#ac6-sheet-backdrop, #aichan-popover-backdrop, #aichan-cmdk-modal) {
+      transition: opacity 175ms ease-out, display 175ms allow-discrete;
+    }
+    html:not([data-motion]) :is(#ac6-sheet-backdrop, #aichan-popover-backdrop, #aichan-cmdk-modal).hidden {
+      opacity: 0;
+    }
+    html:not([data-motion]) :is(#ac6-nav-sheet, #ac6-status-sheet, #aichan-popover),
+    html:not([data-motion]) #aichan-cmdk-modal .aichan-cmdk-panel {
+      transform-origin: 50% 100%;
+      transition: translate 310ms var(--console-settle), scale 275ms var(--console-settle),
+                  opacity 190ms ease-out, display 175ms allow-discrete;
+    }
+    @media (min-width: 901px) {
+      html:not([data-motion]) #aichan-popover { transform-origin: 94% 0; }
+    }
+    html:not([data-motion]) #aichan-cmdk-modal .aichan-cmdk-panel {
+      --panel-in: 0 -14px;
+      transform-origin: 50% 0;
+    }
+    html:not([data-motion]) :is(#ac6-nav-sheet, #ac6-status-sheet, #aichan-popover)[data-dragging] {
+      transition: none;
+    }
+    html:not([data-motion]) :is(#ac6-nav-sheet, #ac6-status-sheet, #aichan-popover).hidden,
+    html:not([data-motion]) #aichan-cmdk-modal.hidden .aichan-cmdk-panel {
+      opacity: 0;
+      translate: var(--panel-in);
+      scale: .975;
+      transition-duration: 175ms;
+    }
+    html:not([data-motion]) :is(#ac6-nav-sheet, #ac6-status-sheet, #aichan-popover).hidden[data-pulled] {
+      translate: 0 calc(100% + 86px);
+      transition-timing-function: ease-in;
+    }
+    @starting-style {
+      html:not([data-motion]) :is(#ac6-sheet-backdrop, #aichan-popover-backdrop, #aichan-cmdk-modal):not(.hidden) {
+        opacity: 0;
+      }
+      html:not([data-motion]) :is(#ac6-nav-sheet, #ac6-status-sheet, #aichan-popover):not(.hidden),
+      html:not([data-motion]) #aichan-cmdk-modal:not(.hidden) .aichan-cmdk-panel {
+        opacity: .2;
+        translate: var(--panel-in);
+        scale: .975;
+      }
+    }
+  }
+}
+
+@keyframes consolePageIn {
+  from { opacity: .7; translate: var(--enter-x) var(--enter-y); }
+  to { opacity: 1; translate: none; }
+}
+@keyframes consoleStep { from { opacity: .72; translate: 0 9px; } }
+@keyframes consoleHorizon { from { translate: 0 6px; opacity: .74; } }
+@keyframes consoleStar { from { scale: .1; rotate: -48deg; opacity: 0; } }

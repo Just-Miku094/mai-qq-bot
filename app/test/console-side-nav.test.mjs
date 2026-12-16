@@ -323,8 +323,8 @@ test('设置页分区菜单：滑块就位、当前项带 aria-current、选区�
   assert.ok(/function resetMenuReveal\(/.test(settings), '要有 resetMenuReveal');
   assert.ok(/resetMenuReveal, resolveTheme/.test(settings), 'resetMenuReveal 要导出');
   const app = stripComments(read('ui/app.js'));
-  assert.ok(/resetMenuReveal\(\);\s*loadSettings\(\);/.test(app),
-    "switchTab('settings') 时要清掉露脸记忆（否则手动滚走后回来高亮还是看不见）");
+  assert.ok(/resetMenuReveal\(\);\s*return loadSettings\(\);/.test(app),
+    "switchTab('settings') 时清掉露脸记忆，返回加载任务供快捷入口等待");
 });
 
 test('revealDelta：只在跑出视野时滚、且滚最小距离（对齐 scrollIntoView block:nearest）', { skip: SKIP }, () => {

@@ -120,7 +120,6 @@ function setRailOpen(side, open) {
   if (side.hasAttribute(OPEN_ATTR) === open) return;
   if (open) side.setAttribute(OPEN_ATTR, '1');
   else side.removeAttribute(OPEN_ATTR);
-  // 宽度/可见范围变了：滑块在"撑满整行"与"42px 方块"之间切换，title 也要跟着挂/摘
   syncSideNav(doc);
 }
 
@@ -134,6 +133,10 @@ function initSideNav(doc = document) {
     side.dataset.sideBound = '1';
     side.addEventListener('pointerenter', () => setRailOpen(side, true));
     side.addEventListener('pointerleave', () => setRailOpen(side, false));
+    // 悬浮侧栏会盖住列表开头。选择页面后让出操作区，键盘连续选页时保留标签。
+    side.addEventListener('click', (event) => {
+      if (event.detail && event.target.closest?.('.tab[data-tab]')) setRailOpen(side, false);
+    });
     // 键盘也要能读到完整标签：Tab 进侧栏就展开，焦点离开再收起（参照实现的 onFocusCapture/onBlur 同款）
     side.addEventListener('focusin', () => setRailOpen(side, true));
     side.addEventListener('focusout', (ev) => {
@@ -155,6 +158,21 @@ function initSideNav(doc = document) {
   return true;
 }
 
-// 对外只留真正被引用的三个：positionPill 只在本文件内部用（切换页签/改外观时对位），
-// 导出它等于给未来留一个"第二个入口"（2026-10-08 审查）
-export { initSideNav, scheduleSideNav, syncSideNav };
+// 从实际导航顺序判断入场方向，隐藏页在淡出期间也无法接收焦点。
+function activateView(name, previous, doc = document) {
+  const tabs = [...doc.querySelectorAll('.tab')];
+  const layout = doc.getElementById('layout');
+  const next = tabs.findIndex(t => t.dataset.tab === name);
+  if (layout && name !== previous && next >= 0) {
+    layout.dataset.travel = next < tabs.findIndex(t => t.dataset.tab === previous) ? 'back' : 'forward';
+  }
+  tabs.forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+  doc.querySelectorAll('.view').forEach(v => {
+    const active = v.id === `view-${name}`;
+    v.classList.toggle('active', active);
+    // 淡出的面板在最后一帧前仍可能占据布局。点击、Tab 与读屏只应到达目标页。
+    v.inert = !active;
+  });
+}
+
+export { activateView, initSideNav, scheduleSideNav, syncSideNav };

@@ -111,6 +111,11 @@ async function loadSessions({ quiet = false } = {}) {
       const active = state.sessions.find((s) => s.status === 'waiting' || s.status === 'running');
       if (active) selectSession(active.id);
     }
+    // 在详情响应到达前切走，返回时补绘已读到的会话，避免停留在加载提示。
+    if (state.tab === 'sessions' && state.sessionDetail && state.lastDetailFp === null
+      && state.sessionDetail.id === state.currentSessionId) {
+      renderSessionDetail(state.sessionDetail, { scrollMode: 'top' });
+    }
     // 当前打开的会话在等待/运行中时，也顺手刷新详情
     if (state.currentSessionId) {
       const cur = state.sessions.find((s) => s.id === state.currentSessionId);
@@ -264,6 +269,15 @@ function renderSessionList() {
       </div>`;
   }).map((html, index) => ({ key: String(shown[index].displayKey), html }));
   // exit: true —— 会话行被筛掉时先塔缩再移除（见 ui/core/dom-util.js 与 styles/glass-themes.css 的 rowOut）
+  if (!sessionRows.length) {
+    const filtered = q || status !== 'all' || modeFilter !== 'all';
+    const message = filtered ? '没有匹配的会话' : '还没有会话记录';
+    const tip = filtered ? '试试其他关键词，或重置筛选条件。' : '机器人开始对话后，记录会出现在这里。';
+    sessionRows.push({
+      key: '__empty__',
+      html: `<div role="status" class="list-placeholder"><strong>${message}</strong><span>${tip}</span></div>`
+    });
+  }
   patchKeyedList(box, sessionRows, 'data-display-key', { exit: true });
   // 底部提示：还有多少条没显示 / 已全部显示
   const more = $('#session-more');
@@ -310,26 +324,40 @@ function updateSessionListSelection() {
   });
 }
 
+function returnToSessionList() {
+  const view = $('#view-sessions');
+  if (!view) return;
+  view.dataset.drill = 'out';
+  view.classList.remove('mobile-detail-open');
+  $('#session-items .session-item.selected')?.focus({ preventScroll: true });
+}
+
+function showSessionNotice(message) {
+  const detail = $('#session-detail');
+  if (!detail) return;
+  detail.innerHTML = `<button type="button" class="btn session-mobile-back" id="session-mobile-back">← 返回会话列表</button>
+    <div class="empty-hint" role="status">${esc(message)}</div>`;
+  $('#session-mobile-back')?.addEventListener('click', returnToSessionList);
+}
+
 async function selectSession(id, { preserveDetail = false } = {}) {
   if (!id) return;
   const sessionView = $('#view-sessions');
-  if (id === state.currentSessionId) {
-    sessionView?.classList.add('mobile-detail-open');
-    return;
+  if (sessionView) {
+    sessionView.dataset.drill = 'in';
+    sessionView.classList.add('mobile-detail-open');
   }
+  if (id === state.currentSessionId && state.sessionDetail) return;
   const detail = $('#session-detail');
   const scrollTop = preserveDetail ? detail?.scrollTop ?? 0 : 0;
   const timelineScrollLeft = preserveDetail
     ? detail?.querySelector('.thread-run-list')?.scrollLeft ?? 0
     : 0;
   state.currentSessionId = id;
-  sessionView?.classList.add('mobile-detail-open');
   state.sessionDetail = null;
   state.lastDetailFp = null;
   updateSessionListSelection();
-  if (!preserveDetail && detail) {
-    detail.innerHTML = '<div class="empty-hint">加载中…</div>';
-  }
+  if (!preserveDetail) showSessionNotice('正在读取会话…');
   await loadSessionDetail(id, {
     scrollMode: preserveDetail ? 'preserve' : 'top',
     scrollTop,
@@ -351,7 +379,10 @@ async function loadSessionDetail(id, {
       renderSessionDetail(s, { scrollMode, scrollTop, timelineScrollLeft });
     }
   } catch (e) {
-    if (!quiet) $('#session-detail').innerHTML = `<div class="empty-hint">加载失败：${esc(e.message)}</div>`;
+    if (!quiet && state.currentSessionId === id) {
+      state.sessionDetail = null;
+      showSessionNotice(`加载失败：${e.message}`);
+    }
   }
 }
 
@@ -710,9 +741,7 @@ function renderSessionDetail(s, {
   if (detail.querySelector('.lifecycle-remaining[data-deadline]')) {
     startLifecycleTicker();
   }
-  $('#session-mobile-back')?.addEventListener('click', () => {
-    $('#view-sessions')?.classList.remove('mobile-detail-open');
-  });
+  $('#session-mobile-back')?.addEventListener('click', returnToSessionList);
   detail.querySelectorAll('details.collapsible').forEach((d, i) => { if (openStates.has(i)) d.open = openStates.get(i); });
   const jsonBtn = $('#json-mode-btn');
   if (jsonBtn) jsonBtn.addEventListener('click', () => {
