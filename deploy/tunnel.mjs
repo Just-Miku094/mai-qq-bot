@@ -40,6 +40,7 @@ export async function connect({host,base,remotePort=3202,operator=false}){
     const read=async()=>{
       const response=await fetch(origin+'/api/overview',{headers:{'x-stardust-preview':key},
         redirect:'error',signal:AbortSignal.timeout(8500),cache:'no-store'});
+      if(response.status===401||response.status===403)throw Object.assign(new Error('Preview expired'),{code:'PREVIEW_DENIED'});
       if(!response.ok)throw new Error();
       const report=decodeReport(new Uint8Array(await response.arrayBuffer()));
       if(report.demo)throw new Error();
@@ -112,21 +113,32 @@ export async function waitForInput({session,input,publish,print=console.log}){
   }
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
-  const [host,base,remotePort='3202',mode]=process.argv.slice(2);
-  let session;
+  const [host,base,remotePort='3202',...flags]=process.argv.slice(2);
+  let session,desk;
   try{
-    if(![undefined,'--check','--operator'].includes(mode)||process.argv.length>6)throw new Error();
-    const operator=mode==='--operator'&&process.stdin.isTTY===true;
+    if(flags.some(f=>!['--check','--operator','--desktop'].includes(f))||new Set(flags).size!==flags.length)throw new Error();
+    const check=flags.includes('--check');
+    const operator=!check&&flags.includes('--operator')&&process.stdin.isTTY===true;
     session=await connect({host,base,remotePort:Number(remotePort),operator});
-    if(mode==='--check')console.log('Preview verified. '+session.report.verification.checks+' checks.');
+    if(flags.includes('--desktop')){
+      const {startDesktop}=await import('./desktop.mjs');
+      desk=await startDesktop(session);
+    }
+    if(check){
+      if(desk)await desk.check();
+      console.log((desk?'Desktop':'Preview')+' verified. '+session.report.verification.checks+' checks.');
+    }
     else{
-      await openBrowser(session.openURL());
-      console.log('星尘只读预览已打开。');
+      await openBrowser((desk??session).openURL());
+      console.log(desk?'星尘桌面只读预览已打开，数据来自主机。':'星尘只读预览已打开。');
+      if(desk?.fallback)console.log('常用端口已占用。本次使用临时端口，外观偏好可能不同。');
       const input=createInterface({input:process.stdin,output:process.stdout});
       await waitForInput({session,input,publish:session.publish});
     }
   }catch{
     console.error('无法打开只读预览。请检查 SSH 别名、服务器路径和本机浏览器。');
     process.exitCode=1;
-  }finally{if(session)await session.stop();}
+  }finally{
+    try{await desk?.stop();}finally{await session?.stop();}
+  }
 }

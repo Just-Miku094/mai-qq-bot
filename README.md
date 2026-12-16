@@ -86,6 +86,8 @@ node tools/rehearse.mjs /path/to/new-snapshot
 
 ### 更新已部署的只读控制台
 
+使用 SSH 的桌面用户可以选择 `node deploy/tunnel.mjs SSH_ALIAS /path/to/root 3202 --desktop`。本机提供完整界面，主机提供匿名汇总。正常重开会保留所选主题，端口被占用时另选临时地址。详见[桌面入口](HANDOVER.md#桌面入口)。
+
 页面显示上次核验的快照，时间按北京时间标注。获取新数据时先独立迁移、核验和演练。由操作人在主机上运行 `node tools/publish-preview.mjs /path/to/new-snapshot /path/to/root/preview`。回到已经打开的页面，点顶部刷新即可查看时间和记录数量的变化。无需重启机器人、预览或 SSH 隧道。离线文件需要重新导出。
 
 浏览器无法触发迁移。部署方可单独启用[启动窗口的手动取数](HANDOVER.md#手动更新匿名汇总)，普通浏览入口保持只读。

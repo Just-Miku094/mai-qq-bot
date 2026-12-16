@@ -19,6 +19,7 @@ import { previewFiles, portraits, cssFiles } from '../preview/catalog.mjs';
 import { ticket,authorized } from '../preview/ticket.mjs';
 import { validateReport, decodeReport } from '../preview/shape.mjs';
 import { waitForInput } from '../deploy/tunnel.mjs';
+import { startDesktop } from '../deploy/desktop.mjs';
 
 async function setup(t){
   const base=mkdtempSync(join(tmpdir(),'dust-view-'));
@@ -362,6 +363,93 @@ test('an unavailable terminal read never starts a copy and can be retried in the
   assert.equal(copies,1);
   ui.type('');
   await running;
+});
+function desktopHeaders(desk){
+  return {'x-stardust-preview':new URLSearchParams(new URL(desk.openURL()).hash.slice(1)).get('key')};
+}
+test('the desktop viewer serves the checked first page locally, then reads the latest report on demand',async t=>{
+  const {report}=await setup(t);
+  let reads=0;
+  const newer={...report,at:report.at+1000};
+  const desk=await startDesktop({report,read:async()=>{reads++;return newer;}},{port:0});
+  t.after(()=>desk.stop());
+  const url=desk.origin+'/api/overview';
+  const headers=desktopHeaders(desk);
+  assert.equal(new URL(desk.origin).hostname,'127.0.0.1');
+  for(const path of ['/','/console.js','/theme.css','/art/gemini.png']){
+    const r=await fetch(desk.origin+path);
+    assert.equal(r.status,200);await r.arrayBuffer();
+  }
+  assert.equal((await fetch(url)).status,401);
+  assert.equal((await fetch(url,{headers,method:'POST'})).status,405);
+  assert.equal((await fetch(desk.origin+'/api/update-preview',{headers})).status,404);
+  assert.equal((await fetch(url,{headers:{...headers,origin:'http://127.0.0.1:1'}})).status,403);
+  assert.deepEqual(await desk.check(),report);
+  assert.equal(reads,0);
+  assert.deepEqual(await desk.check(),newer);
+  assert.equal(reads,1);
+});
+test('two desktop launches never share tickets, tolerate a busy port and release it on close',async t=>{
+  const {report}=await setup(t);
+  const data={report,read:async()=>report};
+  const a=await startDesktop(data,{port:0});
+  t.after(()=>a.stop());
+  const port=Number(new URL(a.origin).port);
+  const b=await startDesktop(data,{port});
+  t.after(()=>b.stop());
+  assert.equal(b.fallback,true);
+  assert.notEqual(a.origin,b.origin);
+  assert.equal((await fetch(b.origin+'/api/overview',{headers:desktopHeaders(a)})).status,401);
+  assert.deepEqual(await b.check(),report);
+  await Promise.all([a.stop(),a.stop()]);
+  const c=await startDesktop(data,{port});
+  t.after(()=>c.stop());
+  assert.equal(c.origin,a.origin);
+  assert.equal(c.fallback,false);
+  assert.equal((await fetch(c.origin+'/api/overview',{headers:desktopHeaders(a)})).status,401);
+  assert.deepEqual(await c.check(),report);
+});
+test('the local viewer rejects malformed, stale and unauthorized upstream reads without exposing their contents',async t=>{
+  const {report}=await setup(t);
+  const queue=[{...report,extra:'private detail'},{...report,at:report.at-1},
+    {...report,demo:true},{...report,integrations:{...report.integrations,send:true}},
+    new Error('internal host data'),Object.assign(new Error('expired'),{code:'PREVIEW_DENIED'})];
+  const desk=await startDesktop({report,read:async()=>{
+    const value=queue.shift();
+    if(value instanceof Error)throw value;
+    return value??{...report,at:report.at+3000};
+  }},{port:0});
+  t.after(()=>desk.stop());
+  assert.deepEqual(await desk.check(),report);
+  for(const status of [503,503,503,503,503,401]){
+    const res=await fetch(desk.origin+'/api/overview',{headers:desktopHeaders(desk)});
+    assert.equal(res.status,status);
+    assert.equal(await res.text(),'');
+    assert.match(res.headers.get('cache-control'),/no-store/);
+  }
+  assert.equal((await desk.check()).at,report.at+3000);
+  await assert.rejects(startDesktop({report:{...report,demo:true},read:async()=>report},{port:0}));
+  await assert.rejects(startDesktop({report,read:async()=>report},{port:1}));
+});
+test('concurrent desktop reads share one upstream request, and disconnect closes the local listener',async t=>{
+  const {report}=await setup(t);
+  let calls=0,finish,disconnect;
+  const closed=new Promise(resolve=>{disconnect=resolve;});
+  const desk=await startDesktop({report,closed,read:()=>{
+    calls++;
+    return new Promise(resolve=>{finish=resolve;});
+  }},{port:0});
+  t.after(()=>desk.stop());
+  await desk.check();
+  const a=desk.check(),b=desk.check();
+  for(let i=0;!finish&&i<100;i++)await new Promise(r=>setTimeout(r,5));
+  await new Promise(r=>setTimeout(r,60));
+  assert.equal(calls,1);
+  finish({...report,at:report.at+2000});
+  assert.deepEqual(await a,await b);
+  disconnect();
+  await new Promise(resolve=>setImmediate(resolve));
+  await assert.rejects(fetch(desk.origin+'/',{signal:AbortSignal.timeout(1500)}));
 });
 test('reject unexpected text, state or counts before exporting an aggregate',async t=>{
   const f=await setup(t);

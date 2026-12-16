@@ -66,12 +66,29 @@ export function preview({reportFile='state/demo/overview.json',keyFile}={}) {
   const report=read();
   const key=keyFile?readSecret(keyFile):'';
   if((!report.demo||keyFile)&&!/^[0-9a-f]{64}$/.test(key))throw new Error('A local preview key is required');
+  return serve(report,read,key,!key);
+}
+// The optional desktop viewer receives only anonymous reports. It has no
+// access to the tunnel URL, terminal commands or production database.
+export function desktopView({report,read,key}){
+  const checked=value=>decodeReport(Buffer.from(JSON.stringify(value)));
+  const initial=checked(report);
+  if(initial.demo||typeof read!=='function'||typeof key!=='string'||!/^[0-9a-f]{64}$/.test(key))
+    throw new Error('A private desktop session is required');
+  let pending;
+  const refresh=()=>{
+    if(!pending)pending=Promise.resolve().then(read).then(checked).finally(()=>{pending=null;});
+    return pending;
+  };
+  return serve(initial,refresh,key,true);
+}
+function serve(report,read,key,strictHost){
   let at=report.at,format=report.format,summary=Buffer.from(JSON.stringify(report));
   // No file watcher, database access or write route. Only an authenticated
   // request can pick up a new operator-published aggregate. Demos stay static.
-  function current(){
+  async function current(){
     if(report.demo)return summary;
-    const next=read();
+    const next=await read();
     if(next.demo||next.at<at||next.format<format)throw new Error('Unexpected snapshot');
     const bytes=Buffer.from(JSON.stringify(next));
     if(next.at===at && !bytes.equals(summary))throw new Error('Conflicting snapshot');
@@ -81,7 +98,7 @@ export function preview({reportFile='state/demo/overview.json',keyFile}={}) {
     return summary;
   }
   const assets=new Map(Object.entries(types).map(([file,type])=>['/'+file,staticFile(file,type)]));
-  const server=createServer({headersTimeout:5000,requestTimeout:8000,maxHeaderSize:8192},(req,res)=>{
+  const server=createServer({headersTimeout:5000,requestTimeout:8000,maxHeaderSize:8192},async(req,res)=>{
     function send(status,body=Buffer.alloc(0),type='text/plain; charset=utf-8',extra={}) {
       res.writeHead(status,{...headers,'Content-Type':type,'Content-Length':body.length,...extra,...(status===405?{Allow:'GET, HEAD'}:{})});
       res.end(req.method==='HEAD'||status===304?undefined:body);
@@ -91,7 +108,7 @@ export function preview({reportFile='state/demo/overview.json',keyFile}={}) {
     if(!['127.0.0.1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress) ||
         !/^127\.0\.0\.1:[1-9]\d{0,4}$/.test(h.host||'') ||
         Number(h.host.split(':')[1])>65535 ||
-        (!key && h.host!==host) ||
+        (strictHost && h.host!==host) ||
         (h.origin && h.origin!=='http://'+h.host) ||
         (h['sec-fetch-site'] && !['same-origin','none'].includes(h['sec-fetch-site'])) ||
         h['x-forwarded-host'] || h.forwarded) return send(403);
@@ -100,7 +117,8 @@ export function preview({reportFile='state/demo/overview.json',keyFile}={}) {
     if(req.url==='/api/overview') {
       if(!authorized(key,h['x-stardust-preview']))return send(401);
       let body;
-      try{body=current();}catch{return send(503);}
+      try{body=await current();}catch(error){return send(error?.code==='PREVIEW_DENIED'?401:503);}
+      if(res.destroyed)return;
       return send(200,body,'application/json; charset=utf-8');
     }
     const file=assets.get(req.url==='/'?'/index.html':req.url);
