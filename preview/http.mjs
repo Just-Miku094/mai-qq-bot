@@ -1,0 +1,79 @@
+import { createServer } from 'node:http';
+import { readFileSync, lstatSync } from 'node:fs';
+import { readSecret, authorized } from './ticket.mjs';
+import { pathToFileURL } from 'node:url';
+import { decodeReport, MAX_REPORT } from './shape.mjs';
+
+const types={
+  'index.html':'text/html; charset=utf-8',
+  'scene.js':'text/javascript; charset=utf-8',
+  'console.js':'text/javascript; charset=utf-8',
+  'theme.css':'text/css; charset=utf-8'
+};
+const headers={
+  'X-Content-Type-Options':'nosniff',
+  'X-Frame-Options':'DENY',
+  'Cross-Origin-Opener-Policy':'same-origin',
+  'Cross-Origin-Resource-Policy':'same-origin',
+  'Permissions-Policy':'camera=(), microphone=(), geolocation=(), payment=()',
+  'Referrer-Policy':'no-referrer',
+  'Cache-Control':'private, no-store',
+  'Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; worker-src 'none'"
+};
+function secureRead(file, limit, restricted) {
+  const meta=lstatSync(file);
+  if(!meta.isFile() || meta.size>limit || (restricted && process.platform!=='win32' && (meta.mode&0o077)))
+    throw new Error('Invalid preview input permissions');
+  return readFileSync(file);
+}
+export function preview({reportFile='state/demo/overview.json',keyFile}={}) {
+  const report=decodeReport(secureRead(reportFile,MAX_REPORT,true));
+  const key=keyFile?readSecret(keyFile):'';
+  if((!report.demo||keyFile)&&!/^[0-9a-f]{64}$/.test(key))throw new Error('A local preview key is required');
+  const summary=Buffer.from(JSON.stringify(report));
+  const assets=new Map(Object.entries(types).map(([file,type])=>['/'+file,{body:secureRead(new URL(file,import.meta.url),512*1024,false),type}]));
+  const server=createServer({headersTimeout:5000,requestTimeout:8000,maxHeaderSize:8192},(req,res)=>{
+    function send(status,body=Buffer.alloc(0),type='text/plain; charset=utf-8') {
+      res.writeHead(status,{...headers,'Content-Type':type,'Content-Length':body.length,...(status===405?{Allow:'GET, HEAD'}:{})});
+      res.end(req.method==='HEAD'?undefined:body);
+    }
+    const h=req.headers;
+    const host='127.0.0.1:'+req.socket.localPort;
+    if(!['127.0.0.1','::ffff:127.0.0.1'].includes(req.socket.remoteAddress) ||
+        !/^127\.0\.0\.1:[1-9]\d{0,4}$/.test(h.host||'') ||
+        Number(h.host.split(':')[1])>65535 ||
+        (!key && h.host!==host) ||
+        (h.origin && h.origin!=='http://'+h.host) ||
+        (h['sec-fetch-site'] && !['same-origin','none'].includes(h['sec-fetch-site'])) ||
+        h['x-forwarded-host'] || h.forwarded) return send(403);
+    if(!['GET','HEAD'].includes(req.method))return send(405);
+    if(h['transfer-encoding'] || Number(h['content-length']||0)!==0)return send(400);
+    if(req.url==='/api/overview') {
+      if(!authorized(key,h['x-stardust-preview']))return send(401);
+      return send(200,summary,'application/json; charset=utf-8');
+    }
+    const file=assets.get(req.url==='/'?'/index.html':req.url);
+    if(!file)return send(404);
+    return send(200,file.body,file.type);
+  });
+  server.maxConnections=40;
+  server.maxRequestsPerSocket=48;
+  server.keepAliveTimeout=4000;
+  return server;
+}
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
+  const {STARDUST_REPORT:reportFile,STARDUST_KEY_FILE:keyFile,STARDUST_PORT='3202'}=process.env;
+  try {
+    const port=Number(STARDUST_PORT);
+    if(!Number.isInteger(port)||port<1024||port>65535)throw new Error();
+    const app=preview({reportFile,keyFile});
+    app.on('error',()=>{console.error('Preview socket unavailable.');process.exitCode=1;});
+    app.listen(port,'127.0.0.1',()=>console.log('Stardust · read-only · http://127.0.0.1:'+port+'/'));
+    const stop=()=>app.close();
+    process.once('SIGINT',stop);
+    process.once('SIGTERM',stop);
+  }catch{
+    console.error('Preview unavailable. Use npm run demo for a local sample, or check the private snapshot and key.');
+    process.exitCode=1;
+  }
+}

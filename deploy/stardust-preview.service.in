@@ -1,0 +1,27 @@
+[Unit]
+Description=Stardust read-only preview
+After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=simple
+WorkingDirectory=@BASE@/preview
+ExecStart=/usr/bin/env -i STARDUST_PORT=@PORT@ STARDUST_REPORT=@BASE@/preview/overview.json STARDUST_KEY_FILE=@BASE@/preview/preview.key @BASE@/runtime/bin/node --no-addons --disable-proto=throw --disallow-code-generation-from-strings --permission --allow-fs-read=@BASE@/preview/site --allow-fs-read=@BASE@/preview/overview.json --allow-fs-read=@BASE@/preview/preview.key @BASE@/preview/site/http.mjs
+UMask=0077
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=~connect
+MemoryMax=192M
+TasksMax=32
+LimitCORE=0
+TimeoutStopSec=10
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

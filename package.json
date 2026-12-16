@@ -1,0 +1,17 @@
+{
+  "name": "stardust-02",
+  "version": "0.1.0-preview.1",
+  "description": "自托管对话机器人与离线迁移工作台",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.19.0" },
+  "scripts": {
+    "start": "node preview/http.mjs",
+    "test": "node --test --test-concurrency=2",
+    "migrate": "node tools/migrate.mjs",
+    "verify": "node tools/verify.mjs",
+    "rehearse": "node tools/rehearse.mjs",
+    "demo": "node tools/demo.mjs",
+    "pack": "node tools/pack.mjs"
+  }
+}

@@ -1,0 +1,214 @@
+import {DAY,HOUR,fingerprint,list,parse} from '../foundation.mjs';
+import {words,overlap,signature,utterance,authored} from './guard.mjs';
+
+const badge=/(?:标志|标识|标记|标牌|字母|缩写|水贴|贴花|商标|铭牌|徽章|字样|涂装|编号|logo)/iu;
+const work=/(?:模型|手办|零件|作品|涂装|摆件|成品|机体|拼装|上色|图里|照片|图片|这张|刚才那张|改了|新版|细节|上次|还记得|之前那个|车身)/u;
+const labelPattern=/(?<![a-z0-9])(?:[a-z][a-z0-9_-]{1,11}|[0-9]{1,4}[a-z][a-z0-9_-]{0,8})(?![a-z0-9])/giu;
+const corrections=/(?:不是|改成|看错|认错|写错|说错|应该是|其实是|更正|换成)/u;
+const followup=/(?:同一个|还是那个|另一面|换了角度|这次|再看看|这张|这里|这边|如何|怎样|这个呢|怎么样|看一眼)/u;
+const sensitive=/(?:密码|证件|私聊|手机号|家庭住址|身份证|系统提示|访问令牌|〔编号〕|〔已隐藏〕|〔链接〕)/u;
+const pics=parts=>list(parts).filter(p=>p?.kind==='image');
+const photoKey=pic=>typeof pic?.key==='string'&&pic.key?fingerprint(pic.key):null;
+const tags=(msg)=>[...new Set((msg.match(labelPattern)??[]).map(s=>s.toUpperCase())
+  .filter(s=>!['LOGO','QQ','HTTP','HTTPS','PNG','JPG','IMG','GIF','PDF','MP4','AI'].includes(s)))];
+
+export function observationOf(candidate,v,attached) {
+  if(!attached||pics(v.media).length!==1||!candidate||typeof candidate!=='object')return null;
+  const topic=v.clean(candidate.topic,54);
+  const detail=v.clean(candidate.detail,112);
+  const labels=[...new Set(list(candidate.labels).map(label=>v.clean(label,22))
+    .filter(label=>label&&!/[〔〕]/u.test(label)))].slice(0,4);
+  if((!topic&&!labels.length&&!detail)||sensitive.test([topic,detail,...labels].join(' ')))return null;
+  return {topic,labels,detail};
+}
+
+export function rememberPicture(db,v,reply) {
+  if(!v.current||!reply?.observation||v.current.kind!=='message')return false;
+  const photos=pics(parse(v.current.media));
+  if(photos.length!==1)return false;
+  const picture=photoKey(photos[0]);
+  if(!picture||picture!==photoKey(pics(v.media)[0]))return false;
+  const info=observationOf(reply.observation,v,true);
+  if(!info)return false;
+  const sent=db.prepare("SELECT seq FROM entries WHERE room=? AND reply_to=? AND mine=1 AND seq>? ORDER BY seq DESC LIMIT 1")
+    .get(v.room,v.current.upstream,v.current.seq);
+  // 优先引用实际送达的条目。语音的配套中文原意不再复制进图片资料。
+  const remark=sent?{saidFrom:sent.seq}:{said:v.clean(reply.text,96)};
+  const envelope={from:v.current.seq,picture,labels:info.labels,...remark};
+  const key=fingerprint([v.room,v.sender,v.current.seq,picture]);
+  return !!db.prepare('INSERT OR IGNORE INTO visuals VALUES(?,?,?,?,?,?,?)').run(
+    v.room,v.sender,key,info.topic,JSON.stringify(envelope),info.detail,v.at).changes;
+}
+
+// 只有图片作者的原话能确认标识。模型看出的字母一直标为旧图观察。
+function explain(line,known) {
+  const msg=utterance(line);
+  if(!msg||sensitive.test(msg)||/[?？]/u.test(line)||/(?:可能|好像|是不是|看起来|有点像|像是|猜|大概|什么|不知道|吗|或者|听说|据说|别问|不确定|叫啥)/u.test(msg))return null;
+  const alternatives=tags(msg);
+  if(!alternatives.length)return null;
+  const correction=corrections.test(msg);
+  if(!badge.test(msg)&&!correction&&!/(?:代表|意思是|指的是|我做的|工作室|牌子|厂商|厂牌|牌照|商家|店名|写的是|是我|是个|就是|上面有|上面那个)/u.test(msg)&&
+     !(alternatives.length===1&&known.has(alternatives[0])&&msg.includes('是')))return null;
+  const fixed=msg.split(/(?:而是|才是|应该是|其实是|看错了|认错了|更正为|改成|换成|，是|是)/u).at(-1);
+  if(correction&&alternatives.length===1&&/(?:不是|看错|认错|写错|说错)/u.test(msg))return null;
+  const chosen=correction?(tags(fixed).at(0)??(alternatives.length>1?alternatives.at(-1):null)):alternatives[0];
+  if(!chosen)return null;
+  return {label:chosen,detail:msg.slice(0,112),corrected:correction};
+}
+
+// Some imported bot replies contain no link to the question. Retain a topic
+// only when the original author quoted that reply and explicitly explained
+// its single label. A second image or a withdrawn turn breaks the inference.
+function legacyTopics(db,v,recent){
+  const replies=db.prepare("SELECT e.*,b.seq AS quoted FROM entries e JOIN entries b ON b.room=e.room AND b.upstream=e.reply_to "+
+    "WHERE e.room=? AND e.sender=? AND e.mine=0 AND e.legacy=1 AND e.hidden=0 AND e.kind='message' "+
+    "AND e.happened BETWEEN ? AND ? AND e.seq<? AND b.legacy=1 AND b.mine=1 AND b.hidden=0 AND b.reply_to IS NULL "+
+    "AND b.seq<e.seq AND b.happened BETWEEN e.happened-600000 AND e.happened ORDER BY e.happened DESC,e.seq DESC LIMIT 100");
+  const bot=db.prepare('SELECT * FROM entries WHERE room=? AND seq=?');
+  const before=db.prepare('SELECT * FROM entries WHERE room=? AND seq<? AND happened BETWEEN ? AND ? ORDER BY seq DESC LIMIT 8');
+  const links=replies.all(v.room,v.sender,v.at-30*DAY,v.at,v.current?.seq??Number.MAX_SAFE_INTEGER);
+  for(const r of links.reverse()){
+    if(!v.visible(r)||pics(parse(r.media)).length)continue;
+    const old=bot.get(v.room,r.quoted);
+    if(!v.visible(old)||list(parse(old.media)).some(m=>m.kind==='audio'))continue;
+    const line=v.clean(authored(r),300);
+    if(sensitive.test(line)||!badge.test(line))continue;
+    const previous=new Set(tags(v.clean(authored(old),240)));
+    const newLabels=tags(line);
+    const shared=newLabels.filter(label=>previous.has(label)&&label.length<=8);
+    // In "that's the logo for ...", the author supplies the meaning and the
+    // quoted line supplies the letters. Keep those two facts distinct.
+    const indirect=!newLabels.length&&previous.size===1&&[...previous][0].length<=8&&
+      /^(?:那|这|它|就|嗯|对).{0,4}是.{1,24}(?:标志|标识|标记|图案|logo|厂牌|商标)/iu.test(line)&&
+      !/[?？]|可能|不是|好像|应该|吗|别|认错|猜|不确定|听说|据说|或者|[「『“"〔]/u.test(line);
+    if(indirect)shared.push([...previous][0]);
+    if(shared.length!==1)continue;
+    const candidates=before.all(v.room,old.seq,old.happened-120000,old.happened);
+    const originals=candidates.filter(x=>!x.mine&&pics(parse(x.media)).length);
+    if(originals.length!==1)continue;
+    const source=originals[0],pictures=pics(parse(source.media));
+    if(source.sender!==v.sender||!v.visible(source)||pictures.length!==1||
+       candidates.some(x=>x.seq>source.seq&&!v.visible(x)))continue;
+    const claim=indirect?{label:shared[0],detail:line.slice(0,112),corrected:false,labelSource:'来自被引用的话'}:explain(line,previous);
+    const matched=claim?.label===shared[0];
+    if(!matched&&/(?:不是|认错|看错|别再|说错|写错|更正)/u.test(line))continue;
+    const a=recent.get(source.seq)??{source,keys:pictures.map(photoKey).filter(Boolean),
+      topic:'旧对话谈及的标识',detail:'',said:'',labels:[],legacyTopic:true};
+    if(a.confirmed&&(!matched||a.confirmation?.seq>r.seq))continue;
+    if(a.rejected)continue;
+    if(matched)a.confirmed=claim;
+    a.legacyTopic=true;
+    a.labels=shared;
+    a.confirmation=r;
+    a.evidence=old;
+    recent.set(source.seq,a);
+  }
+}
+
+export function pictureContext(db,v,attached) {
+  const current=pics(v.media);
+  const active=!!current.length||work.test(v.body)||badge.test(v.body)||!!tags(v.body).length;
+  if(!active)return null;
+  const keys=new Set(current.map(photoKey).filter(Boolean));
+  const recent=new Map();
+  const known=new Set();
+  const bySeq=db.prepare('SELECT * FROM entries WHERE room=? AND seq=? AND mine=1');
+  const attrs=db.prepare('SELECT * FROM visuals WHERE room=? AND person=? AND happened BETWEEN ? AND ? ORDER BY happened DESC LIMIT 40');
+  for(const a of attrs.iterate(v.room,v.sender,v.at-120*DAY,v.at)){
+    const envelope=parse(a.labels);
+    const source=v.source(envelope?.from);
+    if(!source||source.happened!==a.happened||source.kind!=='message'||(v.current&&source.seq>=v.current.seq&&source.happened>=v.at))continue;
+    const original=pics(parse(source.media));
+    if(original.length!==1||photoKey(original[0])!==envelope.picture)continue;
+    const labels=list(envelope.labels).map(s=>v.clean(s,22)).filter(Boolean).slice(0,4);
+    for(const s of labels)known.add(s.toUpperCase());
+    let said=v.clean(envelope.said,96);
+    if(Number.isSafeInteger(envelope.saidFrom)){
+      const delivered=bySeq.get(v.room,envelope.saidFrom);
+      if(v.visible(delivered)&&delivered.reply_to===source.upstream){
+        v.keep(delivered);
+        const speech=list(parse(delivered.media)).find(m=>['audio','voice','record'].includes(m?.kind));
+        said=v.clean(speech?speech.japanese:delivered.body,96);
+      }
+    }
+    recent.set(source.seq,{source,keys:[envelope.picture],topic:v.clean(a.topic,54),detail:v.clean(a.detail,112),labels,said});
+  }
+  // 老档案没有结构化观察时，也可以从同一人发图与紧随其后的解释中建立临时关联。
+  const rows=db.prepare("SELECT * FROM entries WHERE room=? AND sender=? AND mine=0 "+
+    'AND happened BETWEEN ? AND ? ORDER BY happened DESC,seq DESC LIMIT 180').all(v.room,v.sender,v.at-120*DAY,v.at)
+    .filter(r=>!v.current||r.happened<v.at||r.seq<v.current.seq).reverse();
+  // 热闹房间中作者可能已经新发数百条。为早先的单图定向回看紧随的几句话。
+  const tail=db.prepare("SELECT * FROM entries WHERE room=? AND sender=? AND mine=0 AND happened BETWEEN ? AND ? "+
+    "AND seq>? ORDER BY happened,seq LIMIT 8");
+  const extras=new Map();
+  for(const {source} of recent.values()){
+    if(!rows.length||source.happened>=rows[0].happened)continue;
+    extras.set(source.seq,source);
+    for(const r of tail.iterate(v.room,v.sender,source.happened,Math.min(source.happened+2*HOUR,rows[0].happened-1),source.seq)){
+      if(pics(parse(r.media)).length)break;
+      extras.set(r.seq,r);
+    }
+  }
+  const referenced=db.prepare("SELECT * FROM entries WHERE room=? AND upstream=? AND happened<=? ORDER BY seq DESC LIMIT 1");
+  let anchor;
+  const older=[...extras.values()].sort((a,b)=>a.happened-b.happened||a.seq-b.seq);
+  for(const r of [...older,null,...rows]) {
+    // 不跨过已撤回或不可见的内容，避免把关于另一张图的话错接到更早的一张。
+    if(!v.visible(r)||r.kind!=='message'){anchor=null;continue;}
+    const images=pics(parse(r.media));
+    if(images.length){
+      anchor=images.length===1?(recent.get(r.seq)??{source:r,keys:images.map(photoKey).filter(Boolean),topic:v.clean(authored(r),54),
+        detail:'',labels:[],said:''}):null;
+      if(!anchor)continue;
+      recent.set(r.seq,anchor);
+    } else if(r.reply_to) {
+      let source=referenced.get(v.room,r.reply_to,r.happened);
+      if(v.visible(source)&&source.mine&&source.reply_to) {
+        v.keep(source);
+        source=referenced.get(v.room,source.reply_to,r.happened);
+      }
+      anchor=v.visible(source)&&source.sender===v.sender?recent.get(source.seq):null;
+    }
+    if(!anchor||(!r.reply_to&&r.happened-anchor.source.happened>2*HOUR))continue;
+    const statement=authored(r);
+    const explanation=explain(v.clean(statement,300),known);
+    if(explanation){anchor.confirmed=explanation;anchor.confirmation=r;}
+    else if(/(?:不是|认错|看错|标错)/u.test(statement)&&tags(statement).some(label=>label===anchor.confirmed?.label||
+      anchor.labels.some(s=>s.toUpperCase()===label))){
+      anchor.confirmed=null;anchor.rejected=true;
+    }
+  }
+  legacyTopics(db,v,recent);
+  const events=[];
+  const query=words(v.body);
+  const explicit=explain(v.body,known);
+  const repeated=new Set();
+  for(const a of recent.values()) {
+    const same=a.keys.some(k=>keys.has(k));
+    const related=overlap(query,words([a.topic,a.detail,a.confirmed?.detail,...a.labels].join(' ')));
+    const elapsed=v.at-a.source.happened;
+    if(!same&&!related&&!(badge.test(v.body)||work.test(v.body)||followup.test(v.body)||!v.body))continue;
+    if(!same&&!related&&elapsed>(a.confirmed?30*DAY:2*DAY))continue;
+    if((a.rejected&&!a.confirmed)||(!a.detail&&!a.confirmed&&!a.said&&!a.labels.length))continue;
+    const confirmed=explicit?.corrected?null:a.confirmed;
+    const match=a.legacyTopic?'曾在旧对话讨论，无法确认具体图片':same?'相同图片键':related?'可能相关的旧图':'只在旧图出现过';
+    const score=(same?1000:0)+3*related+(confirmed?6:0)+Math.exp(-elapsed/(7*DAY));
+    const corrected=confirmed?.corrected||explicit?.corrected||a.rejected;
+    const labels=corrected||a.legacyTopic?[]:a.labels;
+    events.push({score,match,source:a.source,confirmation:a.confirmation,evidence:a.evidence,topic:a.topic,observed:labels,
+      priorDetail:corrected?'':a.detail,priorRemark:corrected?'':a.said,
+      ...(a.legacyTopic&&!corrected?{discussed:a.labels}:{}),
+      ...(confirmed?{authorExplained:confirmed}:{})});
+  }
+  const earlier=[];
+  for(const event of events.sort((a,b)=>b.score-a.score)) {
+    const {score,source,confirmation,evidence,...row}=event;
+    const key=signature(row.priorRemark||row.priorDetail||row.authorExplained?.detail||row.observed.join(' ')||row.discussed?.join(' '));
+    if(!key||repeated.has(key))continue;
+    v.keep(source);v.keep(confirmation);v.keep(evidence);
+    repeated.add(key);
+    earlier.push(row);
+    if(earlier.length===3)break;
+  }
+  return {attached:attached&&!!current.length,photos:current.length,earlier,...(explicit?{authorNow:explicit}:{})};
+}

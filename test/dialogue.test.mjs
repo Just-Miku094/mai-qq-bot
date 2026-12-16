@@ -1,0 +1,505 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {open,setProperty} from '../src/storage.mjs';
+import {DAY,HOUR,atomic,digest} from '../src/foundation.mjs';
+import {contextFor,contextCurrent,sanitizeReply,recordPreference,rememberTurn} from '../src/dialogue/index.mjs';
+import {importStickerBytes} from '../src/library.mjs';
+import {refreshSearch,findNotes,revise,restoreNote} from '../src/search.mjs';
+
+// 纯协议样例，全部在内存中完成，不创建模型客户端。
+const room='group:10000001',other='group:10000002',dm='private:90000001';
+const sender='90000001',neighbor='90000002',bot='90000003';
+const epoch=Date.UTC(2026,0,1);
+const image=key=>({kind:'image',key});
+const audio=japanese=>({kind:'audio',japanese});
+const NONE={text:'',japanese:'',sticker:'',observation:null};
+
+function sample(t) {
+  const db=open(':memory:',{create:true});
+  t.after(()=>db.close());
+  let n=0;
+  const stamp={owner:sender,name:'02',speech:true,groupAllow:['10000001','10000002']};
+  setProperty(db,'policy',stamp);
+  setProperty(db,'persona',{role:'喜欢看海，主人是测试松。',rules:'多听细节，私信里叫主人。'});
+  for(const key of [room,other,dm])db.prepare('INSERT INTO rooms VALUES(?,?)').run(key,key.split(':')[0]);
+  function add(body,opts={}) {
+    n++;
+    const now=epoch+n*1000;
+    const event={at:now,room,sender,body,mine:false,kind:'message',media:[],key:'e-'+n,
+      upstream:String(80000000+n),mention:false,direct:false,replyTo:null,...opts};
+    db.prepare('INSERT INTO entries VALUES(?,?,?,?,?,?,?,?,?,?,?,0)').run(event.room,n,event.upstream,event.at,
+      event.mine?bot:event.sender,+event.mine,event.kind,event.body,JSON.stringify(event.media),event.replyTo,+!!event.hidden);
+    return event;
+  }
+  function prior(key,body,opts={}) {
+    const row={room,person:sender,category:'fact',created:epoch,updated:epoch,state:'active',expires:0,
+      origin:'memory',tags:'[]',topic:'',...opts};
+    db.prepare('INSERT INTO notes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)').run(key,row.room,row.person,row.category,row.topic,body,
+      row.tags,row.created,row.updated,row.expires,row.state,0.9,row.origin);
+  }
+  const context=(event,extra={})=>contextFor(db,event,{now:event.at,canSpeak:true,...extra});
+  const input=(event,extra)=>JSON.parse(context(event,extra).input);
+  const hide=event=>db.prepare("UPDATE entries SET hidden=1,body='',media='[]',reply_to=NULL WHERE room=? AND upstream=?")
+    .run(event.room,event.upstream);
+  const send=(event,payload,opts)=>{
+    const ctx=context(event,opts);
+    const clean=sanitizeReply(payload,ctx,{event});
+    return {ctx,clean,writes:rememberTurn(db,event,clean,{now:event.at})};
+  };
+  return {db,add,prior,context,input,hide,send,stamp};
+}
+
+test('只有发图者本人引用缺失上游编号的旧回复并明确说明，才找回历史标识和解释',t=>{
+  const {db,add,input,context,hide}=sample(t);
+  const picture=add('',{media:[image('prior')]});
+  const response=add('边上写着 RH，这是工作室的标识吗？',{mine:true});
+  add('',{sender:neighbor,media:[image('other')]});
+  add('RH 这个标识是我画的，代表海风。',{replyTo:response.upstream});
+  db.exec('UPDATE entries SET legacy=1');
+  for(let i=0;i<234;i++)add('附近的话题');
+  const e=add('我这模型换个角度。');
+  const ctx=context(e);
+  const prev=JSON.parse(ctx.input).images.earlier;
+  assert.equal(prev[0].authorExplained.label,'RH');
+  assert.match(prev[0].match,/无法确认/);
+  assert.equal(sanitizeReply({text:'那个RH又是哪个工作室？'},ctx,{event:e}).text,'');
+  const changed=add('这个模型和之前有什么变化？');
+  assert.equal(sanitizeReply({text:'RH是哪家的标识？'},context(changed),{event:changed}).text,'');
+  assert.equal(sanitizeReply({text:'侧面的颜色更深一点。'},ctx,{event:e}).text,'侧面的颜色更深一点。');
+  assert.equal(input(add('之前的模型',{room:other})).images.earlier.length,0);
+  assert.equal(input(add('之前的模型',{sender:neighbor})).images.earlier.length,0);
+  hide(picture);
+  assert.equal(contextCurrent(ctx),false);
+  assert.equal(input(add('之前的模型')).images.earlier.length,0);
+});
+test('小屋仅在相关对话中投影生活状态，无样本时不声称实时天气',t=>{
+  const {db,add,input}=sample(t);
+  setProperty(db,'cabin',{activity:'desk',energy:80,mood:75,cleanliness:80,hunger:40,at:epoch,paused:false});
+  assert.equal(input(add('这个配色好看吗？')).cabin,null);
+  const cabin=input(add('你那边天气怎样？')).cabin;
+  assert.equal(cabin.place,'江之岛');
+  assert.equal(cabin.weather,null);
+  assert.ok(!Object.hasOwn(cabin,'at')&&!Object.hasOwn(cabin,'energy'));
+  assert.equal(db.prepare('SELECT count(*) AS n FROM service_notes').get().n,0);
+});
+test('旧回复缺失图片编号时，不混用另一位群友的作品、多个图片或疑问句',t=>{
+  for(const variant of ['other','two','question','wrong','removed']){
+    const {db,add,input,hide}=sample(t);
+    add('',{sender:variant==='other'?neighbor:sender,media:[image('prior')]});
+    if(variant==='two')add('',{media:[image('second')]});
+    const old=add('看见边上的 BB 标识。',{mine:true});
+    const echo=add(variant==='question'?'BB 这个标识是哪里来的？':variant==='wrong'?'GG 是厂牌标识':'BB 这个标识是海风。',{replyTo:old.upstream});
+    db.exec('UPDATE entries SET legacy=1');
+    if(variant==='removed')hide(echo);
+    const earlier=input(add('上次的模型呢')).images.earlier;
+    if(variant==='question')assert.equal(earlier[0]?.authorExplained,undefined);
+    else assert.deepEqual(earlier,[],variant);
+  }
+});
+test('迁入的内嵌引用分离说话者，能理解省略字母的解释，原文不冒充本人的确认',t=>{
+  for(const variant of ['explain','words','ambiguous','different','question','recalled']){
+    const {db,add,context,hide}=sample(t);
+    add('',{media:[image('side')]});
+    const old=add(variant==='ambiguous'?'写着 RH 还是 BX？':'上面是不是写着 RH？',{mine:true});
+    const source=variant==='different'?'91234777':old.upstream;
+    const head='[引用#'+source+'|我:RH 标志来自海鸥画室]@Sea Light(示例) ';
+    const content=variant==='words'?'我想说说别的':variant==='question'?'那是画室的标志吗？':'那是海鸥画室的标志';
+    const e=add(head+content,{replyTo:old.upstream});
+    db.exec('UPDATE entries SET legacy=1');
+    const fresh=add('上次那个模型还记得吗？');
+    const ctx=context(fresh);
+    assert.doesNotMatch(ctx.input,/Sea Light|来自海鸥画室|引用#/u);
+    const earlier=JSON.parse(ctx.input).images.earlier;
+    if(variant==='explain'||variant==='recalled'){
+      const info=earlier[0].authorExplained;
+      assert.equal(info.label,'RH');
+      assert.equal(info.detail,content);
+      assert.equal(info.labelSource,'来自被引用的话');
+      assert.deepEqual(earlier[0].observed,[]);
+      if(variant==='recalled'){
+        hide(e);
+        assert.equal(contextCurrent(ctx),false);
+        assert.equal(JSON.parse(context(add('模型怎么样')).input).images.earlier.length,0);
+      }
+    }else assert.deepEqual(earlier,[],variant);
+  }
+});
+
+test('同场归因、群昵称、引用隔离与私聊称呼，原始标识不进入模型',t=>{
+  const {db,add,context}=sample(t);
+  db.prepare('INSERT INTO names VALUES(?,?,?,?)').run(dm,sender,'测试松',epoch);
+  add('私人计划〔测试〕',{room:dm});
+  const far=add('另一个会话原文',{room:other});
+  add('这个群的接话',{sender:neighbor});
+  const e=add('测试松，QQ: 12345678 你怎么看？https://example.invalid/p?secret=value',{replyTo:far.upstream});
+  const ctx=context(e);
+  const prompt=JSON.stringify(ctx);
+  assert.doesNotMatch(prompt,/私人计划|另一个会话|测试松|主人|12345678|9000000|8000000|1000000|example|secret/);
+  assert.match(prompt,/测试|接话/);
+  assert.equal(JSON.parse(ctx.input).quote,null);
+  assert.equal(sanitizeReply({text:'主人，听你说。'},ctx,{event:e}).text,'某人，听你说。');
+  assert.equal(sanitizeReply({text:'好哇，妈妈！'},ctx,{event:e}).text,'好哇，某人！');
+  assert.equal(sanitizeReply({text:'我妈妈的花'},ctx).text,'我妈妈的花');
+  const own=add('在吗',{room:dm,direct:true});
+  assert.match(context(own).system,/主人/);
+  assert.equal(sanitizeReply({text:'主人回来啦'},context(own)).text,'主人回来啦');
+  const forged={...own,sender:neighbor};
+  assert.equal(context(forged).skip,true);
+  assert.deepEqual(sanitizeReply({text:'不应发出'},ctx,{event:forged}),NONE);
+});
+
+test('发言者或房间不匹配、被拒绝、无效时间及已撤回事件直接跳过',t=>{
+  const {add,context,hide,stamp}=sample(t);
+  const event=add('测试事件');
+  for(const opts of [{room:'room:123'},{at:-1},{mine:true},{hidden:true},{sender:neighbor},{kind:'recalled'}]){
+    assert.equal(context({...event,...opts}).skip,true);
+  }
+  assert.equal(context(event,{policy:{...stamp,blocked:[sender]}}).skip,true);
+  hide(event);
+  assert.equal(context(event).skip,true);
+});
+
+test('明示排除、撤回和过期内容不出现在引用、上下文、记忆和回译里',t=>{
+  const {db,add,prior,hide,input}=sample(t);
+  const cut=add('已排除的秘密');
+  db.prepare('INSERT INTO exclusions VALUES(?,?)').run(cut.at-1,cut.at);
+  const ask=add('撤回的提问');
+  const voice=add('已撤回提问的答复',{mine:true,replyTo:ask.upstream,media:[audio('秘密だよ')]});
+  hide(ask);
+  prior('current','蓝色风铃信息',{expires:0});
+  prior('x1','蓝色风铃过期',{expires:epoch+10});
+  prior('x2','蓝色风铃封存',{state:'archive'});
+  prior('x3','蓝色风铃复核',{state:'review'});
+  prior('x4','蓝色风铃窗口',{updated:cut.at});
+  prior('x5','蓝色风铃跨群',{room:other});
+  prior('x6','蓝色风铃他人',{person:neighbor});
+  prior('x7','蓝色风铃群友偏好',{category:'preference',person:''});
+  prior('x8','蓝色风铃共同参与项目',{category:'project',person:''});
+  const body=input(add('蓝色风铃，听不懂，翻译一下',{replyTo:voice.upstream}));
+  const data=JSON.stringify(body);
+  assert.doesNotMatch(data,/秘密|撤回|过期|封存|复核|窗口|跨群|他人|群友偏好/);
+  assert.match(data,/蓝色风铃信息/);
+  assert.match(data,/共同参与项目/);
+  assert.equal(body.quote,null);
+  assert.equal(body.voice,null);
+});
+
+test('工具不替用户发话，声线偏好只从本人新正文的明确持久声明产生',t=>{
+  const {db,add,context,hide}=sample(t);
+  for(const line of ['朋友说“以后只要文字”','> 以后只要文字','他说以后只要文字','今天别发语音','语音怎么设置','如果我喜欢语音','以后我朋友想听语音']) {
+    assert.equal(recordPreference(db,add(line)),null,line);
+  }
+  const wish=add('以后给我只发文字');
+  assert.equal(recordPreference(db,wish),'text');
+  assert.equal(recordPreference(db,wish),null);
+  assert.equal(context(add('哄哄我')).canSpeak,false);
+  assert.equal(context(add('我今天想听你发语音')).canSpeak,true);
+  assert.equal(context(add('哦',{sender:neighbor})).preference,'neutral');
+  assert.equal(context(add('哦',{room:other})).preference,'neutral');
+  const change=add('我比较喜欢语音');
+  assert.equal(recordPreference(db,change),'voice');
+  assert.equal(recordPreference(db,wish),null);
+  assert.equal(context(add('说说看')).preference,'voice');
+  hide(change);
+  assert.equal(context(add('嗨')).preference,'neutral');
+  assert.equal(recordPreference(db,add('以后文字和语音都可以')),'neutral');
+});
+
+test('邀请、撒娇、引用、咨询与禁用冷却分离，日语字段必须可读',t=>{
+  const {add,context}=sample(t);
+  const old=add('想听语音');
+  for(const [line,action] of [
+    ['发个语音吧','request'],['想听你说晚安','request'],['撒个娇嘛','playful'],['哄哄我','playful'],
+    ['别用语音，发文字','avoid'],['语音设置在哪里？','avoid'],['他让我发条语音','neutral'],
+    ['“发条语音吧”这不是在说我','neutral'],['帮我看看','neutral']
+  ])assert.equal(context(add(line,{replyTo:old.upstream})).voiceIntent,action,line);
+  const event=add('给我发条语音吧');
+  const ctx=context(event);
+  const pair={text:'好呀',japanese:'いいよ。'};
+  assert.equal(sanitizeReply(pair,ctx).japanese,pair.japanese);
+  assert.equal(sanitizeReply(pair,context(event,{canSpeak:false})).japanese,'');
+  assert.equal(sanitizeReply(pair,context(add('给我发文字'))).japanese,'');
+  for(const jp of ['只有中文','hello いいよ','[笑声] ねえ','好呀，给你ね','<break/>ね']) {
+    assert.equal(sanitizeReply({...pair,japanese:jp},ctx).japanese,'',jp);
+  }
+});
+
+test('语音的中文原意只在同场有人追问时出现，翻译不合成第二次',t=>{
+  const {add,context,input}=sample(t);
+  const ask=add('来一句');
+  const voice=add('明天一起看海',{mine:true,replyTo:ask.upstream,media:[audio('明日、一緒に海を見よう。')]});
+  const unrelated=input(add('还有谁在？'));
+  assert.doesNotMatch(JSON.stringify(unrelated),/明天一起看海/);
+  const event=add('什么意思呀',{sender:neighbor,replyTo:voice.upstream});
+  const ctx=context(event);
+  assert.equal(ctx.voiceIntent,'translation');
+  assert.equal(ctx.canSpeak,false);
+  const clean=sanitizeReply({text:'错译',japanese:'別の言葉。',sticker:'s1'},ctx);
+  assert.equal(clean.text,'明天一起看海');
+  assert.equal(clean.japanese,'');
+  assert.equal(clean.sticker,'');
+  const away=add('听不懂日语',{room:other,replyTo:voice.upstream});
+  assert.equal(input(away).voice,null);
+});
+
+test('既有作品的作者解释与本轮可见性分离，阻止重复点评，保留追问',t=>{
+  const {db,add,context,input,hide,send}=sample(t);
+  const old=add('这是我的模型',{media:[image('a')]});
+  const desc={topic:'模型',labels:['VX'],detail:'旧图侧面有一条蓝边'};
+  const {clean,writes}=send(old,{text:'左边的蓝边很特别。',observation:desc},{hasImage:true});
+  assert.equal(writes.picture,true);
+  assert.equal(rememberTurn(db,old,clean).picture,false);
+  const explain=add('VX是我工作室的缩写');
+  const next=add('这次呢',{media:[image('b')]});
+  const ctx=context(next,{hasImage:true});
+  const photo=JSON.parse(ctx.input).images;
+  assert.equal(photo.attached,true);
+  assert.deepEqual(photo.earlier[0].observed,['VX']);
+  assert.equal(photo.earlier[0].authorExplained.label,'VX');
+  assert.match(photo.earlier[0].authorExplained.detail,/工作室/);
+  assert.notEqual(photo.earlier[0].match,'相同图片键');
+  assert.equal(sanitizeReply({text:'又看到VX的标志'},ctx).text,'');
+  assert.equal(sanitizeReply({text:'左边的蓝边很特别！'},ctx).text,'');
+  assert.equal(sanitizeReply({text:'这一面多了两个窗户'},ctx).text,'这一面多了两个窗户');
+  const invisible=context(next,{hasImage:false});
+  assert.equal(sanitizeReply({text:'测试',observation:desc},invisible).observation,null);
+  const again=add('上次那个标志是什么意思？',{media:[image('a')]});
+  assert.equal(input(again).images.earlier[0].match,'相同图片键');
+  assert.match(sanitizeReply({text:'VX是你工作室的缩写'},context(again)).text,/VX/);
+  for(const variant of [{room:other},{sender:neighbor}]) {
+    const stranger=input(add('模型',{...variant,media:[image('a')]}));
+    assert.equal(stranger.images.earlier.length,0);
+  }
+  hide(explain);
+  assert.equal(input(add('这个模型呢')).images.earlier[0].authorExplained,undefined);
+  hide(old);
+  assert.equal(input(add('那张模型呢')).images.earlier.length,0);
+});
+
+test('多图不误归因，前一版媒体可从作者解释恢复，模型不写入作者确认区',t=>{
+  const {add,input,send}=sample(t);
+  add('这个是我弄的',{media:[image('p')]});
+  add('上面那个牌子写的是AE7');
+  add('写错了，不是AE7，是RE8');
+  const grouped=add('两张模型照',{media:[image('p'),image('q')]});
+  const facts=input(grouped,{hasImage:true}).images;
+  assert.equal(facts.earlier[0].authorExplained.label,'RE8');
+  assert.equal(facts.earlier[0].authorExplained.corrected,true);
+  const {writes}=send(grouped,{text:'好看',observation:{topic:'这个',labels:['GH'],detail:''}},{hasImage:true});
+  assert.equal(writes.picture,false);
+});
+
+test('本人主动更正后只取最新版，可撤回和遗忘，写入与外层事务同时回滚',t=>{
+  const {db,add,send,hide,input}=sample(t);
+  const remember=body=>send(add(body),{text:'好呢'}).writes.note;
+  assert.ok(remember('记住我的模型名是风铃'));
+  assert.equal(input(add('模型名是什么')).memory[0].content,'风铃');
+  assert.ok(remember('更正我的模型名为霜河'));
+  assert.equal(input(add('模型名是什么')).memory[0].content,'霜河');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM revisions').get().n,1);
+  assert.throws(()=>atomic(db,()=>{
+    assert.ok(remember('更正我的模型名为晴空'));
+    throw new Error('abort');
+  }),/abort/);
+  assert.equal(input(add('模型名是什么')).memory[0].content,'霜河');
+  const update=add('更正我的模型名为流星');
+  assert.ok(send(update,{text:'记下了'}).writes.note);
+  hide(update);
+  assert.equal(input(add('模型名是什么')).memory.length,0);
+  assert.ok(remember('忘记我的模型名'));
+  assert.equal(input(add('模型名是什么')).memory.length,0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM revisions').get().n,0);
+  assert.equal(remember('记住我的密码是测试'),false);
+  assert.equal(remember('朋友说记住我的模型名是星点'),false);
+});
+
+test('表情代号只能映射当前候选且必须持有可用内容，隐藏立即失效',t=>{
+  const {db,add,context}=sample(t);
+  for(const key of ['sticker-A','sticker-B']) {
+    db.prepare('INSERT INTO stickers VALUES(?,?,?,?,0,0,0,?,0)').run(key,'external-only','开心','["高兴"]',epoch);
+  }
+  const bytes=Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),Buffer.alloc(20)]);
+  assert.equal(importStickerBytes(db,'sticker-A',{mimeType:'image/png',bytes}),true);
+  const event=add('我今天很开心');
+  const ctx=context(event);
+  assert.doesNotMatch(ctx.input,/external-only|sticker-A|sticker-B/);
+  assert.ok(!ctx.input.includes(digest(bytes)));
+  assert.equal(JSON.parse(ctx.input).stickers.length,1);
+  assert.equal(sanitizeReply({sticker:'s1'},ctx).sticker,'sticker-A');
+  for(const bad of ['sticker-A','sticker-B','s2','https://example.invalid'])assert.equal(sanitizeReply({sticker:bad},ctx).sticker,'');
+  db.exec("UPDATE stickers SET hidden=1 WHERE token='sticker-A'");
+  assert.equal(sanitizeReply({sticker:'s1'},ctx).sticker,'');
+});
+
+test('短句与标点变化不复读，引用及弱重述不影响发送意图',t=>{
+  const {add,context}=sample(t);
+  add('晚安',{mine:true});
+  const ctx=context(add('你好'));
+  assert.equal(sanitizeReply({text:'晚安！'},ctx).text,'');
+  assert.equal(sanitizeReply({text:'晚安啦'},ctx).text,'晚安啦');
+  assert.equal(sanitizeReply({text:'别急，别急，来看看。'},ctx).text,'别急，来看看。');
+});
+
+test('在只读连接内构造上下文，不捎带被拒的房间、其他私聊和隐私卡片',t=>{
+  const {db,add,context,stamp,prior}=sample(t);
+  db.prepare('INSERT INTO names VALUES(?,?,?,?)').run(dm,sender,'PineTest',epoch);
+  prior('sensitive','蓝边模型，私聊时说了真实地址');
+  const current=add('PineTest，蓝边模型呢');
+  const disallowed=add('拒绝的房间',{room:other});
+  const privateUser='private:'+neighbor;
+  db.prepare("INSERT INTO rooms VALUES(?,'private')").run(privateUser);
+  const uninvited=add('未授权私聊',{room:privateUser,sender:neighbor,direct:true});
+  db.exec('PRAGMA query_only=ON');
+  const ctx=context(current,{persona:{role:'你喜欢听海。私聊要叫特别的名字。',rules:'尊重本人。'}});
+  assert.match(ctx.system,/喜欢听海/);
+  assert.doesNotMatch(JSON.stringify(ctx),/pineTest|真实地址|特别的名字|未授权私聊/iu);
+  assert.equal(sanitizeReply({text:'PINEtest，你来啦'},ctx).text,'某人，你来啦');
+  assert.equal(sanitizeReply({text:'妈妈你回来了'},ctx).text,'某人你回来了');
+  assert.equal(context(disallowed,{policy:{...stamp,groupAllow:['10000001']}}).skip,true);
+  assert.equal(context(uninvited).skip,true);
+});
+
+test('模型等待中若原文、引用、图片解释或记忆失效，拒绝发送旧候选',t=>{
+  const {db,add,context,hide,prior}=sample(t);
+  const q=add('要看吗');
+  const c=context(add('好呀',{replyTo:q.upstream}));
+  assert.equal(contextCurrent(c),true);
+  assert.equal(contextCurrent({...c}),false);
+  hide(q);
+  assert.equal(contextCurrent(c),false);
+  assert.deepEqual(sanitizeReply({text:'引用回复'},c),NONE);
+  const old=add('测试模型',{media:[image('base')]});
+  const title=add('缩写标识是ZR4');
+  const fresh=context(add('这次呢',{media:[image('again')]}),{hasImage:true});
+  assert.match(fresh.input,/ZR4/);
+  db.prepare('INSERT INTO retractions VALUES(?,?,?)').run(room,title.upstream,title.at+2000);
+  assert.deepEqual(sanitizeReply({text:'我见过'},fresh),NONE);
+  hide(old);
+  prior('erase','风铃计划');
+  const staged=context(add('风铃计划'));
+  assert.equal(contextCurrent(staged),true);
+  db.exec("UPDATE notes SET state='archive' WHERE note='erase'");
+  assert.equal(contextCurrent(staged),false);
+  assert.deepEqual(sanitizeReply({text:'旧版本'},staged),NONE);
+  const latest=add('听得到吗');
+  const pending=context(latest);
+  db.prepare('INSERT INTO exclusions VALUES(?,?)').run(latest.at-1,latest.at);
+  assert.deepEqual(sanitizeReply({text:'准备发送'},pending),NONE);
+});
+
+test('同群不同作者的图像更正、转述和被撤回图片都不会污染本人的标识',t=>{
+  const {add,send,input,hide,context}=sample(t);
+  const first=add('侧面模型',{media:[image('one')]});
+  send(first,{text:'小小的双字母水贴。',observation:{topic:'侧面',labels:['JV'],detail:'看着像两枚字母'}},{hasImage:true});
+  const second=add('另一版',{media:[image('two')]});
+  add('那不是JV，应该是KY',{replyTo:first.upstream});
+  add('标识是UV',{replyTo:first.upstream,sender:neighbor});
+  const later=add('这个模型呢',{media:[image('one')]});
+  const ctx=context(later,{hasImage:true});
+  const past=JSON.parse(ctx.input).images.earlier;
+  assert.equal(past[0].authorExplained.label,'KY');
+  assert.deepEqual(past[0].observed,[]);
+  assert.doesNotMatch(ctx.input,/UV/);
+  assert.equal(sanitizeReply({text:'上面有KY的水贴啊'},ctx).text,'');
+  assert.equal(sanitizeReply({text:'这次车轮的间隙小了一点'},ctx).text,'这次车轮的间隙小了一点');
+  hide(second);
+  const lost=add('中间发了第三张',{media:[image('three')]});
+  hide(lost);
+  add('这是VR9厂牌');
+  const next=input(add('这边的细节',{media:[image('one')]}));
+  assert.doesNotMatch(JSON.stringify(next.images),/VR9/);
+});
+
+test('没有确认仍避免重复点评，明确追问可以回答，不把看错的标识当事实',t=>{
+  const {add,send,context,input}=sample(t);
+  const first=add('看看模型',{media:[image('blue')]});
+  send(first,{text:'车门位置像是有个GH',observation:{topic:'车门',labels:['GH'],detail:'白色印花'}},{hasImage:true});
+  const next=context(add('这张呢',{media:[image('blue2')]}),{hasImage:true});
+  assert.equal(sanitizeReply({text:'我又看到GH啦'},next).text,'');
+  const ask=context(add('上次看到的字母是什么'));
+  assert.equal(sanitizeReply({text:'好像看到GH'},ask).text,'好像看到GH');
+  add('认错了，不是GH',{replyTo:first.upstream});
+  assert.equal(input(add('之前的模型')).images.earlier.length,0);
+});
+
+test('翻译明确指向本轮内容时不用上一段语音，否定翻译和跨群引用都不泄漏中文',t=>{
+  const {add,context,input}=sample(t);
+  const voice=add('看海去吧',{mine:true,media:[audio('海を見に行こう。')]});
+  const plain=add('中文');
+  assert.equal(sanitizeReply({text:'另外一句话'},context(plain)).text,'看海去吧');
+  const inquiry=add('你刚才说了什么？');
+  assert.equal(input(inquiry).voice.chinese,'看海去吧');
+  const negative=add('不要翻译',{replyTo:voice.upstream});
+  assert.equal(input(negative).voice,null);
+  const different=add('帮我翻译这段英文 hello');
+  assert.equal(input(different).voice,null);
+  assert.equal(sanitizeReply({text:'你好'},context(different)).text,'你好');
+  assert.doesNotMatch(JSON.stringify(input(add('翻译一下',{room:other,replyTo:voice.upstream}))),/看海去吧/);
+});
+
+test('长会话定向找回作者标志解释，语音配套中文不能借图片记忆回流',t=>{
+  const {add,context,db,input,hide}=sample(t);
+  const first=add('手办的背面',{media:[image('design')]});
+  const ctx=context(first,{hasImage:true});
+  const draft={text:'这个标志挺特别',japanese:'面白いね。',observation:{topic:'手办',detail:'背面有两个字母',labels:['NX']}};
+  const clean=sanitizeReply(draft,ctx);
+  const voice=add(clean.text,{mine:true,media:[audio(clean.japanese)],replyTo:first.upstream});
+  assert.equal(rememberTurn(db,first,clean).picture,true);
+  const explanation=add('NX指的是我工作室的缩写');
+  for(let i=0;i<200;i++)add('这是新的话题');
+  const next=add('同一个模型',{media:[image('design')]});
+  const seen=input(next);
+  assert.equal(seen.images.earlier[0].authorExplained.label,'NX');
+  assert.equal(seen.images.earlier[0].priorRemark,clean.japanese);
+  assert.doesNotMatch(JSON.stringify(seen),/这个标志挺特别/);
+  hide(voice);
+  hide(explanation);
+  const after=input(next).images.earlier[0];
+  assert.equal(after.priorRemark,'');
+  assert.equal(after.authorExplained,undefined);
+});
+
+test('旧语音只有媒体标记时不展示旁白，也不拿更早的音频代替它翻译',t=>{
+  const {add,context,input}=sample(t);
+  const earlier=add('上句的中文意思',{mine:true,media:[audio('どうしたの？')]});
+  for(const kind of ['audio','voice','record']) {
+    const unknown=add('旧语音的内部旁白',{mine:true,media:[{kind,summary:'不可见的内部摘要'}]});
+    const unasked=input(add('你在做什么'));
+    assert.deepEqual(unasked.previous.at(-1),{who:'我',text:'',media:['audio']});
+    const follow=context(add('什么意思',{replyTo:unknown.upstream}));
+    const data=JSON.parse(follow.input);
+    assert.equal(follow.voiceIntent,'translation');
+    assert.equal(follow.canSpeak,false);
+    assert.equal(data.voice,null);
+    assert.doesNotMatch(follow.input,/内部旁白|内部摘要|上句的中文意思/);
+    assert.equal(input(add('翻译一下')).voice,null);
+    assert.equal(input(add('翻译一下',{replyTo:earlier.upstream})).voice.chinese,'上句的中文意思');
+  }
+});
+
+test('第一次来源已撤回时，管理端的旧副本不能覆盖本人的新更正',t=>{
+  const {db,add,send,hide,input}=sample(t);
+  const one=add('记住我的模型名是青花树');
+  assert.equal(send(one,{text:'记下了'}).writes.note,true);
+  refreshSearch(db);
+  const key=db.prepare('SELECT note FROM notes').get().note;
+  const rev=revise(db,{key,room,expected:one.at,body:'水云间',now:one.at+1});
+  const two=add('更正我的模型名为红花树');
+  assert.equal(send(two,{text:'改好了'}).writes.note,true);
+  refreshSearch(db);
+  for(const {snapshot} of db.prepare('SELECT snapshot FROM revisions').all()){
+    const binding=JSON.parse(snapshot);
+    assert.equal(binding.note,key);
+    assert.equal(binding.origin,'utterance:1');
+    assert.equal(binding.room,room);
+    assert.equal(binding.person,sender);
+  }
+  hide(one);
+  db.prepare('INSERT INTO retractions VALUES(?,?,?)').run(room,one.upstream,two.at+1);
+  assert.throws(()=>restoreNote(db,{key,room,expected:two.at,version:rev,now:two.at+2}),/unavailable/);
+  const current=input(add('模型名是什么'));
+  assert.equal(current.memory[0].content,'红花树');
+  assert.doesNotMatch(JSON.stringify(current),/青花树|水云间/);
+  assert.deepEqual(findNotes(db,{room,person:sender,query:'青花树',at:two.at+2}),[]);
+  assert.equal(findNotes(db,{room,person:sender,query:'红花树',at:two.at+2}).length,1);
+});

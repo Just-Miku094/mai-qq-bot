@@ -1,0 +1,304 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { open, setProperty, size } from '../src/storage.mjs';
+import { createEngine, recover } from '../src/engine.mjs';
+import { policy, decide } from '../src/policy.mjs';
+import { availableVoice, reserveVoice, settleVoice, suspended, acknowledge, stopService, chooseVoice } from '../src/limits.mjs';
+import { findNotes, checkSearch } from '../src/search.mjs';
+import { HOUR } from '../src/foundation.mjs';
+
+const start=Date.UTC(2026,5,15,3);
+const config={owner:'101',groupAllow:['11','12','13'],privateAllow:['103'],blocked:['105'],speech:true,collect:true};
+const draft={text:'海风吹到你那边了吗？',japanese:'海の風が届いたかな？',sticker:''};
+const later=()=>new Promise(r=>setImmediate(r));
+function deferred(){
+  let resolve;
+  const promise=new Promise(r=>{resolve=r;});
+  return {promise,resolve};
+}
+function demo(t,extra={},options={}) {
+  const db=open(':memory:',{create:true});
+  t.after(()=>db.close());
+  let now=start;
+  const clock=()=>now;
+  setProperty(db,'policy',policy(config));
+  setProperty(db,'persona',{role:'示例角色',rules:'简短'});
+  const generated=[],received=[],spoken=[];
+  const ports={
+    generate:async q=>{generated.push(q);return {...draft};},
+    send:async q=>{received.push(q);return {id:String(500+received.length)};},
+    speak:async q=>{spoken.push(q);return Buffer.from('ID3_______');},
+    ...extra
+  };
+  const engine=createEngine({db,ports,clock,selfId:'102',random:()=>0.99,...options});
+  const event=(n,extra={})=>({room:'group:11',sender:'101',key:'e'+n,at:now,upstream:String(n),kind:'message',mine:false,
+    body:'今天天气怎么样？',media:[],mention:true,replyTo:null,...extra});
+  const accept=(n,extra)=>engine.accept(event(n,extra));
+  const recall=(n,room='group:11')=>accept(n,{room,key:'revoke'+n,kind:'recall',hidden:true});
+  return {db,engine,ports,accept,event,recall,generated,received,spoken,clock,tick:(dt=1000)=>{now+=dt;}};
+}
+
+test('addressed chat is admitted before generating, saved once and linked to one output',async t=>{
+  const w=demo(t);
+  const first=w.accept(1);
+  assert.equal(size(w.db,'SELECT count(*) FROM entries'),1);
+  assert.equal(size(w.db,"SELECT count(*) FROM ledger WHERE state='planning'"),1);
+  assert.equal((await w.accept(1)).reason,'duplicate');
+  assert.equal((await w.accept(1,{key:'different'})).reason,'duplicate');
+  assert.deepEqual(await first,{state:'sent',reason:'addressed',kind:'text'});
+  assert.deepEqual(w.received,[{room:'group:11',text:draft.text}]);
+  assert.equal(w.generated.length,1);
+  const row=w.db.prepare('SELECT * FROM entries WHERE mine=1').get();
+  assert.equal(row.reply_to,'1');
+  assert.equal(row.upstream,'501');
+  assert.equal((await w.accept(501,{sender:'102'})).reason,'self');
+  assert.equal(size(w.db,'SELECT count(*) FROM entries'),2);
+  w.tick();
+  const repeat=await w.accept(2,{mention:false});
+  assert.equal(repeat.reason,'silence');
+  assert.equal(w.generated.length,2);
+  assert.equal(w.received.length,1);
+  assert.equal(size(w.db,"SELECT count(*) FROM decisions WHERE reason='follow-up'"),1);
+});
+test('reject events outside consent or known time ranges, including a late original after recall',async t=>{
+  const w=demo(t);
+  for(const [room,sender] of [['private:101','104'],['group:12','105'],['group:99','101'],['private:99','99']])
+    assert.equal((await w.accept(9,{room,sender})).reason,'access');
+  assert.equal((await w.accept(10,{kind:'unknown'})).reason,'invalid');
+  await w.recall(11);
+  assert.equal((await w.accept(11)).reason,'excluded');
+  w.db.prepare('INSERT INTO exclusions VALUES(?,?)').run(start-10,start);
+  assert.equal((await w.accept(12)).reason,'excluded');
+  assert.equal(size(w.db,'SELECT count(*) FROM rooms'),0);
+  assert.equal(size(w.db,'SELECT count(*) FROM ledger'),0);
+  w.tick();
+  assert.equal((await w.accept(14,{room:'private:101',mention:false})).reason,'private');
+  assert.equal(w.generated.length,1);
+  assert.equal(w.received.length,1);
+});
+test('only a present, eligible listener can use the ordinary 32 percent path',()=>{
+  const p=policy(config),e={key:'a',room:'group:11',kind:'message',sender:'101',at:start};
+  assert.equal(decide(p,e,{random:0.31999}).reason,'sample');
+  assert.equal(decide(p,e,{random:0.32}).reason,'listen');
+  assert.equal(decide(p,e,{random:0,quiet:true}).reason,'quiet');
+  assert.equal(decide(p,e,{random:1,previous:{at:start-120001,room:e.room,person:e.sender}}).reply,false);
+  assert.equal(decide(p,e,{random:1,previous:{at:start-300,room:'group:12',person:e.sender}}).reply,false);
+  assert.equal(decide(p,{...e,repliesToMe:true},{random:1}).reply,true);
+  assert.equal(decide(p,{...e,mention:true,sender:'105'}).reply,false);
+});
+test('one room stays in order, backpressure is bounded and another room can progress',async t=>{
+  const gate=deferred(),reached=deferred();
+  let runs=0;
+  const w=demo(t,{generate:async ()=>{
+    const n=++runs;
+    if(n===1){reached.resolve();await gate.promise;}
+    return {text:['','海浪刚到岸。','今天去远足。','小灯还亮着。'][n]};
+  }},{capacity:2,maxQueue:1});
+  const a=w.accept(1);
+  await reached.promise;
+  const b=w.accept(2,{room:'group:12'});
+  const c=w.accept(3);
+  assert.equal((await w.accept(4)).reason,'backlog');
+  assert.equal((await b).state,'sent');
+  assert.equal(runs,2);
+  assert.equal(w.engine.status().waiting,1);
+  gate.resolve();await Promise.all([a,c]);await later();
+  assert.deepEqual(w.received.map(x=>x.room),['group:12','group:11','group:11']);
+  assert.deepEqual(w.engine.status(),{active:0,waiting:0,closing:false});
+  assert.equal(size(w.db,'SELECT count(*) FROM ledger'),4);
+});
+test('adjacent short messages from the same author yield one decision and one model input',async t=>{
+  const w=demo(t,{}, {mergeMs:50});
+  const a=w.accept(1,{body:'你看'});
+  const b=w.accept(2,{body:'这边的海',mention:false});
+  const c=w.accept(3,{body:'怎么样？',mention:false});
+  assert.deepEqual((await Promise.all([a,b,c])).map(r=>r.state),['joined','joined','sent']);
+  assert.equal(w.generated.length,1);
+  assert.equal(w.received.length,1);
+  const input=JSON.parse(w.generated[0].input);
+  assert.equal(input.current.text,'你看\n这边的海\n怎么样?');
+  assert.deepEqual(input.previous,[]);
+  assert.equal(input.current.toMe,true);
+  assert.equal(size(w.db,'SELECT count(*) FROM decisions'),1);
+  assert.equal(size(w.db,"SELECT count(*) FROM entries WHERE mine=0"),3);
+  assert.equal((await w.accept(1)).reason,'duplicate');
+});
+test('a new author or an explicit request stays separate from the previous burst',async t=>{
+  const w=demo(t,{}, {mergeMs:25});
+  await Promise.all([w.accept(1,{body:'海边'}),w.accept(2,{sender:'104',body:'很好看'}),
+    w.accept(3,{sender:'104',body:'我更喜欢听语音',mention:false})]);
+  const texts=w.generated.map(q=>JSON.parse(q.input).current.text);
+  assert.deepEqual(texts,['海边','很好看','我更喜欢听语音']);
+  assert.equal(size(w.db,"SELECT count(*) FROM ledger WHERE state='joined'"),0);
+});
+test('recalling any part of a merged message invalidates an outstanding response',async t=>{
+  const started=deferred(),gate=deferred();
+  const w=demo(t,{generate:()=>{started.resolve();return gate.promise;}},{mergeMs:30});
+  const a=w.accept(1,{body:'听说'});
+  const b=w.accept(2,{body:'马上下雨了',mention:false});
+  await started.promise;await w.recall(1);gate.resolve(draft);
+  assert.deepEqual((await Promise.all([a,b])).map(r=>r.state),['joined','stopped']);
+  assert.equal(w.received.length,0);
+});
+test('closing the engine resolves any item still waiting for an adjacent message',async t=>{
+  const w=demo(t,{}, {mergeMs:2000});
+  const a=w.accept(1);
+  w.engine.close();
+  assert.equal((await a).state,'stopped');
+  assert.equal(w.generated.length,0);
+  assert.equal(w.engine.status().waiting,0);
+});
+test('recall or operator shutdown during generation cancels any send and clears the body',async t=>{
+  for(const action of ['recall','close']){
+    const gate=deferred();
+    const w=demo(t,{generate:()=>gate.promise});
+    const work=w.accept(1,{body:'记住我的颜色是蓝色'});
+    if(action==='recall')await w.recall(1);
+    else w.engine.close();
+    gate.resolve(draft);
+    assert.equal((await work).state,'stopped');
+    assert.equal(w.received.length,0);
+    assert.equal(size(w.db,'SELECT count(*) FROM notes'),0);
+    if(action==='recall')assert.equal(size(w.db,"SELECT count(*) FROM entries WHERE hidden=1 AND body='' AND media='[]'"),1);
+    else assert.equal((await w.accept(2)).reason,'closed');
+  }
+});
+test('late recall purges a saved correction and limits lookup to its origin',async t=>{
+  const w=demo(t);
+  assert.equal((await w.accept(1,{body:'记住我的饮料是蜜桃茶'})).state,'sent');
+  const find=()=>findNotes(w.db,{room:'group:11',person:'101',query:'蜜桃'});
+  assert.equal(find().length,1);
+  await w.recall(1,'group:12');
+  assert.equal(find().length,1);
+  await w.recall(1);
+  assert.equal(find().length,0);
+  assert.equal(checkSearch(w.db),0);
+  assert.equal(size(w.db,"SELECT count(*) FROM notes WHERE body<>''"),0);
+  assert.equal((await w.accept(1)).reason,'excluded');
+});
+test('forgetting is local during a long model hold and a discarded version stays out of direct quotes',async t=>{
+  const w=demo(t);
+  await w.accept(1,{body:'记住我的饮料是山茶花茶'});
+  assert.equal(size(w.db,'SELECT count(*) FROM note_search'),1);
+  stopService(w.db,'gemini',{code:'verification'},start);
+  w.tick();
+  assert.equal((await w.accept(2,{body:'忘掉我的饮料',mention:false})).reason,'paused');
+  assert.equal(size(w.db,'SELECT count(*) FROM note_search'),0);
+  assert.equal(size(w.db,"SELECT count(*) FROM notes WHERE state='active' OR body<>''"),0);
+  assert.equal(w.generated.length,1);
+  acknowledge(w.db,{service:'gemini',started:start,confirmed:true});
+  w.tick();
+  await w.accept(3,{replyTo:'1',body:'之前说的是什么？'});
+  assert.doesNotMatch(w.generated.at(-1).input,/山茶花茶/);
+});
+test('revoking consent during generation prevents sending and new admission',async t=>{
+  const gate=deferred();
+  const w=demo(t,{generate:()=>gate.promise});
+  const task=w.accept(1);
+  setProperty(w.db,'policy',policy({...config,groupDeny:['11']}));
+  gate.resolve(draft);
+  assert.equal((await task).state,'stopped');
+  assert.equal((await w.accept(2)).reason,'access');
+  assert.equal(w.received.length,0);
+  assert.equal(size(w.db,'SELECT count(*) FROM entries'),1);
+});
+test('explicit Japanese audio is one payload, a request for a translation receives its Chinese meaning',async t=>{
+  const w=demo(t);
+  assert.equal((await w.accept(1,{body:'发语音撒个娇'})).kind,'audio');
+  assert.deepEqual(w.spoken,[draft.japanese]);
+  assert.deepEqual(Object.keys(w.received[0]).sort(),['audio','room']);
+  w.tick();
+  assert.equal((await w.accept(2,{sender:'103',body:'听不懂，翻译一下',replyTo:'501'})).kind,'text');
+  assert.equal(w.received[1].text,draft.text);
+  assert.equal(w.generated.length,1);
+  assert.equal(w.spoken.length,1);
+  assert.equal(size(w.db,"SELECT count(*) FROM voice_calls WHERE status='synthesized'"),1);
+});
+test('a Fish failure consumes one attempt, sets a hold and falls back to just one text',async t=>{
+  let tries=0;
+  const w=demo(t,{speak:async ()=>{
+    tries++;throw Object.assign(new Error('omit provider body'),{code:'limited',retryAt:start+700000});
+  }});
+  assert.equal((await w.accept(1,{body:'来个语音'})).kind,'text');
+  assert.deepEqual(w.received,[{room:'group:11',text:draft.text}]);
+  assert.equal(tries,1);
+  assert.equal(size(w.db,"SELECT count(*) FROM voice_calls WHERE status='failed'"),1);
+  assert.equal(suspended(w.db,'fish',start).untilMs,start+700000);
+  w.tick(100000);
+  assert.equal((await w.accept(2,{body:'想听你的声音',room:'group:12'})).kind,'text');
+  assert.equal(tries,1);
+});
+test('recall during synthesis invalidates even a reply dependent on another withdrawn message',async t=>{
+  const gate=deferred(),entered=deferred();
+  const w=demo(t,{speak:()=>{entered.resolve();return gate.promise;}});
+  assert.equal((await w.accept(1,{mention:false})).reason,'listen');
+  w.tick();
+  const task=w.accept(2,{replyTo:'1',body:'发语音'});
+  await entered.promise;
+  await w.recall(1);
+  gate.resolve(Buffer.from('audio'));
+  assert.equal((await task).state,'stopped');
+  assert.equal(w.received.length,0);
+});
+test('provider verification holds are persistent, acknowledged explicitly and never replayed',async t=>{
+  let tries=0;
+  const w=demo(t,{generate:async()=>{tries++;throw Object.assign(new Error('private text'),{code:'verification'});}});
+  assert.equal((await w.accept(1)).reason,'verification');
+  w.tick(48*HOUR);
+  assert.equal((await w.accept(2)).reason,'paused');
+  assert.equal(suspended(w.db,'gemini',w.clock()).untilMs,0);
+  assert.equal(acknowledge(w.db,{service:'gemini',started:start,confirmed:false}),false);
+  assert.equal(acknowledge(w.db,{service:'gemini',started:start+1,confirmed:true}),false);
+  assert.equal(acknowledge(w.db,{service:'gemini',started:start,confirmed:true}),true);
+  assert.equal(tries,1);
+  assert.equal((await w.accept(2)).reason,'duplicate');
+  assert.equal(w.received.length,0);
+  assert.doesNotMatch(JSON.stringify(w.db.prepare('SELECT * FROM ledger').all()),/private text/);
+});
+test('if send status is ambiguous, no second delivery or retry after recovery is possible',async t=>{
+  let attempts=0;
+  const w=demo(t,{send:async()=>{attempts++;throw Object.assign(new Error('lost'),{code:'ambiguous'});}});
+  assert.equal((await w.accept(1)).state,'held');
+  assert.equal((await w.accept(1)).reason,'duplicate');
+  assert.equal((await w.accept(2)).reason,'paused');
+  w.db.exec("UPDATE ledger SET state='dispatching' WHERE event='e1';UPDATE ledger SET state='planning' WHERE event='e2'");
+  assert.deepEqual(recover(w.db,start+5000),{held:1,stopped:1});
+  assert.deepEqual(recover(w.db,start+6000),{held:0,stopped:0});
+  w.tick(2*HOUR);
+  assert.equal((await w.accept(1)).reason,'duplicate');
+  assert.equal(attempts,1);
+});
+test('voice budget respects rolling room, global, cooldown and explicit operator ceiling',t=>{
+  const {db}=demo(t);
+  const p=policy({...config,speechRoom:2,speechHour:3});
+  const a='group:11',b='group:12',c='group:13';
+  assert.equal(reserveVoice(db,p,a,start,'1'),true);
+  assert.equal(reserveVoice(db,p,b,start+5001,'2'),false);
+  settleVoice(db,'1',false);
+  assert.equal(availableVoice(db,p,b,start+4999),'serial');
+  assert.equal(availableVoice(db,p,a,start+89999),'cooldown');
+  assert.equal(reserveVoice(db,p,a,start+90000,'2'),true);settleVoice(db,'2',true);
+  assert.equal(availableVoice(db,p,a,start+180000),'hourly');
+  assert.equal(reserveVoice(db,p,b,start+180000,'3'),true);settleVoice(db,'3',true);
+  assert.equal(availableVoice(db,p,c,start+280000),'hourly');
+  assert.equal(availableVoice(db,p,c,start+HOUR),null);
+  assert.equal(availableVoice(db,{...p,speechHour:0},c,start+2*HOUR),'hourly');
+  stopService(db,'fish',{code:'limited',retryAt:start+4*HOUR},start);
+  assert.equal(availableVoice(db,p,c,start+3*HOUR),'paused');
+  assert.equal(availableVoice(db,p,c,start+4*HOUR),null);
+});
+test('proactive voice is a minority, playful invitations differ from neutral text',t=>{
+  const {db,event}=demo(t);
+  const choose=(intent,chance)=>chooseVoice(db,event(1),{canSpeak:true,voiceIntent:intent},draft,{chance});
+  assert.equal(choose('avoid',0),false);
+  assert.equal(choose('translation',0),false);
+  assert.equal(choose('request',0.999),true);
+  assert.equal(choose('playful',0.30),true);
+  assert.equal(choose('neutral',0.30),false);
+  assert.equal(choose('neutral',0.08),true);
+  db.exec("INSERT INTO rooms VALUES('group:11','group')");
+  for(let i=1;i<=12;i++)db.prepare('INSERT INTO entries VALUES(?,?,?,?,?,1,?,?,?,NULL,0,0)')
+    .run('group:11',i,'x'+i,start+i,'102','message','示例',i%4===1?'[{"kind":"audio"}]':'[]');
+  assert.equal(choose('playful',0),false);
+  assert.equal(choose('request',0.99),true);
+});

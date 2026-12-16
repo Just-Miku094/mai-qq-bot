@@ -1,0 +1,126 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes,createHash } from 'node:crypto';
+import { readFileSync,writeFileSync,mkdtempSync,rmSync,chmodSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { request } from 'node:http';
+import { once } from 'node:events';
+import { buildExample } from '../fixtures/source.mjs';
+import { migrate } from '../tools/migrate.mjs';
+import { renderOffline } from '../tools/pack.mjs';
+import { preview } from '../preview/http.mjs';
+import { ticket,authorized } from '../preview/ticket.mjs';
+import { validateReport, decodeReport } from '../preview/shape.mjs';
+
+async function setup(t){
+  const base=mkdtempSync(join(tmpdir(),'dust-view-'));
+  t.after(()=>rmSync(base,{recursive:true,force:true}));
+  const f=buildExample(base);
+  const report=await migrate(f);
+  const reportFile=join(f.out,'overview.json');
+  const keyFile=join(f.out,'key');
+  const key=randomBytes(32).toString('hex');
+  writeFileSync(keyFile,key+'\n',{mode:0o600});
+  return {report,reportFile,keyFile,key};
+}
+async function running(t,config) {
+  const s=preview(config);
+  s.listen(0,'127.0.0.1');
+  await once(s,'listening');
+  t.after(()=>new Promise(resolve=>s.close(resolve)));
+  const port=s.address().port;
+  return (path,headers={},method='GET')=>new Promise((resolve,reject)=>{
+    const req=request({hostname:'127.0.0.1',port,method,path,headers,agent:false},res=>{
+      let text='';
+      res.on('data',part=>{text+=part;});
+      res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text}));
+    });
+    req.on('error',reject);
+    req.end();
+  });
+}
+test('a preview cannot accidentally serve non-demo data without the private key',async t=>{
+  const f=await setup(t);
+  assert.throws(()=>preview({reportFile:f.reportFile}),/key/);
+  writeFileSync(f.keyFile,'short');
+  assert.throws(()=>preview(f),/key/);
+  if(process.platform!=='win32'){
+    chmodSync(f.keyFile,0o644);
+    assert.throws(()=>preview(f),/permissions/);
+  }
+  writeFileSync(f.reportFile,JSON.stringify({...f.report,demo:true}));
+  const get=await running(t,{reportFile:f.reportFile});
+  assert.equal((await get('/api/overview')).status,200);
+  assert.equal((await get('/api/overview',{host:'127.0.0.1:1'})).status,403);
+});
+test('only exact GET / HEAD assets and authorized same-origin snapshot are readable',async t=>{
+  const f=await setup(t);
+  const get=await running(t,f);
+  const auth={'x-stardust-preview':ticket(f.key)};
+  assert.equal((await get('/api/overview',{'x-stardust-preview':f.key})).status,401);
+  for(const path of ['/','/index.html','/theme.css','/scene.js','/console.js']){
+    const res=await get(path);
+    assert.equal(res.status,200);
+    assert.doesNotMatch(res.text,new RegExp(f.key));
+    assert.ok(res.text.length>1000);
+    assert.match(res.headers['content-security-policy'],/frame-ancestors 'none'/);
+    assert.equal(res.headers['x-content-type-options'],'nosniff');
+    assert.ok(!res.headers['access-control-allow-origin']);
+  }
+  for(const path of ['/api/overview?key='+f.key,'/overview.json','/preview.key','/ticket.mjs','/http.mjs','/shape.mjs',
+    '/stardust.sqlite','/../config.json','/%2e%2e/','/src/engine.mjs','/onebot','/.git/config','//api/overview'])
+    assert.equal((await get(path,auth)).status,404,path);
+  for(const method of ['POST','DELETE','OPTIONS','PUT','PATCH']){
+    assert.equal((await get('/api/overview',auth,method)).status,405);
+  }
+  for(const headers of [{origin:'https://example.invalid'},{host:'other.invalid'},{'sec-fetch-site':'cross-site'},{forwarded:'for=example'}]){
+    assert.equal((await get('/api/overview',{...auth,...headers})).status,403);
+  }
+  for(const auth of [{},{'x-stardust-preview':'12'},{'x-stardust-preview':'0'.repeat(64)}])
+    assert.equal((await get('/api/overview',auth)).status,401);
+  const ok=await get('/api/overview',auth);
+  assert.equal(ok.status,200);
+  assert.deepEqual(JSON.parse(ok.text),f.report);
+  assert.match(ok.headers['cache-control'],/no-store/);
+  assert.equal((await get('/api/overview',auth,'HEAD')).text,'');
+  assert.doesNotMatch(ok.text,/userId|group:|private:|never-include|example-secret/);
+});
+test('reject unexpected text, state or counts before exporting an aggregate',async t=>{
+  const f=await setup(t);
+  for(const hack of [
+    x=>x.actor='hidden',x=>x.rooms[0].type='private:123',x=>x.rooms[0].lastDay='2025-02-31',
+    x=>x.verification.results[1].section='sensitive',x=>x.verification.results[0].target++,
+    x=>x.integrations.send=true,x=>x.preferences.owner='101',x=>x.cabin.activity='unapproved',
+    x=>x.activity.days.splice(1,1),x=>x.totals.people++,x=>x.totals.events='123',x=>x.totals.recalled=88,
+    x=>x.activity.days[0].date=x.activity.days[1].date,x=>x.preferences.cooldown=-1,x=>x.demo='yes'
+  ]){
+    const draft=structuredClone(f.report);hack(draft);
+    assert.throws(()=>validateReport(draft));
+    assert.throws(()=>renderOffline(Buffer.from(JSON.stringify(draft))));
+  }
+  assert.throws(()=>decodeReport(Buffer.from('{"token":"should not appear"}')),/Invalid anonymous/);
+  assert.throws(()=>decodeReport(Buffer.alloc(2100000)));
+});
+test('offline build binds the embedded scripts and does not include credentials or remote resources',async t=>{
+  const f=await setup(t);
+  const page=renderOffline(readFileSync(f.reportFile));
+  assert.ok(!page.includes(f.key));
+  const script=page.match(/<script>([\s\S]+?)<\/script>/)[1];
+  const hash=createHash('sha256').update(script).digest('base64');
+  assert.ok(page.includes("script-src 'sha256-"+hash+"'"));
+  assert.match(page,/connect-src 'none'/);
+  assert.match(page,/window\.STARDUST_SNAPSHOT=/);
+  assert.doesNotMatch(page,/<script src|<link rel="stylesheet"|example-secret|private:101|never-include/);
+});
+test('browser tickets rotate, expire and never authorize with the master key',()=>{
+  const duration=30*60*1000,now=20*duration;
+  const key=randomBytes(32).toString('hex');
+  const value=ticket(key,now);
+  assert.notEqual(key,value);
+  assert.equal(authorized(key,value,now+2*duration-1),true);
+  assert.equal(authorized(key,value,now+2*duration),false);
+  assert.equal(authorized(key,value,now-1),false);
+  assert.equal(authorized(key,key,now),false);
+  assert.equal(authorized(key,undefined,now),false);
+});

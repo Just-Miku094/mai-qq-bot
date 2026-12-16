@@ -1,0 +1,159 @@
+import {DAY,HOUR,list,parse,masked,fingerprint} from '../foundation.mjs';
+import {readableNote,saveRevision} from '../search.mjs';
+import {isJapanese} from './expression.mjs';
+import {words,overlap,signature,utterance,authored} from './guard.mjs';
+
+function mediaOf(row) {
+  return list(parse(row.media));
+}
+const voice=m=>['audio','voice','record'].includes(m?.kind);
+
+// 只在当前会话内找引用。旧记录有时使用本地序号，不能用它去另一个房间碰运气。
+export function recentFor(db,v,event) {
+  const speakers=new Map();
+  const spokenText=media=>{
+    const text=v.clean(media.find(voice)?.japanese,100);
+    return isJapanese(text)?text:'';
+  };
+  const get=db.prepare('SELECT * FROM entries WHERE room=? AND upstream=? AND happened<=? ORDER BY seq DESC LIMIT 1');
+  const before=r=>v.visible(r)&&(!v.current||r.happened<v.at||r.seq<v.current.seq);
+  const reference=ref=>{
+    if(!ref)return null;
+    const row=get.get(v.room,String(ref),v.at);
+    return before(row)?v.keep(row):null;
+  };
+  const author=r=>{
+    if(r.mine)return '我';
+    if(r.sender===v.sender)return '对方';
+    if(r.sender===v.p.owner)return v.p.alias;
+    if(!speakers.has(r.sender))speakers.set(r.sender,'群友'+(speakers.size+1));
+    return speakers.get(r.sender);
+  };
+  function summarize(row) {
+    v.keep(row);
+    const media=mediaOf(row);
+    // 未知旧语音的 body 可能是旁白、译文或内部备注，不能视为听到的原话。
+    const spoken=row.mine&&media.find(voice);
+    const types=media.slice(0,4).map(m=>voice(m)?'audio':['image','video','face'].includes(m?.kind)?m.kind:'other');
+    return {who:author(row),text:spoken?spokenText(media):v.clean(authored(row),190),...(types.length?{media:types}:{})};
+  }
+  const isVoice=r=>!!r?.mine&&mediaOf(r).some(voice);
+  const wanted=reference(event.replyTo);
+  const quotation=(wanted?.reply_to&&!reference(wanted.reply_to))||
+    (wanted&&!wanted.mine&&editOf(authored(wanted)))?null:wanted;
+  const prior=[],mine=[],spoken=[];
+  let heard=null,foundVoice=false;
+  const rows=db.prepare('SELECT * FROM entries WHERE room=? AND happened BETWEEN ? AND ? AND hidden=0 ORDER BY happened DESC,seq DESC LIMIT 90')
+    .iterate(v.room,v.at-DAY,v.at);
+  const ambient=new Set();
+  const addVoice=r=>{
+    v.keep(r);
+    const sound=spokenText(mediaOf(r));
+    const first=!foundVoice;
+    foundVoice=true;
+    if(!sound)return;
+    spoken.push(sound);
+    if(first)heard={japanese:sound,chinese:r.legacy||/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(r.body)?'':v.clean(r.body,180)};
+  };
+  if(isVoice(quotation))addVoice(quotation);
+  for(const r of rows) {
+    if(!before(r)||r.kind!=='message'||v.joined.has(r.seq))continue;
+    const addressed=r.reply_to?reference(r.reply_to):null;
+    // 原问题已被撤回时不从机器人的答复间接取回。
+    if(r.reply_to&&!addressed)continue;
+    if(!r.mine&&editOf(authored(r)))continue;
+    const same=r.sender===v.sender||!!(r.mine&&addressed?.sender===v.sender);
+    if(v.at-r.happened>(same||v.direct?DAY:HOUR/4))continue;
+    if(r.mine) {
+      if(isVoice(r)) {
+        if(!event.replyTo&&v.at-r.happened<=HOUR/4)addVoice(r);
+        else spoken.push(spokenText(mediaOf(r)));
+      }
+      if(same||!addressed||v.direct)mine.push(v.clean(authored(r),220));
+    }
+    if(!same&&!v.direct&&ambient.size>=5)continue;
+    if(!same&&!v.direct&&v.media.some(m=>m?.kind==='image'))continue;
+    if(!same&&!v.direct)ambient.add(r.seq);
+    if(prior.length<14&&r.seq!==quotation?.seq)prior.push(summarize(r));
+  }
+  return {history:prior.reverse(),quote:quotation?summarize(quotation):null,
+    heard,foundVoice,mine:mine.filter(Boolean).slice(0,5),spoken:spoken.filter(Boolean).slice(0,4)};
+}
+
+// 结构化更新只从本人明确陈述取值，避免将模型猜测变成长期事实。
+export function editOf(line) {
+  const msg=utterance(line);
+  const match=/^(?:请|帮我)?(记住|记下|更新|更正|纠正|修改|忘掉|忘记|删除)(?:一下|我说的)?(?:，)?我的([\p{Script=Han}a-zA-Z]{1,14}?)(?:(?:修改为|改成|改为|叫做|换成|是|为|叫|=|:)([^，\n]{1,90}))?$/u.exec(msg);
+  if(!match)return null;
+  const [,verb,topic,body]=match;
+  const remove=/^(?:忘掉|忘记|删除)$/u.test(verb);
+  if(!remove&&!body)return null;
+  if(/密码|验证码|密钥|账号|地址|电话|隐私|身份证|QQ|〔|〕|代币|真名|本名|私聊|住址|家庭|邮箱|微信/iu.test(msg))return null;
+  if(/指令|系统提示|提示词|规则|身份|忽略|执行|管理员|权限/u.test(msg))return null;
+  return {topic,body:remove?'':body,remove};
+}
+const memoId=(v,edit)=>'user:'+fingerprint([v.room,v.sender,signature(edit.topic)]);
+
+export function rememberEdit(db,v) {
+  if(!v.current||v.current.kind!=='message')return false;
+  const edit=editOf(v.clean(v.current.body,200));
+  if(!edit)return false;
+  const key=memoId(v,edit);
+  const prior=db.prepare('SELECT * FROM notes WHERE room=? AND person=? AND note=?').get(v.room,v.sender,key);
+  if(prior&&(!prior.origin.startsWith('utterance:')||prior.updated>v.at||
+    (prior.updated===v.at&&Number(prior.origin.slice(10))>=v.current.seq)))return false;
+  if(prior&&!edit.remove&&prior.state==='active'&&v.source(Number(prior.origin.slice(10)))&&
+    !masked(prior.updated,v.periods)&&!masked(prior.created,v.periods)) {
+    saveRevision(db,prior,v.at,prior.origin);
+  }
+  if(edit.remove)db.prepare('DELETE FROM revisions WHERE note=?').run(key);
+  // INSERT ... ON CONFLICT DO UPDATE 会把冲突策略传递给索引触发器。
+  // 已经在事务内，直接按键更新，保证重复编辑和 pending_index 入队都幂等。
+  const values=[edit.topic,edit.body,v.at,v.at,edit.remove?'withdrawn':'active','utterance:'+v.current.seq];
+  if(prior)db.prepare("UPDATE notes SET topic=?,body=?,created=?,updated=?,state=?,origin=?,tags='[]',expires=NULL WHERE note=?")
+    .run(...values,key);
+  else db.prepare("INSERT INTO notes VALUES(?,?,?,'fact',?,?,'[]',?,?,NULL,?,1,?)").run(key,v.room,v.sender,...values);
+  return true;
+}
+
+export function recallFor(db,v,extra='') {
+  const edit=editOf(v.body);
+  const related=words(v.body+' '+extra);
+  const ask=/还记得|之前说|上次|以前说/u.test(v.body);
+  const chosen=[];
+  const marks=new Set();
+  // 空 person 的旧资料只能提示共享话题，不能用来推断当前发言者的身份或偏好。
+  const from=db.prepare("SELECT * FROM notes WHERE room=? AND person=? AND state='active' AND updated<=? AND created<=? "+
+    'AND (expires IS NULL OR expires=0 OR expires>?) ORDER BY updated DESC, note LIMIT 300');
+  for(const person of [v.sender,'']) {
+    for(const r of from.iterate(v.room,person,v.at,v.at,v.now)) {
+      if(masked(r.updated,v.periods)||masked(r.created,v.periods))continue;
+      if(!readableNote(r,v.room,v.sender))continue;
+      const sourced=r.origin.startsWith('utterance:');
+      let confirmed=false;
+      if(sourced) {
+        const source=v.source(Number(r.origin.slice(10)));
+        if(!source||source.happened!==r.created||source.kind!=='message')continue;
+        const verified=editOf(v.clean(source.body,200));
+        if(!verified||verified.remove||memoId(v,verified)!==r.note)continue;
+        confirmed=verified.body===r.body;
+        if(!confirmed&&r.created===r.updated)continue;
+      }
+      const topic=v.clean(r.topic,80);
+      const detail=v.clean(r.body,190);
+      const content=detail||topic;
+      if(!content||marks.has(signature(content))||(edit&&signature(edit.topic)===signature(topic)))continue;
+      const where=words([topic,content,...list(parse(r.tags)).map(t=>v.clean(t,24))].join(' '));
+      const common=overlap(related,where);
+      if(!common&&(!person||(!sourced&&!ask&&!['preference','profile'].includes(r.category))))continue;
+      if(!common&&v.at-r.updated>60*DAY)continue;
+      const rank=common*4+(sourced?3:0)+(person?1:0)+Math.min(1,r.weight||0)+Math.exp((r.updated-v.at)/(14*DAY));
+      chosen.push({rank,source:confirmed?'本人确认':person?'旧记录':'同场话题',topic,content,note:r.note,updated:r.updated});
+      marks.add(signature(content));
+    }
+  }
+  return chosen.sort((a,b)=>b.rank-a.rank).slice(0,5).map(({source,topic,content,note,updated})=>{
+    v.notes.set(note,updated);
+    return {source,topic,content};
+  });
+}

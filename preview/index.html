@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f4f8fd">
+  <meta name="referrer" content="no-referrer">
+  <title>星尘 · 02</title>
+  <link rel="stylesheet" href="./theme.css">
+  <script src="./scene.js" defer></script>
+  <script src="./console.js" defer></script>
+</head>
+<body>
+  <a href="#pageTitle" class="skip">跳到正文</a>
+  <div id="veil" hidden></div>
+  <aside id="rail" aria-label="主导航">
+    <div class="identity">
+      <button type="button" class="brand" data-page="home" aria-label="星尘首页">
+        <svg class="mark" viewBox="0 0 48 48" aria-hidden="true">
+          <path fill="#346cca" d="M23 2C24 16 28 22 43 24C28 26 24 30 22 46C20 31 15 27 1 25C16 22 20 16 23 2"/>
+          <path fill="#7dd3ee" d="M23 2L22 24L1 25C16 22 20 16 23 2M22 24L43 24C28 26 24 30 22 46"/>
+          <path fill="#fe896c" d="M38 1Q39 10 47 11Q39 12 38 21Q37 12 29 11Q37 10 38 1"/>
+          <circle fill="#346cca" cx="8" cy="37" r="2"/>
+        </svg>
+        <span>星尘<small>STARDUST</small></span>
+      </button>
+      <button class="icon-btn dismiss-nav" id="dismissNav" aria-label="收起导航" type="button"></button>
+    </div>
+    <nav id="links"></nav>
+    <div class="rail-foot">
+      <button class="rail-switch" type="button" id="motion"></button>
+      <div class="id-card">
+        <svg viewBox="0 0 200 56" fill="none" aria-hidden="true">
+          <path d="M-22 20C31 72 121 -30 222 26M-22 27C41 80 129 -26 222 34M-22 35C58 82 122 -13 222 45M-22 44C58 83 126 -5 222 53" stroke="currentColor" stroke-width="1.2"/>
+          <path d="M154 6Q154 16 164 16Q154 16 154 27Q154 16 143 16Q154 16 154 6" fill="currentColor"/>
+        </svg>
+        <span class="avatar">02</span>
+        <span>星尘 <b>·</b> 02<small>独立预览版</small></span>
+      </div>
+    </div>
+  </aside>
+  <div id="work">
+    <header id="head">
+      <button type="button" class="icon-btn menu" id="menu" aria-controls="rail" aria-expanded="false" aria-label="展开导航"></button>
+      <h1 id="pageTitle" tabindex="-1">星尘</h1>
+      <button type="button" class="lock-badge" id="mode" data-page="access"></button>
+      <div class="tools">
+        <time id="stamp"></time>
+        <button type="button" class="icon-btn" id="refresh" title="重新读取本机快照" aria-label="重新读取本机快照"></button>
+        <button type="button" class="icon-btn" id="finder" title="搜索页面（Ctrl / ⌘ + K）" aria-label="搜索页面"></button>
+      </div>
+    </header>
+    <main id="page" aria-labelledby="pageTitle" aria-busy="true">
+      <div class="panel waiting" role="status">正在打开星尘…</div>
+      <noscript><p>请启用 JavaScript 后重新打开星尘。</p></noscript>
+    </main>
+    <footer id="foot"></footer>
+  </div>
+  <nav id="bottom" aria-label="常用页面"></nav>
+  <dialog id="dialog" aria-label="查看详情"></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

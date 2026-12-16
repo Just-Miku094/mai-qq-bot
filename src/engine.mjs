@@ -1,0 +1,260 @@
+import { atomic, check, compact, id, list, masked, parse, scope } from './foundation.mjs';
+import { property, exclusions, size } from './storage.mjs';
+import { policy, permitted, decide } from './policy.mjs';
+import { availableVoice, reserveVoice, settleVoice, chooseVoice, stopService, suspended } from './limits.mjs';
+import { stickerFor, noteSticker, forgetMedia,collect,saveImage } from './library.mjs';
+import { contextFor, contextCurrent, sanitizeReply, rememberTurn, recordPreference,forgetRequested } from './dialogue/index.mjs';
+import { refreshSearch } from './search.mjs';
+import { canMerge,combine } from './sequence.mjs';
+
+const done=(state,reason,kind=null)=>({state,reason,kind});
+const safeFailure=err=>['limited','timeout','invalid','denied','verification','unavailable','ambiguous'].includes(err?.code)?err.code:'unavailable';
+function change(db,key,state,reason,now,kind=null,output=null){
+  db.prepare('UPDATE ledger SET state=?,reason=?,chosen=?,output=?,updated=? WHERE event=?').run(state,reason,kind,output,now,key);
+  return done(state,reason,kind);
+}
+function save(db,e) {
+  const room=scope(e.room);
+  db.prepare('INSERT OR IGNORE INTO rooms VALUES(?,?)').run(e.room,room.kind);
+  const seq=size(db,'SELECT coalesce(max(seq),0)+1 FROM entries WHERE room=?',e.room);
+  db.prepare('INSERT INTO entries VALUES(?,?,?,?,?,?,?,?,?,?,0,0)').run(e.room,seq,e.upstream,e.at,e.sender,
+    e.mine?1:0,e.kind,e.body,JSON.stringify(e.media),e.replyTo??null);
+  return seq;
+}
+function included(db,e) {
+  return !masked(e.at,exclusions(db)) && !!db.prepare('SELECT 1 FROM entries WHERE room=? AND seq=? AND hidden=0').get(e.room,e.seq);
+}
+function retracted(db,e){
+  return db.prepare('SELECT 1 FROM retractions WHERE room=? AND upstream=?').get(e.room,e.upstream);
+}
+function retract(db,e){
+  db.prepare('INSERT OR IGNORE INTO retractions VALUES(?,?,?)').run(e.room,e.upstream,e.at);
+  const source=db.prepare('SELECT seq,sender,media FROM entries WHERE room=? AND upstream=? AND hidden=0').get(e.room,e.upstream);
+  if(source){
+    forgetMedia(db,{room:e.room,sender:source.sender,upstream:e.upstream,media:list(parse(source.media))});
+    db.prepare("DELETE FROM preferences WHERE room=? AND json_valid(value) AND json_extract(value,'$.from')=?").run(e.room,source.seq);
+    db.prepare("DELETE FROM visuals WHERE room=? AND json_valid(labels) AND json_extract(labels,'$.from')=?").run(e.room,source.seq);
+    const origin='utterance:'+source.seq;
+    db.prepare("DELETE FROM revisions WHERE note IN (SELECT note FROM notes WHERE room=? AND origin=?) OR "+
+      "(note IN (SELECT note FROM notes WHERE room=?) AND CASE WHEN json_valid(snapshot) THEN "+
+      "coalesce(json_extract(snapshot,'$.origin'),json_extract(snapshot,'$.source'))=? ELSE 0 END)").run(e.room,origin,e.room,origin);
+    db.prepare("UPDATE notes SET state='withdrawn',body='',topic='',tags='[]' WHERE room=? AND origin=?").run(e.room,'utterance:'+source.seq);
+    db.prepare("UPDATE entries SET hidden=1,kind='recalled',body='',media='[]',reply_to=NULL WHERE room=? AND seq=?").run(e.room,source.seq);
+    refreshSearch(db);
+  }
+  return done('ignored','recalled');
+}
+function previousTurn(db,event) {
+  const last=db.prepare('SELECT src.sender AS person,mine.room AS room,mine.happened AS at FROM entries mine '+
+    'JOIN entries src ON src.room=mine.room AND src.upstream=mine.reply_to '+
+    'WHERE mine.room=? AND mine.mine=1 AND src.mine=0 AND mine.hidden=0 AND src.hidden=0 AND mine.happened<=? '+
+    'ORDER BY mine.happened DESC,mine.seq DESC LIMIT 1').get(event.room,event.at);
+  return last??null;
+}
+function history(db,event,p,now) {
+  const key=event.key;
+  const s=scope(event.room);
+  if(!s||!key||!event.upstream||!id(event.sender)||!Number.isSafeInteger(event.at))return done('ignored','invalid');
+  if(event.kind==='recall')return retract(db,event);
+  if(!['message','poke'].includes(event.kind))return done('ignored','invalid');
+  if(event.mine)return done('ignored','self');
+  if(!permitted(p,event.room,event.sender))return done('ignored','access');
+  if(masked(event.at,exclusions(db))||event.hidden||retracted(db,event))return done('ignored','excluded');
+  const duplicate=db.prepare('SELECT 1 FROM ledger WHERE event=?').get(key) ||
+    db.prepare('SELECT 1 FROM entries WHERE room=? AND upstream=?').get(event.room,event.upstream);
+  if(duplicate)return done('ignored','duplicate');
+  const e={...event,direct:s.kind==='private',body:compact(event.body,8192),media:list(event.media),
+    repliesToMe:!!event.replyTo && !!db.prepare("SELECT 1 FROM entries WHERE room=? AND upstream=? AND hidden=0 AND mine=1").get(event.room,event.replyTo)};
+  e.seq=save(db,e);
+  db.prepare("INSERT INTO ledger VALUES(?,?,?,'received','saved',NULL,NULL,?)").run(key,e.room,now,now);
+  db.prepare("INSERT INTO people VALUES(?,'',?,?,1,NULL,NULL,0,'{}') ON CONFLICT(person) DO UPDATE SET "+
+    "seen=max(coalesce(seen,0),excluded.seen),contacts=coalesce(contacts,0)+1").run(e.sender,e.at,e.at);
+  db.prepare('INSERT INTO memberships VALUES(?,?,1,?) ON CONFLICT(room,person) DO UPDATE SET '+
+    'visits=coalesce(visits,0)+1,seen=max(coalesce(seen,0),excluded.seen)').run(e.room,e.sender,e.at);
+  recordPreference(db,e);
+  if(forgetRequested(db,e,{now,policy:p}))refreshSearch(db);
+  return {event:e};
+}
+export function recover(db,now=Date.now()) {
+  // Before accepting new work, preserve uncertain external effects without reissuing them.
+  return atomic(db,()=>{
+    const held=db.prepare("UPDATE ledger SET state='held',reason='uncertain',updated=? WHERE state='dispatching'").run(now).changes;
+    const stopped=db.prepare("UPDATE ledger SET state='stopped',reason='interrupted',updated=? WHERE state IN ('received','planning')").run(now).changes;
+    db.exec("UPDATE voice_calls SET status='interrupted' WHERE status='reserved'");
+    return {held,stopped};
+  });
+}
+export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>false,capacity=3,maxQueue=64,readMedia,mergeMs}={}) {
+  check(db&&ports&&typeof ports.generate==='function'&&typeof ports.send==='function'&&id(selfId),'Explicit local storage, transport and identity required');
+  check(Number.isInteger(capacity)&&capacity>0&&capacity<=16&&Number.isInteger(maxQueue)&&maxQueue>0,'Invalid concurrency limits');
+  const config=policy(property(db,'policy'));
+  const delay=mergeMs??(config.merge?750:0);
+  check(Number.isInteger(delay)&&delay>=0&&delay<=2500,'Invalid merge window');
+  const persona=property(db,'persona');
+  check(persona?.role&&config.owner,'No private persona or owner binding');
+  const queues=new Map();
+  const busy=new Set();
+  const delays=new Map();
+  let pending=0,closing=false;
+  function block(service,error) {
+    const code=safeFailure(error);
+    stopService(db,service,{code,retryAt:error?.retryAt},clock());
+    return code;
+  }
+  function allowedNow(e) {
+    return !closing&&included(db,e)&&permitted(policy(property(db,'policy')),e.room,e.sender)&&
+      !quiet(e)&&!suspended(db,'onebot',clock())&&!suspended(db,'gemini',clock());
+  }
+  async function attachments(e,reply){
+    const photos=e.media.filter(x=>x?.kind==='image').slice(0,4);
+    if(!readMedia||!photos.length||(!reply&&(!config.collect||e.direct||photos.length!==1)))return;
+    const seen=new Set();
+    for(const {key} of photos){
+      if(seen.has(key)||!/^[a-f0-9]{64}$/.test(key))continue;
+      seen.add(key);
+      const ref={room:e.room,sender:e.sender,upstream:e.upstream,key};
+      let file,timer;
+      try {
+        const signal=AbortSignal.timeout(3500);
+        file=await Promise.race([readMedia(Object.freeze(ref),{signal}),new Promise(resolve=>{timer=setTimeout(resolve,3500);})]);
+      }catch{continue;}
+      finally{clearTimeout(timer);}
+      if(!allowedNow(e))return;
+      if(!file)continue;
+      try{
+        atomic(db,()=>{
+          if(reply)saveImage(db,ref,file,clock());
+          // Only the local attachment provider can authorize collecting a shareable reaction.
+          if(file.sticker)collect(db,config,{event:e,file,description:file.sticker.description,tags:file.sticker.tags,
+            permitted:file.sticker.shareable===true,reaction:file.sticker.reaction===true,now:clock()});
+        });
+      }catch{/* Unusable media must not turn into a remote URL lookup. */}
+    }
+  }
+  async function processOne(e) {
+    const finish=(state,reason,kind)=>change(db,e.key,state,reason,clock(),kind);
+    if(!included(db,e))return finish('ignored','recalled');
+    if(!allowedNow(e))return finish('stopped','paused');
+    const plan=decide(config,e,{previous:previousTurn(db,e),random:random?.(e,'wake')});
+    db.prepare('INSERT INTO decisions VALUES(?,?,?,?)').run(e.room,clock(),+plan.reply,plan.reason);
+    if(readMedia&&e.media.length)await attachments(e,plan.reply);
+    if(!allowedNow(e))return finish('stopped','withdrawn');
+    if(!plan.reply)return finish('ignored',plan.reason);
+    finish('planning',plan.reason);
+    let images=[];
+    if(e.media.some(m=>m.kind==='image')&&ports.images){
+      try { images=await ports.images(e); } catch {images=[];}
+    }
+    if(!allowedNow(e))return finish('stopped','withdrawn');
+    const ctx=contextFor(db,e,{now:clock(),policy:config,persona,hasImage:images.length>0,
+      canSpeak:!!ports.speak&&!availableVoice(db,config,e.room,clock())});
+    if(ctx.skip)return finish('ignored','context');
+    // The spoken line already has a checked Chinese counterpart. Reuse it verbatim.
+    let draft={};
+    if(ctx.voiceIntent!=='translation'||!parse(ctx.input)?.voice?.chinese) {
+      try {
+        draft=await ports.generate({system:ctx.system,input:ctx.input,images});
+      }catch(error){return finish('stopped',block('gemini',error));}
+    }
+    if(!allowedNow(e)||!contextCurrent(ctx))return finish('stopped','withdrawn');
+    const reply=sanitizeReply(draft,ctx,{policy:config,event:e});
+    let channel='text',payload={text:reply.text};
+    if(chooseVoice(db,e,ctx,reply,{chance:random?.(e,'voice')}) && reserveVoice(db,config,e.room,clock(),e.key)){
+      let audio;
+      try {audio=await ports.speak(reply.japanese);} catch(error){block('fish',error);}
+      const ok=Buffer.isBuffer(audio)&&audio.length>0;
+      settleVoice(db,e.key,ok);
+      if(ok){channel='audio';payload={audio};}
+    }else if(!reply.text&&reply.sticker&&stickerFor(db,reply.sticker,clock())){
+      channel='sticker';payload={sticker:reply.sticker};
+    }
+    if(channel==='text'&&!reply.text)return finish('ignored','silence');
+    if(!allowedNow(e)||!contextCurrent(ctx))return finish('stopped','withdrawn');
+    const claim=db.prepare("UPDATE ledger SET state='dispatching',chosen=?,updated=? WHERE event=? AND state='planning'")
+      .run(channel,clock(),e.key);
+    if(claim.changes!==1)return done('held','stale');
+    let output;
+    try {
+      output=await ports.send({room:e.room,...payload});
+      check(typeof output?.id==='string'&&output.id.length>0,'Unknown delivery');
+    }catch(error){
+      const reason=block('onebot',error);
+      return finish('held',reason,channel);
+    }
+    return atomic(db,()=>{
+      const at=clock();
+      const media=channel==='audio'?[{kind:'audio',japanese:reply.japanese}]:
+        channel==='sticker'?[{kind:'image',key:reply.sticker}]:[];
+      if(!retracted(db,{room:e.room,upstream:output.id})){
+        save(db,{room:e.room,upstream:output.id,at,sender:String(selfId),mine:true,kind:'message',
+          body:channel==='sticker'?'':reply.text,media,replyTo:e.upstream});
+      }
+      if(channel==='sticker')noteSticker(db,reply.sticker,at);
+      if(included(db,e)&&contextCurrent(ctx)) {
+        rememberTurn(db,e,reply,{now:at,policy:config});refreshSearch(db);
+      }
+      return change(db,e.key,'sent',plan.reason,at,channel,output.id);
+    });
+  }
+  function drain() {
+    for(const [room,tasks] of queues) {
+      if(busy.size>=capacity)return;
+      if(!tasks.length||busy.has(room))continue;
+      const first=tasks[0];
+      if(delay&&!closing&&canMerge(first.e)){
+        const remaining=delay-(performance.now()-first.received);
+        if(remaining>1){
+          if(!delays.has(room))delays.set(room,setTimeout(()=>{delays.delete(room);drain();},Math.ceil(remaining)));
+          continue;
+        }
+      }
+      const batch=[tasks.shift()];
+      if(delay&&!closing&&canMerge(first.e)&&included(db,first.e)){
+        while(tasks.length&&batch.length<5&&tasks[0].received-first.received<=delay&&
+          canMerge(tasks[0].e,batch.at(-1).e)&&included(db,tasks[0].e))batch.push(tasks.shift());
+      }
+      const job=batch.at(-1);
+      const event=batch.length>1?combine(batch.map(j=>j.e)):job.e;
+      const finish=result=>{
+        for(const part of batch){
+          if(part===job){part.resolve(result);continue;}
+          try{
+            const merged=change(db,part.e.key,'joined',result.state,clock(),result.kind,job.e.key);
+            part.resolve(merged);
+          }catch{part.resolve(done('held','storage'));}
+        }
+      };
+      busy.add(room);
+      if(!tasks.length)queues.delete(room);
+      pending-=batch.length;
+      processOne(event).then(finish,()=>{
+        try {
+          const r=db.prepare('SELECT state FROM ledger WHERE event=?').get(job.e.key);
+          const state=r?.state==='dispatching'?'held':'stopped';
+          finish(change(db,job.e.key,state,'internal',clock()));
+        }catch {finish(done('held','storage'));}
+      }).finally(()=>{busy.delete(room);drain();});
+    }
+  }
+  // Admission is synchronous. An HTTP acknowledgement must follow a successful commit.
+  function accept(event){
+    if(closing||!event)return Promise.resolve(done('ignored','closed'));
+    if(event.kind!=='recall'&&id(event.sender)===id(selfId))return Promise.resolve(done('ignored','self'));
+    if(event.kind!=='recall'&&!permitted(policy(property(db,'policy')),event.room,event.sender))return Promise.resolve(done('ignored','access'));
+    const incoming=atomic(db,()=>history(db,event,config,clock()));
+    if(!incoming.event)return Promise.resolve(incoming);
+    if(pending>=maxQueue||!allowedNow(incoming.event))
+      return Promise.resolve(change(db,event.key,'stopped',pending>=maxQueue?'backlog':'paused',clock()));
+    return new Promise(resolve=>{
+      if(!queues.has(event.room))queues.set(event.room,[]);
+      queues.get(event.room).push({e:incoming.event,resolve,received:performance.now()});
+      pending++;drain();
+    });
+  }
+  function close(){
+    closing=true;
+    for(const timer of delays.values())clearTimeout(timer);
+    delays.clear();drain();
+  }
+  return Object.freeze({accept,close,status:()=>({active:busy.size,waiting:pending,closing})});
+}

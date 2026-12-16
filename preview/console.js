@@ -1,0 +1,700 @@
+'use strict';
+
+(() => {
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+  const text = v => String(v ?? '').replace(/[&<>"']/g, s => ({ '&': '&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[s]);
+  const num = n => Number.isFinite(n) ? Math.max(0, n) : 0;
+  const fmt = n => Number.isFinite(n) ? n.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) : '—';
+  const pct = (v,t) => t ? fmt(100 * num(v) / t) + '%' : '—';
+  const ratio = (v,t) => t > 0 ? Math.max(0, Math.min(100, num(v)*100/t)) : 0;
+  const total = (list,key) => list.reduce((a,r) => a + num(r[key]),0);
+  const when = (n,zone='Asia/Shanghai') => {
+    if (!n || !Number.isFinite(Number(new Date(n)))) return '时间未知';
+    return new Intl.DateTimeFormat('zh-CN',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',
+      hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(n).replaceAll('/','.');
+  };
+  const md = str => /^(\d{4}-)?\d\d-\d\d$/.test(str) ? str.slice(-5).replace('-', '/') : '—';
+  const cnDate = s => /^\d{4}-\d\d-\d\d$/.test(s)?Number(s.slice(5,7))+' 月 '+Number(s.slice(-2))+' 日':'—';
+
+  const icons = {
+    home:'M3 10 12 3l9 7v9a2 2 0 0 1-2 2h-5v-7h-4v7H5a2 2 0 0 1-2-2Z',
+    message:'M20.5 11.6a8.7 8.7 0 0 1-9 8.1c-1.5 0-2.5-.2-3.6-.6L3 21l1.4-5A8.2 8.2 0 0 1 3 11.5 8.6 8.6 0 0 1 11.8 3a8.6 8.6 0 0 1 8.7 8.6Z M8 10h8 M8 14h5',
+    rooms:'M5 15H3V4h14v10H9l-4 3Z M18 8h3v10h-2v3l-4-3h-5',
+    memory:'M12 6Q7 3 2 5v14q4-2 10 1 6-3 10-1V5q-5-2-10 1Zm0 0v14 M16 8v5l2-1 1.5 1V8',
+    people:'M10 12a4 4 0 1 0-.01 0M2 21c0-4.3 3-6 8-6 4.1 0 7 1.8 7 6M17 4a4 4 0 0 1 0 7.6M18 15c3.5.9 4 3.4 4 5',
+    person:'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21c0-4.2 3-6 8-6s8 1.8 8 6',
+    voice:'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4',
+    cabin:'M2 11 12 3l10 8M5 10v9m14-9v9M9 19v-6h5v6M3 20q2-2 5 0t5 0 5 0 4 0M17 6V3h2v4',
+    migration:'M7 5H4a2 2 0 0 0-1 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 3h6a1 1 0 0 1 1 1v3H8V4a1 1 0 0 1 1-1ZM8 14l3 3 5-6',
+    shield:'M12 2 3.5 5.5V11c0 5 4.6 9.4 8.5 11 4.5-2 8.5-6 8.5-11V5.5Z M8.5 12l2.4 2.5 5-5.5',
+    lock:'M5 10h14v11H5ZM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
+    search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM16 16l5 5',
+    motion:'M3 9h8a3 3 0 1 0-3-3M2 13h16a3 3 0 1 0-3-3M4 17h8a2.5 2.5 0 1 1-2.5 2.5',
+    close:'M6 6l12 12M6 18 18 6',
+    menu:'M3 6h18M3 12h18M3 18h13',
+    refresh:'M4 12a8 8 0 0 1 14-5l2 2M20 4v5h-5M20 12a8 8 0 0 1-14 5l-2-2M4 20v-5h5',
+    calendar:'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2Zm3-3v6m8-6v6M3 11h18M8 15h2m4 0h2',
+    arrow:'M4 12h16M14 6l6 6-6 6',
+    chevron:'M9 6l6 6-6 6',
+    more:'M5 11h.1v.1H5ZM12 11h.1v.1H12ZM19 11h.1v.1H19Z',
+    check:'M4 12l5 5L20 6',
+    info:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 11v5M12 7.5h.01',
+    pin:'M12 22C9 18 4.5 14.5 4.5 10a7.5 7.5 0 1 1 15 0C19.5 15 15 18 12 22ZM15 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+    photo:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 16l6-6 5 5 3-3 4 4M17 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0',
+    sticker:'M20 13V7q0-4-4-4H7Q3 3 3 7v10q0 4 4 4h6ZM20 13h-4q-3 0-3 3v5M8 8v1m6-1v1M8 13q1.5 1.5 3 1',
+    saved:'M5 5q0-2 2-2h10q2 0 2 2v16l-7-4-7 4Z M9 10l2 2 4-5',
+    cloud:'M8 19a5.5 5.5 0 0 1-1-11 6 6 0 0 1 11 2 4.6 4.6 0 1 1-.4 9Z',
+    mic:'M9 6a3 3 0 0 1 6 0v6a3 3 0 1 1-6 0ZM5 11a7 7 0 1 0 14 0M12 18v4m-4 0h8',
+    sun:'M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2',
+    waves:'M2 7q2-3 5 0t5 0 5 0 5 0M2 12q2-3 5 0t5 0 5 0 5 0M2 17q2-3 5 0t5 0 5 0 5 0',
+    time:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v6l4 2',
+    data:'M21 6a9 3.5 0 1 1-18 0 9 3.5 0 1 1 18 0ZM3 6v12a9 3.5 0 0 0 18 0V6M3 12a9 3.5 0 0 0 18 0',
+    heart:'M12 21C0 13 0 8 4 5q4-3 8 1 4-4 8-1c4 3 4 8-8 16Z',
+    up:'M6 18 18 6M6 6h12v12'
+  };
+  const icon = (key,px=20) => '<svg aria-hidden="true" class="i" width="'+px+'" height="'+px+'" viewBox="0 0 24 24" stroke="currentColor" stroke-width="'+(key==='more'?3.5:1.8)+'" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="'+icons[key]+'"/></svg>';
+  const star = '<svg aria-hidden="true" class="twinkle" viewBox="0 0 42 40"><path fill="#ff8867" d="M17 2Q18 17 33 18Q18 19 17 36Q16 19 1 18Q16 17 17 2"/><path fill="#f6b675" d="M34 0Q34 8 42 8Q34 8 34 16Q34 8 26 8Q34 8 34 0"/></svg>';
+  const pages = {
+    home:    ['总览','home','首页 总览 消息趋势 分布 快照 总览 dashboard'],
+    rooms:   ['会话统计','rooms','群聊 私聊 会话 记录 消息 发出 收到 图片 排行'],
+    memory:  ['记忆与关系','memory','记忆 人物 印象 好友 关系 社交 档案 别名 复核'],
+    voice:   ['表达与语音','voice','发言 表达 语音 TTS Fish Audio 贴纸 收藏 表情包 限流 唤醒 频率'],
+    cabin:   ['江之岛小屋','cabin','江之岛 日本 小屋 生活 海景 精力 心情 活动 风景'],
+    migration:['迁移核对','migration','核对 迁移 来源 快照 数据 校验 摘要 归档 排除 撤回 待审核'],
+    access:  ['只读说明','shield','权限 只读 预览 连接 外发 Google Gemini 模型 QQ OneBot 密钥 保护 隐私']
+  };
+  const pageNames = Object.keys(pages);
+  const body = $('#page');
+  const modal = $('#dialog');
+  const tablet = matchMedia('(max-width: 800px)');
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)');
+  const shell = $('#work');
+  const tabbar = $('#bottom');
+  const shown = { day:7, rooms:'all', order:'messages', offset:0, verify:'all', time:'morning', hidden:[] };
+  const colors = ['blue','coral','teal','violet','gold'];
+  const staticMode = Object.hasOwn(window,'STARDUST_SNAPSHOT');
+  let site = 'home', data = null, busy=false, motion=true, locked=false, toastTimer;
+  const sum = (rows,k) => total(rows,k);
+  const prefs = key => data.preferences[key];
+  const regular = () => motion && !reduce.matches;
+  const screen = () => (staticMode?'离线':'只读')+'预览';
+  const n = val => '<strong>'+fmt(val)+'</strong>';
+  const btn = (text,page,clazz='jump') => '<button type="button" class="'+clazz+'" data-page="'+page+'">'+text+icon('arrow',16)+'</button>';
+  const dot = color => '<span class="dot '+color+'"></span>';
+  const tag = (label,color='teal') => '<span class="tag '+color+'">'+label+'</span>';
+  const notice = (label,color='blue') => '<div class="notice '+color+'">'+icon('info',17)+'<span>'+label+'</span></div>';
+  const pill = (label,active,attrs) => '<button type="button" class="choice" aria-pressed="'+!!active+'" '+attrs+'>'+label+'</button>';
+  const tabs = (label,items) => '<div class="choices" role="group" aria-label="'+label+'">'+items.join('')+'</div>';
+  const head = (title,tool='',description='') =>
+    '<div class="heading"><div><h2>'+title+'</h2>'+(description?'<p>'+description+'</p>':'')+'</div>'+tool+'</div>';
+  const stats = cards => '<div class="stat-grid">'+cards.map(([label,value,detail,key,color='blue',page])=>{
+    const start=page?'<button type="button" data-page="'+page+'"':'<div';
+    const display=typeof value==='string'?value:fmt(value);
+    return start+' class="stat panel '+color+'"><span class="stat-top"><span class="flair">'+icon(key,18)+'</span>'+label+
+      (page?icon('up',16):'')+'</span><strong style="--digits:'+display.length+'">'+text(display)+'</strong><span class="stat-caption">'+detail+'</span>'+(page?'</button>':'</div>');
+  }).join('')+'</div>';
+  const split = (a,b,style='') => '<div class="split '+style+'">'+a+b+'</div>';
+  const panel = (html,cls='') => '<section class="panel section '+cls+'">'+html+'</section>';
+  const detail = rows => '<dl class="detail">'+rows.map(([name,value,key])=>
+    '<div><dt>'+(key?icon(key,17):'')+name+'</dt><dd>'+value+'</dd></div>').join('')+'</dl>';
+  const bars = (rows,base) => '<div class="bars">'+rows.map(([label,value,c],i)=>{
+    const pct=ratio(value,base ?? Math.max(...rows.map(r=>num(r[1]))));
+    return '<div class="bar-group '+(c||colors[i%colors.length])+'"><div class="line-label"><span>'+label+'</span><b>'+fmt(value)+'</b></div><span class="bar"><span style="width:'+pct+'%"></span></span></div>';
+  }).join('')+'</div>';
+
+  function buildNav(){
+    const link = key=>'<button type="button" data-page="'+key+'">'+icon(pages[key][1])+'<span>'+pages[key][0]+'</span></button>';
+    $('#links').innerHTML='<div class="group-label">工作台</div>'+pageNames.slice(0,5).map(link).join('')+
+      '<div class="group-label">管理</div>'+pageNames.slice(5).map(link).join('');
+    tabbar.innerHTML=pageNames.slice(0,4).map((k,i)=>'<button type="button" data-page="'+k+'">'+icon(pages[k][1])+'<span>'+['总览','会话','记忆','表达'][i]+'</span></button>').join('')+
+      '<button type="button" aria-label="更多页面" aria-controls="rail" aria-expanded="false" id="more">'+icon('more')+'<span>更多</span></button>';
+    for(const [id,name] of Object.entries({dismissNav:'close',menu:'menu',refresh:'refresh',finder:'search'})) $('#'+id).innerHTML=icon(name);
+    $('#mode').innerHTML=icon('lock',14)+'只读预览';
+    if(staticMode){
+      $('#refresh').disabled=true;
+      $('#refresh').title='离线快照无需刷新';
+      $('#refresh').setAttribute('aria-label','离线快照无需刷新');
+    }
+    try { motion=localStorage.getItem('stardust-motion')!=='off'; } catch {}
+    updateMotion();
+    drawer(false);
+  }
+
+  function updateMotion(){
+    const on=regular();
+    document.documentElement.classList.toggle('still',!on);
+    const toggle=$('#motion');
+    toggle.innerHTML=icon('motion',18)+(reduce.matches?'动效已减弱':'界面动效')+'<span class="switch" aria-hidden="true"></span>';
+    toggle.title=reduce.matches?'跟随系统的减弱动态效果设置':'切换界面动效';
+    toggle.setAttribute('role','switch');
+    toggle.setAttribute('aria-checked',on);
+    toggle.disabled=reduce.matches;
+  }
+  function drawer(show,focus=false){
+    const active=tablet.matches&&show;
+    const rail=$('#rail');
+    const open=$('#menu'), extra=$('#more');
+    open.setAttribute('aria-expanded',active);
+    extra.setAttribute('aria-expanded',active);
+    rail.inert=tablet.matches&&!active;
+    $('#veil').hidden=!active;
+    document.body.classList.toggle('drawer',active);
+    shell.inert=active;
+    tabbar.inert=active;
+    if(active)$('#dismissNav').focus({preventScroll:true});
+    else if(focus && tablet.matches)open.focus({preventScroll:true});
+  }
+  function toast(s){
+    clearTimeout(toastTimer);
+    $('#toast').textContent=s;
+    toastTimer=setTimeout(()=>$('#toast').textContent='',3600);
+  }
+  function setTop(){
+    const at=when(data.at);
+    $('#stamp').innerHTML=icon('calendar',16)+'<span><span class="stamp-label">快照</span> '+text(at)+'</span>';
+    $('#stamp').dateTime=new Date(data.at).toISOString();
+    $('#stamp').title='快照时间（北京时间）';
+    $('#mode').innerHTML=icon('lock',14)+(data.demo?'示例 · ':'')+screen();
+    $('#foot').innerHTML='<span>'+icon('lock',14)+'<span>'+(data.demo?'示例数据 · ':'')+'只读快照 · '+text(at)+'（北京）</span></span>'+btn('迁移核对','migration','foot-link');
+  }
+  function activePage(){
+    $('#pageTitle').textContent=pages[site][0];
+    document.title=pages[site][0]+' · 星尘 02';
+    for(const el of $$('#links [data-page],#bottom [data-page]')){
+      if(el.dataset.page===site) el.setAttribute('aria-current','page');
+      else el.removeAttribute('aria-current');
+    }
+    $('#more').classList.toggle('active',pageNames.indexOf(site)>=4);
+  }
+  let routeId=0;
+  function navigate(next){
+    if(!data || !pageNames.includes(next))return;
+    if(modal.open)modal.close();
+    drawer(false);
+    const id=++routeId;
+    const direction=Math.sign(pageNames.indexOf(next)-pageNames.indexOf(site));
+    const show=()=>{
+      if(id!==routeId||!data)return;
+      window.scrollTo({top:0,behavior:'instant'});
+      if(direction){
+        site=next;
+        shown.hidden=[];
+        render();
+      }
+      $('#pageTitle').focus({preventScroll:true});
+    };
+    if(regular()&&direction&&document.startViewTransition&&!tablet.matches){
+      document.documentElement.style.setProperty('--shift',direction*17+'px');
+      document.startViewTransition(show);
+    } else {
+      show();
+      if(regular()&&direction&&body.animate){
+        for(const anim of body.getAnimations())anim.cancel();
+        body.animate([{opacity:.28,transform:'translate('+direction*11+'px, 4px)'},{opacity:1,transform:'translate(0,0)'}],
+          {duration:290,easing:'cubic-bezier(.22,.74,.18,1)'});
+      }
+    }
+  }
+  function block(label,button=false){
+    locked=true;data=null;site='home';
+    drawer(false);
+    if(modal.open)modal.close();
+    for(const e of $$('[data-page],#finder,#more'))e.disabled=true;
+    tabbar.hidden=true;
+    $('#pageTitle').textContent='星尘';
+    $('#stamp').textContent='';
+    $('#foot').innerHTML='';
+    body.innerHTML=panel('<span class="large-icon blue">'+icon('lock',26)+'</span><h2>暂时无法打开快照</h2><p>'+label+'</p>'+
+      (button?'<button type="button" class="primary" data-retry>重新读取</button>':''),'blocked');
+  }
+  function validate(d){
+    if(!d || d.format!==1 || !Number.isFinite(d.at) || !Number.isFinite(new Date(d.at).getTime()) ||
+      !['totals','preferences','state','notes','sessions','peers','integrations','byCategory','verification'].every(k=>d[k]&&typeof d[k]==='object') ||
+      !Array.isArray(d.rooms) || !Array.isArray(d.activity?.days) || !d.activity.kinds ||
+      !Array.isArray(d.verification.results)) throw new Error('invalid');
+    if(['qq','model','fish','send'].some(key=>d.integrations[key]!==false)||
+      Object.values(d.integrations).some(x=>x!==false))throw new Error('unsafe');
+    return d;
+  }
+  let access='';
+  function obtainKey(){
+    const fragment=new URLSearchParams(location.hash.slice(1));
+    const key=fragment.get('key');
+    if(key!==null){
+      try{ history.replaceState(null,'',location.href.split('#')[0]); }catch{location.hash='';}
+      try{ sessionStorage.removeItem('stardust-preview'); }catch{}
+      if(!staticMode){
+        access=key;
+        try{ sessionStorage.setItem('stardust-preview',key); }catch{}
+      }
+    }
+    if(!staticMode&&!access)try{ access=sessionStorage.getItem('stardust-preview')||''; }catch{}
+  }
+  async function load(){
+    if(busy)return;
+    busy=true;
+    const oldAt=data?.at;
+    $('#refresh').disabled=true;
+    $('#refresh').classList.add('spin');
+    body.setAttribute('aria-busy','true');
+    try {
+      let payload;
+      if(staticMode) payload=window.STARDUST_SNAPSHOT;
+      else{
+        const controller=new AbortController();
+        const timer=setTimeout(()=>controller.abort(),11000);
+        try{
+          const response=await fetch('/api/overview',{headers:access?{'x-stardust-preview':access}:{},cache:'no-store',
+            credentials:'omit',mode:'same-origin',redirect:'error',signal:controller.signal});
+          if(response.status===401||response.status===403)throw new Error('denied');
+          if(!response.ok)throw new Error('offline');
+          payload=await response.json();
+        }finally{clearTimeout(timer);}
+      }
+      data=validate(payload);
+      locked=false;
+      for(const e of $$('#rail [data-page],#bottom [data-page],#mode,#finder,#more'))e.disabled=false;
+      tabbar.hidden=false;
+      if(oldAt!==data.at)shown.offset=0;
+      setTop();render();
+      if(oldAt!=null)toast(oldAt===data.at?'已核对，快照时间没有变化':'已读取更新的快照');
+    } catch(err){
+      if(err.message==='denied'){
+        access='';
+        try{sessionStorage.removeItem('stardust-preview');}catch{}
+        block('预览凭据已失效或缺失。请从安全入口重新打开星尘。');
+      }else if(err.message==='unsafe')block('连接状态不符合只读预览条件，请检查预览文件。');
+      else if(staticMode)block('这份离线快照无法读取，请重新导出。');
+      else if(data&&err.message!=='invalid') toast('快照读取失败，保留上次内容。');
+      else block(err.message==='invalid'?'快照字段不完整，请检查数据版本。':'请检查本机预览服务或连接是否可用。',true);
+    }finally{
+      busy=false;
+      $('#refresh').disabled=staticMode||(!access&&locked&&!$('[data-retry]'));
+      $('#refresh').classList.remove('spin');
+      body.setAttribute('aria-busy','false');
+    }
+  }
+
+  function curve(points) {
+    // 端点两侧使用水平切线，日间不会越过相邻采样极值。
+    return points.map(([x,y],i)=>{
+      if(!i)return 'M'+x+' '+y;
+      const [a,b]=points[i-1],m=(a+x)/2;
+      return 'C'+m+' '+b+' '+m+' '+y+' '+x+' '+y;
+    }).join('');
+  }
+  const weekly = () => data.activity.days;
+  function graph(view){
+    const period=shown.day;
+    const series=view==='speech'?[['outbound','发出总数','blue'],['voice','其中语音','coral']]:
+      view==='media'?[['images','收发图片','teal'],['voice','发出语音','coral']]:
+      [['inbound','收到','blue'],['outbound','发出','coral']];
+    const heading=view==='speech'?'语音记录':view==='media'?'图片与语音':'消息趋势';
+    const dates=weekly().slice(-period);
+    const controls=tabs('统计天数',[7,3].map(v=>pill('近 '+v+' 天',period===v,'data-days="'+v+'"')));
+    if (!dates.length) return panel(head(heading)+'<p class="empty">这份快照没有近期消息。</p>');
+    const active=series.filter(([field])=>!shown.hidden.includes(field));
+    const highest=Math.max(1,...dates.flatMap(d=>active.map(([key])=>num(d[key]))));
+    const base=Math.pow(10,Math.floor(Math.log10(highest/4)));
+    const step=Math.max(1, Math.ceil(base*([1,1.25,1.5,2,2.5,3,4,5,6,8,10].find(v=>v*base>=highest/4)??10)));
+    const cap=4*step;
+    const x=i=>dates.length===1?50:i/(dates.length-1)*100;
+    const y=v=>100-100*num(v)/cap;
+    const overlap=active.length===2&&dates.every(d=>d[active[0][0]]===d[active[1][0]]);
+    const lines=active.map(([key,,color],i)=>{
+      const path=curve(dates.map((v,i)=>[+(x(i)*10).toFixed(3),+(y(v[key])*2).toFixed(3)]));
+      return '<g class="'+color+'"><defs><linearGradient id="shade-'+key+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--color)" stop-opacity=".2"/><stop offset="1" stop-color="var(--color)" stop-opacity=".01"/></linearGradient></defs>'+
+        (dates.length>1?'<path d="'+path+' V200 H0Z" fill="url(#shade-'+key+')"/>':'')+
+        '<path d="'+path+'" vector-effect="non-scaling-stroke" fill="none" stroke-linecap="round" stroke="var(--color)" stroke-width="2.5"'+(overlap&&i?' stroke-dasharray="5 8"':'')+'/></g>';
+    }).join('');
+    const keys=series.map(([key,label,color])=>'<button type="button" class="legend-key '+color+'" data-series="'+key+'" aria-pressed="'+(!shown.hidden.includes(key))+'">'+
+      dot(color)+label+' <b>'+fmt(sum(dates,key))+'</b></button>').join('');
+    const tiles=dates.map((d,i)=>{
+      const tip=cnDate(d.date)+'，'+active.map(([key,label])=>label+' '+fmt(d[key])).join('，');
+      const html=active.map(([key,label,color])=>'<span>'+dot(color)+label+' <b>'+fmt(d[key])+'</b></span>').join('');
+      return '<button type="button" class="sample" aria-label="'+tip+'" aria-pressed="false" data-sample="'+i+
+        '" style="left:'+x(i)+'%;--hit:'+Math.min(100,100/Math.max(1,dates.length-1))+'%">'+
+        active.map(([key,,color])=>'<span class="plot-point '+color+'" style="top:'+y(d[key])+'%"></span>').join('')+
+        '<span class="tick">'+md(d.date)+'</span><span aria-hidden="true" class="tooltip"><b>'+cnDate(d.date)+'</b>'+html+'</span></button>';
+    }).join('');
+    const axis=v=>v>=100000000?fmt(v/100000000)+'亿':v>=100000?fmt(v/10000)+'万':fmt(v);
+    const ticks=Array.from({length:5},(_,i)=>axis(cap-step*i));
+    const tick=ticks.map((v,i)=>'<div class="guide" style="top:'+i*25+'%"><span>'+v+'</span></div>').join('');
+    return panel(head(heading,controls)+'<div class="series">'+keys+'</div><div class="chart-pad"><div class="plot" role="group" aria-label="'+heading+'" style="--gutter:'+Math.max(28,...ticks.map(v=>v.length*8+10))+'px">'+
+      tick+'<svg class="line-chart" aria-hidden="true" viewBox="0 0 1000 200" preserveAspectRatio="none">'+lines+'</svg>'+tiles+'</div></div>','trend');
+  }
+
+  function ring(entries,title) {
+    const max=entries.reduce((a,b)=>a+num(b[1]),0);
+    let start=0;
+    const paths=entries.map(([,v,color],i)=>{
+      const p=ratio(v,max),gap=p<100?Math.min(1.1,p*.28):0;
+      const path=p?'<circle class="'+color+'" r="43" cx="50" cy="50" fill="none" stroke="var(--color)" stroke-width="12" pathLength="100" stroke-dasharray="'+(p-gap)+' '+(100-p+gap)+'" stroke-dashoffset="'+(-start-gap/2)+'" data-slice="'+i+'"/>':'';
+      start+=p;
+      return path;
+    }).join('');
+    const buttons=entries.map(([label,val,color],i)=>'<button type="button" data-ring-item="'+i+'" class="ring-key '+color+'" aria-pressed="false" aria-label="'+label+' '+fmt(val)+'，占比 '+pct(val,max)+'">'+dot(color)+'<span>'+label+'</span><strong>'+fmt(val)+'</strong><small>'+pct(val,max)+'</small></button>').join('');
+    return '<div class="composition" data-summary="'+fmt(max)+'" data-title="'+title+'"><div class="ring" style="--digits:'+Math.max(fmt(max).length,5)+'"><svg aria-hidden="true" viewBox="0 0 100 100"><circle cx="50" cy="50" r="43" stroke="var(--stroke)" stroke-width="12" fill="none"/>'+paths+
+     '</svg><div class="ring-center"><strong>'+fmt(max)+'</strong><small>'+title+'</small></div></div><div class="ring-keys" role="group" aria-label="'+title+'分类">'+buttons+'</div></div>';
+  }
+  function distribution(){
+    const k=data.activity.kinds;
+    return panel(head('消息构成','<span class="ghost-label">近 7 天</span>')+
+      ring([['文字',k.text,'blue'],['图片',k.image,'teal'],['语音',k.voice,'coral'],['其他',k.other,'violet']],'消息总数'),'breakdown');
+  }
+  const labels = {
+    desk:'书桌前',sleep:'睡觉',rest:'休息',walk:'散步',cook:'做饭',dinner:'吃饭',study:'学习',balcony:'阳台上',
+    read:'阅读',bath:'洗澡',game:'玩游戏',music:'听音乐',window:'窗边',sofa:'沙发上',outside:'外出',other:'日常活动'
+  };
+  function scenic(cabin=false){
+    const days=weekly();
+    const mood=shown.time;
+    const html='<div class="panorama" aria-hidden="true">'+window.drawStardustCoast(cabin ? mood : 'morning')+'</div>';
+    const c=data.cabin;
+    const sub=cabin
+      ? c? (c.paused?'小屋已暂停':'活动记录 · '+(Object.hasOwn(labels,c.activity)?labels[c.activity]:'日常活动'))+'<br>'+text(when(c.at,'Asia/Tokyo'))+'（日本时间）':'快照中没有小屋活动数据'
+      : days.length?'近 '+days.length+' 天，收到 '+n(sum(days,'inbound'))+' 条消息，发出 '+n(sum(days,'outbound'))+' 条。':'快照中还没有近期消息。';
+    const toggle=tabs('海景配色',[['morning','晴空'],['evening','暮色'],['night','星夜']].map(([k,t])=>pill(t,k===mood,'data-light="'+k+'"')));
+    return '<section class="hero'+(cabin?' cabin-view '+mood:'')+'">'+html+'<div class="hero-copy">'+
+      '<span class="eyebrow"><span></span>'+(cabin?'ENOSHIMA · JAPAN':'STARDUST / 02')+'</span>'+
+      '<h2>'+(cabin?'江之岛，神奈川':'02 的海边日常')+star+'</h2><p>'+sub+'</p>'+
+      (cabin?toggle:btn('查看会话','rooms','primary'))+'</div>'+
+      (cabin?'<span class="place">海景插画 · 非实时天气</span>':'<button class="place" type="button" data-page="cabin">'+icon('pin',15)+'江之岛小屋'+icon('chevron',13)+'</button>')+'</section>';
+  }
+  function countChecks(){
+    const v=data.verification;
+    const done=v.results.filter(r=>r.source===r.target&&Number.isFinite(r.source)).length;
+    return {expected:v.checks,done,matched:done===v.checks&&(v.indexMatches||v.rebuilt)&&v.results.length===v.checks&&v.checks>0};
+  }
+  function statusRow(){
+    const {done,expected,matched}=countChecks();
+    return '<section class="panel status-row '+(matched?'teal':'coral')+'"><span class="flair">'+icon(matched?'shield':'info',20)+'</span><div><h2>'+(matched?'迁移核对通过':'迁移结果待核对')+'</h2><p>'+
+      fmt(data.verification.sources)+' 个来源库 · '+fmt(done)+' / '+fmt(expected)+' 项数量一致 · '+(data.verification.rebuilt?'记忆索引已重建':data.verification.indexMatches?'印象索引一致':'印象索引待复核')+'</p></div>'+btn('查看明细','migration')+'</section>';
+  }
+  function home(){
+    const t=data.totals;
+    const session=data.sessions;
+    return scenic()+stats([
+      ['消息记录',t.events,'已隐藏 '+fmt(t.excluded)+' 条','message','blue','rooms'],
+      ['会话',t.rooms,'群聊 '+fmt(session.group)+' · 私聊 '+fmt(session.private),'rooms','teal','rooms'],
+      ['人物档案',t.people,'关系记录 '+fmt(data.byCategory.relationship_states)+' 条','people','violet','memory'],
+      ['记忆条目',t.notes,'含 '+fmt(data.notes.impression)+' 条人物印象','memory','coral','memory']
+    ])+split(graph('messages'),distribution(),'focus-grid')+statusRow();
+  }
+
+  function roomTable(){
+    const toolbar=tabs('会话范围',[['all','全部'],['group','群聊'],['private','私聊']].map(([key,v])=>pill(v,shown.rooms===key,'data-scope="'+key+'"')));
+    const rooms=data.rooms.filter(r=>shown.rooms==='all'||shown.rooms===r.type).sort((x,y)=>{
+      const order=shown.order==='lastDay' ? String(y.lastDay).localeCompare(String(x.lastDay)) : num(y[shown.order])-num(x[shown.order]);
+      return order || num(x.number)-num(y.number);
+    });
+    const size=8, pages=Math.max(1,Math.ceil(rooms.length/size));
+    shown.offset=Math.min(shown.offset,pages-1);
+    const fields=[['messages','消息数'],['outbound','发出'],['lastDay','最近记录']];
+    const controls='<label class="order">排序<select id="order" aria-label="会话排序">'+fields.map(([key,v])=>'<option value="'+key+'"'+(shown.order===key?' selected':'')+'>'+v+'</option>').join('')+'</select></label>';
+    const high=Math.max(1,...rooms.map(r=>num(r.messages)));
+    const list=rooms.slice(shown.offset*size,(shown.offset+1)*size).map(r=>'<button type="button" class="room" data-room="'+num(r.number)+'">'+
+      '<span class="name"><span class="flair '+(r.type==='group'?'teal':'blue')+'">'+icon(r.type==='group'?'people':'person',16)+'</span>'+roomLabel(r)+'</span>'+
+      '<span class="room-value"><span class="bar blue" aria-hidden="true"><span style="width:'+ratio(r.messages,high)+'%"></span></span><b>'+fmt(r.messages)+'</b></span>'+
+      '<span>'+fmt(r.outbound)+'</span><span class="last-day">'+md(r.lastDay)+'</span>'+icon('chevron',14)+'</button>').join('');
+    const pager=pages>1?'<div class="pager"><button class="secondary" type="button" data-move="-1"'+(shown.offset===0?' disabled':'')+'>上一页</button><span>'+(shown.offset+1)+' / '+pages+'</span>'+
+      '<button class="secondary" type="button" data-move="1"'+(shown.offset>=pages-1?' disabled':'')+'>下一页</button></div>':'';
+    return panel(head('会话明细',toolbar)+
+      '<div class="table-intro"><span>仅统计可见记录 · '+fmt(rooms.length)+' 个会话</span>'+controls+'</div>'+
+      (list?'<div class="room header"><span>匿名会话</span><span>消息数</span><span>发出</span><span class="last-day">最近记录</span></div>'+list+pager:'<p class="empty">这个范围内没有可见会话。</p>'),'section-rooms');
+  }
+  function roomLabel(r){return (r.type==='group'?'群聊':'私聊')+' '+String(num(r.number)).padStart(2,'0');}
+  function roomInfo(r){
+    const received=Math.max(0,r.messages-r.outbound);
+    return '<span class="large-icon blue">'+icon(r.type==='group'?'people':'person',26)+'</span><h2>'+roomLabel(r)+'</h2>'+
+      '<p class="caption">匿名编号按本次快照的可见消息量排列。</p>'+
+      detail([['最近一次活动',text(r.lastDay)],['可见消息',fmt(r.messages)],['收到',fmt(received)],['发出',fmt(r.outbound)],['发出占比',pct(r.outbound,r.messages)]])+
+      notice('会话名称、账号和聊天正文不会出现在预览中。');
+  }
+  function rooms(){
+    const t=data.totals;
+    return stats([
+      ['会话总数',t.rooms,'含 '+fmt(data.sessions.group)+' 个群聊','rooms','blue'],
+      ['可见消息',sum(data.rooms,'messages'),'已剔除隐藏记录','message','teal'],
+      ['收到的消息',sum(data.rooms,'messages')-sum(data.rooms,'outbound'),'仅可见记录','people','violet'],
+      ['发出的消息',sum(data.rooms,'outbound'),'仅可见记录','arrow','coral']
+    ])+split(graph('media'),panel(head('历史范围')+detail([
+      ['归档消息数',fmt(t.events),'data'],['隐藏记录',fmt(t.excluded),'lock'],['其中已撤回',fmt(t.recalled),'message'],['历史排除区间',fmt(t.exclusions),'calendar']
+    ])+'<p class="caption">隐藏记录只保留必要的元数据，不参与七日趋势。</p>'),'focus-grid')+roomTable();
+  }
+
+  function memory(){
+    const t=data.totals;
+    const labels={fact:'事实',episode:'片段',preference:'偏好',profile:'资料',rule:'约定',project:'项目',commitment:'承诺',impression:'人物印象'};
+    if(data.notes.other)labels.other='其他';
+    const categories=Object.entries(labels).map(([k,v])=>[v,data.notes[k]]).sort((a,b)=>b[1]-a[1]);
+    return stats([
+      ['记忆条目',t.notes,'含 '+fmt(data.notes.impression)+' 条人物印象','memory','blue'],
+      ['记忆版本',t.versions,'历史修订记录','time','teal'],
+      ['人物档案',t.people,'含 '+fmt(t.aliases)+' 条别名','people','violet'],
+      ['待复核',data.state.review,'不参与记忆检索','shield','coral']
+    ])+split(panel(head('记忆分类',tag('共 '+fmt(t.notes)+' 条','blue'))+'<div class="columns">'+bars(categories,t.notes)+'</div>'),
+      panel(head('记忆状态')+ring([['可用',data.state.active,'teal'],['待复核',data.state.review,'coral'],['归档',data.state.archive,'violet']],'全部条目'),'breakdown'),'even')+
+      split(panel(head('人物互动分布','','按人物档案中记录的接触次数分组')+bars([['0 – 1 次',data.peers.single],['2 – 9 次',data.peers.repeat],['10 – 49 次',data.peers.steady],['50 次及以上',data.peers.close]],t.people)),
+        panel(head('关系记录')+detail([['人物与会话的关联',fmt(t.edges),'people'],['关系状态',fmt(data.byCategory.relationship_states),'heart'],['历史对话轮次',fmt(data.byCategory.turns),'message'],[data.verification.rebuilt?'已重建的记忆索引':'印象搜索索引',fmt(data.verification.indexed??data.verification.indexCount),'search']])+
+        notice('已按会话区分记忆。预览只展示汇总数据，无法查看原文或个人资料。')),'even');
+  }
+
+  function voice(){
+    const t=data.totals;
+    const voices=sum(weekly(),'voice'),sent=sum(weekly(),'outbound');
+    return stats([
+      ['近七日发出语音',voices,sent?'占发出消息的 '+pct(voices,sent):'暂无发出记录','mic','blue'],
+      ['表情收藏',t.stickers,'隐藏 '+fmt(t.hiddenStickers)+' 项','sticker','teal'],
+      ['唤醒概率',fmt(prefs('wake'))+'%','普通群聊的基础设置','voice','violet'],
+      ['回应决策',t.selected,'共 '+fmt(t.decisions)+' 条决策记录','message','coral']
+    ])+split(graph('speech'),panel(head('语音设置',tag(prefs('speech')?'已启用':'未启用',prefs('speech')?'teal':'violet'))+
+      detail([['冷却时间',fmt(prefs('cooldown')/1000)+' 秒','time'],['每小时总上限',fmt(prefs('speechHour'))+' 次','shield'],
+        ['单会话每小时',fmt(prefs('speechRoom'))+' 次','rooms']])+notice('来自迁移时的设置，预览不会调用 Fish Audio。')),'focus-grid')+
+      split(panel(head('表情收藏规则',tag(prefs('collect')?'自动收藏':'手动收藏','blue'))+detail([
+        ['最少出现次数',fmt(prefs('minSightings'))+' 次'],['单会话每小时上限',fmt(prefs('collectRoom'))+' 个'],['每小时总上限',fmt(prefs('collectHour'))+' 个'],['每日总上限',fmt(prefs('collectDay'))+' 个']
+      ])),panel(head('表情记录')+detail([['可见收藏',fmt(Math.max(0,t.stickers-t.hiddenStickers)),'sticker'],
+        ['隐藏收藏',fmt(t.hiddenStickers),'lock'],['观察记录',fmt(data.byCategory.sticker_observations),'data']])+'<p class="caption">这里核对的是收藏目录和规则，不会加载图片或请求外部链接。</p>'),'even');
+  }
+
+  function cabin(){
+    const c=data.cabin;
+    const archive=data.byCategory;
+    return scenic(true)+(c?split(panel(head('生活状态',tag(c.paused?'快照时已暂停':'快照记录','blue'))+
+      bars([['精力',c.energy,'blue'],['心情',c.mood,'coral'],['饥饿度',c.hunger,'gold'],['整洁度',c.cleanliness,'teal']],100)+
+      '<p class="caption">满刻度为 100。饥饿度越低，代表越饱。</p>'),
+      panel(head('生活片段')+detail([
+        ['小屋事件',fmt(c.events),'cabin'],['生活素材候选',fmt(archive['life-feed.candidates']),'saved'],['个人动态记录',fmt(archive['social-topology.ownMoments']),'photo']
+      ])+notice('小屋数据来自迁移快照。切换海景配色只改变本页插画。','teal')),'even'):notice('没有导入小屋状态。切换海景配色只改变本页插画。'));
+  }
+  const labelsForCheck = {
+    stamp:'快照与设置',exclusions:'排除区间',rooms:'会话',entries:'消息记录',people:'人物档案',
+    memberships:'会话关联',names:'人物别名',notes:'记忆条目',revisions:'记忆版本',
+    stickers:'表情目录',voice_calls:'语音调用记录',decisions:'回应决策',archive:'历史归档'
+  };
+  function migration(){
+    const v=data.verification,t=data.totals;
+    const {done,matched,expected}=countChecks();
+    const table=v.results.filter(r=>shown.verify==='all'||r.source!==r.target);
+    const rows=table.map(r=>{
+      const same=Number.isFinite(r.source)&&r.source===r.target;
+      return '<tr><th scope="row">'+(Object.hasOwn(labelsForCheck,r.section)?labelsForCheck[r.section]:'其他项目')+'</th><td>'+fmt(r.source)+'</td><td>'+fmt(r.target)+'</td><td>'+tag(same?'一致':'有差异',same?'teal':'coral')+'</td></tr>';
+    }).join('');
+    return stats([
+      ['来源库',v.sources,'迁移时读取的数据库','data','blue'],
+      ['数量一致',fmt(done)+' / '+fmt(expected),matched?'包含摘要检查':'请核对明细','migration',matched?'teal':'coral'],
+      [v.rebuilt?'可检索记忆':'印象索引',v.indexed??v.indexCount,v.rebuilt?'已按正式记录重建':v.indexMatches?'与正式目录一致':'与正式目录有差异','memory',v.indexMatches||v.rebuilt?'violet':'coral'],
+      ['旧发件箱待确认',t.ackRequired,'不自动补发','lock','coral']
+    ])+(!v.indexMatches?(v.rebuilt?notice('旧版印象索引有 '+fmt(v.indexDrift)+' 条差异。新版已从正式记录重建索引，待复核记忆不会参与检索。','teal'):notice('印象索引和正式目录不一致，需要单独复核。','coral')):'')+
+      (v.references?notice('用 '+fmt(v.references)+' 份旧记录的编号、会话和时间核实了 '+fmt(v.provenance.corroborated)+' 条记忆。没有从备份恢复聊天正文。','teal'):'')+
+      (v.provenance&&data.state.review?notice(fmt(data.state.review)+' 条记忆待复核。其中 '+fmt(v.provenance.missing)+' 条缺少引用的原始对话，'+
+        fmt(data.state.review-v.provenance.missing)+' 条需核对会话归属、来源或排除时段。'+fmt(data.state.archive)+' 条归档记忆继续保留。','coral'):'')+
+      panel(head('逐项核对',tabs('核对结果',['all','diff'].map((k,i)=>pill(i?'只看差异':'全部',k===shown.verify,'data-verify="'+k+'"'))),
+      '按转换后的记录比对，独立检查印象索引。')+
+      '<table><thead><tr><th>核对项</th><th>写入前</th><th>写入后</th><th>数量</th></tr></thead><tbody>'+rows+'</tbody></table>'+
+      (!table.length?'<p class="empty">'+(shown.verify==='diff'?'没有发现数量差异。':'没有核对结果。')+'</p>':''))+
+      split(panel(head('历史归档')+detail([['归档总数',fmt(t.archives)],['其中旧发件箱',fmt(data.byCategory.outbox)],['历史运行事件',fmt(data.byCategory.incidents)],['会话检查点',fmt(data.byCategory.thread_checkpoints)]])),
+        panel(head('迁移范围')+detail([['历史排除区间',fmt(t.exclusions)],['隐藏消息',fmt(t.excluded)],['角色卡',prefs('hasPersona')?'已保留':'未找到']])+btn('了解只读限制','access')),'even');
+  }
+  function permissions(){
+    const channels=[['QQ 接入','message'],['模型服务','cloud'],['Fish Audio','mic'],['消息发送','arrow']];
+    return panel(head('独立只读预览',tag(data.demo?'示例快照':staticMode?'离线快照':'本机快照','blue'))+
+      '<p class="intro">当前仅展示匿名汇总，不读取聊天正文或账号。页面不会接管旧版机器人，也不会把操作写入旧系统。</p>'+
+      '<div class="channels">'+channels.map(([name,key],i)=>'<div><span class="flair '+colors[i]+'">'+icon(key)+'</span><div><h3>'+name+'</h3><p>未连接</p></div></div>').join('')+'</div>')+
+      split(panel(head('本次快照')+detail([
+        ['数据时间（北京）',text(when(data.at)),'calendar'],['角色卡',prefs('hasPersona')?'已保留':'未找到','memory'],
+        ['旧版暂停标记',prefs('hold')?'有记录':'未发现','shield'],['旧发件箱自动重放','关闭','lock']
+      ])+btn('查看迁移核对','migration')),panel(head('使用范围')+
+        '<ul class="bounds"><li><h3>仅在本页查看</h3><p>筛选、切换页面和调整动效只影响本机显示。</p></li><li><h3>数据不会实时变化</h3><p>'+
+        (staticMode?'当前打开的是离线副本，需要重新导出才能获取更新。':'手动刷新只读取本机最新的快照，不会向外部服务查询额度。')+
+        '</p></li><li><h3>保护预览入口</h3><p>请妥善保管预览链接，不要转发给他人。</p></li></ul>'),'even');
+  }
+  /* views */
+  function render(){
+    const views={home,rooms,memory,voice,cabin,migration,access:permissions};
+    activePage();
+    body.dataset.current=site;
+    body.innerHTML=views[site]();
+  }
+  function refreshPart(selector,content,focusSelector){
+    const section=$(selector,body);
+    if(!section)return;
+    section.outerHTML=content;
+    if(focusSelector)$(focusSelector,body)?.focus({preventScroll:true});
+  }
+  function updateGraph(focusSelector){
+    const view={home:'messages',rooms:'media',voice:'speech'}[site];
+    if(view)refreshPart('.trend',graph(view),focusSelector);
+  }
+  function portion(el,index=-1){
+    const row=$$('[data-ring-item]',el)[index];
+    const ring=$('.ring-center',el);
+    $('strong',ring).textContent=row?$('small',row).textContent:el.dataset.summary;
+    $('small',ring).textContent=row?$('span:not(.dot)',row).textContent:el.dataset.title;
+    el.classList.toggle('inspecting',!!row);
+    for(const slice of $$('[data-slice]',el))slice.classList.toggle('selected',Number(slice.dataset.slice)===index);
+    for(const button of $$('[data-ring-item]',el))button.classList.toggle('selected',button===row);
+  }
+  function clearSample(except){
+    for(const sample of $$('.sample[aria-pressed=true]'))if(sample!==except)sample.setAttribute('aria-pressed',false);
+  }
+  function buildDialog(content,label='会话详情'){
+    modal.innerHTML='<button type="button" class="icon-btn close" aria-label="关闭" data-close>'+icon('close')+'</button>'+content;
+    modal.setAttribute('aria-label',label);
+    modal.showModal();
+  }
+  function search(){
+    if(!data||modal.open)return;
+    drawer(false);
+    let index=0;
+    buildDialog('<h2>搜索页面</h2><label class="search-field">'+icon('search',20)+
+      '<input id="term" type="search" placeholder="搜索记忆、语音、迁移…" aria-label="输入页面或功能" autocomplete="off" aria-controls="results" aria-expanded="true" role="combobox" aria-autocomplete="list"></label>'+
+      '<div id="results" role="listbox" aria-label="匹配页面"></div><div class="keys"><kbd>↑</kbd> <kbd>↓</kbd> 选择 <kbd>Enter</kbd> 前往 <kbd>Esc</kbd> 关闭</div>','搜索页面');
+    const term=$('#term');
+    const box=$('#results');
+    function highlight(){
+      const options=$$('[role=option]',box);
+      options.forEach((r,i)=>r.setAttribute('aria-selected',i===index));
+      if(options.length){
+        const target=options[index];
+        term.setAttribute('aria-activedescendant',target.id);
+        target.scrollIntoView({block:'nearest'});
+      }else term.removeAttribute('aria-activedescendant');
+    }
+    function match(){
+      const word=term.value.trim().toLowerCase();
+      index=0;
+      const matches=pageNames.filter(k=>(k+' '+pages[k][0]+' '+pages[k][2]).toLowerCase().includes(word));
+      box.innerHTML=matches.map((k,i)=>'<button type="button" id="result-'+i+'" tabindex="-1" role="option" data-page="'+k+'">'+icon(pages[k][1],18)+pages[k][0]+icon('arrow',16)+'</button>').join('')||'<p class="empty">没有相关页面。</p>';
+      highlight();
+    }
+    term.addEventListener('input',match);
+    term.addEventListener('keydown',event=>{
+      if(event.isComposing||event.keyCode===229)return;
+      const buttons=$$('[role=option]',box);
+      if(!buttons.length)return;
+      if(event.key==='Enter'){
+        event.preventDefault();navigate(buttons[index].dataset.page);
+      } else if(['ArrowUp','ArrowDown'].includes(event.key)){
+        event.preventDefault();index=(index+(event.key==='ArrowUp'?-1:1)+buttons.length)%buttons.length;
+        highlight();
+      }
+    });
+    match();
+    term.focus();
+  }
+  function setSea(light) {
+    if(shown.time===light)return;
+    shown.time=light;
+    const hero=$('.cabin-view');
+    const old=$$('.panorama',hero).at(-1);
+    const next=document.createElement('div');
+    next.className='panorama';
+    next.setAttribute('aria-hidden','true');
+    next.innerHTML=window.drawStardustCoast(light);
+    old.after(next);
+    hero.className='hero cabin-view '+light;
+    for(const choice of $$('[data-light]',hero))choice.setAttribute('aria-pressed',choice.dataset.light===light);
+    if(regular()&&next.animate){
+      const anim=next.animate([{opacity:0},{opacity:1}],{duration:520,easing:'ease'});
+      anim.finished.then(()=>old.remove()).catch(()=>old.remove());
+    } else old.remove();
+  }
+  document.addEventListener('click',e=>{
+    const b=e.target.closest('button');
+    if(!b || !b.hasAttribute('data-sample'))clearSample();
+    if(!b){
+      if(e.target.id==='veil')drawer(false,true);
+      if(e.target===modal){
+        const box=modal.getBoundingClientRect();
+        if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom)modal.close();
+      }
+      return;
+    }
+    const d=b.dataset;
+    if(b.disabled)return;
+    if(d.page)return navigate(d.page);
+    if(b.id==='refresh'||Object.hasOwn(d,'retry'))return load();
+    if(b.id==='motion'){
+      motion=!motion;
+      try { localStorage.setItem('stardust-motion',motion?'on':'off'); } catch {}
+      updateMotion();return;
+    }
+    if(b.id==='menu'||b.id==='more')return drawer(true);
+    if(b.id==='dismissNav')return drawer(false,true);
+    if(b.id==='finder')return search();
+    if(Object.hasOwn(d,'close'))return modal.close();
+    if(!data)return;
+    if(d.days&&shown.day!==Number(d.days)){shown.day=Number(d.days);updateGraph('[data-days="'+d.days+'"]');}
+    if(d.sample!=null){
+      const active=b.getAttribute('aria-pressed')==='true';
+      clearSample(b);
+      b.setAttribute('aria-pressed',!active);
+      if(active)b.blur();
+    }
+    if(d.series){
+      shown.hidden=shown.hidden.includes(d.series)?[]:[d.series];
+      updateGraph('[data-series="'+d.series+'"]');
+    }
+    if(d.ringItem!=null){
+      const parent=b.closest('.composition');
+      const active=b.getAttribute('aria-pressed')==='true';
+      for(const key of $$('[data-ring-item]',parent))key.setAttribute('aria-pressed',!active&&key===b);
+      portion(parent,active?-1:Number(d.ringItem));
+    }
+    if(d.scope) {shown.rooms=d.scope;shown.offset=0;refreshPart('.section-rooms',roomTable(),'[data-scope="'+d.scope+'"]');}
+    if(d.verify){shown.verify=d.verify;render();$('[data-verify="'+d.verify+'"]',body)?.focus({preventScroll:true});}
+    if(d.move){
+      shown.offset+=Number(d.move);refreshPart('.section-rooms',roomTable());
+      const table=$('.section-rooms');
+      if(table.getBoundingClientRect().top<0)table.scrollIntoView({block:'start'});
+      $('[data-room]',table)?.focus({preventScroll:true});
+    }
+    if(d.room){
+      const room=data.rooms.find(r=>r.number===Number(d.room));
+      if(room)buildDialog(roomInfo(room));
+    }
+    if(d.light)setSea(d.light);
+  });
+  document.addEventListener('change',event=>{
+    if(event.target.id==='order'){
+      shown.order=event.target.value;shown.offset=0;refreshPart('.section-rooms',roomTable(),'#order');
+    }
+  });
+  document.addEventListener('keydown',event=>{
+    if(event.isComposing||event.keyCode===229)return;
+    if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'){
+      if(data){event.preventDefault();if(modal.open)modal.close();else search();}
+    }else if(event.key==='Escape'&&!modal.open){
+      if(document.body.classList.contains('drawer'))drawer(false,true);
+      clearSample();
+      if(event.target.hasAttribute?.('data-sample'))event.target.blur();
+    }else if(event.target.hasAttribute?.('data-sample') && ['ArrowLeft','ArrowRight'].includes(event.key)){
+      event.preventDefault();
+      const buttons=$$('.sample');
+      clearSample();
+      buttons[(buttons.indexOf(event.target)+(event.key==='ArrowLeft'?-1:1)+buttons.length)%buttons.length].focus();
+    }
+  });
+  for(const e of ['pointerover','focusin'])body.addEventListener(e,event=>{
+    if(event.pointerType==='touch')return;
+    const key=event.target.closest('[data-ring-item]');
+    if(key)portion(key.closest('.composition'),Number(key.dataset.ringItem));
+  });
+  for(const e of ['pointerout','focusout'])body.addEventListener(e,event=>{
+    if(event.pointerType==='touch')return;
+    const key=event.target.closest('[data-ring-item]');
+    if(!key||key.contains(event.relatedTarget))return;
+    const el=key.closest('.composition');
+    const active=$('[data-ring-item][aria-pressed=true]',el);
+    portion(el,active?Number(active.dataset.ringItem):-1);
+  });
+  reduce.addEventListener('change',updateMotion);
+  tablet.addEventListener('change',()=>drawer(false));
+  window.addEventListener('hashchange',()=>{
+    if(new URLSearchParams(location.hash.slice(1)).has('key')){obtainKey();load();}
+  });
+  obtainKey();buildNav();load();
+  /* actions */
+})();
