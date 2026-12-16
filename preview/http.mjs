@@ -1,4 +1,6 @@
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
+import { brotliCompressSync, gzipSync, constants as compression } from 'node:zlib';
 import { readFileSync, lstatSync, openSync, fstatSync, closeSync, constants } from 'node:fs';
 import { readSecret, authorized } from './ticket.mjs';
 import { pathToFileURL } from 'node:url';
@@ -26,6 +28,39 @@ function secureRead(file, limit, restricted) {
     return readFileSync(fd);
   }finally{closeSync(fd);}
 }
+// Precompute only the public UI at startup. Never mix the credentials or
+// the operator's report with reusable or compressed content.
+function staticFile(file,type){
+  const raw=secureRead(new URL(file,import.meta.url),512*1024,false);
+  const variants=new Map();
+  const add=(encoding,body)=>{
+    const tag='"'+createHash('sha256').update(body).digest('hex')+'"';
+    variants.set(encoding,{body,tag});
+  };
+  if(type.startsWith('text/')){
+    add('br',brotliCompressSync(raw,{params:{[compression.BROTLI_PARAM_QUALITY]:5}}));
+    add('gzip',gzipSync(raw));
+  }
+  add('identity',raw);
+  return {type,variants,cache:file!=='index.html'};
+}
+function encodingFor(header,variants){
+  if(!header)return 'identity';
+  const weights=new Map();
+  for(const field of header.toLowerCase().split(',')){
+    const [name,...params]=field.trim().split(/\s*;\s*/);
+    if(!name)continue;
+    const q=params.length===1&&/^q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.exec(params[0]);
+    weights.set(name,params.length?(q?Number(q[1]):0):1);
+  }
+  let chosen=null,best=0;
+  for(const name of variants.keys()){
+    const weight=weights.get(name)??(name==='identity'?0:weights.get('*')??0);
+    if(weight>best){best=weight;chosen=name;}
+  }
+  if(chosen)return chosen;
+  return (weights.get('identity')??weights.get('*'))===0?null:'identity';
+}
 export function preview({reportFile='state/demo/overview.json',keyFile}={}) {
   const read=()=>decodeReport(secureRead(reportFile,MAX_REPORT,true));
   const report=read();
@@ -45,11 +80,11 @@ export function preview({reportFile='state/demo/overview.json',keyFile}={}) {
     summary=bytes;
     return summary;
   }
-  const assets=new Map(Object.entries(types).map(([file,type])=>['/'+file,{body:secureRead(new URL(file,import.meta.url),512*1024,false),type}]));
+  const assets=new Map(Object.entries(types).map(([file,type])=>['/'+file,staticFile(file,type)]));
   const server=createServer({headersTimeout:5000,requestTimeout:8000,maxHeaderSize:8192},(req,res)=>{
-    function send(status,body=Buffer.alloc(0),type='text/plain; charset=utf-8') {
-      res.writeHead(status,{...headers,'Content-Type':type,'Content-Length':body.length,...(status===405?{Allow:'GET, HEAD'}:{})});
-      res.end(req.method==='HEAD'?undefined:body);
+    function send(status,body=Buffer.alloc(0),type='text/plain; charset=utf-8',extra={}) {
+      res.writeHead(status,{...headers,'Content-Type':type,'Content-Length':body.length,...extra,...(status===405?{Allow:'GET, HEAD'}:{})});
+      res.end(req.method==='HEAD'||status===304?undefined:body);
     }
     const h=req.headers;
     const host='127.0.0.1:'+req.socket.localPort;
@@ -70,7 +105,18 @@ export function preview({reportFile='state/demo/overview.json',keyFile}={}) {
     }
     const file=assets.get(req.url==='/'?'/index.html':req.url);
     if(!file)return send(404);
-    return send(200,file.body,file.type);
+    const encoding=encodingFor(h['accept-encoding'],file.variants);
+    if(!encoding)return send(406,undefined,undefined,{Vary:'Accept-Encoding'});
+    const {body,tag}=file.variants.get(encoding);
+    const extra={Vary:'Accept-Encoding'};
+    if(encoding!=='identity')extra['Content-Encoding']=encoding;
+    if(file.cache){
+      extra['Cache-Control']='private, no-cache';
+      extra.ETag=tag;
+      const supplied=(h['if-none-match']||'').split(',').map(v=>v.trim().replace(/^W\//,''));
+      if(supplied.includes(tag)||supplied.includes('*'))return send(304,body,file.type,extra);
+    }
+    return send(200,body,file.type,extra);
   });
   server.maxConnections=40;
   server.maxRequestsPerSocket=48;

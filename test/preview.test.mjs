@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { request } from 'node:http';
+import { brotliDecompressSync,gunzipSync } from 'node:zlib';
 import { once,EventEmitter } from 'node:events';
 import { runInNewContext } from 'node:vm';
 import { buildExample } from '../fixtures/source.mjs';
@@ -95,6 +96,94 @@ test('only exact GET / HEAD assets and authorized same-origin snapshot are reada
   assert.match(ok.headers['cache-control'],/no-store/);
   assert.equal((await get('/api/overview',auth,'HEAD')).text,'');
   assert.doesNotMatch(ok.text,/userId|group:|private:|never-include|example-secret/);
+});
+test('compressed text assets reproduce every byte, and PNGs always retain their original form',async t=>{
+  const get=await running(t,await setup(t));
+  const size={plain:0,br:0,gzip:0};
+  for(const [name,type] of Object.entries(previewFiles)){
+    const path='/'+name;
+    const raw=readFileSync(new URL('../preview/'+name,import.meta.url));
+    if(type.startsWith('image/')){
+      const image=await get(path,{'accept-encoding':'br, gzip'});
+      assert.equal(image.headers['content-encoding'],undefined);
+      assert.deepEqual(image.bytes,raw);
+      continue;
+    }
+    size.plain+=raw.length;
+    for(const [encoding,decode] of [['br',brotliDecompressSync],['gzip',gunzipSync]]){
+      const options={'accept-encoding':encoding};
+      const res=await get(path,options);
+      assert.equal(res.status,200);
+      assert.equal(res.headers['content-type'],type);
+      assert.equal(res.headers['content-encoding'],encoding);
+      assert.equal(res.headers.vary,'Accept-Encoding');
+      assert.deepEqual(decode(res.bytes),raw);
+      size[encoding]+=res.bytes.length;
+      const head=await get(path,options,'HEAD');
+      assert.equal(head.bytes.length,0);
+      assert.equal(+head.headers['content-length'],res.bytes.length);
+      assert.equal(head.headers['content-encoding'],encoding);
+    }
+  }
+  assert.ok(size.br<size.plain/2&&size.gzip<size.plain/2);
+});
+test('content negotiation respects quality factors, explicit exclusions and identity fallback',async t=>{
+  const get=await running(t,await setup(t));
+  for(const [value,wanted] of [
+    ['gzip, deflate, br','br'],['Br;q=0.1, GZIP; q=0.8','gzip'],['gzip;q=1.0, br;q=0','gzip'],
+    ['gzip; q=0, br; q=0',undefined],['br;q=0.2, identity;q=0.7',undefined],['br;q=0,*;q=0.5','gzip'],
+    ['br;q=bad,gzip;q=0.1234',undefined],['compress',undefined],['*;q=0, identity',undefined],
+    ['identity;q=0, br;q=0, gzip','gzip']
+  ]){
+    const r=await get('/theme.css',{'accept-encoding':value});
+    assert.equal(r.status,200);
+    assert.equal(r.headers['content-encoding'],wanted);
+  }
+  for(const value of ['*;q=0','identity;q=0,gzip;q=0,br;q=0']){
+    const res=await get('/scene.js',{'accept-encoding':value});
+    assert.equal(res.status,406);assert.equal(res.bytes.length,0);
+    assert.match(res.headers['cache-control'],/no-store/);
+  }
+});
+test('revalidation never reuses an entity from a different version or encoding',async t=>{
+  const get=await running(t,await setup(t));
+  for(const path of ['/theme.css','/console.js','/art/gemini.png']){
+    const br={'accept-encoding':'br'};
+    const first=await get(path,br);
+    const tag=first.headers.etag;
+    assert.equal(first.headers['cache-control'],'private, no-cache');
+    assert.match(tag,/^"[a-f0-9]{64}"$/);
+    for(const match of [tag,'W/'+tag,'"unrelated", '+tag]){
+      const check=await get(path,{...br,'if-none-match':match});
+      assert.equal(check.status,304);assert.equal(check.bytes.length,0);
+      assert.equal(check.headers.etag,tag);
+      assert.equal(check.headers['content-length'],first.headers['content-length']);
+    }
+    const fresh=await get(path,{...br,'if-none-match':'"old"'});
+    assert.equal(fresh.status,200);assert.deepEqual(fresh.bytes,first.bytes);
+    if(!path.endsWith('.png')){
+      const plain=await get(path,{'if-none-match':tag});
+      assert.equal(plain.status,200);assert.notEqual(plain.headers.etag,tag);
+    }
+  }
+});
+test('the report, anonymous errors and entry page never use the static asset cache',async t=>{
+  const f=await setup(t);
+  const get=await running(t,f);
+  const accept={'accept-encoding':'gzip, br','if-none-match':'*'};
+  const auth={'x-stardust-preview':ticket(f.key)};
+  for(const [path,headers,status] of [['/api/overview',auth,200],['/api/overview',{},401],['/missing',{},404],['/',{},200]]){
+    const r=await get(path,{...accept,...headers});
+    assert.equal(r.status,status);
+    assert.equal(r.headers.etag,undefined);
+    assert.equal(r.headers['cache-control'],'private, no-store');
+    if(path==='/')assert.doesNotMatch(brotliDecompressSync(r.bytes).toString(),new RegExp(f.key));
+    else{
+      assert.equal(r.headers['content-encoding'],undefined);
+      if(status===200)assert.deepEqual(JSON.parse(r.text),f.report);
+      else assert.equal(r.bytes.length,0);
+    }
+  }
 });
 function makePreview(f,destination){
   if(process.platform==='linux')return stagePreview({folder:f.input.out,destination});
