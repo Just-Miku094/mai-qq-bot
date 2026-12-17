@@ -38,6 +38,7 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
   check(me&&typeof verifyIdentity==='function'&&typeof engine?.accept==='function','Invalid event stream');
   let state='idle',reason=null,attempts=0,generation=0,heartbeat=null;
   let timer,live,controller,initial,verification,closed=false;
+  let cancelRecovery=null;
   const ready=()=>state==='ready'&&!!controller&&!controller.signal.aborted;
   const status=()=>({state,reason,attempts,heartbeat});
   function transition(next,why=null){
@@ -56,6 +57,8 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
   function stopAttempt(){
     generation++;
     clearTimeout(timer);
+    cancelRecovery?.();
+    cancelRecovery=null;
     verification?.abort();
     verification=null;
     live?.destroy();
@@ -83,6 +86,50 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
     let accepted=false,ping=null,confirmedAt=0,partialAt=null,lastBeat=null,period=0,lastTime=0;
     const start=monotonic();
     let lastRead=start;
+    let healthGap=false,wasReady=false,probe=null,nextProbe=0;
+    cancelRecovery=()=>{
+      healthGap=false;
+      probe?.request.abort();
+      probe=null;
+    };
+    // Only a fresh, addressed, already admitted message may request a check.
+    // The message itself is never proof that the login and send path recovered.
+    function checkRecovery(at){
+      const now=clock();
+      if(!current()||!healthGap||state!=='degraded'||at<=lastTime*1000||at>now||now-at>3000)return null;
+      if(probe)return probe.result;
+      if(monotonic()<nextProbe)return null;
+      nextProbe=monotonic()+10_000;
+      const request=new AbortController();
+      const task={request};
+      probe=task;
+      const limit=setTimeout(()=>request.abort(),2000);
+      const stopped=new Promise(resolve=>request.signal.addEventListener('abort',()=>resolve(null),{once:true}));
+      const run=async()=>{
+        try{
+          const health=await verifyIdentity(request.signal);
+          if(!current()||request.signal.aborted||probe!==task||!healthGap||state!=='degraded'||
+            health?.online!==true||health.good!==true||engine.status?.().closing)return null;
+          const checked=clock();
+          if(checked<now||checked-at>5000||checked-now>2000)return null;
+          try{history?.observe(false,true);}catch{lost('storage');return null;}
+          healthGap=false;
+          transition('ready');
+          return controller.signal;
+        }catch(error){
+          if(!current()||request.signal.aborted)return null;
+          const code=error?.code;
+          if(['denied','verification','identity','limited','invalid','suspended'].includes(code))
+            lost(code,false,error.retryAt);
+          return null;
+        }
+      };
+      task.result=Promise.race([stopped,run()]).finally(()=>{
+        clearTimeout(limit);
+        if(probe===task)probe=null;
+      });
+      return task.result;
+    }
     function sendControl(opcode,data){
       if(socket.destroyed||socket.writableLength>4096){lost('congestion');return false;}
       socket.write(controlFrame(opcode,data));
@@ -123,15 +170,21 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
           // Same-second failure wins. A replay cannot restore permission or extend the watchdog.
           if(lastBeat!==null&&data.time===lastTime){
             if(!data.status.online||data.status.good===false){
+              cancelRecovery();
+              if(!data.status.online)wasReady=false;
               transition('degraded','heartbeat');
               try{history?.observe(false,false);}catch{lost('storage');return false;}
             }
             return;
           }
           heartbeat=clock();lastBeat=monotonic();period=data.interval;
+          cancelRecovery();
+          if(!data.status.online)wasReady=false;
+          healthGap=wasReady&&data.status.online&&data.status.good===false;
           if(!data.status.online || data.status.good===false)transition('degraded','heartbeat');
           else transition('ready');
         }else return;
+        if(ready())wasReady=true;
         lastTime=data.time;
         try{history?.observe(!accepted,ready());}catch{lost('storage');return false;}
         if(!accepted){accepted=true;confirmedAt=monotonic();}
@@ -140,15 +193,18 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
       }
       if(!accepted){lost('unconfirmed');return false;}
       const failed=()=>{if(current())lost('storage');};
+      if(data.post_type==='message'&&(data.recalled||data.hidden||data.deleted||
+         (data.sender?.user_id!==undefined&&id(data.user_id)!==id(data.sender.user_id))))return;
       // Delayed pre-connection events are never treated as new commands. A genuine
       // recall may still need to remove an existing row within its freshness limit.
       if(history?.late(data.time)&&!(data.post_type==='notice'&&
         ['group_recall','friend_recall'].includes(data.notice_type)))return;
-      // Keep permitted history and recalls while degraded, without planning replies.
+      // While degraded, history and recalls continue. A prior healthy session
+      // signal can never be reused, including after an explicit health check.
       if(!ready() && data.post_type==='request')return;
       try{
         const result=admitEvent(data,{engine,selfId:me,clock,onFriend,onFailure:failed},
-          {connection:controller?.signal??cancelled});
+          {connection:controller?.signal??cancelled,checkRecovery:healthGap?checkRecovery:undefined});
         if(result===204&&ready()&&sameTime(data.time,clock()))history?.observe();
         void Promise.resolve(result).then(code=>{if(code!==204)failed();},failed);
       }catch{failed();return false;}

@@ -5,7 +5,7 @@ import { normalizeEvent,normalizeFriend,verifyWebhook,MAX_WEBHOOK_BYTES } from '
 // Called only by a verified webhook or an authenticated loopback connection.
 // Commit before acknowledging, but do not serialize subsequent messages behind generation.
 export function admitEvent(data,{engine,selfId,clock=Date.now,onFailure=()=>{},onRecall,onFriend},
-  {signedBody,connection}={}) {
+  {signedBody,connection,checkRecovery}={}) {
   const now=clock();
   if(engine.status?.().closing)return 503;
   if(data?.post_type==='request'){
@@ -17,7 +17,7 @@ export function admitEvent(data,{engine,selfId,clock=Date.now,onFailure=()=>{},o
   if(!event)return 204;
   if(signedBody&&event.media.some(m=>m.kind==='image'))event.eventDigest=digest(signedBody);
   if(connection)event.connection=connection;
-  const task=engine.accept(event);
+  const task=engine.accept(event,checkRecovery);
   if(event.kind==='recall'&&onRecall){
     return task.then(async result=>{
       if(result?.reason==='recall-mismatch')return 204;

@@ -113,7 +113,8 @@ export function createRuntime({db,selfId,secret,eventSocket,services,fetchImpl,r
       const expired=pruneImages(db,now);
       const result={changes:home.events.length,expired,reminder:'idle'};
       if(mediaBridge)result.removed=await mediaBridge.prune();
-      const blocked=()=>!connected()||engine.status().closing||suspended(db,'onebot',clock())||suspended(db,'gemini',clock())||engine.status().active;
+      const blocked=()=>!connected()||engine.status().closing||suspended(db,'onebot',clock())||
+        suspended(db,'gemini',clock())||engine.status().active||engine.status().waiting;
       if(!enableReminders||blocked()||quiet({kind:'reminder',at:now})||property(db,'policy')?.owner!==owner)return result;
       const [due]=takeDue(db,{now,quiet:quietWindow,limit:1});
       if(!due)return result;

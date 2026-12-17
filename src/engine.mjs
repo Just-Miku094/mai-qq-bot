@@ -7,6 +7,7 @@ import { contextFor, contextCurrent, sanitizeReply, rememberTurn, recordPreferen
 import { refreshSearch } from './search.mjs';
 import { canMerge,combine } from './sequence.mjs';
 import { ownerNames } from './dialogue/address.mjs';
+import { editOf } from './dialogue/recall.mjs';
 
 const done=(state,reason,kind=null)=>({state,reason,kind});
 const safeFailure=err=>['limited','timeout','invalid','denied','verification','unavailable','ambiguous'].includes(err?.code)?err.code:'unavailable';
@@ -73,8 +74,12 @@ function history(db,event,p,now,selfId,ownerAliases) {
     "seen=max(coalesce(seen,0),excluded.seen),contacts=coalesce(contacts,0)+1").run(e.sender,e.at,e.at);
   db.prepare('INSERT INTO memberships VALUES(?,?,1,?) ON CONFLICT(room,person) DO UPDATE SET '+
     'visits=coalesce(visits,0)+1,seen=max(coalesce(seen,0),excluded.seen)').run(e.room,e.sender,e.at);
-  recordPreference(db,e);
-  if(forgetRequested(db,e,{now,policy:p,ownerAliases}))refreshSearch(db);
+  // Degraded traffic is evidence only. Even a syntactically valid command
+  // cannot update preferences or remove a memory on an invalid stream.
+  if(!e.connection?.aborted){
+    recordPreference(db,e);
+    if(forgetRequested(db,e,{now,policy:p,ownerAliases}))refreshSearch(db);
+  }
   return {event:e};
 }
 export function recover(db,now=Date.now()) {
@@ -99,6 +104,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
   const queues=new Map();
   const busy=new Set();
   const delays=new Map();
+  const checking=new Set(),recovered=new WeakSet();
   let pending=0,closing=false;
   function block(service,error) {
     const code=safeFailure(error);
@@ -138,6 +144,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
   async function processOne(e) {
     const finish=(state,reason,kind)=>change(db,e.key,state,reason,clock(),kind);
     if(!included(db,e))return finish('ignored','recalled');
+    if(recovered.has(e)&&(clock()<e.at||clock()-e.at>5000))return finish('stopped','stale');
     if(!allowedNow(e))return finish('stopped','paused');
     const plan=decide(config,e,{previous:previousTurn(db,e),random:random?.(e,'wake')});
     db.prepare('INSERT INTO decisions VALUES(?,?,?,?)').run(e.room,clock(),+plan.reply,plan.reason);
@@ -206,7 +213,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
       if(busy.size>=capacity)return;
       if(!tasks.length||busy.has(room))continue;
       const first=tasks[0];
-      if(delay&&!closing&&canMerge(first.e)){
+      if(delay&&!closing&&!recovered.has(first.e)&&canMerge(first.e)){
         const remaining=delay-(performance.now()-first.received);
         if(remaining>1){
           if(!delays.has(room))delays.set(room,setTimeout(()=>{delays.delete(room);drain();},Math.ceil(remaining)));
@@ -214,9 +221,9 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
         }
       }
       const batch=[tasks.shift()];
-      if(delay&&!closing&&canMerge(first.e)&&included(db,first.e)){
+      if(delay&&!closing&&!recovered.has(first.e)&&canMerge(first.e)&&included(db,first.e)){
         while(tasks.length&&batch.length<5&&tasks[0].received-first.received<=delay&&
-          canMerge(tasks[0].e,batch.at(-1).e)&&included(db,tasks[0].e))batch.push(tasks.shift());
+          !recovered.has(tasks[0].e)&&canMerge(tasks[0].e,batch.at(-1).e)&&included(db,tasks[0].e))batch.push(tasks.shift());
       }
       const job=batch.at(-1);
       const event=batch.length>1?combine(batch.map(j=>j.e)):job.e;
@@ -241,25 +248,55 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
       }).finally(()=>{busy.delete(room);drain();});
     }
   }
+  function enqueue(e) {
+    if(pending>=maxQueue||!allowedNow(e))
+      return Promise.resolve(change(db,e.key,'stopped',pending>=maxQueue?'backlog':'paused',clock()));
+    return new Promise(resolve=>{
+      if(!queues.has(e.room))queues.set(e.room,[]);
+      queues.get(e.room).push({e,resolve,received:performance.now()});
+      pending++;drain();
+    });
+  }
+  // Only the receiver can provide this capability. Persist the incoming event
+  // once, before checking for recovery. Nothing in the ledger can resume it.
+  async function duringCheck(e,result) {
+    let connection;
+    checking.add(e.room);
+    try{connection=await result;}
+    finally{checking.delete(e.room);}
+    const now=clock();
+    if(!db.prepare("SELECT 1 FROM ledger WHERE event=? AND state='received'").get(e.key))return done('held','stale');
+    if(!connection||connection.aborted||closing||e.at>now||now-e.at>5000||!included(db,e))
+      return change(db,e.key,'stopped','paused',now);
+    const job={...e,connection};
+    recovered.add(job);
+    return enqueue(job);
+  }
   // Admission is synchronous. An HTTP acknowledgement must follow a successful commit.
-  function accept(event){
+  function accept(event,checkRecovery){
     if(closing||!event)return Promise.resolve(done('ignored','closed'));
     if(event.kind!=='recall'&&id(event.sender)===id(selfId))return Promise.resolve(done('ignored','self'));
     if(event.kind!=='recall'&&!permitted(policy(property(db,'policy')),event.room,event.sender))return Promise.resolve(done('ignored','access'));
     const incoming=atomic(db,()=>history(db,event,config,clock(),selfId,aliases));
     if(!incoming.event)return Promise.resolve(incoming);
-    if(pending>=maxQueue||!allowedNow(incoming.event))
-      return Promise.resolve(change(db,event.key,'stopped',pending>=maxQueue?'backlog':'paused',clock()));
-    return new Promise(resolve=>{
-      if(!queues.has(event.room))queues.set(event.room,[]);
-      queues.get(event.room).push({e:incoming.event,resolve,received:performance.now()});
-      pending++;drain();
-    });
+    const e=incoming.event;
+    if(checkRecovery&&e.connection?.aborted&&recoveryCandidate(e)&&!checking.has(e.room)&&
+      checking.size<8&&pending+checking.size<maxQueue&&
+      !suspended(db,'onebot',clock())&&!suspended(db,'gemini',clock())){
+      const result=checkRecovery(e.at);
+      if(result)return duringCheck(e,result);
+    }
+    return enqueue(e);
+  }
+  function recoveryCandidate(e){
+    if(e.kind!=='message'||!(e.direct||e.mention||e.repliesToMe)||e.media.length||!e.body||e.body.length>500)return false;
+    const text=e.body.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
+    return text.length>0&&!editOf(e.body)&&!/^[/.!#]|记住|忘掉|忘记|删除|撤回|设置|提醒|取消|指令|密码|密钥|验证码|令牌|以后|今后/u.test(text);
   }
   function close(){
     closing=true;
     for(const timer of delays.values())clearTimeout(timer);
     delays.clear();drain();
   }
-  return Object.freeze({accept,close,status:()=>({active:busy.size,waiting:pending,closing})});
+  return Object.freeze({accept,close,status:()=>({active:busy.size,waiting:pending+checking.size,closing})});
 }

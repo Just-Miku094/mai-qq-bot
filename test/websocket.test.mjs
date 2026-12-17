@@ -285,6 +285,7 @@ async function demo(t,options={}){
     }
     if(url===baseUrl+'/get_status'){
       assert.equal(request.body,'{}');
+      if(options.status)return options.status(request.signal);
       return response({status:'ok',retcode:0,data:options.health??{online:true,good:true}});
     }
     assert.ok(url===baseUrl+'/send_group_msg'||url===baseUrl+'/send_private_msg');
@@ -484,6 +485,202 @@ test('degraded login only records allowed history, recalls require the original 
   assert.equal(size(db,'SELECT count(*) FROM ledger'),4);
   assert.deepEqual(runtime.history.status().gaps,[{from:start,until:start+2000,partial:false}]);
   assert.equal(calls.generation,1);
+});
+
+test('a fresh addressed greeting after a quiet interval waits for verified recovery before its only response',async t=>{
+  const {runtime,server,calls,db,advance}=await demo(t);
+  await runtime.connect();
+  server.write(beat());
+  await eventually(()=>runtime.connection().heartbeat===start);
+  advance(30000);
+  server.write({...beat(false),time:start/1000+30});
+  await eventually(()=>runtime.connection().state==='degraded');
+  advance(5000);
+  const message=chat(71,{time:start/1000+35});
+  server.write(message,message);
+  await eventually(()=>size(db,"SELECT count(*) FROM ledger WHERE state IN ('stopped','sent')")===1);
+  assert.equal(calls.send,1);
+  assert.deepEqual(calls,{login:2,generation:1,send:1});
+  assert.equal(runtime.connection().state,'ready');
+  assert.equal(server.requests.length,1);
+  assert.equal(size(db,'SELECT count(*) FROM entries WHERE mine=0'),1);
+  assert.deepEqual(runtime.history.status().gaps,[{from:start,until:start+35000,partial:false}]);
+});
+
+const healthReply=(good=true,online=true)=>response({status:'ok',retcode:0,data:{online,good}});
+
+async function quietInterval(t,options={}){
+  const w=await demo(t,options);
+  await w.runtime.connect();
+  w.server.write(beat());
+  await eventually(()=>w.runtime.connection().heartbeat===start);
+  w.advance(30000);
+  w.server.write({...beat(false),time:start/1000+30});
+  await eventually(()=>w.runtime.connection().state==='degraded');
+  w.advance(5000);
+  const at=start/1000+35;
+  return {...w,at,fresh:(n,fields={})=>chat(n,{time:at,...fields})};
+}
+
+test('a DM and a direct quote can reconcile a quiet stream, an unrelated room cannot',async t=>{
+  for(const direct of [false,true]){
+    const {fresh,server,db,runtime,calls}=await quietInterval(t);
+    if(!direct){
+      db.prepare("INSERT INTO rooms VALUES('group:11','group')").run();
+      db.prepare("INSERT INTO entries VALUES('group:11',1,'99',?,'102',1,'message','答复','[]',NULL,0,0)").run(start);
+    }
+    const active=direct?{message_type:'private',message:'你好呀'}:{message:'[CQ:reply,id=99]刚才那句呢？'};
+    server.write(fresh(80,{...active,group_id:22,user_id:104}),fresh(81,active));
+    await eventually(()=>calls.send===1&&!runtime.status().active);
+    assert.deepEqual(calls,{login:2,generation:1,send:1});
+    assert.equal(size(db,'SELECT count(*) FROM entries WHERE mine=0'),1);
+  }
+});
+
+test('an incoming message cannot upgrade bad, absent or offline status and repeated requests share a cooldown',async t=>{
+  for(const health of [{online:true,good:false},{online:true},{online:false,good:true}]){
+    let count=0;
+    const {server,calls,db,runtime,fresh}=await quietInterval(t,{status:()=>++count===1?
+      healthReply():response({status:'ok',retcode:0,data:health})});
+    server.write(fresh(9),fresh(10),fresh(11));
+    await eventually(()=>size(db,"SELECT count(*) FROM ledger WHERE state='stopped'")===3);
+    server.write(fresh(12));
+    await eventually(()=>size(db,"SELECT count(*) FROM ledger WHERE state='stopped'")===4);
+    assert.equal(count,2);
+    assert.equal(runtime.connection().state,'degraded');
+    assert.deepEqual(calls,{login:2,generation:0,send:0});
+  }
+});
+
+test('degraded commands, ordinary chatter, stale frames, untrusted metadata and denied rooms never request recovery',async t=>{
+  const {runtime,server,db,calls,fresh,at}=await quietInterval(t,{social:true});
+  const atMe='[CQ:at,qq=102]';
+  const inactive=[
+    {time:at-4},{time:at+1},{time:at-5},{group_id:33},{user_id:102},{message:'普通闲聊'},
+    {message:atMe+'记住我的饮料是咖啡'},{message:atMe+'以后只用文字'},{message:atMe+' /settings'},
+    {message:atMe+'给我设个提醒'},{message:atMe+'[CQ:image,file=local]'},
+    {message:atMe+'忘掉我的饮料'},{sender:{user_id:999}},{hidden:true},{deleted:true},{recalled:true},
+    {message:atMe+'天'.repeat(501)},{message:'[CQ:reply,id=404]谁呀'}
+  ];
+  server.write(...inactive.map((e,n)=>fresh(n+1,e)),
+    {post_type:'request',request_type:'friend',flag:'ignored',user_id:104,self_id:102,time:at},frame(Buffer.of(38),9));
+  await eventually(()=>server.frames.length>0&&!runtime.status().waiting);
+  assert.equal(runtime.connection().state,'degraded');
+  assert.deepEqual(calls,{login:1,generation:0,send:0});
+  for(const table of ['preferences','notes','social_items','decisions'])assert.equal(size(db,'SELECT count(*) FROM '+table),0);
+  assert.equal(size(db,"SELECT count(*) FROM entries WHERE upstream IN ('13','14','15','16')"),0);
+  server.write({...beat(false,false),time:at-1},fresh(90));
+  await eventually(()=>size(db,"SELECT count(*) FROM entries WHERE upstream='90'")===1);
+  assert.deepEqual(calls,{login:1,generation:0,send:0});
+});
+
+test('one bounded recovery check covers concurrent arrivals and a recall invalidates only its own draft',async t=>{
+  let resume,requests=0;
+  const {fresh,server,db,calls,runtime,at}=await quietInterval(t,{status:()=>++requests===1?healthReply():
+    new Promise(resolve=>{resume=()=>resolve(healthReply());})});
+  server.write(...Array.from({length:11},(_,n)=>fresh(100+n)),fresh(111,{message_type:'private',message:'你在吗？'}),
+    {...recall(100),time:at});
+  await eventually(()=>!!resume&&size(db,'SELECT count(*) FROM ledger')===12&&size(db,'SELECT count(*) FROM retractions')===1);
+  assert.equal(runtime.status().waiting,2);
+  assert.equal(runtime.status().active,0);
+  assert.deepEqual(calls,{login:2,generation:0,send:0});
+  assert.equal(requests,2);
+  assert.equal((await runtime.tick()).reminder,'idle');
+  resume();
+  await eventually(()=>!runtime.status().active&&!runtime.status().waiting);
+  assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='stopped'"),11);
+  assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='received'"),0);
+  assert.equal(calls.generation,1);
+  assert.equal(calls.send,1);
+  assert.equal(size(db,"SELECT count(*) FROM entries WHERE mine=1 AND room='private:101' AND reply_to='111'"),1);
+  assert.equal(size(db,"SELECT count(*) FROM entries WHERE mine=1 AND room='group:11'"),0);
+});
+
+test('a newer heartbeat, close, lost connection or stale request cancels pending work, even on late success',async t=>{
+  for(const outcome of ['bad','good','close','disconnect','expired']){
+    let resume,signal,count=0;
+    const {runtime,calls,server,db,advance,at,fresh}=await quietInterval(t,{status:s=>++count===1?healthReply():
+      new Promise(resolve=>{signal=s;resume=()=>resolve(healthReply());})});
+    server.write(fresh(89));
+    await eventually(()=>!!resume);
+    advance(outcome==='expired'?2100:1000);
+    if(outcome==='disconnect')server.sockets[0].destroy();
+    if(outcome==='close')await runtime.close();
+    if(outcome==='bad'||outcome==='good')server.write({...beat(outcome==='good'),time:at+1});
+    if(outcome!=='expired')await eventually(()=>signal.aborted);
+    resume();
+    await eventually(()=>!runtime.status().waiting);
+    assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='stopped'"),1);
+    assert.deepEqual(calls,{login:2,generation:0,send:0});
+    assert.equal(runtime.connection().state==='ready',outcome==='good');
+    await runtime.close();
+  }
+});
+
+test('identity changes or provider denial during a recovery probe stop the stream and preserve holds',async t=>{
+  for(const code of ['identity','limited','verification','denied']){
+    let tries=0;
+    const {runtime,calls,db,server,fresh}=await quietInterval(t,{login:()=>{
+      if(++tries===1)return response(login());
+      if(code==='identity')return response(login(105));
+      if(code==='verification')return new Response('{"error":{"message":"verification required"}}',{status:403});
+      return new Response('',{status:code==='limited'?429:403});
+    }});
+    server.write(fresh(82));
+    await eventually(()=>runtime.connection().state==='blocked'&&!runtime.status().waiting);
+    assert.equal(runtime.connection().reason,code);
+    if(code!=='identity')assert.equal(runtime.usage().daily.onebot.hold.code,code);
+    assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='stopped'"),1);
+    assert.deepEqual(calls,{login:2,generation:0,send:0});
+  }
+});
+
+test('stale frames do not take the one live slot and a room cannot drain a burst on recovery',async t=>{
+  const {runtime,server,db,calls,fresh,at}=await quietInterval(t);
+  server.write(fresh(11,{time:at-4}),fresh(12,{time:at+1}),fresh(13),fresh(14),fresh(15));
+  await eventually(()=>size(db,"SELECT count(*) FROM ledger WHERE state IN ('sent','stopped')")===5);
+  assert.deepEqual(calls,{login:2,generation:1,send:1});
+  assert.equal(size(db,"SELECT count(*) FROM entries WHERE mine=1 AND reply_to='13'"),1);
+  assert.equal(runtime.status().waiting,0);
+  assert.equal(runtime.connection().heartbeat,start+30000);
+});
+
+test('recovery never outruns a new access decision, a stale queue or an uncommitted checkpoint',async t=>{
+  for(const mode of ['access','checkpoint','backlog']){
+    let resume,release,count=0;
+    const {runtime,server,db,calls,fresh,advance}=await quietInterval(t,{status:()=>++count===1?healthReply():
+      new Promise(resolve=>{resume=()=>resolve(healthReply());}),
+      generate:()=>new Promise(resolve=>{release=()=>resolve(decision());})});
+    server.write(fresh(19),...(mode==='backlog'?[fresh(20,{message_type:'private',message:'问候'})]:[]));
+    await eventually(()=>!!resume);
+    if(mode==='access')setProperty(db,'policy',policy({owner:'101',groupAllow:['12']}));
+    if(mode==='checkpoint')db.exec("CREATE TRIGGER no_snapshot BEFORE INSERT ON service_notes WHEN NEW.key='runtime:stream-history' BEGIN SELECT RAISE(ABORT,'no write'); END");
+    resume();
+    if(mode==='backlog'){
+      await eventually(()=>!!release);
+      advance(6000);
+      release();
+    }
+    await eventually(()=>!runtime.status().waiting&&!runtime.status().active);
+    if(mode==='checkpoint')assert.equal(runtime.connection().reason,'storage');
+    assert.equal(calls.send,mode==='backlog'?1:0);
+    assert.equal(calls.generation,mode==='backlog'?1:0);
+    assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='stopped'"),1);
+  }
+});
+
+test('unanswered health check times out, stays degraded, and a later login result cannot revive it',async t=>{
+  let signal,finish,count=0;
+  const {server,fresh,runtime,calls,db}=await quietInterval(t,{status:s=>++count===1?healthReply():
+    new Promise(resolve=>{signal=s;finish=()=>resolve(healthReply());})});
+  server.write(fresh(14));
+  await eventually(()=>!!signal);
+  await eventually(()=>signal.aborted&&runtime.status().waiting===0);
+  finish();
+  await pause(10);
+  assert.equal(runtime.connection().state,'degraded');
+  assert.deepEqual(calls,{login:2,generation:0,send:0});
+  assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='stopped'"),1);
 });
 
 test('unknown delivery after connection loss stays held across reconnect and repeated events',async t=>{
