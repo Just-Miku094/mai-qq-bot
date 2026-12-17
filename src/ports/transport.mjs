@@ -20,7 +20,7 @@ export function credential(raw,service) {
   return raw;
 }
 
-function deadline(hint, now) {
+export function retryDeadline(hint, now) {
   if(typeof hint!=='string' && typeof hint!=='number') return 0;
   const value=String(hint).trim();
   const amount=/^(\d+(?:\.\d+)?)(s|ms)?$/i.exec(value);
@@ -32,7 +32,7 @@ function failure(service,status,headers,body,now) {
   const err=body?.error ?? body;
   const details=list(err?.details);
   const hints=[headers.get('retry-after'),err?.retryAfter,err?.retry_after, ...details.map(x=>x?.retryDelay)];
-  const retryAt=hints.reduce((latest,hint)=>Math.max(latest,deadline(hint,now)),0);
+  const retryAt=hints.reduce((latest,hint)=>Math.max(latest,retryDeadline(hint,now)),0);
   if(service==='onebot' && (status===408 || status>=500 || (status>=300&&status<400)))
     return new PortError(service,'ambiguous',retryAt);
   const signals=[err?.status,err?.code,err?.message,err?.reason,err?.msg, ...details.map(i=>i?.reason)]
@@ -79,11 +79,17 @@ function readJson(bytes) {
 export function transport(fetchImpl,clock=Date.now) {
   return async function post(service,url,headers,body,options={}) {
     if(typeof fetchImpl!=='function')throw new PortError(service,'denied');
+    if(options.signal?.aborted)throw new PortError(service,'offline');
     const sending=service==='onebot';
     const controller=new AbortController();
     const timeout=options.timeout??20_000;
-    let timer;
+    let timer,cancel;
     const until=new Promise((_,reject)=>{
+      cancel=()=>{
+        controller.abort();
+        reject(new PortError(service,'offline'));
+      };
+      options.signal?.addEventListener('abort',cancel,{once:true});
       timer=setTimeout(()=>{
         controller.abort();
         reject(new PortError(service,sending?'ambiguous':'timeout'));
@@ -129,6 +135,7 @@ export function transport(fetchImpl,clock=Date.now) {
       throw new PortError(service,sending?'ambiguous':timed?'timeout':'unavailable');
     }finally{
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort',cancel);
     }
   };
 }

@@ -10,7 +10,19 @@
 - 支持[消息段](https://github.com/botuniverse/onebot-11/blob/master/message/segment.md)数组和 [CQ 字符串](https://github.com/botuniverse/onebot-11/blob/master/message/string.md)。保留自身被提及的标记，引用只保留 `replyTo`。应通过同会话的上游消息号确认引用对象。匿名或无法安全解释的消息、没有指向本账号的戳一戳会被忽略。
 - [撤回](https://github.com/botuniverse/onebot-11/blob/master/event/notice.md)使用 `kind=recall`，`upstream` 为目标消息号。外层应用要在匹配的会话和作者范围内处理撤回。事件 `key` 供外层去重。没有消息号的戳一戳以发送人及秒级时间为标识，同人同秒的重复戳合并。
 - `imageKey(segment)` 对非闪照的 `file`、`file_id`、`md5` 中第一个非空字段取 SHA-256。仅有 URL 时该函数返回空串，事件以消息及位置生成备用键。键只标识引用，不证明实际图像内容相同。
-- 单独开启本地审核时，网关在验签后用 `normalizeFriend` 校验申请类型、目标账号、申请人、时间及操作标识。只将去重摘要、申请人和时间交给本地表。申请人只保存带本库密钥的摘要，不保留备注、操作标识或可执行请求。
+- 单独开启本地审核时，网关在确认入口后用 `normalizeFriend` 校验申请类型、目标账号、申请人、时间及操作标识。只将去重摘要、申请人和时间交给本地表。申请人只保存带本库密钥的摘要，不保留备注、操作标识或可执行请求。
+
+## 正向 WebSocket
+
+适用于同一台可信主机上提供 [OneBot v11 正向事件流](https://github.com/botuniverse/onebot-11/blob/master/communication/ws.md) 和 HTTP API 的协议端。需要管理员确保两个本机端口属于正确的协议服务，并且只运行一个机器人。仅绑定到回环接口，拒绝远程主机、查询参数、路径跳转和 HTTP 重定向。按[协议鉴权](https://github.com/botuniverse/onebot-11/blob/master/communication/authorization.md)在请求头传令牌。两个端口分别提供凭据，令牌不要写入地址、日志或浏览器。
+
+- 向 `createRuntime` 传入 `eventSocket: {url, token}`，保留 `services.onebot: {baseUrl, token}` 作为 HTTP 操作端。URL 只接受带显式端口的 `ws://127.0.0.1` 或 `ws://[::1]`，路径仅限根路径或 `/event`。WebSocket 只接收事件及处理控制帧，业务请求走 HTTP。创建实例不建立连接。明确获准接入后用 `await runtime.connect()` 连接，再检查 `runtime.connection().state`。
+- 每次连接前只读核对登录账号及[运行状态](https://github.com/botuniverse/onebot-11/blob/master/api/public.md#get_status-获取运行状态)。升级握手后等待本账号的[连接或心跳事件](https://github.com/botuniverse/onebot-11/blob/master/event/meta.md)。每条事件复核账号及时间。无账户确认时拒绝消息，账号冲突、存储故障或协议错误停止本次接入。身份验证和限流暂停由同一服务数据库保存。状态接口只返回阶段、原因代号、重连次数和最近心跳时间。
+- `ready` 表示入口可工作，其他业务权限仍独立生效。报告离线或状态异常时进入 `degraded`，允许的历史和撤回继续写入。暂停回复、好友申请和提醒调度。撤回已入库消息时核对会话、原作者及消息号。接收流没有 HTTP 逐条签名，当前只处理文字、消息段和摘要，禁止同时传入 `secret`、`mediaBridge` 或 `readMedia`。不读取消息中的图片地址。
+- [帧解析](ws-frames.mjs)按 [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455#section-5) 限制单条 JSON 为 1 MiB 和 1024 个分片，支持分段 UTF-8 和交错控制帧。拒绝压缩扩展、二进制及带掩码的服务端帧。超时或普通掉线先作废原连接的工作，再按 1、2、4、8、16 秒间隔尝试重连。连接持续一分钟后重新计算次数。收不到回应时可进入 `blocked`，关闭前不会无限重试。
+- 未发出的旧回复在重连后保持取消，已发出但未确认的投递保留待核对状态。未实现断线期间历史补录，切换和回退时另查缺口。关闭时等待 `await runtime.close()`，禁止同时连接原服务和新服务。
+
+运行 `node --test test/websocket.test.mjs test/runtime.test.mjs test/ports.test.mjs` 使用虚构回环服务验证连接、鉴权、会话中断、重连去重和收发边界。它不会连接真实账号、调用供应商或验证真实投递。
 
 ## 显式客户端
 

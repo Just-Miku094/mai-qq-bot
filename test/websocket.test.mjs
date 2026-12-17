@@ -1,0 +1,526 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash,randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { setTimeout as pause } from 'node:timers/promises';
+import { MAX_WEBHOOK_BYTES,createPorts } from '../src/ports/index.mjs';
+import { eventFrames,controlFrame } from '../src/ports/ws-frames.mjs';
+import { forwardEvents } from '../src/ports/ws-events.mjs';
+import { createRuntime,bindAccount } from '../src/runtime.mjs';
+import { open,setProperty,size } from '../src/storage.mjs';
+import { policy } from '../src/policy.mjs';
+import { canMerge } from '../src/sequence.mjs';
+
+const start=1_900_000_000_000,now=()=>start;
+const wsSecret=randomBytes(24).toString('hex'),apiSecret=randomBytes(24).toString('hex');
+const account='102';
+const uri=port=>'ws://127.0.0.1:'+port;
+const login=(self=102)=>({status:'ok',retcode:0,data:{user_id:self}});
+const lifecycle=(fields={})=>({post_type:'meta_event',meta_event_type:'lifecycle',sub_type:'connect',self_id:102,time:start/1000,...fields});
+const beat=(good=true,online=true)=>lifecycle({meta_event_type:'heartbeat',interval:15000,status:{online,good}});
+const chat=(n=1,extra={})=>({time:start/1000,post_type:'message',message_type:'group',group_id:11,
+  self_id:102,user_id:101,message_id:n,message:'[CQ:at,qq=102]今天过得怎么样呀',...extra});
+const recall=(n=1)=>({post_type:'notice',notice_type:'group_recall',time:start/1000,group_id:11,
+  self_id:102,user_id:101,message_id:n});
+const response=obj=>new Response(JSON.stringify(obj),{headers:{'content-type':'application/json'}});
+const decision=()=>response({candidates:[{finishReason:'STOP',content:{parts:[
+  {text:JSON.stringify({text:'今天刚散完步回来。',japanese:'',sticker:''})}
+]}}]});
+
+function frame(value,opcode=1,fin=true){
+  const data=Buffer.isBuffer(value)?value:Buffer.from(JSON.stringify(value));
+  const n=data.length;
+  const header=Buffer.alloc(n<=125?2:n<=65535?4:10);
+  header[0]=(fin?128:0)|opcode;
+  header[1]=n<=125?n:n<=65535?126:127;
+  if(n>65535)header.writeBigUInt64BE(BigInt(n),2);
+  else if(n>125)header.writeUInt16BE(n,2);
+  return Buffer.concat([header,data]);
+}
+function unmask(data){
+  assert.ok(data.length>=6 && (data[1]&128) && data.length===(data[1]&127)+6);
+  const bytes=Buffer.from(data.subarray(6));
+  for(let i=0;i<bytes.length;i++)bytes[i]^=data[2+(i%4)];
+  return {opcode:data[0],bytes};
+}
+function recorder(){
+  const objects=[],controls=[];
+  const reader=eventFrames({onText:value=>{objects.push(value);},onControl:(n,b)=>{controls.push([n,b]);}});
+  return {...reader,objects,controls};
+}
+
+test('split transport headers, text continuations and interleaved controls reassemble exact UTF-8 once',()=>{
+  const original=chat(7,{message:'猫🐾'.repeat(12)}),data=Buffer.from(JSON.stringify(original));
+  const split=data.indexOf(Buffer.from('🐾'))+2;
+  const ping=Buffer.from('alive');
+  const packet=Buffer.concat([frame(data.subarray(0,split),1,false),frame(ping,9),
+    frame(data.subarray(split),0),frame(lifecycle()),frame(beat()),frame(Buffer.of(3,232),8),frame(chat())]);
+  for(const step of [1,2,3,19,packet.length]){
+    const r=recorder();
+    for(let i=0;i<packet.length&&r.controls.length<2;i+=step)r.push(packet.subarray(i,i+step));
+    assert.deepEqual(r.objects,[original,lifecycle(),beat()]);
+    assert.deepEqual(r.controls,[[9,ping],[8,Buffer.of(3,232)]]);
+    assert.equal(r.partial(),false);
+  }
+});
+
+test('frame budget covers extended lengths and every fragment before allocating payloads',()=>{
+  for(const length of [125,126,65535,65536,MAX_WEBHOOK_BYTES]){
+    const obj={line:'a'.repeat(length-11)},packet=frame(obj),r=recorder();
+    assert.equal(Buffer.byteLength(JSON.stringify(obj)),length);
+    for(let pos=0;pos<packet.length;pos+=1307)r.push(packet.subarray(pos,pos+1307));
+    assert.deepEqual(r.objects,[obj]);
+  }
+  const large=Buffer.alloc(10);
+  large[0]=129;large[1]=127;large.writeBigUInt64BE(BigInt(MAX_WEBHOOK_BYTES)+1n,2);
+  assert.throws(()=>recorder().push(large));
+  const split=recorder();
+  split.push(frame(Buffer.alloc(MAX_WEBHOOK_BYTES),1,false));
+  assert.equal(split.partial(),true);
+  assert.throws(()=>split.push(Buffer.of(128,1)));
+  const fragments=recorder();
+  fragments.push(Buffer.of(1,0));
+  for(let n=1;n<1024;n++)fragments.push(Buffer.of(0,0));
+  assert.throws(()=>fragments.push(Buffer.of(128,0)));
+});
+
+test('invalid masks, continuation order, control lengths, close codes, text and binary all stop the stream',()=>{
+  for(const bad of [Buffer.of(129,128),Buffer.of(193,0),Buffer.of(128,0),Buffer.of(9,0),Buffer.of(130,0),
+    Buffer.of(139,0),Buffer.of(137,126,0,126),Buffer.of(129,126,0,120),Buffer.of(129,127,0,0,0,0,0,0,0,1),
+    Buffer.of(129,127,0,0,0,1,0,0,0,0),Buffer.of(1,0,129,0),frame(Buffer.of(1),8),
+    frame(Buffer.of(3,237),8),frame(Buffer.of(3,232,255),8),frame(Buffer.of(255)),frame(null),frame([]),
+    frame('not an event'),frame(Buffer.from('{'))]){
+    const r=recorder();
+    assert.throws(()=>r.push(bad));
+    assert.equal(r.objects.length,0);
+  }
+  for(const opcode of [8,9,10]){
+    const b=Buffer.alloc(125,0x1b);
+    assert.deepEqual(unmask(controlFrame(opcode,b)),{opcode:128+opcode,bytes:b});
+  }
+  assert.throws(()=>controlFrame(1,Buffer.from('hello')));
+  assert.throws(()=>controlFrame(10,Buffer.alloc(126)));
+});
+
+async function eventually(predicate,ms=4500){
+  const end=performance.now()+ms;
+  while(!predicate()&&performance.now()<end)await pause(5);
+  assert.ok(predicate(),'expected condition was not reached');
+}
+
+// Fake local server, never a QQ connection. Captures no tokens beyond a boolean check.
+async function peer(t,options={}){
+  const server=createServer(),sockets=[],requests=[],frames=[];
+  server.on('upgrade',(req,socket)=>{
+    socket.on('error',()=>{});
+    socket.on('data',data=>frames.push(data));
+    sockets.push(socket);
+    requests.push({path:req.url,token:req.headers.authorization==='Bearer '+wsSecret,
+      version:req.headers['sec-websocket-version'],noExtra:!req.headers['sec-websocket-extensions']});
+    if(options.status){
+      socket.end('HTTP/1.1 '+options.status+' Failed\r\n'+(options.extra??'')+'Content-length: 0\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    const accept=createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    const response='HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n'+
+      'Sec-WebSocket-Accept: '+(options.wrongKey?'wrong':accept)+'\r\n'+(options.extra??'')+'\r\n';
+    socket.write(Buffer.concat([Buffer.from(response),...(options.head??[lifecycle()]).map(x=>frame(x))]));
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(async()=>{for(const socket of sockets)socket.destroy();await new Promise(resolve=>server.close(resolve));});
+  return {requests,sockets,frames,url:uri(server.address().port),write(...items){
+    sockets.at(-1).write(Buffer.concat(items.map(x=>Buffer.isBuffer(x)?x:frame(x))));
+  }};
+}
+function makeStream(t,server,override={}){
+  const accepted=[],friends=[];
+  const stream=forwardEvents({config:{url:server.url,token:wsSecret},selfId:account,clock:now,
+    verifyIdentity:async()=>({online:true,good:true}),engine:{accept:async e=>{accepted.push(e);return {reason:'saved'};}},
+    onFriend:request=>friends.push(request),...override});
+  t.after(stream.close);
+  return {stream,accepted,friends};
+}
+test('only loopback event and root endpoints accept a token, never query, foreign host or API endpoints',()=>{
+  const args={engine:{accept(){}},verifyIdentity:async()=>{},selfId:account};
+  const config=url=>({url,token:wsSecret});
+  for(const url of ['ws://localhost:1001','wss://127.0.0.1:1001','ws://0.0.0.0:1001','ws://127.0.0.1:0',
+    'ws://127.0.0.1:65536','ws://127.0.0.1','ws://127.0.0.1:81/api','ws://127.0.0.1:81/?access_token=x',
+    'ws://127.0.0.1:81/#x','ws://a@127.0.0.1:81','ws://[::ffff:127.0.0.1]:1234/event','ws://127.0.0.1:12/a/../event']){
+    assert.throws(()=>forwardEvents({...args,config:config(url)}),/local/);
+  }
+  for(const token of [null,'','\nunsafe','one two'])assert.throws(()=>forwardEvents({...args,config:{url:uri(1),token}}));
+  for(const url of ['ws://[::1]:1/event/',uri(1),uri(2)+'/event',uri(3)+'/']){
+    const stream=forwardEvents({...args,config:config(url)});
+    assert.equal(stream.status().state,'idle');
+    stream.close();
+  }
+});
+
+test('real loopback upgrade uses an authorization header, handles sorted events, replies only to control frames',async t=>{
+  const server=await peer(t,{head:[lifecycle(),chat(1),beat()]});
+  const {stream,accepted,friends}=makeStream(t,server,{config:{url:server.url+'/event',token:wsSecret}});
+  assert.equal(server.requests.length,0);
+  await stream.start();
+  assert.equal(stream.ready(),true);
+  assert.throws(()=>stream.start());
+  assert.deepEqual(server.requests,[{path:'/event',token:true,version:'13',noExtra:true}]);
+  const ping=Buffer.from('echo this');
+  server.write({status:'ok',echo:1},chat(2,{time:start/1000-121}),chat(3,{message:[
+    {type:'image',data:{file:'item',url:'https://example.invalid/image'}}]}),
+    {post_type:'request',request_type:'friend',flag:'demo-only',user_id:105,self_id:102,time:start/1000},
+    frame(ping,9),recall(3));
+  await eventually(()=>server.frames.length>0&&accepted.length===3);
+  assert.deepEqual(accepted.map(e=>[e.upstream,e.kind]),[['1','message'],['3','message'],['3','recall']]);
+  assert.equal(accepted[1].eventDigest,undefined);
+  assert.equal(accepted[1].media[0].kind,'image');
+  assert.equal(friends.length,1);
+  assert.doesNotMatch(JSON.stringify(friends),/demo-only/);
+  assert.deepEqual(unmask(Buffer.concat(server.frames)),{opcode:138,bytes:ping});
+  assert.equal(stream.status().heartbeat,start);
+  assert.ok(!JSON.stringify(stream.status()).includes(wsSecret));
+  const old=accepted[0].connection;
+  stream.close();
+  assert.equal(old.aborted,true);
+  assert.equal(stream.status().state,'closed');
+});
+test('redirects, denials, limited, wrong handshake or unsupported extensions never retry or receive',async t=>{
+  for(const [options,reason] of [[{status:302},'handshake'],[{status:403},'denied'],[{status:429},'limited'],
+    [{wrongKey:true},'handshake'],[{extra:'Sec-WebSocket-Extensions: permessage-deflate\r\n'},'handshake'],
+    [{extra:'Sec-WebSocket-Protocol: foreign\r\n'},'handshake'],[{extra:'X-Self-ID: 103\r\n'},'identity'],
+    [{extra:'X-Self-ID: 102\r\nX-Self-ID: 103\r\n'},'identity']]){
+    const server=await peer(t,options);
+    const {stream,accepted}=makeStream(t,server);
+    await assert.rejects(stream.start(),new RegExp(reason));
+    assert.equal(stream.status().state,'blocked');
+    assert.equal(stream.status().attempts,0);
+    assert.equal(accepted.length,0);
+    assert.equal(server.requests.length,1);
+  }
+});
+test('a server retry-after delay survives upgrade refusal without initiating another request',async t=>{
+  const server=await peer(t,{status:429,extra:'Retry-After: 900\r\n'}),holds=[];
+  const {stream}=makeStream(t,server,{onBlocked:error=>holds.push(error)});
+  await assert.rejects(stream.start(),/limited/);
+  assert.deepEqual(holds,[{code:'limited',retryAt:start+900000}]);
+  assert.equal(stream.status().attempts,0);
+  assert.equal(server.requests.length,1);
+});
+
+test('no implicit trust before lifecycle, wrong-account handshake and foreign events stop receipt',async t=>{
+  for(const [head,why] of [[[chat()],'unconfirmed'],[[lifecycle({time:1}),chat()],'unconfirmed'],
+    [[lifecycle({self_id:103})],'identity'],[[lifecycle({sub_type:'disable'})],'disabled'],
+    [[{...beat(),interval:0}],'protocol']]){
+    const server=await peer(t,{head});
+    const {stream,accepted}=makeStream(t,server);
+    await assert.rejects(stream.start(),new RegExp(why));
+    assert.equal(accepted.length,0);
+    assert.equal(stream.status().state,'blocked');
+  }
+  const server=await peer(t);
+  const {stream,accepted}=makeStream(t,server);
+  await stream.start();
+  server.write(chat(1,{self_id:103}),chat(2));
+  await eventually(()=>stream.status().state==='blocked');
+  assert.equal(stream.status().reason,'identity');
+  assert.equal(accepted.length,0);
+});
+test('an unhealthy heartbeat withdraws the session, preserves recalls and never reactivates queued work',async t=>{
+  const server=await peer(t,{head:[beat(false)],extra:'X-Self-ID: 102\r\n'});
+  const {stream,accepted}=makeStream(t,server);
+  await stream.start();
+  assert.equal(stream.status().state,'degraded');
+  assert.equal(stream.ready(),false);
+  const next=(offset,good=true)=>({...beat(good),time:start/1000+offset});
+  server.write(beat(),chat(1),next(1),chat(2),next(1,false),next(1),lifecycle(),chat(3),recall(2),beat(true,false),chat(4),next(2),chat(5));
+  await eventually(()=>accepted.length===6);
+  assert.deepEqual(accepted.map(e=>e.kind+e.upstream),['message1','message2','message3','recall2','message4','message5']);
+  assert.deepEqual(accepted.map(e=>e.connection.aborted),[true,true,true,true,true,false]);
+  assert.equal(canMerge({...accepted[5],seq:2,mention:false},{...accepted[1],seq:1}),false);
+  assert.equal(stream.ready(),true);
+});
+test('storage failure blocks new work and redacts the underlying reason',async t=>{
+  const server=await peer(t);
+  const {stream}=makeStream(t,server,{engine:{accept(){throw new Error('sensitive');}}});
+  await stream.start();
+  const signal=stream.signal();
+  server.write(chat(),chat(2));
+  await eventually(()=>stream.status().state==='blocked');
+  assert.equal(stream.status().reason,'storage');
+  assert.equal(signal.aborted,true);
+  assert.doesNotMatch(JSON.stringify(stream.status()),/sensitive/);
+});
+test('shutdown before the read-only login check finishes prevents a late connection',async t=>{
+  const server=await peer(t);
+  let resume;
+  const {stream}=makeStream(t,server,{verifyIdentity:()=>new Promise(resolve=>{resume=resolve;})});
+  const pending=stream.start();
+  assert.equal(stream.status().state,'checking');
+  stream.close();resume();
+  await assert.rejects(pending,/closed/);
+  assert.equal(server.requests.length,0);
+  assert.equal(stream.status().state,'closed');
+});
+
+async function demo(t,options={}){
+  const server=await peer(t);
+  let time=start;
+  const db=open(':memory:',{create:true});
+  setProperty(db,'policy',policy({owner:'101',groupAllow:['11'],privateAllow:['101'],merge:false}));
+  setProperty(db,'persona',{role:'虚构的测试角色'});
+  bindAccount(db,{selfId:account,now:time});
+  const calls={login:0,generation:0,send:0};
+  const baseUrl='http://127.0.0.1:4444';
+  const fetchImpl=async(url,request)=>{
+    if(url.startsWith('https://generativelanguage.googleapis.com/')){
+      calls.generation++;
+      return options.generate?options.generate():decision();
+    }
+    assert.equal(request.headers.authorization,'Bearer '+apiSecret);
+    assert.equal(request.redirect,'error');
+    if(url===baseUrl+'/get_login_info'){
+      calls.login++;
+      assert.equal(request.body,'{}');
+      return options.login?options.login():response(login());
+    }
+    if(url===baseUrl+'/get_status'){
+      assert.equal(request.body,'{}');
+      return response({status:'ok',retcode:0,data:options.health??{online:true,good:true}});
+    }
+    assert.ok(url===baseUrl+'/send_group_msg'||url===baseUrl+'/send_private_msg');
+    calls.send++;
+    if(options.send)return options.send();
+    return response({status:'ok',retcode:0,data:{message_id:700+calls.send}});
+  };
+  const args={db,selfId:account,fetchImpl,clock:()=>time,enableReminders:true,enableSocial:!!options.social,
+    services:{onebot:{token:apiSecret,baseUrl},gemini:{model:'gemini-example',key:'demo'}},
+    eventSocket:{url:server.url,token:wsSecret}};
+  const runtime=createRuntime(args);
+  t.after(async()=>{await runtime.close();db.close();});
+  return {args,server,db,runtime,calls,advance:delta=>{time+=delta;}};
+}
+
+test('runtime has no network side effect until connect, mutually exclusive input modes and no unsigned image bridge',async t=>{
+  const {runtime,calls,args,server}=await demo(t);
+  assert.deepEqual(calls,{login:0,generation:0,send:0});
+  assert.equal(runtime.connection().state,'idle');
+  await assert.rejects(runtime.listen(0));
+  await runtime.close();
+  await assert.rejects(runtime.connect());
+  for(const patch of [{secret:randomBytes(24).toString('hex')},{readMedia:async()=>null},{mediaBridge:{}},
+    {eventSocket:null},{eventSocket:{url:'ws://example.invalid:1',token:wsSecret}}])
+    assert.throws(()=>createRuntime({...args,...patch}));
+  const http=createRuntime({...args,eventSocket:undefined,secret:randomBytes(24).toString('hex')});
+  await assert.rejects(http.connect());
+  await http.close();
+  assert.equal(server.requests.length,0);
+});
+
+test('HTTP account mismatch, authorization errors or verification hold forbid WebSocket connection',async t=>{
+  for(const loginResponse of [()=>response(login(999)),()=>new Response('',{status:403}),()=>new Response('',{status:429}),
+    ()=>new Response('{"error":{"message":"verification required"}}',{status:403})]){
+    const {runtime,server,calls}=await demo(t,{login:loginResponse});
+    await assert.rejects(runtime.connect(),/identity|denied|limited|verification/);
+    assert.equal(runtime.connection().state,'blocked');
+    assert.equal(server.requests.length,0);
+    assert.deepEqual(calls,{login:1,generation:0,send:0});
+  }
+});
+
+test('a credential denial survives a new runtime on the same store without a second probe',async t=>{
+  const {runtime,args,calls,server}=await demo(t,{login:()=>new Response('',{status:401})});
+  await assert.rejects(runtime.connect(),/denied/);
+  assert.equal(runtime.usage().daily.onebot.hold.code,'denied');
+  await runtime.close();
+  const second=createRuntime(args);
+  try {
+    await assert.rejects(second.connect(),/suspended/);
+    assert.equal(second.connection().state,'blocked');
+    assert.deepEqual(calls,{login:1,generation:0,send:0});
+    assert.equal(server.requests.length,0);
+  } finally {await second.close();}
+});
+
+test('a dropped stream cancels generation and reconnects only after checking identity, without replaying a duplicate',async t=>{
+  let resume;
+  const gate=new Promise(resolve=>{resume=()=>resolve(decision());});
+  let first=true;
+  const {server,runtime,calls,db}=await demo(t,{generate(){if(first){first=false;return gate;}return decision();}});
+  try{
+    await runtime.connect();
+    await assert.rejects(runtime.connect(),/started/);
+    server.write(chat(1));
+    await eventually(()=>calls.generation===1);
+    server.sockets[0].destroy();
+    await eventually(()=>runtime.connection().state==='retry');
+    await eventually(()=>server.sockets.length===2&&runtime.connection().state==='ready');
+    assert.equal(calls.login,2);
+    resume();
+    await eventually(()=>runtime.status().active===0);
+    assert.equal(calls.send,0);
+    server.write(chat(1),chat(2));
+    await eventually(()=>calls.send===1&&runtime.status().active===0);
+    assert.deepEqual(calls,{login:2,generation:2,send:1});
+    assert.equal(size(db,'SELECT count(*) FROM ledger'),2);
+    assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='stopped'"),1);
+    assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='sent'"),1);
+    assert.equal(server.frames.length,0);
+  } finally {resume();}
+});
+
+test('disconnect between building an outbound media segment and dispatch cancels the HTTP request',async()=>{
+  const active=new AbortController();
+  const ports=createPorts({onebot:{baseUrl:'http://127.0.0.1:4444',token:apiSecret}},
+    {fetchImpl:async()=>assert.fail('must not send'),resolveSticker:async()=>{
+      active.abort();
+      return {mimeType:'image/gif',bytes:Buffer.from('GIF89a_test_')};
+    }});
+  await assert.rejects(ports.send({room:'private:101',sticker:'a',connection:active.signal}),{code:'offline'});
+});
+
+test('reminders wait for a healthy stream and never drain during an unhealthy interval',async t=>{
+  const {runtime,calls,advance,server,db}=await demo(t);
+  runtime.reminder({person:'101',room:'private:101',key:'stable',text:'提醒',due:start+60000});
+  advance(60000);
+  assert.equal((await runtime.tick()).reminder,'idle');
+  await runtime.connect();
+  server.write(beat(false));
+  await eventually(()=>runtime.connection().state==='degraded');
+  assert.equal((await runtime.tick()).reminder,'idle');
+  assert.equal(size(db,"SELECT count(*) FROM schedule WHERE state='pending'"),1);
+  assert.equal(calls.send,0);
+  server.write({...beat(),time:start/1000+60});
+  await eventually(()=>runtime.connection().state==='ready');
+  assert.equal((await runtime.tick()).reminder,'sent');
+  assert.equal(calls.send,1);
+});
+
+test('degraded login only records allowed history, recalls require the original sender, and stale health is ignored',async t=>{
+  const {runtime,calls,server,db,advance}=await demo(t,{health:{online:true,good:false},social:true});
+  await runtime.connect();
+  assert.equal(runtime.connection().state,'degraded');
+  server.write(chat(1),chat(2,{group_id:20}),chat(3,{user_id:102}),chat(4,{time:start/1000-130}),
+    {...recall(1),user_id:104},chat(5));
+  await eventually(()=>size(db,'SELECT count(*) FROM ledger')===2);
+  assert.equal(size(db,'SELECT count(*) FROM retractions'),0);
+  assert.equal(size(db,'SELECT count(*) FROM entries WHERE hidden=0'),2);
+  assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='stopped'"),2);
+  assert.deepEqual(calls,{login:1,generation:0,send:0});
+  advance(2000);
+  server.write({...recall(1),operator_id:104},{...beat(false),time:start/1000+1},beat(),chat(6));
+  await eventually(()=>size(db,'SELECT count(*) FROM ledger')===3);
+  assert.equal(size(db,"SELECT count(*) FROM entries WHERE hidden=1 AND body=''"),1);
+  assert.equal(runtime.connection().state,'degraded');
+  server.write({...beat(),time:start/1000+2},chat(1),chat(5),chat(7));
+  await eventually(()=>runtime.status().active===0&&calls.send===1);
+  assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='sent'"),1);
+  assert.equal(size(db,'SELECT count(*) FROM ledger'),4);
+  assert.equal(calls.generation,1);
+});
+
+test('unknown delivery after connection loss stays held across reconnect and repeated events',async t=>{
+  let rejectSend;
+  const {runtime,server,calls,db}=await demo(t,{send:()=>new Promise((resolve,reject)=>{rejectSend=reject;})});
+  await runtime.connect();
+  server.write(chat(8));
+  await eventually(()=>!!rejectSend);
+  assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='dispatching'"),1);
+  server.sockets[0].destroy();
+  try{
+    await eventually(()=>runtime.connection().state==='retry');
+  } finally {rejectSend(new Error('ack missing'));}
+  await eventually(()=>runtime.connection().state==='ready');
+  server.write(chat(8),frame(Buffer.of(42),9));
+  await eventually(()=>server.frames.length>0);
+  assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='held'"),1);
+  assert.equal(size(db,'SELECT count(*) FROM entries WHERE mine=1'),0);
+  assert.deepEqual(calls,{login:2,generation:1,send:1});
+});
+
+test('friend intake and image references on the forward socket grant no file or action capability',async t=>{
+  const {runtime,db,calls,server}=await demo(t,{social:true});
+  await runtime.connect();
+  const request={time:start/1000,post_type:'request',request_type:'friend',self_id:102,user_id:103,
+    flag:'synthetic-request',comment:'private-comment'};
+  const manager={role:'owner',person:'101',room:'private:101'};
+  server.write(request,request,chat(8,{message:[{type:'at',data:{qq:'102'}},{type:'text',data:{text:'在吗'}},
+    {type:'image',data:{file:'untrusted',url:'https://example.invalid/test'}}]}));
+  await eventually(()=>calls.send===1&&runtime.status().active===0);
+  const snapshot=runtime.social.overview(manager);
+  assert.equal(snapshot.friends.length,1);
+  assert.doesNotMatch(JSON.stringify(snapshot),/synthetic-request|private-comment/);
+  assert.equal(size(db,'SELECT count(*) FROM clip_store'),0);
+  assert.equal(size(db,'SELECT count(*) FROM visuals'),0);
+  assert.equal(size(db,'SELECT count(*) FROM entries WHERE mine=0'),1);
+  assert.equal(server.frames.length,0);
+});
+
+test('after a transport error a changed HTTP identity prevents another upgrade',async t=>{
+  let attempts=0;
+  const {runtime,server,calls}=await demo(t,{login:()=>response(login(++attempts===1?102:105))});
+  await runtime.connect();
+  server.sockets[0].destroy();
+  await eventually(()=>runtime.connection().state==='blocked');
+  assert.equal(runtime.connection().reason,'identity');
+  assert.equal(server.requests.length,1);
+  assert.deepEqual(calls,{login:2,generation:0,send:0});
+});
+
+test('malformed frames and policy close are terminal even when a valid event follows in the same chunk',async t=>{
+  for(const invalid of [Buffer.of(130,0),frame(Buffer.of(3,240),8),frame(Buffer.of(255))]){
+    const server=await peer(t);
+    const {stream,accepted}=makeStream(t,server);
+    await stream.start();
+    server.write(invalid,chat());
+    await eventually(()=>stream.status().state==='blocked');
+    assert.equal(stream.status().attempts,0);
+    assert.equal(accepted.length,0);
+  }
+});
+
+test('shutdown aborts a pending HTTP identity read and never starts the status check',async t=>{
+  let read;
+  const {args,runtime,server}=await demo(t);
+  await runtime.close();
+  const checks=[];
+  const next=createRuntime({...args,fetchImpl:(url,{signal})=>{
+    read=signal;
+    checks.push(url);
+    return new Promise(resolve=>signal.addEventListener('abort',()=>resolve(response(login())),{once:true}));
+  }});
+  const connecting=next.connect();
+  assert.equal(read.aborted,false);
+  const waiting=assert.rejects(connecting,/closed/);
+  await next.close();
+  await waiting;
+  assert.equal(read.aborted,true);
+  assert.equal(checks.length,1);
+  assert.ok(checks[0].endsWith('/get_login_info'));
+  assert.equal(server.requests.length,0);
+});
+
+test('watchdog cancels stalled fragments, missing heartbeats and unanswered pings even on an open socket',async t=>{
+  let time=0;
+  const monotonic=()=>time;
+  const stalled=await peer(t),silent=await peer(t,{head:[beat()]}),unresponsive=await peer(t);
+  const a=makeStream(t,stalled,{monotonic}).stream,b=makeStream(t,silent,{monotonic}).stream,
+    c=makeStream(t,unresponsive,{monotonic}).stream;
+  await Promise.all([a.start(),b.start(),c.start()]);
+  const signals=[a.signal(),b.signal(),c.signal()];
+  stalled.write(frame(Buffer.of(1),9),Buffer.of(129,12,123));
+  await eventually(()=>stalled.frames.length===1);
+  time=46_000;
+  await eventually(()=>unresponsive.frames.length>0&&a.status().state==='retry'&&b.status().state==='retry');
+  assert.equal(a.status().reason,'incomplete');
+  assert.equal(b.status().reason,'heartbeat');
+  a.close();b.close();
+  const {opcode,bytes}=unmask(unresponsive.frames[0]);
+  assert.equal(opcode,137);
+  assert.equal(bytes.length,8);
+  unresponsive.write(frame(Buffer.alloc(1),10));
+  time+=11_000;
+  await eventually(()=>c.status().state==='retry');
+  assert.equal(c.status().reason,'unresponsive');
+  assert.ok(signals.every(s=>s.aborted));
+  c.close();
+});

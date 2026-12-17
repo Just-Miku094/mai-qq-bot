@@ -1,4 +1,4 @@
-import { list, parse, scope } from '../foundation.mjs';
+import { id, list, parse, scope } from '../foundation.mjs';
 import { messageId } from './onebot.mjs';
 import { credential, requireValue, PortError, transport } from './transport.mjs';
 import { audioBytes, localImages, outboundSegment, picture, MAX_AUDIO, MAX_PICTURES } from './media.mjs';
@@ -39,6 +39,25 @@ function bridge(url) {
   const port=Number(url.replace(/\/$/,'').split(':').pop());
   requireValue(port<=65535,'onebot');
   return url.replace(/\/$/,'');
+}
+
+// Read-only identity check before opening a forward event stream. No send API here.
+export function oneBotIdentity(onebot,fetchImpl,selfId) {
+  const base=bridge(onebot?.baseUrl);
+  const token=credential(onebot?.token,'onebot');
+  const account=id(selfId);
+  requireValue(account && typeof fetchImpl==='function','onebot');
+  const post=transport(fetchImpl);
+  return async signal=>{
+    const read=route=>post('onebot',base+route,{authorization:'Bearer '+token},{},
+      {signal,timeout:5000,maxBytes:16*1024});
+    const r=await read('/get_login_info');
+    if(r.status!=='ok'||r.retcode!==0||id(r.data?.user_id)!==account)throw new PortError('onebot','identity');
+    const health=await read('/get_status');
+    if(health.status!=='ok'||health.retcode!==0||typeof health.data?.online!=='boolean'||
+      (health.data.good!==undefined&&typeof health.data.good!=='boolean'))throw new PortError('onebot','invalid');
+    return {online:health.data.online,good:health.data.good??null};
+  };
 }
 
 function japaneseText(raw) {
@@ -104,6 +123,7 @@ export function createPorts(config={},dependencies={}) {
     requireValue(room && Number.isSafeInteger(Number(room.id)),'onebot');
     const target=room.kind==='group'?{group_id:Number(room.id)}:{user_id:Number(room.id)};
     const message=[await outboundSegment(request,resolveSticker)];
+    if(request.connection?.aborted || dependencies?.allowSend?.()===false)throw new PortError('onebot','offline');
     const result=await post('onebot',local+'/send_'+room.kind+'_msg',{authorization:'Bearer '+token},
       {...target,message},{timeout:15_000,maxBytes:32*1024});
     const id=messageId(result.data?.message_id);

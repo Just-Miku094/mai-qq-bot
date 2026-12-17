@@ -4,7 +4,7 @@ const standalone=/(?:记住|记下|忘记|忘掉|更正|纠正|删除|更新|修
 export function canMerge(next,previous=null){
   if(next.kind!=='message'||next.replyTo||next.media.length||!next.body||next.body.length>240||
      next.hidden||standalone.test(next.body))return false;
-  return !previous || (previous.room===next.room&&previous.sender===next.sender&&next.seq===previous.seq+1&&
+  return !previous || (previous.connection===next.connection&&previous.room===next.room&&previous.sender===next.sender&&next.seq===previous.seq+1&&
     next.at>=previous.at&&next.at-previous.at<=1800&&!next.mention);
 }
 export function combine(rows){

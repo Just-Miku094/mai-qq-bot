@@ -1,7 +1,8 @@
 // Explicit composition root. Importing it never opens sockets, sends messages or reads credentials.
 import { check, id, atomic, parse } from './foundation.mjs';
 import { property,verifyStorage,writableRuntime } from './storage.mjs';
-import { createPorts } from './ports/index.mjs';
+import { createPorts,oneBotIdentity } from './ports/index.mjs';
+import { forwardEvents } from './ports/ws-events.mjs';
 import { gateway } from './ingress.mjs';
 import { createEngine,recover } from './engine.mjs';
 import { imageFor,stickerFor,pruneImages } from './library.mjs';
@@ -33,34 +34,53 @@ export function bindAccount(db,{selfId,now=Date.now()}) {
 }
 
 const inUse=new WeakSet();
-export function createRuntime({db,selfId,secret,services,fetchImpl,readMedia,mediaBridge,clock=Date.now,quiet=()=>false,
+export function createRuntime({db,selfId,secret,eventSocket,services,fetchImpl,readMedia,mediaBridge,clock=Date.now,quiet=()=>false,
   random,capacity=1,maxQueue,enableReminders=false,enableSocial=false}={}){
   check(!inUse.has(db),'This connection already has an engine');
   const bound=parse(db.prepare("SELECT value FROM service_notes WHERE key='runtime:account'").get()?.value);
   check(bound?.account===id(selfId)&&id(selfId),'Separate account binding required');
   writableRuntime(db,id(selfId));
   check(typeof enableSocial==='boolean'&&typeof enableReminders==='boolean','Explicit feature switches required');
+  const socketMode=eventSocket!==undefined;
+  if(socketMode)check(secret===undefined && !mediaBridge && !readMedia && eventSocket?.token,
+    'Choose one inbound transport. Signed media requires HTTP.');
   check(readMedia===undefined||typeof readMedia==='function','Invalid media reader');
   if(mediaBridge!==undefined){
     check(!readMedia&&['readMedia','recall','prune'].every(k=>typeof mediaBridge?.[k]==='function'),'Select one local media source');
     readMedia=(ref,options)=>options?.eventDigest?mediaBridge.readMedia(ref,options):null;
   }
   check(typeof fetchImpl==='function' && services?.gemini?.model && services?.gemini?.key &&
-    services?.onebot?.baseUrl && services.onebot.token && typeof secret==='string' && secret.length>=16,'Explicit services required');
+    services?.onebot?.baseUrl && services.onebot.token &&
+    (socketMode || (typeof secret==='string' && secret.length>=16)),'Explicit services required');
   check(typeof quiet==='function','Invalid quiet period');
-  const plain=createPorts(services,{
+  let stream=null;
+  const connected=()=>!socketMode||!!stream?.ready();
+  const onebot={baseUrl:services.onebot.baseUrl,token:services.onebot.token};
+  const plain=createPorts({...services,onebot},{
+    allowSend:connected,
     now:clock,fetchImpl,resolveImage:ref=>imageFor(db,ref,clock()),resolveSticker:token=>stickerFor(db,token,clock()),
     reportUsage:sample=>{try{meter(db,'gemini',clock(),'usage',sample);}catch{}}
   });
   const fish=services.fish;
   const ports=measurePorts(db,{...plain,speak:fish?.key&&fish.model&&fish.referenceId?plain.speak:undefined},clock);
-  const engine=createEngine({db,ports,selfId,clock,quiet,readMedia,random,capacity,maxQueue});
+  const engine=createEngine({db,ports,selfId,clock,quiet:e=>!connected()||quiet(e),readMedia,random,capacity,maxQueue});
+  const admission={engine,selfId,clock,onFriend:enableSocial?request=>acceptFriend(db,request):undefined};
+  if(socketMode){
+    const verify=oneBotIdentity(onebot,fetchImpl,selfId);
+    stream=forwardEvents({...admission,config:eventSocket,
+      onBlocked:error=>stopService(db,'onebot',error,clock()),
+      verifyIdentity:signal=>{
+        const hold=suspended(db,'onebot',clock());
+        if(hold&&['verification','denied','limited'].includes(hold.code))
+          throw Object.assign(new Error('OneBot access paused'),{code:'suspended'});
+        return verify(signal);
+      }});
+  }
   if(enableSocial){
     installSocial(db);
     recoverSocial(db,{now:clock()});
   }
-  const inbound=gateway({engine,secret,selfId,clock,
-    onFriend:enableSocial?request=>acceptFriend(db,request):undefined,
+  const inbound=socketMode?null:gateway({...admission,secret,
     onRecall:mediaBridge?ref=>mediaBridge.recall(ref):undefined});
   const startup=recover(db,clock());
   inUse.add(db);
@@ -87,15 +107,16 @@ export function createRuntime({db,selfId,secret,services,fetchImpl,readMedia,med
       const expired=pruneImages(db,now);
       const result={changes:home.events.length,expired,reminder:'idle'};
       if(mediaBridge)result.removed=await mediaBridge.prune();
-      const blocked=()=>engine.status().closing||suspended(db,'onebot',clock())||suspended(db,'gemini',clock())||engine.status().active;
+      const blocked=()=>!connected()||engine.status().closing||suspended(db,'onebot',clock())||suspended(db,'gemini',clock())||engine.status().active;
       if(!enableReminders||blocked()||quiet({kind:'reminder',at:now}))return result;
       const [due]=takeDue(db,{now,quiet:quietWindow,limit:1});
       if(!due)return result;
       if(blocked())return {...result,reminder:'held'};
       try{
-        const receipt=await ports.send({room:due.room,text:'提醒一下，'+due.text});
+        const receipt=await ports.send({room:due.room,text:'提醒一下，'+due.text,...(stream?{connection:stream.signal()}:{})});
         if(!receipt?.id)return {...result,reminder:'held'};
       }catch(error){
+        if(error?.code==='offline')return {...result,reminder:'held'};
         stopService(db,'onebot',error,clock());
         if(['denied','verification','limited','invalid'].includes(error?.code)){
           finishReminder(db,{task:due.task,sent:false});
@@ -110,8 +131,9 @@ export function createRuntime({db,selfId,secret,services,fetchImpl,readMedia,med
   function close(){
     if(stopping)return stopping;
     engine.close();
+    stream?.close();
     stopping=(async()=>{
-      if(inbound.listening)await new Promise(resolve=>inbound.close(resolve));
+      if(inbound?.listening)await new Promise(resolve=>inbound.close(resolve));
       while(engine.status().active||engine.status().waiting||dispatching)await new Promise(resolve=>setTimeout(resolve,15));
       inUse.delete(db);
     })();
@@ -121,9 +143,14 @@ export function createRuntime({db,selfId,secret,services,fetchImpl,readMedia,med
     startup,reminder,tick,close,social,cancel:ref=>cancelReminder(db,ref),status:engine.status,
     usage:room=>usageOverview(db,{room,now:clock()}),
     outreach:(room,optedIn=false)=>outreachStatus(db,{room,now:clock(),optedIn,
-      quiet:engine.status().closing||engine.status().active>0||quiet({room,kind:'outreach',at:clock()})}),
+      quiet:!connected()||engine.status().closing||engine.status().active>0||quiet({room,kind:'outreach',at:clock()})}),
+    connection:()=>stream?.status()??{state:inbound.listening?'listening':engine.status().closing?'closed':'idle'},
+    connect:async()=>{
+      check(stream&&!engine.status().closing,'Forward event stream is not configured');
+      return stream.start();
+    },
     listen:port=>new Promise((resolve,reject)=>{
-      check(Number.isInteger(port)&&port>=0&&port<=65535&&!inbound.listening&&!engine.status().closing,'Invalid listener');
+      check(inbound&&Number.isInteger(port)&&port>=0&&port<=65535&&!inbound.listening&&!engine.status().closing,'Invalid listener');
       const fail=err=>reject(err);
       inbound.once('error',fail);
       inbound.listen(port,'127.0.0.1',()=>{inbound.off('error',fail);resolve(inbound.address().port);});

@@ -27,9 +27,10 @@ function included(db,e) {
 function retracted(db,e){
   return db.prepare('SELECT 1 FROM retractions WHERE room=? AND upstream=?').get(e.room,e.upstream);
 }
-function retract(db,e){
+function retract(db,e,selfId){
+  const source=db.prepare('SELECT seq,sender,media,mine FROM entries WHERE room=? AND upstream=? AND hidden=0').get(e.room,e.upstream);
+  if(source && (source.mine?id(selfId):id(source.sender))!==id(e.sender))return done('ignored','recall-mismatch');
   db.prepare('INSERT OR IGNORE INTO retractions VALUES(?,?,?)').run(e.room,e.upstream,e.at);
-  const source=db.prepare('SELECT seq,sender,media FROM entries WHERE room=? AND upstream=? AND hidden=0').get(e.room,e.upstream);
   if(source){
     forgetMedia(db,{room:e.room,sender:source.sender,upstream:e.upstream,media:list(parse(source.media))});
     db.prepare("DELETE FROM preferences WHERE room=? AND json_valid(value) AND json_extract(value,'$.from')=?").run(e.room,source.seq);
@@ -51,11 +52,11 @@ function previousTurn(db,event) {
     'ORDER BY mine.happened DESC,mine.seq DESC LIMIT 1').get(event.room,event.at);
   return last??null;
 }
-function history(db,event,p,now) {
+function history(db,event,p,now,selfId) {
   const key=event.key;
   const s=scope(event.room);
   if(!s||!key||!event.upstream||!id(event.sender)||!Number.isSafeInteger(event.at))return done('ignored','invalid');
-  if(event.kind==='recall')return retract(db,event);
+  if(event.kind==='recall')return retract(db,event,selfId);
   if(!['message','poke'].includes(event.kind))return done('ignored','invalid');
   if(event.mine)return done('ignored','self');
   if(!permitted(p,event.room,event.sender))return done('ignored','access');
@@ -103,7 +104,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     return code;
   }
   function allowedNow(e) {
-    return !closing&&included(db,e)&&permitted(policy(property(db,'policy')),e.room,e.sender)&&
+    return !closing&&!e.connection?.aborted&&included(db,e)&&permitted(policy(property(db,'policy')),e.room,e.sender)&&
       !quiet(e)&&!suspended(db,'onebot',clock())&&!suspended(db,'gemini',clock());
   }
   async function attachments(e,reply){
@@ -176,9 +177,10 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     if(claim.changes!==1)return done('held','stale');
     let output;
     try {
-      output=await ports.send({room:e.room,...payload});
+      output=await ports.send({room:e.room,...payload,...(e.connection?{connection:e.connection}:{})});
       check(typeof output?.id==='string'&&output.id.length>0,'Unknown delivery');
     }catch(error){
+      if(error?.code==='offline')return finish('stopped','disconnected',channel);
       const reason=block('onebot',error);
       return finish('held',reason,channel);
     }
@@ -242,7 +244,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     if(closing||!event)return Promise.resolve(done('ignored','closed'));
     if(event.kind!=='recall'&&id(event.sender)===id(selfId))return Promise.resolve(done('ignored','self'));
     if(event.kind!=='recall'&&!permitted(policy(property(db,'policy')),event.room,event.sender))return Promise.resolve(done('ignored','access'));
-    const incoming=atomic(db,()=>history(db,event,config,clock()));
+    const incoming=atomic(db,()=>history(db,event,config,clock(),selfId));
     if(!incoming.event)return Promise.resolve(incoming);
     if(pending>=maxQueue||!allowedNow(incoming.event))
       return Promise.resolve(change(db,event.key,'stopped',pending>=maxQueue?'backlog':'paused',clock()));

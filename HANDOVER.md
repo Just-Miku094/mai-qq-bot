@@ -66,12 +66,13 @@ node tools/publish-preview.mjs /path/to/new-snapshot /path/to/root/preview
 
 ## 应用程序接口
 
-`src/runtime.mjs` 提供独立的组合入口。导入模块不会自动读取密钥、启动监听、调用模型或创建后台任务。只有显式调用 `listen` 才会开启回环接收。不要给只读预览配置服务凭据、数据库或消息桥。
+`src/runtime.mjs` 提供独立的组合入口。导入模块不会自动读取密钥、启动监听、调用模型或创建后台任务。只读预览不配置服务凭据、数据库或消息桥。
 
 - `tools/workspace.mjs` 的 `prepareWorkspace` 先验收据，再创建独立工作库。离线演练不绑定账号。正式模式还需独立核对协议端实际账号。历史中的 `self` 仅表明消息由机器人发送。它不足以推断账号。
-- 每份可写数据库只允许一个服务实例。显式调用 `createRuntime` 需要独立账号绑定、上报签名密钥、服务配置和传输实现。默认单路处理。关停时等待 `close()`，在途投递处于不确定状态时留待人工核对。服务验证失败会跨重启暂停，需要负责人处理后明确解除，恢复过程不探测服务。
+- 每份可写数据库只允许一个服务实例。显式调用 `createRuntime` 需要独立账号绑定、服务配置和传输实现。签名上报配置 `secret` 后调用 `listen(port)`。正向 WebSocket 配置 `eventSocket` 后调用 `connect()`，详见[连接说明](src/ports/README.md#正向-websocket)。两者互斥。服务验证失败会跨重启暂停，需要负责人处理后明确解除。
+- 新旧系统并行期间只跑合成回环测试。切换获准并停掉旧端后，核对协议端身份、最近消息编号和待核对投递，确认仅一个接收端。用 `connection()` 检查状态，`degraded` 下只记录权限范围内的消息和撤回，`blocked` 需人工核对原因。断线窗口的缺失事件要单独核对，不能自动重放聊天或提醒。回退时先等待新版 `close()` 完成，再核对增量和送达状态。
 - 可选择 `mediaBridge` 接入[已批准的本机图片交接](src/bridge/README.md)，或注入受信任的 `readMedia`，两者互斥。使用桥接时，网关会比对原始事件摘要，登记撤回后清理交接文件，维护时调用 `prune()`。没有媒体源则只使用文字，不下载聊天里的任意链接。
-- `enableSocial:true` 允许验签后的好友申请进入独立的本地审核表。运行时的 `social.overview(actor)`、`social.review(actor,request)` 和 `social.relationships(actor)` 只供已经完成身份核验的宿主管理端调用。不要让网页直接提供 `actor`。没有自动通过、通知、发布或重试操作。默认不开启此功能。
+- `enableSocial:true` 允许已通过入口和账号检查的好友申请进入独立的本地审核表。运行时的 `social.overview(actor)`、`social.review(actor,request)` 和 `social.relationships(actor)` 只供已经完成身份核验的宿主管理端调用。不要让网页直接提供 `actor`。没有自动通过、通知、发布或重试操作。默认不开启此功能。
 - `tick` 只在调用方主动调用时推进小屋。只有单独开启提醒、授权有效且到了时间才尝试一次提醒。主动联系只评估候选，不主动生成或发送。用量接口离线读取本地统计。迁入时启用了旧时间限制或支出限制且新版尚未实现等价控制时，拒绝账号绑定。
 
 ## 管理演练的边界
