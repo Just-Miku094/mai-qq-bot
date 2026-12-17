@@ -38,6 +38,51 @@ function demo(t,extra={},options={}) {
   return {db,engine,ports,accept,event,recall,generated,received,spoken,clock,tick:(dt=1000)=>{now+=dt;}};
 }
 
+test('quoted photo without media access remembers the author and suppresses a repeated question before voice',async t=>{
+  const captured=[];
+  const w=demo(t,{generate:async request=>{
+    captured.push(request);
+    return captured.length===1?{text:'R·V 是哪家的标志？',japanese:'どこのマーク？'}:
+      {text:'你这回想给车灯换什么颜色？'};
+  }});
+  const photo={kind:'image',key:'opaque-key-local'};
+  assert.equal((await w.accept(1,{body:'这是侧面',mention:false,media:[photo]})).reason,'listen');
+  w.tick();
+  assert.equal((await w.accept(2,{body:'RV是我工作室的标识',replyTo:'1',mention:false})).reason,'listen');
+  w.tick(25*HOUR);
+  const first=await w.accept(3,{body:'这个呢？发语音说吧',replyTo:'1'});
+  assert.equal(first.reason,'silence');
+  assert.equal(captured.length,1);
+  const data=JSON.parse(captured[0].input);
+  assert.equal(data.images.earlier[0].authorExplained.label,'RV');
+  assert.equal(data.images.attached,false);
+  assert.deepEqual(captured[0].images,[]);
+  assert.doesNotMatch(captured[0].input,/opaque-key-local/);
+  assert.equal(w.received.length+w.spoken.length,0);
+  assert.equal(size(w.db,'SELECT count(*) FROM voice_calls'),0);
+  w.tick();
+  assert.equal((await w.accept(4,{body:'这里怎么配色呢？',replyTo:'1'})).state,'sent');
+  assert.deepEqual(w.received,[{room:'group:11',text:'你这回想给车灯换什么颜色？'}]);
+  assert.equal(size(w.db,'SELECT count(*) FROM visuals'),0);
+});
+
+test('withdrawing a quoted explanation during generation cancels the answer and makes no voice reservation',async t=>{
+  const hold=deferred();
+  const w=demo(t,{generate:async()=>hold.promise});
+  await w.accept(1,{body:'来看这个',media:[{kind:'image',key:'local'}],mention:false});
+  w.tick();
+  await w.accept(2,{body:'RV代表海风工作室',mention:false});
+  w.tick(26*HOUR);
+  const pending=w.accept(3,{body:'发语音说说这个呢',replyTo:'1'});
+  await later();
+  assert.equal(size(w.db,"SELECT count(*) FROM ledger WHERE state='planning'"),1);
+  await w.recall(2);
+  hold.resolve(draft);
+  assert.equal((await pending).reason,'withdrawn');
+  assert.equal(w.received.length+w.spoken.length,0);
+  assert.equal(size(w.db,'SELECT count(*) FROM voice_calls'),0);
+});
+
 test('a new alias learned during planning invalidates a draft before speaking or sending',async t=>{
   const hold=deferred();
   const w=demo(t,{generate:()=>hold.promise});

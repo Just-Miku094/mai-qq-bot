@@ -56,7 +56,7 @@ function instructions(v,persona,mode,images,relatedVoice) {
       :'这轮只写中文文字。遇到撒娇或玩笑照样自然回应，无需解释技术限制。';
   const visual=images?(images.attached
     ? '只描述本轮附件确实可见的内容。旧图线索不能证明新图有同一标记。作者自己的解释优先。优先回应新的角度或变化，已经聊过的细节留给明确追问。observation 可记录本轮清晰可见的主题、短标记与细节，模糊处留空。'
-    :'本轮没有可见图像。仅可引用对方明确提供的旧信息，不要声称看清了新图。observation 留空。'):'';
+    :'本轮没有可见图像。可以接着对方对旧图的说明聊，引用过的图也只代表旧记录。不要声称看清了新图，不重复问已解释过的标记。可以聊他这次提到的改动，别猜画面。observation 留空。'):'';
   return [
     '你是'+v.clean(v.p.name,48)+'。优先遵守以下边界，再按角色设定自然说话。',
     address,
@@ -91,7 +91,8 @@ export function contextFor(db,event,options={}) {
   const translating=mode.voiceIntent==='translation';
   const history=translating?previous.history.filter(r=>!r.media?.includes('audio')):previous.history;
   const quote=translating&&!relatedVoice&&previous.quote?.media?.includes('audio')?null:previous.quote;
-  const photos=pictureContext(db,v,options.hasImage===true);
+  const avoid=new Set();
+  const photos=pictureContext(db,v,options.hasImage===true,previous.quotedImage,avoid);
   const past=translating&&relatedVoice?[]:recallFor(db,v,quote?.text??'');
   const choices=stickersFor(db,v,mode);
   const persona=options.persona??property(db,'persona');
@@ -108,7 +109,7 @@ export function contextFor(db,event,options={}) {
   };
   const context={skip:false,system:instructions(v,persona,mode,photos,relatedVoice),input:JSON.stringify(input),...mode};
   // 映射和来源只留在当前进程里。整个 context 即使被序列化也不含传输标识。
-  local.set(context,{db,v,mode,photos,previous,choices,ref:ref(event)});
+  local.set(context,{db,v,mode,photos,avoid,previous,choices,ref:ref(event)});
   return context;
 }
 
@@ -127,26 +128,56 @@ function singleLine(text) {
   return line.replaceAll('!','！').replaceAll('?','？').replaceAll('~','～').replace(/(?<!\d),|,(?!\d)/gu,'，');
 }
 
-function recentPoint(line,photos,body) {
-  if(!photos||!photos.earlier.length)return false;
+function mentionsMark(line,mark) {
+  const tag=mark.toLowerCase().replace(/[\s·・._–—-]/gu,'');
+  if(!/^[a-z0-9]{2,22}$/u.test(tag))return line.toLowerCase().includes(mark.toLowerCase());
+  // Only the validated ASCII characters above can enter this pattern.
+  const pattern=[...tag].join('[\\s·・._–—-]{0,4}');
+  return new RegExp('(?<![a-z0-9])'+pattern+'(?![a-z0-9])','iu').test(line);
+}
+
+const repeatQuestion=/^(?:那|这|上面|边上|旁边|之前|原来|你|你说的){0,2}(?:个|里的|的|枚|处)?(?:标志|标识|标记|缩写|logo|字母|水贴|徽章|字样|商标)(?:又|到底|之前)?(?:是|代表|指的?是?|有)(?:什么|啥|哪家|谁家)(?:意思|含义|的)?[呢呀啊嘛吗~～?!！？。]*$/iu;
+const repeatsMark=/(?:标识|标记|标志|缩写|logo|字母|写着|看到|印着|上面有|徽章|字样|贴纸|水贴|商标|图案|印花|厂牌|工作室|代表什么|什么意思|是谁|是啥|是哪家|是什么)/iu;
+const changedDetail=/(?:旁边|边上|周围|上下|右边|左边|上方|下方).{0,6}(?:加了|多了|少了|新添|新画|换了)|(?:往|向)[左右上下].{0,3}(?:移|挪)|(?:缩小|放大|换成|改成|调整|加粗|变细|挪了|移了)/u;
+
+function recentPoint(line,photos,body,avoid) {
+  if(!photos||(!photos.earlier.length&&!avoid.size))return false;
   const question=utterance(body);
-  if(/(?:再说一遍|还记得|读出来|哪几个字母|上次说的是什么)/u.test(question)||
+  if(/(?:再[说讲读]一遍|还记得|读出来|哪几个字母|上次说的是什么)/u.test(question)||
      /(?:标识|标记|标志|缩写|logo|字母|水贴|商标|徽章|字样|厂牌)/iu.test(question)&&
-     /(?:上次|之前|哪个|哪里|什么|再看|是不是|哪儿|读|意思|记得|知道)/u.test(question))return false;
-  const lower=line.toLowerCase();
+     /(?:上次|之前|哪个|哪里|什么|是啥|谁家|再看|是不是|哪儿|读|意思|记得|知道)/u.test(question))return false;
+  if((avoid.size===1||photos.earlier.length===1&&photos.earlier[0].authorExplained)&&repeatQuestion.test(line))return true;
+  const changed=changedDetail.test(line)&&!/(?:什么意思|代表什么|是谁|是啥|是哪家|是什么|哪家[的做])/u.test(line);
+  const repeated=mark=>!changed&&mentionsMark(line,mark)&&!mentionsMark(question,mark)&&repeatsMark.test(line);
+  if([...avoid].some(repeated))return true;
   return photos.earlier.some(r=>{
     if(tooSimilar(line,[r.priorDetail,r.priorRemark]))return true;
     const marks=[r.authorExplained?.label,...r.observed,...(r.discussed??[])].filter(Boolean);
-    return marks.some(mark=>lower.includes(mark.toLowerCase())&&!question.toLowerCase().includes(mark.toLowerCase()))&&
-      /(?:标识|标记|标志|缩写|logo|字母|写着|看到|印着|上面有|徽章|字样|贴纸|水贴|商标|图案|印花|厂牌|工作室|代表什么|什么意思|是谁|是啥|是哪家|是什么)/iu.test(line);
+    return marks.some(repeated);
   });
+}
+
+// Only remove a complete, redundant question if the remaining sentence can
+// stand alone. Never join fragments, invent a reply or reuse mismatched audio.
+function filterDetail(line,photos,body,avoid) {
+  if(!photos||(!photos.earlier.length&&!avoid.size))return line;
+  const parts=line.split(/(?<=[。！？!?])/u).map(s=>s.trim()).filter(Boolean);
+  const i=parts.findIndex(s=>recentPoint(s,photos,body,avoid));
+  if(i<0)return parts.length>1&&recentPoint(line,photos,body,avoid)?'':line;
+  if(parts.length!==2||!parts[i].endsWith('？'))return '';
+  const fresh=parts[1-i];
+  if(fresh.length>100||!/[。！？]$/u.test(fresh)||(fresh.match(/\p{Script=Han}/gu)?.length??0)<6||
+     /^(?:这[是个就]|那|它|他|她|所以|因为|不过|可是|但|而|也|如果|要是|否则|不然|还有|然后|反正|其实|应该|难道|倒是|[，、：])/u.test(fresh)||
+     /[“”「」『』"'‘’（）()【】]|标志|标识|字母|厂牌|商标|logo|工作室|意思|缩写/iu.test(fresh)||
+     recentPoint(fresh,photos,body,avoid))return '';
+  return fresh;
 }
 
 // 缺少原始上下文时无法验证候选、媒体或场合，默认沉默。
 export function sanitizeReply(candidate,context,{event}={}) {
   const info=local.get(context);
   if(!info||!candidate||typeof candidate!=='object'||Array.isArray(candidate))return empty();
-  const {db,v,mode,photos,previous,choices}=info;
+  const {db,v,mode,photos,avoid,previous,choices}=info;
   if(event&&(event.hidden||event.mine||ref(event)!==info.ref))return empty();
   if(!contextCurrent(context))return empty();
   const translation=mode.voiceIntent==='translation';
@@ -160,7 +191,11 @@ export function sanitizeReply(candidate,context,{event}={}) {
   if(!isJapanese(japanese)||tooSimilar(japanese,previous.spoken)||(!v.privateOwner&&japanese.includes(v.p.alias)))japanese='';
   if(translation)text=text.split(/[【\[]?(?:日语|原文|日文)[:：]/u)[0].trim();
   if(/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)||/〔(?:已隐藏|编号|链接)〕/u.test(text))text='';
-  if(!translation&&(tooSimilar(text,previous.mine)||recentPoint(text,photos,v.body)))text='';
+  if(!translation){
+    const kept=filterDetail(text,photos,v.body,avoid);
+    if(kept!==text){japanese='';sticker='';}
+    text=tooSimilar(kept,previous.mine)?'':kept;
+  }
   if(!text)japanese='';
   if(japanese||translation)sticker='';
   const observation=observationOf(candidate.observation,v,!!photos?.attached);

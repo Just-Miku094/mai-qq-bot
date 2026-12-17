@@ -72,6 +72,203 @@ test('只有发图者本人引用缺失上游编号的旧回复并明确说明�
   assert.equal(contextCurrent(ctx),false);
   assert.equal(input(add('之前的模型')).images.earlier.length,0);
 });
+test('作者只回一句这个呢，直接引用的单图在久聊后仍能找回原说明',t=>{
+  const {add,context,hide}=sample(t);
+  const old=add('侧面',{media:[image('old')]});
+  const note=add('RV是我工作室的标识');
+  for(let i=0;i<215;i++)add('聊点别的');
+  add('另一件',{media:[image('new')]});
+  add('KD是我的新标志');
+  const event=add('这个呢？',{replyTo:old.upstream,at:epoch+50*DAY});
+  const ctx=context(event),view=JSON.parse(ctx.input);
+  assert.equal(view.images?.earlier.length,1);
+  assert.equal(view.images.earlier[0].authorExplained.label,'RV');
+  assert.match(view.images.earlier[0].match,/引用/);
+  assert.equal(view.images.attached,false);
+  assert.equal(view.images.photos,0);
+  assert.doesNotMatch(ctx.input,/KD|80000001|old/);
+  assert.equal(sanitizeReply({text:'那个标志是啥意思呀？'},ctx).text,'');
+  assert.equal(sanitizeReply({text:'你还想改哪一处？'},ctx).text,'你还想改哪一处？');
+  hide(note);
+  assert.equal(contextCurrent(ctx),false);
+  assert.deepEqual(JSON.parse(context(event).input).images?.earlier,[]);
+});
+
+test('没有字节也能回看作者引用的单图，不能借旁人的说明、旧图或相同编号',t=>{
+  for(const variant of ['stranger','other','many','duplicate','missing','withdrawn','stale','masked','reply','gap']){
+    const {db,add,input,hide}=sample(t);
+    const src=add('模型',{sender:variant==='stranger'?neighbor:sender,room:variant==='other'?other:room,
+      media:variant==='many'?[image('a'),image('b')]:[image('a')]});
+    if(variant==='gap')hide(add('中间一张已撤回',{media:[image('gap')]}));
+    add('RV是我工作室的标识');
+    if(variant==='duplicate')add('别的东西',{upstream:src.upstream});
+    if(variant==='masked')db.prepare('INSERT INTO exclusions VALUES(?,?)').run(src.at-1,src.at);
+    if(variant==='withdrawn')hide(src);
+    const stray=add('没关系的字句',{replyTo:variant==='reply'?src.upstream:null,sender:neighbor});
+    add('这次的模型',{media:[image('new')]});
+    add('KD是我的新标志');
+    const target=variant==='missing'?'79999999':variant==='reply'?stray.upstream:src.upstream;
+    const next=add('之前的模型呢',{replyTo:target,at:epoch+(variant==='stale'?121:3)*DAY});
+    assert.deepEqual(input(next).images?.earlier??[],[],variant);
+  }
+});
+
+test('转引机器人对本人单图的回答，复核中间消息和原图，避免把语音当作新图',t=>{
+  const {add,context,hide}=sample(t);
+  const first=add('看看',{media:[image('a')]});
+  const reply=add('这个要怎么读',{mine:true,replyTo:first.upstream});
+  add('FX代表海风工作室',{replyTo:reply.upstream});
+  for(let i=0;i<201;i++)add('新话题');
+  const next=add('你还记得吗',{replyTo:reply.upstream});
+  const ctx=context(next);
+  assert.equal(JSON.parse(ctx.input).images?.earlier[0]?.authorExplained?.label,'FX');
+  assert.equal(sanitizeReply({text:'FX代表海风工作室。'},ctx).text,'FX代表海风工作室。');
+  hide(reply);
+  assert.equal(contextCurrent(ctx),false);
+  assert.deepEqual(JSON.parse(context(next).input).images?.earlier??[],[]);
+  const voice=add('旁白',{mine:true,replyTo:first.upstream,media:[audio('なんだろう。')]});
+  const translate=add('中文',{replyTo:voice.upstream});
+  assert.equal(JSON.parse(context(translate).input).images,null);
+  assert.equal(JSON.parse(context(translate).input).voice.chinese,'旁白');
+});
+
+test('引用的单图超出最近四十个观察时只查对应图片，后续更正和撤回优先',t=>{
+  const {add,send,context,hide}=sample(t);
+  const first=add('这张',{media:[image('classic')]});
+  const obs={topic:'模型',labels:['MP'],detail:'侧面是一排手绘线条'};
+  send(first,{text:'手绘的线很特别。',observation:obs},{hasImage:true});
+  for(let i=0;i<45;i++){
+    const alt=add('新作品',{media:[image('other'+i)]});
+    send(alt,{text:'看看这个。',observation:{topic:'其他',labels:['QR'],detail:'后轮是蓝色'}},{hasImage:true});
+  }
+  for(let i=0;i<210;i++)add('聊别的');
+  const ask=()=>context(add('这一个呢',{replyTo:first.upstream}));
+  const ctx=ask();
+  const items=JSON.parse(ctx.input).images?.earlier;
+  assert.deepEqual(items?.map(r=>r.observed),[['MP']]);
+  assert.equal(items[0].priorDetail,obs.detail);
+  add('不是MP，是PW',{replyTo:first.upstream});
+  const corrected=ask();
+  const now=JSON.parse(corrected.input).images.earlier;
+  assert.equal(now[0].authorExplained.label,'PW');
+  assert.equal(now[0].priorRemark,'');
+  assert.deepEqual(now[0].observed,[]);
+  hide(first);
+  assert.equal(contextCurrent(corrected),false);
+  assert.deepEqual(JSON.parse(ask().input).images?.earlier??[],[]);
+});
+
+test('旧标识的空格、连接符与全角变体不重复追问，其他词、明确问题和新细节可保留',t=>{
+  const {add,context}=sample(t);
+  const first=add('上次拼的模型',{media:[image('a')]});
+  add('VX是海风工作室的标识');
+  const e=add('这回换了车灯',{media:[image('b')],replyTo:first.upstream});
+  const ctx=context(e,{hasImage:true});
+  for(const line of ['又看到了 V X 的标志呀','那个V-X是哪家的？','V·X 是什么呀？','Ｖ．Ｘ 的标识很眼熟','v x 是什么意思']){
+    assert.equal(sanitizeReply({text:line},ctx).text,'',line);
+  }
+  for(const line of ['这次的车灯亮多了。','这个AVX是什么？','VX旁边多了一道划痕？','VX的标识往左移了一点，留白刚刚好。','VX标志旁边加了两条金线？']){
+    assert.equal(sanitizeReply({text:line},ctx).text,line);
+  }
+  const ask=context(add('上次的标志是啥意思',{replyTo:first.upstream}));
+  assert.equal(sanitizeReply({text:'VX是海风工作室的标识'},ask).text,'VX是海风工作室的标识');
+});
+
+test('旧图只有机器人问过一句时仅在本地防复读，作者的普通回应不构成确认',t=>{
+  for(const variant of ['safe','reply','removed','multi','other','denied','ambiguous','extra','question','late','duplicate','unrelated']){
+    const {db,add,context,hide}=sample(t);
+    const photo=add('',{media:[image('design')]});
+    if(variant==='multi')add('另一件',{media:[image('spare')]});
+    const original=add(variant==='ambiguous'?'标识是 RH 还是 LK？':variant==='unrelated'?'今天我去了 RH':'边上印着 RH，是什么标志？',
+      {mine:true,at:epoch+(variant==='late'?61000:3300)});
+    const response=add(variant==='denied'?'不对，看错了':variant==='question'?'你说什么？':variant==='extra'?'这个是 LK':'嘿嘿',
+      {sender:variant==='other'?neighbor:sender,replyTo:original.upstream,at:original.at+1400});
+    db.exec('UPDATE entries SET legacy=1');
+    if(variant==='removed')hide(response);
+    if(variant==='duplicate')add('另一条',{upstream:original.upstream});
+    const now=add('这个呢',{replyTo:photo.upstream,at:epoch+3*DAY});
+    const ctx=context(now);
+    assert.deepEqual(JSON.parse(ctx.input).images?.earlier,[],variant);
+    assert.doesNotMatch(ctx.input,/RH|嘿嘿|印着/iu);
+    const line='R·H 是哪家的标志？';
+    const blocked=variant==='safe'||variant==='reply';
+    assert.equal(sanitizeReply({text:line},ctx).text,blocked?'':line,variant);
+    assert.equal(sanitizeReply({text:'那个标志是什么意思？'},ctx).text,blocked?'':'那个标志是什么意思？',variant);
+    assert.equal(sanitizeReply({text:'这回想给它换什么颜色？'},ctx).text,'这回想给它换什么颜色？');
+    if(blocked){
+      const another=add('另一个',{media:[image('another')],at:epoch+3*DAY+1});
+      assert.equal(sanitizeReply({text:line},context(another)).text,line);
+      hide(variant==='reply'?response:original);
+      assert.equal(contextCurrent(ctx),false);
+      assert.equal(sanitizeReply({text:line},context(now)).text,line);
+    }
+  }
+});
+
+test('同一旧图的更正隔了几百条，仍以本人带引用的最近一次为准',t=>{
+  const {add,context,hide}=sample(t);
+  const first=add('白色整件',{media:[image('first')]});
+  add('MN是工作室标识');
+  for(let i=0;i<205;i++)add('本周其他话题');
+  const correction=add('不是MN，是PX',{replyTo:first.upstream});
+  for(let i=0;i<205;i++)add('下周其他话题');
+  const ctx=context(add('这件你还记得吗',{replyTo:first.upstream}));
+  const earlier=JSON.parse(ctx.input).images.earlier;
+  assert.deepEqual(earlier.map(x=>x.authorExplained.label),['PX']);
+  hide(correction);
+  assert.equal(contextCurrent(ctx),false);
+});
+
+test('引用单图与语音或视频混排、缺失父消息、伪造引用时不取回单图资料',t=>{
+  for(const variant of ['voice','video','missing','forged','id','future']){
+    const {add,input,db}=sample(t);
+    const media=[image('side')];
+    if(variant==='voice')media.push(audio('どう？'));
+    if(variant==='video')media.push({kind:'video',key:'movie'});
+    const first=add('那边',{media,replyTo:variant==='missing'?'404':null});
+    add('HF是工作室的标识');
+    const target=add('这次呢',{replyTo:variant==='forged'?null:first.upstream});
+    if(variant==='id')add('另一个',{at:target.at,upstream:first.upstream});
+    if(variant==='future')db.prepare('UPDATE entries SET happened=? WHERE upstream=?').run(target.at+1,first.upstream);
+    assert.deepEqual(input({...target,replyTo:first.upstream}).images?.earlier??[],[],variant);
+  }
+});
+
+test('同一人连发不同作品，回头只引用第一张，普通历史不夹带第二张的解释',t=>{
+  const {add,context}=sample(t);
+  const old=add('旧款',{media:[image('old')]});
+  add('RV是海风工作室的标识');
+  add('车灯想再改一下',{replyTo:old.upstream});
+  add('新款',{media:[image('new')]});
+  add('KD是昨天新画的标识');
+  add('蓝色喷漆',{mine:true});
+  const target=add('这张呢',{replyTo:old.upstream});
+  const ctx=context(target);
+  assert.match(ctx.input,/旧款|车灯/);
+  assert.match(ctx.input,/RV/);
+  assert.doesNotMatch(ctx.input,/KD|新款|蓝色喷漆/);
+  assert.equal(JSON.parse(ctx.input).previous.some(p=>p.text==='车灯想再改一下'),true);
+});
+
+test('保留独立的新点评，删去另一句旧追问时连同不再对应的语音一起取消',t=>{
+  const {add,context}=sample(t);
+  const first=add('模型',{media:[image('a')]});
+  add('RV是海风工作室的标识');
+  const ctx=context(add('语音说说我换的车灯',{replyTo:first.upstream}));
+  assert.equal(ctx.canSpeak,true);
+  const fresh='你打算把车灯也换成暖白色吗？';
+  for(const line of ['那个RV是什么标识？'+fresh,fresh+'RV Logo 是什么？',fresh+'那个 R V 是哪家的？',fresh+'那个标志是啥意思呀？']){
+    const reply=sanitizeReply({text:line,japanese:'このマークは何かな？'},ctx);
+    assert.equal(reply.text,fresh,line);
+    assert.equal(reply.japanese,'');
+  }
+  for(const text of ['RV 代表什么？它应该是那家的吧。','RV是哪家的？所以呢？','那个RV是什么意思？那这是什么标志？','RV是什么？你要是喜欢这样的话','那个标志是什么意思？你要不要改改这个标识？']){
+    assert.equal(sanitizeReply({text},ctx).text,'',text);
+  }
+  const ask=context(add('能再讲一遍标识吗？',{replyTo:first.upstream}));
+  assert.equal(sanitizeReply({text:'RV是你工作室的标识。'},ask).text,'RV是你工作室的标识。');
+});
+
 test('小屋仅在相关对话中投影生活状态，无样本时不声称实时天气',t=>{
   const {db,add,input}=sample(t);
   setProperty(db,'cabin',{activity:'desk',energy:80,mood:75,cleanliness:80,hunger:40,at:epoch,paused:false});

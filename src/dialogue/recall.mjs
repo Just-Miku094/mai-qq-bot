@@ -44,8 +44,12 @@ export function recentFor(db,v,event) {
   }
   const isVoice=r=>!!r?.mine&&mediaOf(r).some(voice);
   const wanted=reference(event.replyTo);
-  const quotation=(wanted?.reply_to&&!reference(wanted.reply_to))||
+  const parent=reference(wanted?.reply_to);
+  const quotation=(wanted?.reply_to&&!parent)||
     (wanted&&!wanted.mine&&editOf(authored(wanted)))?null:wanted;
+  // Keep the local sequence out of the model input. A failed reference must
+  // not be treated as an invitation to pick a different picture by recency.
+  const quotedImage=pictureReference(v,event,quotation,parent);
   const prior=[],mine=[],spoken=[];
   let heard=null,foundVoice=false;
   const rows=db.prepare('SELECT * FROM entries WHERE room=? AND happened BETWEEN ? AND ? ORDER BY happened DESC,seq DESC LIMIT 90')
@@ -94,13 +98,26 @@ export function recentFor(db,v,event) {
       }
       if((!r.legacy||!isVoice(r))&&(same||!addressed||v.direct))mine.push(v.clean(authored(r),220));
     }
-    if(!same&&!v.direct&&ambient.size>=5)continue;
-    if(!same&&!v.direct&&v.media.some(m=>m?.kind==='image'))continue;
+    // A neighbouring work by the same person is still a different subject.
+    // Unthreaded explanations are handled by the bounded photo lookup.
+    if(quotedImage&&(!same||!addressed||addressed.seq!==quotedImage&&addressed.seq!==quotation?.seq))continue;
+    if(!same&&!v.direct&&(ambient.size>=5||v.media.some(m=>m?.kind==='image')))continue;
     if(!same&&!v.direct)ambient.add(r.seq);
     if(prior.length<14&&r.seq!==quotation?.seq)prior.push(summarize(r));
   }
-  return {history:prior.reverse(),quote:quotation?summarize(quotation):null,
+  return {history:prior.reverse(),quote:quotation?summarize(quotation):null,quotedImage,
     heard,foundVoice,mine:mine.filter(Boolean).slice(0,5),spoken:spoken.filter(Boolean).slice(0,4)};
+}
+
+function pictureReference(v,event,quote,parent) {
+  if(!event.replyTo)return v.current?.reply_to?null:undefined;
+  if(!quote||quote.kind!=='message'||(v.current&&v.current.reply_to!==String(event.replyTo)))return null;
+  if(quote.reply_to&&(!parent||parent.seq>=quote.seq||parent.happened>quote.happened))return null;
+  if(quote.mine&&(!parent||parent.reply_to||mediaOf(quote).length))return null;
+  const source=quote.mine?parent:quote;
+  if(source.mine||source.kind!=='message'||source.sender!==v.sender||editOf(authored(source)))return null;
+  const parts=mediaOf(source).filter(m=>m?.kind!=='face');
+  return parts.length===1&&parts[0]?.kind==='image'?source.seq:null;
 }
 
 // 结构化更新只从本人明确陈述取值，避免将模型猜测变成长期事实。
