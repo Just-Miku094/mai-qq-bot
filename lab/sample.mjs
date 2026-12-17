@@ -61,9 +61,12 @@ function seed(now,old) {
         if(i===0||state==='archive')revise(db,{key,room,body,archive:state==='archive',expected:at,now:at+HOUR});
       }
       refreshSearch(db);
-      for(const [i,[name,,tags,uses,hidden]] of reactions.entries()){
+      for(const [i,[name,,tags,uses,hidden,ready]] of reactions.entries()){
         const token='E'+String(i+1).padStart(2,'0');
-        db.prepare("INSERT INTO stickers VALUES(?,'',?,?,?, ?,3,?,0)").run(token,name,JSON.stringify(tags),uses,+hidden,now-i*DAY);
+        db.prepare("INSERT INTO stickers VALUES(?,'',?,?,?,0,3,?,0)").run(token,name,JSON.stringify(tags),uses,now-i*DAY);
+        // A previously collected, then hidden item still has bytes in this synthetic lab.
+        if(ready)importStickerBytes(db,token,{bytes:png(1,1,120+i*15),mimeType:'image/png'});
+        if(hidden)db.prepare('UPDATE stickers SET hidden=1 WHERE token=?').run(token);
       }
       for(let i=0;i<36;i++){
         meter(db,'gemini',now,'request');meter(db,'gemini',now,'complete');
@@ -74,11 +77,6 @@ function seed(now,old) {
         db.prepare("INSERT INTO voice_calls VALUES(?,'group:11',?,'synthesized')").run('s'+i,now-(i+1)*15*60_000);
       }
     });
-    // The list uses emoji. Synthetic byte fixtures exercise the exact ready/missing check used in the library.
-    for(const [i,row] of reactions.entries())if(row[5]){
-      const bytes=png(1,1,120+i*15);
-      importStickerBytes(db,'E'+String(i+1).padStart(2,'0'),{bytes,mimeType:'image/png'});
-    }
     for(let i=0;i<3;i++)receiveFriend(db,{sender:String(301+i),key:'sample-request-'+i,at:now-(i+1)*60000,now});
     for(const [i,[title,text]] of [
       ['退潮以后','沙滩上留着一行很小的脚印。顺着走过去，原来是只白色的鸟。'],

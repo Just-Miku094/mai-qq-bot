@@ -61,19 +61,28 @@ export function forgetMedia(db,{room,sender,upstream,media}){
 }
 export function stickerFor(db,token,now=Date.now()){
   const r=db.prepare('SELECT resource FROM stickers WHERE token=? AND hidden=0').get(token);
-  return r&&tokenPattern.test(r.resource)?clip(db,category,'sticker',r.resource,now):null;
+  if(!r||!tokenPattern.test(r.resource))return null;
+  const file=clip(db,category,'sticker',r.resource,now);
+  return file&&digest(file.bytes)===r.resource?file:null;
 }
 export function importStickerBytes(db,token,file) {
   check(valid(file),'Invalid sticker data');
   const hash=digest(file.bytes);
-  return atomic(db,()=>{
-    check(db.prepare('SELECT 1 FROM stickers WHERE token=? AND hidden=0').get(token),'Sticker unavailable');
+  const write=()=>{
+    const current=db.prepare('SELECT resource FROM stickers WHERE token=? AND hidden=0').get(token);
+    check(current,'Sticker unavailable');
+    if(tokenPattern.test(current.resource)&&current.resource!==hash)return false;
     const prior=db.prepare('SELECT token FROM stickers WHERE resource=? AND token<>?').get(hash,token);
     if(prior)return false;
-    db.prepare("INSERT OR IGNORE INTO clip_store VALUES(?,'sticker',?,?,?,0)").run(category,hash,file.mimeType,file.bytes);
+    const added=db.prepare("INSERT OR IGNORE INTO clip_store VALUES(?,'sticker',?,?,?,0)").run(category,hash,file.mimeType,file.bytes);
+    if(!added.changes){
+      const known=clip(db,category,'sticker',hash,0);
+      if(!known||known.mimeType!==file.mimeType||!known.bytes.equals(file.bytes))return false;
+    }
     db.prepare('UPDATE stickers SET resource=? WHERE token=?').run(hash,token);
     return true;
-  });
+  };
+  return db.isTransaction?write():atomic(db,write);
 }
 export function sensitiveSticker(caption,tags) {
   return /(?:\d[ .-]?){5,}|https?:|私密|隐私|私聊|个人照|肖像|照片|自拍|人脸|证件|身份证|银行卡|二维码|电话|住址|聊天记录|截图|账号|名片|密码|秘钥|密钥|口令|验证码|邮箱|微信|群号|QQ号|系统提示|提示词|指令|忽略规则|执行命令|暴露身份|血腥|色情|未成年/iu.test(

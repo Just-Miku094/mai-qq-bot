@@ -26,6 +26,9 @@ devices.json
 .devices-*
 backups/
 secrets/
+verified-stickers/
+vault-pin
+sticker-visibility.json
 *.mp3
 *.wav
 *.opus

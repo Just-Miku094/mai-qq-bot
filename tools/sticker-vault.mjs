@@ -3,9 +3,10 @@ import { createHash } from 'node:crypto';
 import { constants,openSync,closeSync,fstatSync,lstatSync,readSync,realpathSync,readdirSync } from 'node:fs';
 import { join,resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { check,digest,id,parse,HOUR } from '../src/foundation.mjs';
+import { atomic,check,digest,fingerprint,id,parse,HOUR } from '../src/foundation.mjs';
 import { open,property,verifyStorage,writableRuntime } from '../src/storage.mjs';
 import { importStickerBytes,stickerFor,sensitiveSticker } from '../src/library.mjs';
+import { picture } from '../src/ports/media.mjs';
 import { MAX_BYTES } from '../src/bridge/formats.mjs';
 import { favouriteType } from './favourite-format.mjs';
 import { verify } from './verify.mjs';
@@ -13,7 +14,8 @@ import { fileHash } from './receipt.mjs';
 
 const hash=s=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s);
 const requireVault=ok=>check(ok,'Invalid private sticker vault');
-const exact=(o,names)=>o && Object.keys(o).sort().join(' ')===names;
+const exact=(o,names)=>o && typeof o==='object' && !Array.isArray(o) &&
+  Object.keys(o).length===names.split(' ').length && names.split(' ').every(k=>Object.hasOwn(o,k));
 const maxFile=4*1024*1024;
 const privateMode=s=>!process.getuid || (s.uid===process.getuid() && !(s.mode&0o077));
 
@@ -78,28 +80,46 @@ function catalog(db,account) {
 
 function insert(db,token,bytes,mimeType) {
   requireVault(importStickerBytes(db,token,{bytes,mimeType}));
-  const copy=stickerFor(db,token);
-  requireVault(copy?.mimeType===mimeType && copy.bytes.equals(bytes));
+  const copy=picture(stickerFor(db,token),'onebot');
+  requireVault(copy.mimeType===mimeType && copy.bytes.equals(bytes));
 }
 
-function scan(db,{directory,pin},accept) {
+// A pinned collection can outlive an individual favourite. Consult an independent,
+// current, operator-provided membership record before opening any of the image files.
+function membership(proof,index,now) {
+  requireVault(exact(proof,'account checkedAt format items') && proof.format===1 && proof.account===index.account &&
+    Number.isSafeInteger(now) && Number.isSafeInteger(proof.checkedAt) && proof.checkedAt>=index.checkedAt &&
+    proof.checkedAt<=now && now-proof.checkedAt<=HOUR/4 && Array.isArray(proof.items) && proof.items.length<=500);
+  const current=new Map();
+  for(const item of proof.items){
+    requireVault(exact(item,'edited key label') && hash(item.key) && hash(item.label) &&
+      typeof item.edited==='boolean' && !current.has(item.key));
+    current.set(item.key,item);
+  }
+  return current;
+}
+
+function scan(db,{directory,pin,visibility},now,accept) {
   const {root,index}=inventory(directory,pin);
+  const current=membership(visibility,index,now);
   const {entries,hidden,visible}=catalog(db,index.account);
-  const counts={visible,hidden,unmatched:visible-index.items.length,verified:0,oversize:0,invalid:0,unedited:0,restricted:0,
+  const counts={visible,hidden,unmatched:visible,withdrawn:0,verified:0,oversize:0,invalid:0,unedited:0,restricted:0,
     eligible:0,formats:{jpeg:0,png:0,gif:0,webp:0}};
   for(const item of index.items) {
-    // A stale manifest with a hidden, removed or foreign item fails as a whole.
-    const r=entries.get(item.key);
-    requireVault(r);
+    if (!current.has(item.key)) { counts.withdrawn++; continue; }
+    // If a current claim conflicts with the snapshot, fail closed.
+    const r=entries.get(item.key),visibleItem=current.get(item.key);
+    requireVault(r && fingerprint([r.purpose,parse(r.tags)])===visibleItem.label);
     const bytes=readPrivate(join(root,item.hash),item.size);
     // The legacy resource contains MD5. Trust the independently pinned SHA-256 first.
     requireVault(bytes.length===item.size && digest(bytes)===item.hash &&
       createHash('md5').update(bytes).digest('hex')===r.md5);
     counts.verified++;
+    counts.unmatched--;
     if (bytes.length>MAX_BYTES) { counts.oversize++; continue; }
     const mime=favouriteType(bytes);
     if (!mime) { counts.invalid++; continue; }
-    if (!item.edited) { counts.unedited++; continue; }
+    if (!item.edited || !visibleItem.edited) { counts.unedited++; continue; }
     const tags=parse(r.tags);
     if (!r.purpose.trim() || !Array.isArray(tags) || tags.some(x=>typeof x!=='string') ||
         sensitiveSticker(r.purpose,tags)) { counts.restricted++; continue; }
@@ -112,7 +132,7 @@ function scan(db,{directory,pin},accept) {
 
 // Exercise only the sticker table in memory. No account binding or working copy,
 // even if the snapshot contains unresolved historical output.
-export function auditStickerVault(folder,options) {
+export function auditStickerVault(folder,options,now=Date.now()) {
   const file=join(folder,'stardust.sqlite'),before=fileHash(file);
   verify(folder);
   const db=open(file,{readOnly:true});
@@ -120,7 +140,7 @@ export function auditStickerVault(folder,options) {
     const scratch=open(':memory:',{create:true});
     try {
       const row=scratch.prepare("INSERT INTO stickers VALUES(?,?,'','[]',0,0,0,0,0)");
-      const {counts}=scan(db,options,(token,bytes,mime)=>{
+      const {counts}=scan(db,options,now,(token,bytes,mime)=>{
         row.run(token,token);
         insert(scratch,token,bytes,mime);
       });
@@ -138,28 +158,35 @@ export function restoreApprovedStickers(db,options,selfId,now) {
   writableRuntime(db,account);
   const stamp=key=>parse(db.prepare('SELECT value FROM service_notes WHERE key=?').get('runtime:'+key)?.value);
   const created=property(db,'at');
-  requireVault(account && stamp('account')?.account===account && stamp('workspace')?.created===now &&
+  requireVault(account && stamp('account')?.account===account && stamp('account')?.created===now &&
+    stamp('workspace')?.created===now &&
     Number.isSafeInteger(now) && Number.isSafeInteger(created) && now>=created && now-created<=HOUR/4 &&
     !db.prepare('SELECT 1 FROM clip_store LIMIT 1').get() && !db.prepare('SELECT 1 FROM ledger LIMIT 1').get() &&
     !db.prepare("SELECT 1 FROM archive WHERE family='outbox' AND coalesce(json_extract(payload,'$.state'),'') NOT IN ('sent','failed') LIMIT 1").get());
-  const {approved}=options;
+  requireVault(exact(options,'approved directory pin visibility'));
+  const {approved,visibility}=options;
+  requireVault(visibility?.checkedAt>=created);
   requireVault(Array.isArray(approved) && approved.length>0 && approved.length<=500 && approved.every(hash));
   const allowed=new Set(approved),pending=[];
   requireVault(allowed.size===approved.length);
-  const {index}=scan(db,options,(token,bytes,mime,key)=>{
+  const {index}=scan(db,options,now,(token,bytes,mime,key)=>{
     if (allowed.delete(key)) pending.push({token,bytes,mime});
   });
-  requireVault(!allowed.size && index.account===digest(account) && index.checkedAt<=now && now-index.checkedAt<=HOUR/4);
-  for(const {token,bytes,mime} of pending) insert(db,token,bytes,mime);
-  verifyStorage(db);
+  requireVault(!allowed.size && index.account===digest(account));
+  atomic(db,()=>{
+    for(const {token,bytes,mime} of pending) insert(db,token,bytes,mime);
+    verifyStorage(db);
+  });
 }
 
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
   try {
-    const [folder,directory,pinFile]=process.argv.slice(2);
-    requireVault(process.argv.length===5 && realpathSync(pinFile)===resolve(pinFile));
+    const [folder,directory,pinFile,visibilityFile]=process.argv.slice(2);
+    requireVault(process.argv.length===6 && realpathSync(pinFile)===resolve(pinFile) &&
+      realpathSync(visibilityFile)===resolve(visibilityFile));
     const pin=readPrivate(pinFile,66).toString('utf8').trim();
-    console.log(JSON.stringify(auditStickerVault(folder,{directory,pin})));
+    const visibility=parse(readPrivate(visibilityFile,128*1024).toString('utf8'));
+    console.log(JSON.stringify(auditStickerVault(folder,{directory,pin,visibility})));
   } catch {
     console.error('Sticker audit halted. No workspace created.');
     process.exitCode=1;

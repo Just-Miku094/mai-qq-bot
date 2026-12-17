@@ -80,6 +80,27 @@ node tools/publish-preview.mjs /path/to/new-snapshot /path/to/root/preview
 - `src/control/settings.mjs` 拒绝账号已绑定或未经明确标为离线的数据库。只有服务端持有的证据集合可确认记忆来源。演练的样例集合不可用于迁入数据。操作摘要可以帮助发现意外修改，不能替代签名、权限控制或备份。
 - `tools/rehearse.mjs` 只在独立副本中试写。检查输出中 `controls` 的设置恢复、历史版本恢复、审核撤销和事务回滚。旧设置不适合当前控制范围时，`settingsRoundTrip` 为假，需复核具体限制。核对结束后移除整个临时目录。
 
+## 收藏表情的离线核对
+
+1. 在可信主机上把原件放入独立私有目录，另存清单摘要。原件来自已核实的本人收藏。禁止按聊天提供的网址取图。预览、聊天桥和代码仓库均不得访问原件或收据。Linux 使用当前账号持有的 0700 目录、0600 文件，其他平台另查本机文件权限。
+2. 私有目录只包含 `index.json` 和以内容 SHA-256 命名的普通文件。清单字段为 `format`（1）、`account`（账号字符串的 SHA-256）、`checkedAt`（毫秒）和 `items`。每项为 `key`（完整收藏编号的 SHA-256）、`hash`（文件 SHA-256）、`size`（字节）、`edited`（布尔值）。独立保存清单原始字节的 SHA-256，所有散列写成小写十六进制。拒绝链接、多余文件、重复项和不匹配的摘要。每批最多 500 项、128 MiB，每个原件最多 4 MiB。
+3. 从受信任的只读协议端同时核对登录账号、在线状态、当前收藏与本地目录。输入对象包含 `selfId`、`online`、`checkedAt`、`catalogue` 和 `favourites`。后两项分别是本地收藏目录数组和协议端收藏明细数组。`tools/favourite-visibility.mjs` 只处理输入，筛去隐藏、已移除、来源不明或地址与摘要不一致的项目。认证由调用方负责，时间取实际核对时刻。输出包含敏感摘要，不打印到终端或日志。
+4. 使用断网环境运行下列命令。正式使用时，只有第一条成功完成后才可使用新收据，禁止沿用旧结果。目录、输入和摘要文件均位于私有路径。
+
+```sh
+umask 077
+node tools/favourite-visibility.mjs < /private/current-input.json > /private/sticker-visibility.json &&
+node tools/sticker-vault.mjs /private/snapshot /private/verified-stickers /private/vault-pin /private/sticker-visibility.json
+```
+
+核对期间只读快照，表情在临时内存库里试写、取回并检查协议图片格式。当前清单有效期 15 分钟。已移除的表情在打开原图前跳过，若当前声明与已封存的账号、可见状态或说明冲突则停止。旧编号内的 MD5 仅用来核对协议，原件由单独保存的 SHA-256 校验。可用文件上限为 3 MiB。静图按聊天图片的格式限制检查，GIF 仅在此流程检查容器、帧边界、调色板、帧数和累计像素。没有解码、识别画面或实发测试。
+
+报告中 `unmatched` 是快照可见条目中没有通过来源匹配的数量。`withdrawn` 统计原件目录中已不在当前清单的项，两者可能重叠。`verified` 由超限、结构异常、未编辑、说明需复核和可供人工审核的 `eligible` 五项组成。编辑记录不会授予发送权限。变更原图、说明或收藏状态后重新核对。
+
+正常建立工作库时默认不装载原件。切换前取得批准后，需先生成无待核对投递的最终快照，随后重新查询收藏。只在 `prepareWorkspace` 的独立新目录中显式传入 `stickerVault`，包含 `directory`、`pin`、`visibility`（刚核对的对象）和 `approved`（逐项批准的内容摘要数组）。账号必须与收据一致，快照和当前清单均不超过 15 分钟。任一批准项失效则整批回滚并清理暂存目录。已隐藏、摘要变化或内容损坏的资源无法取用。此流程不持续同步 QQ，重新切换前必须重新取数。
+
+用 `node --test test/sticker-vault.test.mjs test/library.test.mjs` 验证撤销、隔离、过期、文件替换和事务回滚。回退时省略 `stickerVault`，使用原快照重新准备独立副本，保留原件和最新状态。
+
 ## 正式接管前
 
 迁移时从原库重新生成封存快照。演练报告中的 `speech.current` 为真时，`recordings` 统计可见的机器人单条录音，`japanese` 和 `chinese` 分别统计读出的台词和有明确标记的中文大意。后两项可能重叠。演练对照每条原始记录检查，输出中没有原文。旧版快照可用于独立回退演练，缺失的结构化字段需从原库重新迁移。请另查同场引用、撤回和无原句时的行为。条数不能证明模型翻译准确或实际听感。

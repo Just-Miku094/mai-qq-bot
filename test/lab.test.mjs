@@ -21,6 +21,8 @@ test('each launch owns a fresh synthetic database, never an imported path or ref
   assert.equal(initial.usage.requests,36);assert.equal(initial.usage.voice,8);
   assert.ok(initial.usage.tokens>0);
   assert.equal(initial.stickers.filter(x=>x.ready).length,5);
+  assert.equal(initial.stickers[2].hidden,true);
+  assert.equal(initial.stickers[2].ready,true);
   assert.equal(initial.notes.filter(n=>n.canApprove).length,1);
   assert.equal(initial.friends.length,3);assert.equal(initial.drafts.length,2);
   assert.notEqual(b.current().friends[0].id,initial.friends[0].id);
@@ -30,6 +32,7 @@ test('each launch owns a fresh synthetic database, never an imported path or ref
   a.space.close();assert.throws(()=>a.space.read(),/Closed/);
   assert.throws(()=>a.space.apply({op:'lab.reset',revision:1}),/Closed/);
   assert.equal(b.space.read().revision,0);
+  assert.equal(b.act('sticker.show','E03').stickers[2].ready,true);
 });
 test('simulated memory and sticker actions enforce state and source, and reset keeps anonymous history only',t=>{
   const {act,space,current}=sample(t);
