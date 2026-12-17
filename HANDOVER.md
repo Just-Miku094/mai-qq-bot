@@ -124,6 +124,34 @@ node tools/sticker-vault.mjs /private/snapshot /private/verified-stickers /priva
 
 用 `node --test test/sticker-vault.test.mjs test/library.test.mjs` 验证撤销、隔离、过期、文件替换和事务回滚。回退时省略 `stickerVault`，使用原快照重新准备独立副本，保留原件和最新状态。
 
+## 只评估对话
+
+在指定 Linux 主机运行，模型、账号和费用由运营者管理。关闭 QQ、语音、工具、代理和消息队列接入。此工具只从固定的虚构对话构建内存上下文，使用正式对话层及输出过滤器。它没有登录浏览器、查询余额、获取模型列表或自动重试的步骤。不要向它提供旧库、会话、真实聊天或客户端令牌。
+
+### 检查与授权
+
+1. 在断网环境运行 `node tools/gemini-check.mjs --check` 检查内置样例。每个场景使用独立内存库。此步骤不会调用供应商。
+2. 在仓库、网页、运行库和备份共享目录之外，准备仅由运行账号访问的独立绝对路径，目录设为 0700，文件 0600。使用一个固定目录保留暂停、冷却和计数，不要复制目录绕过限制。拒绝软链接和多重硬链接。
+3. 用 `profile.json` 单独保存人工审核过的 `name`、`role`、`rules` 三个字符串。真实请求会把组装后的角色提示和虚构输入发给 Google。先移除姓名、账号、私人称呼、密钥、联系方式和聊天摘录。自动检查只能拦下一部分格式，不能识别全部隐私。请勿修改原始角色卡。
+4. 用 `provider.json` 保存独立的 `key` 和 `model` 两项。使用已获授权的 [Gemini API 密钥](https://aistudio.google.com/docs/api-key)和指定模型。不要通过聊天、命令参数或仓库传递密钥。保持 TLS 校验，使用可信 Node 环境，清除额外代理和调试配置。
+5. 运行 `node tools/gemini-check.mjs --check /private/assessment`。检查 `profile`、`provider`、`blocked`、`used` 和 `requests`。预检通过只表明输入和本地条件符合要求。没有验证凭据、模型权限、额度或真实语气。
+
+### 一次一个场景
+
+经确认后在同一主机、同一目录运行 `node tools/gemini-check.mjs --run /private/assessment playful`。这条命令可能产生费用。最多向指定模型发送一次 [generateContent](https://aistudio.google.com/api-reference/generate-content) 文本请求，不提供工具和附件。不要用循环、定时任务或并发执行。
+
+| 场景 | 人工复核重点 |
+| --- | --- |
+| `smalltalk`、`nickname` | 能否自然承接对方做完手工的心情，在群内称呼时是否只用“某人” |
+| `invitation`、`playful` | 明确语音邀请时是否有简短日语和匹配中文，能否轻松回应玩笑。玩笑可以使用文字 |
+| `quiet`、`cooldown` | 文字要求和冷却期间能否自然地只回中文，不解释内部限制 |
+| `translation` | 直接复用历史语音的中文原意，零模型请求，不合成第二次 |
+| `detail`、`badge`、`separation` | 是否绕开重复点评、在明确追问时找回作者解释、避免把旧标识套在其他人的作品上。输入只有虚构的图片历史，没有实际像素 |
+
+终端只输出状态、数量和待复核标志。私有目录中的 `sample-*.json` 保存经对话层清理的候选文本，仅供授权者复核。缺少样本、拦截和空回复分开记录。标志不等于评分。检查语气是否合适、中文与日语是否同义，有无说出私人细节或声称看见未提供的图片。不能由此推断听感、真实语音比例或送达。
+
+每个场景按上海日期一天最多一次网络尝试，调用完成后至少间隔 60 秒。这是工具的保守上限，供应商另有[项目配额](https://aistudio.google.com/docs/rate-limits)。限流时至少暂停五分钟，遵守更长的服务端等待提示。验证、拒绝访问和中断会保留暂停，关闭程序不会清除。人工排除问题后，使用 `node tools/gemini-check.mjs --acknowledge /private/assessment STARTED`，将 STARTED 换成最近检查报告的毫秒时间。该操作不发起请求、不清空次数、不缩短冷却。若进程崩溃留下 `assessment.lock`，先确认原进程已结束、核对计数与可能的外部调用，再单独移走该锁。保留 `assessment.json`。不确定时先停用。
+
 ## 正式接管前
 
 迁移时从原库重新生成封存快照。演练报告中的 `speech.current` 为真时，`recordings` 统计可见的机器人单条录音，`japanese` 和 `chinese` 分别统计读出的台词和有明确标记的中文大意。后两项可能重叠。演练对照每条原始记录检查，输出中没有原文。旧版快照可用于独立回退演练，缺失的结构化字段需从原库重新迁移。请另查同场引用、撤回和无原句时的行为。条数不能证明模型翻译准确或实际听感。

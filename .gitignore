@@ -22,6 +22,11 @@ receipt.json
 origin.json
 config.json
 credentials*
+provider.json
+profile.json
+assessment.json
+assessment.lock
+sample-*.json
 devices.json
 .devices-*
 backups/
