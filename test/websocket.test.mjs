@@ -11,6 +11,7 @@ import { createRuntime,bindAccount } from '../src/runtime.mjs';
 import { open,setProperty,size } from '../src/storage.mjs';
 import { policy } from '../src/policy.mjs';
 import { canMerge } from '../src/sequence.mjs';
+import {png} from '../fixtures/pixel.mjs';
 
 const start=1_900_000_000_000,now=()=>start;
 const wsSecret=randomBytes(24).toString('hex'),apiSecret=randomBytes(24).toString('hex');
@@ -276,8 +277,14 @@ async function demo(t,options={}){
       calls.generation++;
       return options.generate?options.generate():decision();
     }
+    if(options.bytes&&url===photoLink){
+      assert.equal(request.credentials,'omit');
+      assert.equal(request.headers.authorization,undefined);
+      return options.bytes();
+    }
     assert.equal(request.headers.authorization,'Bearer '+apiSecret);
     assert.equal(request.redirect,'error');
+    if(options.proof&&url===baseUrl+'/get_msg')return options.proof(request);
     if(url===baseUrl+'/get_login_info'){
       calls.login++;
       assert.equal(request.body,'{}');
@@ -293,7 +300,7 @@ async function demo(t,options={}){
     if(options.send)return options.send();
     return response({status:'ok',retcode:0,data:{message_id:700+calls.send}});
   };
-  const args={db,selfId:account,fetchImpl,clock:()=>time,enableReminders:true,enableSocial:!!options.social,
+  const args={db,selfId:account,fetchImpl,clock:()=>time,enableReminders:true,enableSocial:!!options.social,receivePictures:!!options.pictures,
     services:{onebot:{token:apiSecret,baseUrl},gemini:{model:'gemini-example',key:'demo'}},
     eventSocket:{url:server.url,token:wsSecret}};
   if(options.assistant){
@@ -578,6 +585,181 @@ async function quietInterval(t,options={}){
   const at=start/1000+35;
   return {...w,at,fresh:(n,fields={})=>chat(n,{time:at,...fields})};
 }
+
+const photoBytes=png();
+const photoLink='https://multimedia.nt.qq.com.cn/download?appid=1407&fileid='+'a'.repeat(56)+'&rkey='+'b'.repeat(77)+'&spec=0';
+const still={type:'image',data:{file:createHash('md5').update(photoBytes).digest('hex')+'.png',summary:'[图片]',
+  sub_type:0,url:'https://example.invalid/never-use'}};
+const atBot={type:'at',data:{qq:'102'}};
+const caption=(text='这个模型上写着什么字母？')=>({type:'text',data:{text}});
+function photoProof(message){
+  const data=structuredClone(message);
+  data.sender={user_id:message.user_id};
+  for(const item of data.message)if(item.type==='image')item.data.url=photoLink;
+  return response({status:'ok',retcode:0,data});
+}
+
+test('an addressed still after idle waits for the login, message and image checks before one draft',async t=>{
+  for(const direct of [false,true]){
+    let count=0,allow,prompt,pic;
+    const order=[];
+    const {server,db,runtime,fresh,calls}=await quietInterval(t,{
+      pictures:true,
+      status:()=>++count===1?healthReply():new Promise(resolve=>{allow=()=>resolve(healthReply());}),
+      proof:request=>{order.push('proof');assert.deepEqual(JSON.parse(request.body),{message_id:81});return photoProof(pic);},
+      bytes:()=>{order.push('bytes');return new Response(photoBytes);},
+      assistant:{model:'gemini-4-hydrogen',draft:async task=>{
+        order.push('draft');prompt=task;
+        return {text:'写的是 RV 呀。',japanese:'',sticker:'',observation:{topic:'模型',labels:['RV'],detail:'车身'}};
+      }}
+    });
+    pic=fresh(81,direct?{message_type:'private',message:[still]}:{message:[atBot,caption(),still]});
+    server.write(pic,pic);
+    await eventually(()=>!!allow||size(db,"SELECT count(*) FROM ledger WHERE state='stopped'")===1);
+    assert.equal(typeof allow,'function');
+    assert.deepEqual(order,[]);
+    assert.equal(runtime.connection().state,'degraded');
+    assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='received'"),1);
+    allow();
+    await eventually(()=>!runtime.status().active&&size(db,"SELECT count(*) FROM ledger WHERE state='sent'")===1);
+    assert.deepEqual(order,['proof','bytes','draft']);
+    assert.deepEqual(prompt.images,[{bytes:photoBytes,mimeType:'image/png'}]);
+    assert.equal(JSON.parse(prompt.input).images.attached,true);
+    assert.doesNotMatch(prompt.input,/example\.invalid|rkey|fileid|\.png/i);
+    assert.deepEqual(calls,{login:2,generation:0,send:1});
+    assert.equal(size(db,'SELECT count(*) FROM visuals'),1);
+    assert.equal(size(db,'SELECT count(*) FROM clip_store'),0);
+    assert.equal(size(db,'SELECT count(*) FROM ledger'),1);
+    assert.equal(server.requests.length,1);
+    assert.equal(runtime.connection().state,'ready');
+  }
+});
+
+test('idle recovery ignores unsupported segments, unaddressed pictures, commands and disabled photos',async t=>{
+  for(const pictures of [true,false]){
+    let proofs=0;
+    const {server,fresh,runtime,calls,db}=await quietInterval(t,{pictures,proof:()=>{proofs++;return response({});}});
+    const fake=data=>({...still,data:{...still.data,...data}});
+    const messages=[
+      [still,caption()],[atBot,caption('记住我的工作室叫星环'),still],[atBot,caption(' /settings'),still],
+      [atBot,caption(),still,still],[atBot,caption(),fake({type:'flash'})],[atBot,caption(),fake({sub_type:1})],
+      [atBot,caption(),fake({file:'local'})],[atBot,caption(),fake({summary:'[动画表情]'})],
+      [atBot,caption(),{type:'record',data:{file:'sample'}}],[atBot,caption(),{type:'forward',data:{}}],
+      [atBot,still,{type:'face',data:{id:2}}],'[CQ:at,qq=102]图片[CQ:image,type=flash,file=item]',
+      [atBot,caption(),fake({isSticker:true})],[atBot,caption(),fake({flash:true})]
+    ];
+    if(!pictures)messages.push([atBot,caption(),still]);
+    server.write(...messages.map((message,i)=>fresh(201+i,{message})),frame(Buffer.of(21),9));
+    await eventually(()=>server.frames.length>0&&!runtime.status().waiting);
+    assert.equal(size(db,'SELECT count(*) FROM ledger'),messages.length);
+    assert.equal(runtime.connection().state,'degraded');
+    assert.deepEqual(calls,{login:1,generation:0,send:0});
+    assert.equal(proofs,0);
+    assert.equal(size(db,'SELECT count(*) FROM decisions'),0);
+    assert.equal(size(db,'SELECT count(*) FROM preferences'),0);
+    assert.equal(size(db,'SELECT count(*) FROM notes'),0);
+  }
+});
+
+test('an idle photo with changed mention, author, content or bad health never yields a substitute draft',async t=>{
+  for(const cause of ['mention','sender','bytes','status','time']){
+    let pic,count=0,reads=0,downloads=0;
+    const {server,fresh,runtime,calls,db,advance}=await quietInterval(t,{
+      pictures:true,status:()=>healthReply(++count===1||cause!=='status'),
+      proof:()=>{
+        reads++;
+        const copy=structuredClone(pic);
+        if(cause==='mention')copy.message[0].data.qq='103';
+        if(cause==='sender')copy.user_id=103;
+        return photoProof(copy);
+      },
+      bytes:()=>{downloads++;if(cause==='time')advance(5200);return new Response(cause==='bytes'?png(1,1,135):photoBytes);}
+    });
+    pic=fresh(93,{message:[atBot,caption(),still]});
+    server.write(pic,pic);
+    await eventually(()=>size(db,"SELECT count(*) FROM ledger WHERE state IN ('ignored','stopped','sent')")===1);
+    assert.equal(count,2);
+    assert.equal(reads,cause==='status'?0:1);
+    assert.equal(downloads,['bytes','time'].includes(cause)?1:0);
+    assert.equal(calls.generation+calls.send,0);
+    assert.equal(size(db,'SELECT count(*) FROM visuals'),0);
+    assert.equal(runtime.connection().state,cause==='status'?'degraded':'ready');
+    server.write(pic,frame(Buffer.of(22),9));
+    await eventually(()=>server.frames.length>0);
+    assert.equal(calls.generation+calls.send,0);
+    assert.equal(size(db,'SELECT count(*) FROM ledger'),1);
+  }
+});
+
+test('a recall during the second message check cancels an idle picture before any image download',async t=>{
+  let resolveProof,pic,reads=0;
+  const {server,fresh,calls,db,at,runtime}=await quietInterval(t,{
+    pictures:true,proof:()=>new Promise(resolve=>{resolveProof=()=>resolve(photoProof(pic));}),
+    bytes:()=>{reads++;return new Response(photoBytes);}
+  });
+  pic=fresh(95,{message:[atBot,still]});
+  server.write(pic);
+  await eventually(()=>!!resolveProof);
+  server.write({...recall(95),time:at});
+  await eventually(()=>size(db,"SELECT count(*) FROM entries WHERE hidden=1")===1);
+  resolveProof();
+  await eventually(()=>!runtime.status().active);
+  assert.equal(reads+calls.generation+calls.send,0);
+  assert.equal(size(db,'SELECT count(*) FROM visuals'),0);
+  assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='stopped'"),1);
+});
+
+test('an idle picture is remembered for its author only, then a recall removes the observation',async t=>{
+  const inputs=[];
+  let pic,fetches=0;
+  const {server,fresh,at,runtime,db,advance,calls}=await quietInterval(t,{
+    pictures:true,proof:()=>photoProof(pic),
+    bytes:()=>{fetches++;return new Response(photoBytes);},
+    assistant:{model:'gemini-4-hydrogen',draft:async task=>{
+      inputs.push(JSON.parse(task.input));
+      return inputs.length===1?{text:'写的是 RV 呀。',sticker:'',japanese:'',observation:null}:
+        {text:'',sticker:'',japanese:''};
+    }}
+  });
+  pic=fresh(101,{message:[atBot,caption(),still]});
+  server.write(pic);
+  await eventually(()=>calls.send===1&&!runtime.status().active);
+  assert.equal(size(db,'SELECT count(*) FROM visuals'),1);
+  for(const [i,person] of [101,103].entries()){
+    advance(2000);
+    server.write(chat(102+i,{time:at+2*(i+1),user_id:person,message:[atBot,caption('刚才那张模型上的字母还记得吗？')]}));
+    await eventually(()=>inputs.length===i+2&&!runtime.status().active);
+  }
+  assert.equal(inputs[1].images.attached,false);
+  assert.deepEqual(inputs[1].images.earlier.map(r=>r.observed),[['RV']]);
+  assert.equal(inputs[1].images.earlier[0].authorExplained,undefined);
+  assert.equal(inputs[2].images?.earlier?.length??0,0);
+  assert.equal(fetches,1);
+  assert.equal(calls.send,1);
+  assert.equal(size(db,"SELECT count(*) FROM ledger WHERE reason='empty-draft'"),2);
+  server.write({...recall(101),time:at+4});
+  await eventually(()=>size(db,'SELECT count(*) FROM visuals')===0);
+  assert.equal(size(db,'SELECT count(*) FROM entries WHERE hidden=1'),1);
+});
+
+test('fresh photos respect an offline heartbeat and a provider hold even after a successful login',async t=>{
+  for(const deny of [false,true]){
+    let reads=0,downloads=0;
+    const {server,fresh,at,runtime,db,calls}=await quietInterval(t,{
+      pictures:true,proof:()=>{reads++;return new Response(null,{status:403});},
+      bytes:()=>{downloads++;return new Response(photoBytes);}
+    });
+    if(!deny)server.write({...beat(false,false),time:at-1});
+    server.write(fresh(110,{message:[atBot,caption(),still]}));
+    await eventually(()=>size(db,"SELECT count(*) FROM ledger WHERE state='stopped'")===1);
+    assert.equal(calls.login,deny?2:1);
+    assert.equal(reads,deny?1:0);
+    assert.equal(downloads+calls.generation+calls.send,0);
+    assert.equal(size(db,"SELECT count(*) FROM holds WHERE service='onebot' AND code='denied'"),deny?1:0);
+    assert.equal(size(db,'SELECT count(*) FROM visuals'),0);
+    assert.equal(runtime.connection().state,deny?'ready':'degraded');
+  }
+});
 
 test('a DM and a direct quote can reconcile a quiet stream, an unrelated room cannot',async t=>{
   for(const direct of [false,true]){

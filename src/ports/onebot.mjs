@@ -73,6 +73,26 @@ function mediaRef(data) {
   return ref === undefined ? '' : digest(String(ref));
 }
 
+// A normalized event can omit flashes, forwards and unknown segments. Those
+// messages must never acquire the privileges of a plain greeting after idle.
+// Called only after normalizeEvent has checked the complete envelope.
+export function recoveryShape(raw,selfId) {
+  const parts=typeof raw==='string'?splitCq(raw):raw;
+  const me=id(selfId);
+  if(!me||!Array.isArray(parts)||!parts.length||parts.length>MAX_PARTS)return false;
+  let photo=false;
+  for(const part of parts){
+    const data=part?.data;
+    if(!record(data))return false;
+    if(part.type==='text'&&typeof data.text==='string')continue;
+    if(part.type==='at'&&account(data.qq)===me)continue;
+    if(part.type==='reply'&&messageId(data.id))continue;
+    if(photo||part.type!=='image'||!Array.isArray(raw)||data.sub_type!==0||!ordinaryImage(data))return false;
+    photo=true;
+  }
+  return true;
+}
+
 export function imageKey(segment) {
   if (segment?.type !== 'image' || !record(segment.data) || segment.data.type === 'flash') return '';
   return mediaRef(segment.data);

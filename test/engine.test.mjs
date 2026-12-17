@@ -39,6 +39,29 @@ function demo(t,extra={},options={}) {
   return {db,engine,ports,accept,event,recall,generated,received,spoken,clock,tick:(dt=1000)=>{now+=dt;}};
 }
 
+test('diagnostics separate an empty draft from a blocked one without recording any draft or changing delivery',async t=>{
+  const cases=[
+    [{text:'',sticker:'',japanese:''},'empty-draft'],
+    [{text:'   '},'empty-draft'],
+    [{text:'',japanese:'いっしょに遊ぼう'},'missing-translation'],
+    [{text:'',sticker:'unlisted'},'sticker-unavailable'],
+    [{text:'きょうは何をする？'},'text-filtered'],
+    [null,'invalid-draft']
+  ];
+  let n=0;
+  const w=demo(t,{generate:async()=>cases[n][0]});
+  for(;n<cases.length;n++){
+    w.tick();
+    assert.deepEqual(await w.accept(n+1),{state:'ignored',reason:'silence',kind:null});
+    const row=w.db.prepare('SELECT reason,chosen,output FROM ledger WHERE event=?').get('e'+(n+1));
+    assert.deepEqual({...row},{reason:cases[n][1],chosen:null,output:null});
+  }
+  assert.equal(w.received.length+w.spoken.length,0);
+  assert.equal(size(w.db,'SELECT count(*) FROM entries WHERE mine=1'),0);
+  assert.equal(size(w.db,'SELECT count(*) FROM voice_calls'),0);
+  assert.equal(size(w.db,"SELECT count(*) FROM service_notes WHERE value LIKE '%いっしょ%'"),0);
+});
+
 test('an ordinary repost without pixels recalls a prior explanation, with no fabricated observation or voice charge',async t=>{
   const calls=[];
   const w=demo(t,{generate:async request=>{
@@ -67,6 +90,8 @@ test('an ordinary repost without pixels recalls a prior explanation, with no fab
     else assert.equal(result.state,'sent');
   }
   assert.equal(calls.length,3);
+  assert.equal(size(w.db,"SELECT count(*) FROM ledger WHERE reason='repeated-detail'"),1);
+  assert.equal(size(w.db,"SELECT count(*) FROM ledger WHERE reason='unseen-photo'"),1);
   for(const request of calls){
     const input=JSON.parse(request.input);
     assert.equal(input.images.earlier[0].authorExplained.label,'RV');
@@ -188,6 +213,7 @@ test('addressed chat is admitted before generating, saved once and linked to one
   w.tick();
   const repeat=await w.accept(2,{mention:false});
   assert.equal(repeat.reason,'silence');
+  assert.equal(size(w.db,"SELECT count(*) FROM ledger WHERE reason='repeated-reply'"),1);
   assert.equal(w.generated.length,2);
   assert.equal(w.received.length,1);
   assert.equal(size(w.db,"SELECT count(*) FROM decisions WHERE reason='follow-up'"),1);

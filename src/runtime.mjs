@@ -76,7 +76,8 @@ export function createRuntime({db,selfId,secret,eventSocket,services,assistant,f
     speak:fish?.key&&fish.model&&fish.referenceId?plain.speak:undefined},clock);
   const aliases=ownerNames(ownerAliases);
   const owner=property(db,'policy')?.owner;
-  const engine=createEngine({db,ports,selfId,clock,quiet:e=>!connected()||quiet(e),readMedia,random,capacity,maxQueue,ownerAliases:aliases});
+  const engine=createEngine({db,ports,selfId,clock,quiet:e=>!connected()||quiet(e),readMedia,random,capacity,maxQueue,
+    recoverPictures:receivePictures,ownerAliases:aliases});
   const admission={engine,selfId,clock,onFriend:enableSocial?request=>acceptFriend(db,request):undefined};
   const history=socketMode?historyMonitor(db,{selfId,clock}):null;
   if(socketMode){

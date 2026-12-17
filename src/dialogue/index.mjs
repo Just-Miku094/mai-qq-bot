@@ -214,14 +214,24 @@ function claimsSight(line) {
 }
 
 // 缺少原始上下文时无法验证候选、媒体或场合，默认沉默。
-export function sanitizeReply(candidate,context,{event}={}) {
+export function sanitizeReply(candidate,context,options) {
+  return assessReply(candidate,context,options).reply;
+}
+
+// Only invariant reason codes go to the local ledger. Never retain model
+// drafts, blocked text or details of a private alias for diagnostics.
+export function assessReply(candidate,context,{event}={}) {
   const info=local.get(context);
-  if(!info||!candidate||typeof candidate!=='object'||Array.isArray(candidate))return empty();
+  const drop=reason=>({reply:empty(),reason});
+  if(!info||!candidate||typeof candidate!=='object'||Array.isArray(candidate))return drop('invalid-draft');
   const {db,v,mode,photos,avoid,previous,choices}=info;
-  if(event&&(event.hidden||event.mine||ref(event)!==info.ref))return empty();
-  if(!contextCurrent(context))return empty();
+  if(event&&(event.hidden||event.mine||ref(event)!==info.ref))return drop('context');
+  if(!contextCurrent(context))return drop('context');
   const translation=mode.voiceIntent==='translation';
   const raw=translation&&previous.heard?.chinese?previous.heard.chinese:candidate.text;
+  const has=value=>typeof value==='string'&&value.trim().length>0;
+  let reason=has(raw)?'text-filtered':has(candidate.sticker)?'sticker-unavailable':
+    has(candidate.japanese)?'missing-translation':'empty-draft';
   let text=singleLine(v.clean(raw,260));
   const requestedSticker=choices.find((_,i)=>candidate.sticker==='s'+(i+1));
   const same=requestedSticker&&db.prepare('SELECT 1 FROM stickers WHERE token=? AND resource=? AND hidden=0')
@@ -233,17 +243,18 @@ export function sanitizeReply(candidate,context,{event}={}) {
   if(/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)||/〔(?:已隐藏|编号|链接)〕/u.test(text))text='';
   if(!translation){
     const kept=filterDetail(text,photos,v.body,avoid);
-    if(kept!==text){japanese='';sticker='';}
-    text=tooSimilar(kept,previous.mine)?'':kept;
+    if(kept!==text){japanese='';sticker='';reason='repeated-detail';}
+    if(tooSimilar(kept,previous.mine)){text='';reason='repeated-reply';}
+    else text=kept;
     if(photos?.photos&&!photos.attached){
-      if(claimsSight(text))return empty();
+      if(claimsSight(text))return drop('unseen-photo');
       if(/(?:見え(?:る|た|ます|て)|見たよ|写って(?:る|いる)|映って(?:る|いる))/u.test(japanese))japanese='';
     }
   }
   if(!text)japanese='';
   if(japanese||translation)sticker='';
   const observation=readingOf(text,v,!!photos?.attached,observationOf(candidate.observation,v,!!photos?.attached));
-  return {text,japanese,sticker,observation};
+  return {reply:{text,japanese,sticker,observation},reason:text?null:reason};
 }
 
 export function rememberTurn(db,event,cleanReply,options={}) {

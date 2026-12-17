@@ -24,7 +24,7 @@ function proof(data,e,me,now){
      id(data.sender?.user_id)!==e.sender||!Array.isArray(data.message))return null;
   const copy=normalizeEvent({...data,self_id:me,post_type:'message'},{selfId:me,now,maxAgeMs:30000});
   if(!copy||copy.key!==e.key||copy.at!==e.at||copy.room!==e.room||copy.sender!==e.sender||
-    copy.upstream!==e.upstream||copy.body!==e.body||copy.media.length!==1||
+    copy.upstream!==e.upstream||copy.mention!==e.mention||copy.body!==e.body||copy.media.length!==1||
     copy.media[0].still!==true||copy.media[0].key!==e.media[0].key)return null;
   const image=data.message.find(p=>p.type==='image')?.data;
   const url=address(image?.url);

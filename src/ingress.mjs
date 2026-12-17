@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { check, id, digest } from './foundation.mjs';
 import { normalizeEvent,normalizeFriend,verifyWebhook,MAX_WEBHOOK_BYTES } from './ports/index.mjs';
+import {recoveryShape} from './ports/onebot.mjs';
 
 // Called only by a verified webhook or an authenticated loopback connection.
 // Commit before acknowledging, but do not serialize subsequent messages behind generation.
@@ -17,7 +18,8 @@ export function admitEvent(data,{engine,selfId,clock=Date.now,onFailure=()=>{},o
   if(!event)return 204;
   if(signedBody&&event.media.some(m=>m.kind==='image'))event.eventDigest=digest(signedBody);
   if(connection)event.connection=connection;
-  const task=engine.accept(event,checkRecovery);
+  const probe=checkRecovery&&event.kind==='message'&&recoveryShape(data.message,selfId)?checkRecovery:undefined;
+  const task=engine.accept(event,probe);
   if(event.kind==='recall'&&onRecall){
     return task.then(async result=>{
       if(result?.reason==='recall-mismatch')return 204;

@@ -3,7 +3,7 @@ import { property, exclusions, size, writableRuntime } from './storage.mjs';
 import { policy, permitted, decide } from './policy.mjs';
 import { availableVoice, reserveVoice, settleVoice, chooseVoice, stopService, suspended } from './limits.mjs';
 import { stickerFor, noteSticker, forgetMedia,collect,saveImage } from './library.mjs';
-import { contextFor, contextCurrent, sanitizeReply, rememberTurn, recordPreference,forgetRequested } from './dialogue/index.mjs';
+import { contextFor, contextCurrent, assessReply, rememberTurn, recordPreference,forgetRequested } from './dialogue/index.mjs';
 import { refreshSearch } from './search.mjs';
 import { canMerge,combine } from './sequence.mjs';
 import { ownerNames } from './dialogue/address.mjs';
@@ -91,7 +91,8 @@ export function recover(db,now=Date.now()) {
     return {held,stopped};
   });
 }
-export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>false,capacity=3,maxQueue=64,readMedia,mergeMs,ownerAliases}={}) {
+export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>false,capacity=3,maxQueue=64,
+  readMedia,mergeMs,ownerAliases,recoverPictures=false}={}) {
   check(db&&ports&&(typeof ports.generate==='function')!==(typeof ports.draft==='function')&&
     typeof ports.send==='function'&&id(selfId),'Explicit local storage, transport and identity required');
   writableRuntime(db,id(selfId));
@@ -106,6 +107,11 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
   const busy=new Set();
   const delays=new Map();
   const checking=new Set(),recovered=new WeakSet();
+  function freshAfterRecovery(e){
+    if(!recovered.has(e))return true;
+    const age=clock()-e.at;
+    return age>=0&&age<=5000;
+  }
   let pending=0,closing=false;
   function block(service,error) {
     const code=safeFailure(error);
@@ -145,7 +151,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
   async function processOne(e) {
     const finish=(state,reason,kind)=>change(db,e.key,state,reason,clock(),kind);
     if(!included(db,e))return finish('ignored','recalled');
-    if(recovered.has(e)&&(clock()<e.at||clock()-e.at>5000))return finish('stopped','stale');
+    if(!freshAfterRecovery(e))return finish('stopped','stale');
     if(!allowedNow(e))return finish('stopped','paused');
     const plan=decide(config,e,{previous:previousTurn(db,e),random:random?.(e,'wake')});
     db.prepare('INSERT INTO decisions VALUES(?,?,?,?)').run(e.room,clock(),+plan.reply,plan.reason);
@@ -155,7 +161,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     finish('planning',plan.reason);
     let images=[];
     if(e.media.some(m=>m.kind==='image')&&ports.images){
-      try { images=await ports.images(e,()=>allowedNow(e)); }
+      try { images=await ports.images(e,()=>allowedNow(e)&&freshAfterRecovery(e)); }
       catch(error){
         if(error?.service==='onebot'&&['verification','denied','limited'].includes(error.code))
           return finish('stopped',block('onebot',error));
@@ -163,6 +169,12 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
       }
     }
     if(!allowedNow(e))return finish('stopped','withdrawn');
+    if(recovered.has(e)&&e.media.length){
+      // The first photo after idle needs positive proof of its own. A failed
+      // image check never falls through to a text-only draft or a later retry.
+      if(!freshAfterRecovery(e))return finish('stopped','stale');
+      if(images.length!==1)return finish('stopped','unverified-photo');
+    }
     const ctx=contextFor(db,e,{now:clock(),policy:config,persona,ownerAliases:aliases,hasImage:images.length>0,
       canSpeak:!!ports.speak&&!availableVoice(db,config,e.room,clock())});
     if(ctx.skip)return finish('ignored','context');
@@ -178,7 +190,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
       }
     }
     if(!allowedNow(e)||!contextCurrent(ctx))return finish('stopped','withdrawn');
-    const reply=sanitizeReply(draft,ctx,{policy:config,event:e});
+    const {reply,reason}=assessReply(draft,ctx,{event:e});
     let channel='text',payload={text:reply.text};
     if(chooseVoice(db,e,ctx,reply,{chance:random?.(e,'voice')}) && reserveVoice(db,config,e.room,clock(),e.key)){
       let audio;
@@ -189,7 +201,12 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     }else if(!reply.text&&reply.sticker&&stickerFor(db,reply.sticker,clock())){
       channel='sticker';payload={sticker:reply.sticker};
     }
-    if(channel==='text'&&!reply.text)return finish('ignored','silence');
+    if(channel==='text'&&!reply.text){
+      // Preserve the existing caller contract. Only the private ledger needs
+      // the distinction between an empty draft and a suppressed reply.
+      finish('ignored',reason);
+      return done('ignored','silence');
+    }
     if(!allowedNow(e)||!contextCurrent(ctx))return finish('stopped','withdrawn');
     const claim=db.prepare("UPDATE ledger SET state='dispatching',chosen=?,updated=? WHERE event=? AND state='planning'")
       .run(channel,clock(),e.key);
@@ -299,9 +316,16 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     return enqueue(e);
   }
   function recoveryCandidate(e){
-    if(e.kind!=='message'||!(e.direct||e.mention||e.repliesToMe)||e.media.length||!e.body||e.body.length>500)return false;
+    if(e.kind!=='message'||!(e.direct||e.mention||e.repliesToMe)||e.body.length>500)return false;
+    if(e.media.length){
+      const photo=e.media[0];
+      if(recoverPictures!==true||typeof ports.images!=='function'||e.replyTo||e.media.length!==1||
+        photo?.kind!=='image'||photo.still!==true||photo.summary!=='[图片]'||
+        !Number.isSafeInteger(Number(e.upstream))||String(Number(e.upstream))!==e.upstream)return false;
+    }
     const text=e.body.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
-    return text.length>0&&!editOf(e.body)&&!/^[/.!#]|记住|忘掉|忘记|删除|撤回|设置|提醒|取消|指令|密码|密钥|验证码|令牌|以后|今后/u.test(text);
+    return (text.length>0||e.media.length===1)&&!editOf(e.body)&&
+      !/^[/.!#]|记住|忘掉|忘记|删除|撤回|设置|提醒|取消|指令|密码|密钥|验证码|令牌|以后|今后/u.test(text);
   }
   function close(){
     closing=true;
