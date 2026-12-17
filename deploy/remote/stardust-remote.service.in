@@ -16,6 +16,9 @@ LoadCredential=access:@SETTINGS@/access
 # Keep the application's strict owner-only file policy in a private tmpfs.
 RuntimeDirectory=stardust-remote
 RuntimeDirectoryMode=0700
+StateDirectory=stardust-remote
+StateDirectoryMode=0700
+Environment=STARDUST_DEVICE_DIRECTORY=/var/lib/stardust-remote
 ExecStartPre=/usr/bin/install -m 0600 %d/access /run/stardust-remote/access
 Environment=STARDUST_VERIFIER=/run/stardust-remote/access
 Environment=STARDUST_SOCKET=/run/stardust-snapshot/report.sock

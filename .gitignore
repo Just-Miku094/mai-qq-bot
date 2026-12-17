@@ -22,6 +22,8 @@ receipt.json
 origin.json
 config.json
 credentials*
+devices.json
+.devices-*
 backups/
 secrets/
 *.mp3

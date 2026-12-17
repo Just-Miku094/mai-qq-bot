@@ -6,7 +6,8 @@ const alphabet='23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const name='__Host-stardust';
 const minute=60_000;
 const ttl=12*60*minute;
-const remember=14*24*60*minute;
+const remember=180*24*60*minute;
+export const maxSessions=16;
 const sessionId=value=>createHash('sha256').update(value).digest('hex');
 
 export async function createAccess(){
@@ -26,17 +27,38 @@ function cookieId(cookies){
   if(/^[0-9a-f]{64}$/.test(token))return sessionId(token);
 }
 
-export function accessControl(verifier,clock=Date.now){
+export function accessControl(verifier,clock=Date.now,devices){
   if(typeof verifier!=='string'||!/^[a-f0-9]{32}:[a-f0-9]{64}$/.test(verifier))
     throw new Error('Missing remote verifier');
   const [salt,expected]=verifier.split(':').map(x=>Buffer.from(x,'hex'));
-  const sessions=new Map();
+  let sessions=new Map();
+  const now=clock();
+  const saved=devices?.read()??[];
+  for(const [id,until] of saved){
+    if(until>now&&until<=now+remember)sessions.set(id,{until,stay:true});
+  }
+  if(sessions.size!==saved.length)devices.write(remembered(sessions));
   const failed=new Map();
-  let batch=[],active=0;
+  let batch=[],active=0,generation=0;
+  function remembered(map){
+    return Array.from(map,([id,s])=>s.stay?[id,s.until]:null).filter(Boolean);
+  }
+  // No await between constructing and committing the new state. Don't issue a
+  // cookie or acknowledge revocation before the private store accepts it.
+  function commit(next){
+    if(devices){
+      const rows=remembered(next);
+      if(JSON.stringify(rows)!==JSON.stringify(remembered(sessions)))devices.write(rows);
+    }
+    sessions=next;
+  }
   function prune(now){
-    for(const [key,until] of sessions)if(until<=now)sessions.delete(key);
     for(const [addr,record] of failed)if(record.until<=now)failed.delete(addr);
     batch=batch.filter(t=>t>now-minute);
+  }
+  function current(cookies){
+    const s=sessions.get(cookieId(cookies));
+    if(s&&s.until>clock())return s;
   }
   return {
     async login(address,input,stay,prior){
@@ -52,23 +74,33 @@ export function accessControl(verifier,clock=Date.now){
       if(!/^[a-z0-9 -]+$/i.test(input))return {status:401};
       const code=input.replace(/[ -]/g,'').toUpperCase();
       if(code.length!==25||[...code].some(char=>!alphabet.includes(char)))return {status:401};
+      const started=generation;
       active++;
       try{
         if(!timingSafeEqual(expected,await derive(code,salt,32)))return {status:401};
       }finally{active--;}
+      if(started!==generation)return {status:401};
       failed.delete(address);
-      sessions.delete(cookieId(prior));
-      if(sessions.size>=16)sessions.delete(sessions.keys().next().value);
+      const at=clock();
+      const next=new Map([...sessions].filter(([,s])=>s.until>at));
+      next.delete(cookieId(prior));
+      if(next.size>=maxSessions)next.delete(next.keys().next().value);
       const token=randomBytes(32).toString('hex');
-      sessions.set(sessionId(token),clock()+(stay?remember:ttl));
+      next.set(sessionId(token),{until:at+(stay?remember:ttl),stay});
+      commit(next);
       return {status:204,cookie:sessionCookie(token,stay?remember/1000:null)};
     },
-    check(cookies){
-      const id=cookieId(cookies);
-      return !!id&&(sessions.get(id)??0)>clock();
+    check(cookies){return !!current(cookies);},
+    rememberedUntil(cookies){
+      const s=current(cookies);
+      return s?.stay?s.until:0;
     },
-    logout(cookies){
-      sessions.delete(cookieId(cookies));
+    logout(cookies,all=false){
+      if(all&&!current(cookies))return;
+      const next=all?new Map():new Map(sessions);
+      next.delete(cookieId(cookies));
+      commit(next);
+      if(all)generation++;
       return sessionCookie('',0);
     }
   };

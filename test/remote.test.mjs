@@ -4,12 +4,13 @@ import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import { connectionCheck } from '../deploy/remote/health.mjs';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { chmodSync, linkSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildExample } from '../fixtures/source.mjs';
 import { migrate } from '../tools/migrate.mjs';
-import { createAccess, accessControl } from '../deploy/remote/access.mjs';
+import { createAccess, accessControl, maxSessions } from '../deploy/remote/access.mjs';
+import { deviceStore } from '../deploy/remote/devices.mjs';
 import { remoteHandler } from '../deploy/remote/web.mjs';
 import { plainHandler } from '../deploy/remote/edge.mjs';
 import { requestSnapshot, snapshotBridge } from '../deploy/remote/snapshot.mjs';
@@ -76,14 +77,178 @@ test('session rotation, expiry and revocation bound remembered devices',async()=
   const other=(await auth.login('two',credentials.code,false)).cookie;
   const second=(await auth.login('one',credentials.code,true,first)).cookie;
   assert(!auth.check(first));
-  assert.match(second,/Max-Age=1209600/);
+  assert.match(second,/Max-Age=15552000/);
   now+=12*3600_000;
   assert(!auth.check(other));assert(auth.check(second));
-  now+=14*24*3600_000;
+  now=100+180*24*3600_000-1;
+  assert(auth.check(second));
+  now++;
   assert(!auth.check(second));
   const third=(await auth.login('one',credentials.code,false)).cookie;
   assert.match(auth.logout(third),/Max-Age=0/);
   assert(!auth.check(third));
+});
+test('only remembered logins survive restarts and the original deadline never moves',async t=>{
+  const dir=createTemp(t);
+  const file=join(dir,'devices.json');
+  const {code,verifier}=credentials;
+  let now=Date.UTC(2026,0,1);
+  const until=now+180*86400_000;
+  const restart=()=>accessControl(verifier,()=>now,deviceStore(dir,verifier,origin));
+  const first=restart();
+  const temporary=(await first.login('browser',code,false)).cookie;
+  assert.deepEqual(readdirSync(dir),[]);
+  const phone=(await first.login('phone',code,true)).cookie;
+  assert.equal(first.rememberedUntil(temporary),0);
+  assert.equal(first.rememberedUntil(phone),until);
+  assert.deepEqual(readdirSync(dir),['devices.json']);
+  if(process.platform!=='win32')assert.equal(statSync(file).mode&0o777,0o600);
+  const body=readFileSync(file,'utf8');
+  for(const s of [code,code.replaceAll('-',''),verifier,phone.split(';')[0].split('=')[1],'phone','browser',origin])
+    assert(!body.includes(s));
+  const {rows}=JSON.parse(body);
+  assert.equal(rows.length,1);
+  assert.match(rows[0][0],/^[a-f0-9]{64}$/);
+  assert.equal(rows[0][1],until);
+  now++;
+  const second=restart();
+  assert(second.check(phone));
+  assert(!second.check(temporary));
+  assert(!second.check(phone+'; '+phone));
+  now+=15*86400_000;
+  assert.equal(second.rememberedUntil(phone),until);
+  assert.equal(readFileSync(file,'utf8'),body);
+  now=until-1;
+  assert(restart().check(phone));
+  now=until;
+  assert(!second.check(phone));
+  assert(!restart().check(phone));
+  assert.deepEqual(JSON.parse(readFileSync(file)).rows,[]);
+});
+test('replacing a remembered login with a temporary one revokes the old cookie on disk',async t=>{
+  const dir=createTemp(t);
+  const {code,verifier}=credentials;
+  const restart=()=>accessControl(verifier,Date.now,deviceStore(dir,verifier,origin));
+  const auth=restart();
+  const first=(await auth.login('first',code,true)).cookie;
+  const last=(await auth.login('last',code,true)).cookie;
+  const temporary=(await auth.login('first',code,false,first)).cookie;
+  const again=restart();
+  assert(!again.check(first)&&!again.check(temporary)&&again.check(last));
+  assert.match(again.logout(last),/Max-Age=0/);
+  assert(!restart().check(last));
+});
+test('verifier changes, origin changes, corrupt files and altered deadlines retire device records',async t=>{
+  const dir=createTemp(t);
+  const file=join(dir,'devices.json');
+  const {code,verifier}=credentials;
+  const restart=(v=verifier,url=origin)=>accessControl(v,Date.now,deviceStore(dir,v,url));
+  const phone=(await restart().login('phone',code,true)).cookie;
+  const raw=readFileSync(file,'utf8');
+  const modified=JSON.parse(raw);
+  modified.rows[0][1]--;
+  for(const body of ['invalid',JSON.stringify(modified),'{}','null','{"rows":[null]}']){
+    writeFileSync(file,body);
+    assert(!restart().check(phone));
+  }
+  writeFileSync(file,raw);
+  assert(!restart((await createAccess()).verifier).check(phone));
+  assert(!restart().check(phone));
+  writeFileSync(file,raw);
+  assert(!restart(verifier,'https://other.invalid').check(phone));
+  assert(!restart().check(phone));
+});
+test('device store rejects unexpected sizes, duplicate identifiers and unsafe filesystem permissions',t=>{
+  const dir=createTemp(t);
+  const file=join(dir,'devices.json');
+  const store=()=>deviceStore(dir,credentials.verifier,origin);
+  const row=['a'.repeat(64),1];
+  for(const rows of [[row,row],[[{},1]],[['wrong',1]],[[row[0],-1]],[[row[0],1.5]],Array(maxSessions+1).fill(row)])
+    assert.throws(()=>store().write(rows));
+  assert.throws(()=>deviceStore('.',credentials.verifier,origin));
+  store().write([]);
+  writeFileSync(file,' '.repeat(4097));
+  assert.throws(()=>store().read());
+  if(process.platform!=='win32'){
+    chmodSync(dir,0o755);
+    assert.throws(store);
+    chmodSync(dir,0o700);
+    writeFileSync(file,'{}',{mode:0o600});
+    chmodSync(file,0o644);
+    assert.throws(()=>store().read());
+    chmodSync(file,0o600);
+    linkSync(file,join(dir,'alias'));
+    assert.throws(()=>store().read());
+  }
+});
+test('eviction persists across restarts and keeps the newest devices',async t=>{
+  const dir=createTemp(t);
+  const {verifier,code}=credentials;
+  const restart=()=>accessControl(verifier,Date.now,deviceStore(dir,verifier,origin));
+  const auth=restart(),tokens=[];
+  for(let i=0;i<=maxSessions;i++)tokens.push((await auth.login('device',code,true)).cookie);
+  const next=restart();
+  assert(!next.check(tokens[0]));
+  assert(tokens.slice(1).every(s=>next.check(s)));
+  assert.equal(deviceStore(dir,verifier,origin).read().length,maxSessions);
+});
+test('revoking every device requires an authenticated, intentional same-origin request',async t=>{
+  const dir=createTemp(t);
+  const report=await fixture(t);
+  const {verifier}=credentials;
+  const restart=()=>serve(t,remoteHandler({origin,verifier,devices:deviceStore(dir,verifier,origin),
+    snapshot:async()=>Buffer.from(JSON.stringify(report))}));
+  const web=await restart();
+  const phone=(await login(web,true)).headers['set-cookie'][0].split(';')[0];
+  const laptop=(await login(web,true)).headers['set-cookie'][0].split(';')[0];
+  const guest=(await login(web,false)).headers['set-cookie'][0].split(';')[0];
+  const read=cookie=>web('/api/overview',{headers:{cookie}});
+  const path='/logout-all',method='POST',headers={cookie:phone,...intent};
+  assert.equal((await web(path,{method,headers:intent})).status,401);
+  assert.equal((await web(path,{method,headers:{...intent,cookie:phone+'; '+laptop}})).status,401);
+  assert.equal((await web(path,{method,headers:{cookie:phone}})).status,403);
+  assert.equal((await web(path,{method,headers:{...headers,'sec-fetch-site':'cross-site'}})).status,403);
+  assert.equal((await web(path,{method,headers,body:{}})).status,400);
+  assert.equal((await web(path,{headers})).status,404);
+  assert.equal((await web('/api/overview')).headers['x-stardust-remembered-until'],undefined);
+  assert.equal((await read(guest)).headers['x-stardust-remembered-until'],'0');
+  assert(Number((await read(laptop)).headers['x-stardust-remembered-until'])>Date.now()+179*86400_000);
+  const out=await web(path,{method,headers});
+  assert.equal(out.status,204);
+  assert.match(out.headers['set-cookie'][0],/Max-Age=0/);
+  const again=await restart();
+  for(const cookie of [phone,laptop,guest]){
+    assert.equal((await read(cookie)).status,401);
+    assert.equal((await again('/session',{headers:{cookie}})).status,401);
+  }
+});
+test('all-device logout also invalidates a concurrent sign-in still checking its code',async()=>{
+  const {code,verifier}=credentials;
+  const auth=accessControl(verifier);
+  const first=(await auth.login('a',code,true)).cookie;
+  const pending=auth.login('b',code,true);
+  auth.logout(first,true);
+  assert.equal((await pending).status,401);
+  assert.equal((await auth.login('b',code,true)).status,204);
+});
+test('a persistence error never acknowledges logout or grants an unrecorded remembered login',async t=>{
+  let broken=false;
+  const devices={read:()=>[],write:()=>{if(broken)throw new Error('unavailable');}};
+  const web=await serve(t,remoteHandler({origin,verifier:credentials.verifier,devices}));
+  const cookie=(await login(web,true)).headers['set-cookie'][0].split(';')[0];
+  broken=true;
+  const failed=await login(web,true);
+  assert.equal(failed.status,503);
+  assert.equal(failed.headers['set-cookie'],undefined);
+  for(const path of ['/logout','/logout-all']){
+    const r=await web(path,{method:'POST',headers:{...intent,cookie}});
+    assert.equal(r.status,503);
+    assert.equal(r.headers['set-cookie'],undefined);
+    assert.equal((await web('/session',{headers:{cookie}})).status,204);
+  }
+  broken=false;
+  assert.equal((await web('/logout',{method:'POST',headers:{...intent,cookie}})).status,204);
+  assert.equal((await web('/session',{headers:{cookie}})).status,401);
 });
 test('login retries are bounded per device and globally',async()=>{
   let now=0;
@@ -120,6 +285,14 @@ test('private aggregate is only readable through an exact, authenticated HTTPS o
   const web=await webFor(t,async update=>{assert(!update);reads++;return Buffer.from(JSON.stringify(report));});
   const sign=await web('/');
   assert.equal(sign.status,200);assert.match(sign.text,/登录控制台/);
+  assert.match(sign.text,/保持登录 180 天/);
+  assert.doesNotMatch(sign.text,/id="stay"[^>]*checked/);
+  assert.doesNotMatch(sign.text,/data-resume/);
+  const outside=await web('/',{headers:{'sec-fetch-site':'cross-site','sec-fetch-mode':'navigate'}});
+  assert.equal(outside.status,200);
+  assert.match(outside.text,/data-resume="true"/);
+  assert.doesNotMatch(outside.text,/console\.js|overview|\/art\//);
+  assert.equal((await web('/resume')).status,404);
   assert.doesNotMatch(sign.text,/console\.js|overview|\/art\//);
   assert(!sign.text.includes(credentials.code));
   assert.match(sign.headers['cache-control'],/no-store/);

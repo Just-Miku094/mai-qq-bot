@@ -64,7 +64,7 @@
     voice:   ['表达与语音','voice','发言 表达 语音 TTS Fish Audio 贴纸 收藏 表情包 限流 唤醒 频率'],
     cabin:   ['生活模拟','cabin','江之岛 日本 小屋 生活 海景 精力 心情 活动 风景'],
     migration:['迁移核对','migration','核对 迁移 来源 快照 数据 校验 摘要 归档 排除 撤回 待审核'],
-    access:  ['只读说明','shield','权限 只读 预览 连接 外发 Google Gemini 模型 QQ OneBot 密钥 保护 隐私']
+    access:  ['只读说明','shield','权限 只读 预览 连接 外发 Google Gemini 模型 QQ OneBot 密钥 保护 隐私 登录 退出 设备 到期']
   };
   const pageNames = Object.keys(pages);
   const body = $('#page');
@@ -80,7 +80,7 @@
   const canPublish=remote&&document.documentElement.dataset.publish==='true';
   const pulse=window.StardustPulse;
   const cooldown=pulse.cooldown(Date.now);
-  let clockTimer,outcome,changes,linkState,pendingRead=false;
+  let clockTimer,outcome,changes,linkState,rememberedUntil,pendingRead=false;
   if(remote)shown.period='week';
   let site = 'home', data = null, busy=false, motion=true, locked=false, toastTimer;
   const sum = (rows,k) => total(rows,k);
@@ -370,6 +370,12 @@
           if(response.status===503)throw new Error('unavailable');
           if(!response.ok)throw new Error('offline');
           if(remote){
+            const expiry=response.headers.get('X-Stardust-Remembered-Until');
+            const until=expiry!==null&&/^\d{1,15}$/.test(expiry)?Number(expiry):undefined;
+            if(until!==rememberedUntil){
+              rememberedUntil=until;
+              for(const label of $$('[data-session-summary]'))label.textContent=sessionSummary();
+            }
             const link=response.headers.get('X-Stardust-Link');
             const at=Date.parse(response.headers.get('Date'));
             linkState=link?{link,at:Number.isFinite(at)?at:Date.now()}:null;
@@ -856,10 +862,15 @@
       split(panel(head('历史归档')+detail([['归档总数',fmt(t.archives)],['其中旧发件箱',fmt(data.byCategory.outbox)],['历史运行事件',fmt(data.byCategory.incidents)],['会话检查点',fmt(data.byCategory.thread_checkpoints)]])),
         panel(head('迁移范围')+detail([['历史排除区间',fmt(t.exclusions)],['隐藏消息',fmt(t.excluded)],['角色卡',prefs('hasPersona')?'已保留':'未找到']])+btn('了解只读限制','access')),'even');
   }
+  function sessionSummary(){
+    if(rememberedUntil===undefined)return '当前浏览器已登录。';
+    return rememberedUntil?'登录至 '+when(rememberedUntil)+'（北京时间）':
+      '这次是临时登录，最长 12 小时。';
+  }
   function permissions(){
     const channels=[['QQ 接入','message'],['模型服务','cloud'],['Fish Audio','mic'],['消息发送','arrow']];
     return (remote?panel(head('远程访问',tag('已登录','teal'))+
-      '<p class="caption">浏览器直接连接主机。使用公共设备时，请在离开前退出登录。</p>'+
+      '<p class="caption"><span data-session-summary>'+sessionSummary()+'</span><br>使用公共设备时，请在离开前退出登录。</p>'+
       '<div class="session-actions"><button class="primary" type="button" data-refresh-options>'+icon('refresh',17)+'更新快照</button>'+
       '<button type="button" data-exit class="secondary">'+icon('logout',17)+'退出登录</button></div>'):'')+
       panel(head('独立只读预览',tag(data.demo?'示例快照':staticMode?'离线快照':remote?'主机快照':'本机快照','blue'))+
@@ -1018,21 +1029,36 @@
   function askLogout(){
     drawer(false);
     buildDialog('<div class="refresh-box"><span class="large-icon blue">'+icon('logout',23)+'</span><h2>退出登录？</h2>'+
-      '<p class="caption">当前浏览器会回到登录页。下次访问需要再次输入口令。</p>'+
+      '<p class="caption" data-session-summary>'+sessionSummary()+'</p>'+
+      '<label class="exit-scope"><input type="checkbox" autocomplete="off" data-exit-all aria-describedby="exitDetail">退出所有设备</label>'+
+      '<p id="exitDetail" class="caption" aria-live="polite">只退出当前浏览器，其他设备可继续使用。</p>'+
       '<div class="session-actions"><button type="button" data-confirm-exit class="primary">退出登录</button>'+
       '<button type="button" data-close class="secondary">取消</button></div><p role="status" class="exit-note"></p></div>','退出登录');
+    const scope=$('[data-exit-all]',modal);
+    scope.addEventListener('change',()=>{
+      $('#exitDetail',modal).textContent=scope.checked?'所有设备都要重新输入口令，包括这台设备。':'只退出当前浏览器，其他设备可继续使用。';
+      $('[data-confirm-exit]',modal).textContent=scope.checked?'确认退出所有设备':'退出登录';
+    });
   }
   async function logout(button){
+    const scope=$('[data-exit-all]',modal);
+    const all=scope.checked;
+    scope.disabled=true;
     button.disabled=true;
     try{
-      const result=await fetch('/logout',{method:'POST',mode:'same-origin',cache:'no-store',redirect:'error',
+      const result=await fetch(all?'/logout-all':'/logout',{method:'POST',mode:'same-origin',cache:'no-store',redirect:'error',
         credentials:'same-origin',headers:{'X-Stardust-Intent':'console'},signal:AbortSignal.timeout(9000)});
-      if(![204,401].includes(result.status))throw new Error();
+      if(all&&result.status===401){
+        try{sessionStorage.setItem('stardust-exit-incomplete','1');}catch{}
+        return leave();
+      }
+      if(result.status!==204&&result.status!==401)throw new Error();
       channel?.postMessage('logout');
       leave();
     }catch{
+      scope.disabled=false;
       button.disabled=false;
-      if($('.exit-note'))$('.exit-note').textContent='未能退出，请检查网络后重试。';
+      if(button.isConnected&&$('.exit-note'))$('.exit-note').textContent='未能确认退出，请检查网络后重试。';
     }
   }
   function search(){

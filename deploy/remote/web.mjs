@@ -20,6 +20,8 @@ function assets(canPublish){
   }
   for(const [name,type] of Object.entries(loginFiles))
     files.set('/'+name,staticFile(new URL(name,import.meta.url),type));
+  files.set('resume',staticFile(new URL('login.html',import.meta.url),loginFiles['login.html'],
+    raw=>Buffer.from(raw.toString('utf8').replace('<html lang="zh-CN">','<html lang="zh-CN" data-resume="true">'))));
   return files;
 }
 
@@ -38,10 +40,10 @@ async function input(req){
   return payload;
 }
 
-export function remoteHandler({origin,verifier,snapshot,clock=Date.now,canPublish=false,connection}){
+export function remoteHandler({origin,verifier,devices,snapshot,clock=Date.now,canPublish=false,connection}){
   const url=new URL(origin);
   if(url.protocol!=='https:'||url.origin!==origin)throw new Error('An exact HTTPS origin is required');
-  const auth=accessControl(verifier,clock);
+  const auth=accessControl(verifier,clock,devices);
   const files=assets(canPublish===true);
   let pending,latest,opensAt=0;
   // All devices share the same publisher. A read can show its remaining
@@ -85,6 +87,11 @@ export function remoteHandler({origin,verifier,snapshot,clock=Date.now,canPublis
           result.seconds?{'Retry-After':result.seconds}:{});
       }
       if(post&&path==='/logout')return send(204,undefined,undefined,{'Set-Cookie':auth.logout(h.cookie)});
+      if(post&&path==='/logout-all'){
+        const cookie=auth.logout(h.cookie,true);
+        if(!cookie)return send(401);
+        return send(204,undefined,undefined,{'Set-Cookie':cookie});
+      }
       const active=auth.check(h.cookie);
       if(path==='/session'&&!post)return send(active?204:401);
       const update=path==='/api/snapshot';
@@ -118,6 +125,7 @@ export function remoteHandler({origin,verifier,snapshot,clock=Date.now,canPublis
           extra['X-Stardust-Link']=['connected','disconnected'].includes(state)?state:'unknown';
           if(!auth.check(h.cookie))return send(401);
         }
+        extra['X-Stardust-Remembered-Until']=auth.rememberedUntil(h.cookie);
         if(canPublish===true)extra['X-Stardust-Wait']=remaining();
         return send(200,body,json,extra);
       }
@@ -127,7 +135,8 @@ export function remoteHandler({origin,verifier,snapshot,clock=Date.now,canPublis
       const asset=doc?(active?'/index.html':'/login.html'):path;
       if(!doc&&!active&&!publicPaths.has(path))return send(404);
       if(path==='/login.html')return send(404);
-      const file=files.get(asset);
+      const resume=doc&&!active&&(cross||(!h['sec-fetch-site']&&h['sec-fetch-mode']==='navigate'));
+      const file=files.get(resume?'resume':asset);
       if(!file)return send(404);
       const encoding=encodingFor(h['accept-encoding'],file.variants);
       if(!encoding)return send(406);

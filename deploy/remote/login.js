@@ -17,13 +17,20 @@
   root.dataset.art=art;
   $('meta[name=theme-color]').content=dark?'#151931':'#e9e5ff';
   const field=$('#code'),show=$('#reveal'),button=$('#enter'),hint=$('#feedback');
+  try{
+    if(sessionStorage.getItem('stardust-exit-incomplete')==='1'){
+      sessionStorage.removeItem('stardust-exit-incomplete');
+      hint.classList.add('warn');
+      hint.textContent='本次登录已失效。请重新登录后再退出所有设备。';
+    }
+  }catch{}
   button.disabled=false;
-  // A strict cookie may be withheld on the initial navigation from a QR
-  // scanner or an HTTP redirect. Only reuse it after a same-origin check.
-  if(document.referrer||performance.getEntriesByType('navigation')[0]?.redirectCount){
+  // External links and QR scanners can omit the referrer and withhold the
+  // Strict cookie on the first navigation. Check again from this origin.
+  if(root.dataset.resume==='true'||document.referrer||performance.getEntriesByType('navigation')[0]?.redirectCount){
     fetch('/session',{method:'HEAD',mode:'same-origin',credentials:'same-origin',
       redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000)})
-      .then(r=>{if(r.status===204&&!field.value)location.replace('/');}).catch(()=>{});
+      .then(r=>{if(r.status===204&&!button.disabled)location.replace('/');}).catch(()=>{});
   }
   function reveal(on){
     field.type=on?'text':'password';
