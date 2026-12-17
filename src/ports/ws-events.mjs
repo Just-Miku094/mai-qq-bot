@@ -86,7 +86,7 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
     let accepted=false,ping=null,confirmedAt=0,partialAt=null,lastBeat=null,period=0,lastTime=0;
     const start=monotonic();
     let lastRead=start;
-    let healthGap=false,wasReady=false,probe=null,nextProbe=0;
+    let healthGap=false,wasReady=false,initialIdle=initialHealth.online&&initialHealth.good===false,probe=null,nextProbe=0;
     cancelRecovery=()=>{
       healthGap=false;
       probe?.request.abort();
@@ -161,7 +161,10 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
           if(data.sub_type==='disable'){lost('disabled');return false;}
           if(data.sub_type!=='connect'||accepted)return;
           if(initialHealth.online && initialHealth.good!==false)transition('ready');
-          else transition('degraded','status');
+          else {
+            healthGap=initialIdle;
+            transition('degraded','status');
+          }
         }else if(data.meta_event_type==='heartbeat'){
           if(!Number.isSafeInteger(data.interval)||data.interval<100||data.interval>600_000||
             typeof data.status?.online!=='boolean'||(data.status.good!==undefined&&typeof data.status.good!=='boolean')){
@@ -171,7 +174,7 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
           if(lastBeat!==null&&data.time===lastTime){
             if(!data.status.online||data.status.good===false){
               cancelRecovery();
-              if(!data.status.online)wasReady=false;
+              if(!data.status.online)wasReady=initialIdle=false;
               transition('degraded','heartbeat');
               try{history?.observe(false,false);}catch{lost('storage');return false;}
             }
@@ -179,8 +182,10 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
           }
           heartbeat=clock();lastBeat=monotonic();period=data.interval;
           cancelRecovery();
-          if(!data.status.online)wasReady=false;
-          healthGap=wasReady&&data.status.online&&data.status.good===false;
+          if(!data.status.online)wasReady=initialIdle=false;
+          // Some bridges start with online=true, good=false after a quiet
+          // interval. Only a new identity + healthy status may lift this gate.
+          healthGap=(wasReady||initialIdle)&&data.status.online&&data.status.good===false;
           if(!data.status.online || data.status.good===false)transition('degraded','heartbeat');
           else transition('ready');
         }else return;

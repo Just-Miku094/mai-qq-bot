@@ -40,7 +40,7 @@ async function input(req){
   return payload;
 }
 
-export function remoteHandler({origin,verifier,devices,snapshot,clock=Date.now,canPublish=false,connection}){
+export function remoteHandler({origin,verifier,devices,snapshot,clock=Date.now,canPublish=false,connection,replyState}){
   const url=new URL(origin);
   if(url.protocol!=='https:'||url.origin!==origin)throw new Error('An exact HTTPS origin is required');
   const auth=accessControl(verifier,clock,devices);
@@ -119,9 +119,18 @@ export function remoteHandler({origin,verifier,devices,snapshot,clock=Date.now,c
         }finally{if(update)pending=null;}
         if(!auth.check(h.cookie))return send(401);
         const extra={};
-        if(connection&&method!=='HEAD'){
-          let state;
-          try{state=await connection();}catch{}
+        if((connection||replyState)&&method!=='HEAD'){
+          let state,mode;
+          try{mode=await replyState?.();}catch{}
+          if(replyState){
+            const safe=['legacy-paused','legacy-open','paused','checking','active','degraded','limited','blocked','stale'];
+            extra['X-Stardust-Replies']=safe.includes(mode)?mode:'unknown';
+          }
+          if(mode==='active')state='connected';
+          else if(['paused','blocked','stale'].includes(mode))state='disconnected';
+          else if(!replyState||['legacy-open','legacy-paused'].includes(mode)){
+            try{state=await connection?.();}catch{}
+          }
           extra['X-Stardust-Link']=['connected','disconnected'].includes(state)?state:'unknown';
           if(!auth.check(h.cookie))return send(401);
         }

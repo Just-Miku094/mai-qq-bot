@@ -151,6 +151,24 @@ export function auditStickerVault(folder,options,now=Date.now()) {
   } finally { db.close(); }
 }
 
+// For a one-time, operator-approved batch. Return only the digests that
+// satisfy every original, membership, description, edit and size check.
+// This list stays in private memory and is reverified during restoration.
+export function approvedBatch(folder,options,{selfId,now,confirmed}={}){
+  const user=id(selfId);
+  requireVault(confirmed===true&&user&&Number.isSafeInteger(now));
+  const source=verify(folder),file=join(folder,'stardust.sqlite');
+  requireVault(!source.totals.ackRequired&&now>=source.at&&now-source.at<=HOUR/4&&
+    options?.visibility?.checkedAt>=source.at&&options.visibility.account===digest(user));
+  const db=open(file,{readOnly:true});
+  try{
+    const approved=[];
+    const {counts}=scan(db,options,now,(_token,_bytes,_mime,key)=>approved.push(key));
+    requireVault(counts.eligible===approved.length&&new Set(approved).size===approved.length);
+    return approved;
+  }finally{db.close();}
+}
+
 // Called only while staging a fresh workspace. Any failure discards the whole staging directory.
 // A pinned receipt is not consent. Only explicitly approved SHA-256 digests may be installed.
 export function restoreApprovedStickers(db,options,selfId,now) {

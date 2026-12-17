@@ -296,10 +296,53 @@ async function demo(t,options={}){
   const args={db,selfId:account,fetchImpl,clock:()=>time,enableReminders:true,enableSocial:!!options.social,
     services:{onebot:{token:apiSecret,baseUrl},gemini:{model:'gemini-example',key:'demo'}},
     eventSocket:{url:server.url,token:wsSecret}};
+  if(options.assistant){
+    args.assistant=options.assistant;
+    delete args.services.gemini;
+  }
   const runtime=createRuntime(args);
   t.after(async()=>{await runtime.close();db.close();});
   return {args,server,db,runtime,calls,advance:delta=>{time+=delta;}};
 }
+
+test('a personal agent has one task at a time, no key fallback and no send after disconnect',async t=>{
+  let waiting,signal,task;
+  const assistant={model:'gemini-4-hydrogen',draft:(request,s)=>{
+    task=request;signal=s;
+    return new Promise(resolve=>{waiting=resolve;});
+  }};
+  const {runtime,calls,server,db,args}=await demo(t,{assistant});
+  await runtime.connect();
+  server.write(chat(1));
+  await eventually(()=>!!waiting);
+  assert.equal(signal.aborted,false);
+  assert.deepEqual(Object.keys(task).sort(),['images','input','system']);
+  assert.equal(JSON.parse(task.input).scene,'群聊');
+  const closing=runtime.close();
+  assert.equal(signal.aborted,true);
+  waiting({text:'晚安呀',japanese:'',sticker:''});
+  await closing;
+  assert.deepEqual(calls,{login:1,generation:0,send:0});
+  assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='stopped'"),1);
+  for(const patch of [{capacity:2},{assistant:{...assistant,model:'other'}},
+    {services:{...args.services,gemini:{key:'demo'}}},{assistant:{...assistant,draft:null}}])
+    assert.throws(()=>createRuntime({...args,...patch}),/correspondence/);
+});
+
+test('a personal draft goes only to the local test peer and is not replayed',async t=>{
+  let drafts=0;
+  const assistant={model:'gemini-4-hydrogen',draft:async()=>{
+    drafts++;
+    return {text:'晚安呀',japanese:'',sticker:''};
+  }};
+  const {runtime,calls,server,db}=await demo(t,{assistant});
+  await runtime.connect();
+  server.write(chat(1),chat(1));
+  await eventually(()=>calls.send===1&&!runtime.status().active);
+  assert.deepEqual(calls,{login:1,generation:0,send:1});
+  assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='sent'"),1);
+  assert.equal(drafts,1);
+});
 
 test('runtime has no network side effect until connect, mutually exclusive input modes and no unsigned image bridge',async t=>{
   const {runtime,calls,args,server}=await demo(t);
@@ -485,6 +528,20 @@ test('degraded login only records allowed history, recalls require the original 
   assert.equal(size(db,'SELECT count(*) FROM ledger'),4);
   assert.deepEqual(runtime.history.status().gaps,[{from:start,until:start+2000,partial:false}]);
   assert.equal(calls.generation,1);
+});
+
+test('an idle cold start permits one fresh addressed greeting only after checking identity and a healthy status',async t=>{
+  let count=0;
+  const {runtime,calls,server,advance}=await demo(t,{status:async()=>response({status:'ok',retcode:0,
+    data:{online:true,good:++count>1}})});
+  await runtime.connect();
+  assert.equal(runtime.connection().state,'degraded');
+  advance(3000);
+  server.write(chat(1),chat(2,{time:start/1000+3}));
+  await eventually(()=>calls.send===1&&!runtime.status().active);
+  assert.equal(runtime.connection().state,'ready');
+  assert.deepEqual(calls,{login:2,generation:1,send:1});
+  assert.equal(count,2);
 });
 
 test('a fresh addressed greeting after a quiet interval waits for verified recovery before its only response',async t=>{

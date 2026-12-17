@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { check,day,parse } from '../src/foundation.mjs';
 import { createPorts,PortError } from '../src/ports/index.mjs';
 import { checkScenarios,evaluateScene,scenes } from './dialogue-check.mjs';
+import { scaleModel } from '../fixtures/scale-model.mjs';
 import { ownerNames } from '../src/dialogue/address.mjs';
 
 const source=dirname(dirname(fileURLToPath(import.meta.url)));
@@ -68,9 +69,10 @@ function config(folder){
     requireCheck(!/(?:https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]+|\d{5,}|(?:\d[ .-]?){7}\d|(?:bearer|api.?key|access.?token|password)\b|密钥|口令|私钥|-----BEGIN|[a-z0-9_-]{28,})/iu.test(raw));
   }
   if(service){
-    requireCheck(exact(service,'key model')&&safeModel(service.model)&&typeof service.key==='string'&&
-      /^[a-zA-Z0-9._~-]{16,4096}$/.test(service.key));
-    requireCheck(!persona||!JSON.stringify(persona).includes(service.key));
+    const assistant=exact(service,'agent model')&&service.agent==='correspondence';
+    requireCheck(safeModel(service.model)&&(assistant||(exact(service,'key model')&&typeof service.key==='string'&&
+      /^[a-zA-Z0-9._~-]{16,4096}$/.test(service.key))));
+    if(!assistant)requireCheck(!persona||!JSON.stringify(persona).includes(service.key));
   }
   return {persona,service,ownerAliases};
 }
@@ -120,13 +122,17 @@ export function resumeAssessment(folder,started,now=Date.now()){
   }finally{release();}
 }
 
-export async function assess(folder,name,{clock=Date.now,fetchImpl}={}){
+export async function assess(folder,name,{clock=Date.now,fetchImpl,assistant}={}){
   const dir=location(folder);
-  requireCheck(scenes.includes(name)&&typeof fetchImpl==='function');
+  requireCheck(scenes.includes(name)&&(typeof fetchImpl==='function'||typeof assistant?.draft==='function'));
   const now=clock();
   requireCheck(time(now)&&now>0);
   const settings=config(dir);
   const {persona,service,ownerAliases}=settings;
+  if(assistant!==undefined||service?.agent!==undefined){
+    requireCheck(service?.agent==='correspondence'&&assistant?.model===service.model&&
+      typeof assistant.draft==='function'&&fetchImpl===undefined);
+  }
   if(name==='translation'){
     const local=await evaluateScene(name,{persona:persona??undefined,ownerAliases});
     return {mode:'local-translation',requests:0,qq:false,fish:false,...local.summary};
@@ -146,8 +152,11 @@ export async function assess(folder,name,{clock=Date.now,fetchImpl}={}){
         options.method==='POST'&&options.credentials==='omit'&&options.redirect==='error'&&
         exact(options.headers,'content-type x-goog-api-key')&&options.headers['x-goog-api-key']===service.key);
       const body=parse(options.body);
+      const visual=['panel','livery'].includes(name),parts=body.contents?.[0]?.parts;
       requireCheck(exact(body,'contents generationConfig systemInstruction')&&body.contents.length===1&&
-        body.contents[0].role==='user'&&body.contents[0].parts.length===1&&exact(body.contents[0].parts[0],'text')&&
+        body.contents[0].role==='user'&&parts.length===(visual?2:1)&&exact(parts.at(-1),'text')&&
+        (!visual||exact(parts[0],'inlineData')&&exact(parts[0].inlineData,'data mimeType')&&
+          parts[0].inlineData.mimeType==='image/png'&&parts[0].inlineData.data===scaleModel(name==='livery').bytes.toString('base64'))&&
         body.systemInstruction.parts.length===1&&exact(body.systemInstruction.parts[0],'text')&&
         body.generationConfig.responseMimeType==='application/json'&&!options.body.includes(service.key));
       durable(dir,'assessment.json',state);
@@ -160,6 +169,13 @@ export async function assess(folder,name,{clock=Date.now,fetchImpl}={}){
     let result;
     try{
       result=await evaluateScene(name,{persona,ownerAliases,generate:async request=>{
+        if(assistant){
+          requireCheck(!requests&&(['panel','livery'].includes(name)?exact(request,'images input system')&&request.images.length===1&&
+            request.images[0].mimeType==='image/png'&&scaleModel(name==='livery').bytes.equals(request.images[0].bytes):exact(request,'input system')));
+          durable(dir,'assessment.json',state);
+          requests++;
+          return assistant.draft(request);
+        }
         const raw=await generate(request);
         // Scrubbing may turn an exposed identifier into an empty reply. Reject
         // credential echoes before that transformation and do not save a sample.
@@ -167,7 +183,7 @@ export async function assess(folder,name,{clock=Date.now,fetchImpl}={}){
         return raw;
       }});
       requireCheck(requests===1&&result.source==='candidate');
-      requireCheck(!JSON.stringify(result.sample).includes(service.key));
+      requireCheck(assistant||!JSON.stringify(result.sample).includes(service.key));
     }catch(error){
       if(!requests)throw error;
       const code=error instanceof PortError&&failures.includes(error.code)?error.code:'invalid';

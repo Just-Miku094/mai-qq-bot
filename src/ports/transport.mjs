@@ -47,7 +47,7 @@ function failure(service,status,headers,body,now) {
   return new PortError(service,status>=400&&status<500?'invalid':'unavailable',retryAt);
 }
 
-async function collect(response,limit,service) {
+export async function collect(response,limit,service) {
   const tooLarge=()=>new PortError(service,service==='onebot' ? 'ambiguous':'invalid');
   const reader=response.body?.getReader();
   if(!reader)return Buffer.alloc(0);

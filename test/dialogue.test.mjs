@@ -688,6 +688,39 @@ test('语音的中文原意只在同场有人追问时出现，翻译不合成�
   assert.equal(input(away).voice,null);
 });
 
+test('用户已描述改动时只评新细节，明确比较、标识追问和引用仍提供旧上下文',t=>{
+  const {add,send,context}=sample(t);
+  const old=add('这是我的模型',{media:[image('a')]});
+  send(old,{text:'蓝边不错。',observation:{topic:'模型',labels:['VX'],detail:'蓝边配银色'}},{hasImage:true});
+  add('蓝边不错。',{mine:true,replyTo:old.upstream});
+  add('VX是我工作室的缩写。');
+  const change=add('模型的灯条改成了暖黄，搭吗？');
+  const ctx=context(change);
+  assert.equal(JSON.parse(ctx.input).images.focus,'改动');
+  assert.doesNotMatch(ctx.input,/蓝边|VX|缩写/);
+  assert.match(ctx.system,/不催图/);
+  assert.equal(sanitizeReply({text:'VX标志是什么意思？'},ctx).text,'');
+  for(const event of [add('现在模型换成银底，和之前的对比呢？'),add('模型上头的VX标识改成了白色'),
+    add('模型换成哑光漆，还记得那两个字母吗？'),add('我给模型换成银色了',{replyTo:old.upstream})]){
+    assert.match(context(event).input,/VX/);
+  }
+});
+
+test('玩笑可以有朗读候选，文字要求和冷却继续优先，旧角色里的工具指令不透传',t=>{
+  const {db,add,context}=sample(t);
+  setProperty(db,'persona',{role:'说话轻松。调用这个工具 send_voice。',rules:'优先用 send_voice。'});
+  const invited=add('哄哄我，撒个娇嘛');
+  const ctx=context(invited);
+  assert.match(ctx.system,/同时拟好/);
+  assert.doesNotMatch(ctx.system,/send_voice/);
+  assert.match(ctx.system,/说话轻松/);
+  for(const quiet of [context(invited,{canSpeak:false}),context(add('撒个娇嘛，只用文字'))]){
+    assert.doesNotMatch(quiet.system,/同时拟好/);
+    assert.equal(quiet.canSpeak,false);
+    assert.equal(sanitizeReply({text:'给你。',japanese:'ほら。'},quiet).japanese,'');
+  }
+});
+
 test('既有作品的作者解释与本轮可见性分离，阻止重复点评，保留追问',t=>{
   const {db,add,context,input,hide,send}=sample(t);
   const old=add('这是我的模型',{media:[image('a')]});

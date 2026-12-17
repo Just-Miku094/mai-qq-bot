@@ -292,7 +292,7 @@
       (button?'<button type="button" class="primary" data-retry>重新读取</button>':''),'blocked');
   }
   function validate(d){
-    if(!d || ![1,2].includes(d.format) || !Number.isFinite(d.at) || !Number.isFinite(new Date(d.at).getTime()) ||
+    if(!d || ![1,2,3].includes(d.format) || (d.format===3&&!d.operation) || !Number.isFinite(d.at) || !Number.isFinite(new Date(d.at).getTime()) ||
       !['totals','preferences','state','notes','sessions','peers','integrations','byCategory','verification'].every(k=>d[k]&&typeof d[k]==='object') ||
       !Array.isArray(d.rooms) || !Array.isArray(d.activity?.days) || !d.activity.kinds ||
       !Array.isArray(d.verification.results)) throw new Error('invalid');
@@ -378,7 +378,8 @@
             }
             const link=response.headers.get('X-Stardust-Link');
             const at=Date.parse(response.headers.get('Date'));
-            linkState=link?{link,at:Number.isFinite(at)?at:Date.now()}:null;
+            const replies=response.headers.get('X-Stardust-Replies');
+            linkState=link?{link,replies,at:Number.isFinite(at)?at:Date.now()}:null;
           }
           const wait=response.headers.get('X-Stardust-Wait');
           if(canPublish&&wait!=null){
@@ -615,20 +616,24 @@
     el.disabled=busy;
     if(!linkState){el.hidden=true;return;}
     el.hidden=false;
-    const {link,at}=linkState;
+    const {link,at,replies}=linkState;
     const stale=Date.now()-at>=300_000||at-Date.now()>60_000;
-    const label=stale?'连接待检查':link==='connected'?'QQ 已连接':link==='disconnected'?'QQ 未连接':'QQ 状态未知';
+    const qq=link==='connected'?'QQ 已连接':link==='disconnected'?'QQ 未连接':'QQ 状态未知';
+    const states={'legacy-paused':qq+' · 回复已暂停','legacy-open':qq+' · 旧版已启用',
+      paused:'新版已暂停',checking:'新版正在连接',active:'QQ 已连接 · 新版运行中',
+      degraded:'QQ 状态不稳 · 暂停回复',limited:'服务受限 · 暂停回复',blocked:'新版连接受阻',stale:'新版状态待核实'};
+    const label=stale?'连接待检查':Object.hasOwn(states,replies)?states[replies]:qq;
     const stamp=when(at).slice(pulse.freshness(at,Date.now()).current?-5:5);
     const caption=label+' · '+stamp;
     if(el.dataset.label===caption)return;
     el.dataset.label=caption;
-    el.classList.toggle('uncertain',stale||link!=='connected');
+    el.classList.toggle('uncertain',stale||link!=='connected'||replies==='legacy-paused');
     el.innerHTML='<i aria-hidden="true"></i>'+text(caption)+icon('refresh',13);
     el.title='北京时间 '+when(at)+' 检查 OneBot 连接。点此重新检查并读取已有快照';
     el.setAttribute('aria-label',label+'，'+el.title);
   }
   function hostLine(){
-    const held=data.totals.ackRequired;
+    const held=data.totals.ackRequired+(data.operation?.held||0);
     if(!remote&&!held)return '';
     return '<div class="host-line">'+(remote?'<button type="button" data-link-check hidden></button>':'')+
       (held?'<button class="held-count" type="button" data-page="migration">'+icon('info',14)+fmt(held)+' 条发送待核对'+icon('chevron',13)+'</button>':'')+'</div>';
@@ -661,8 +666,8 @@
   }
   function statusRow(){
     const {done,expected,matched}=countChecks();
-    const ready=matched&&!data.totals.ackRequired;
-    const label=!matched?'迁移结果待核对':ready?'迁移核对通过':'数量一致 · 发送结果待核对';
+    const ready=matched&&!data.totals.ackRequired&&!data.operation?.held;
+    const label=!matched?'迁移结果待核对':ready?(data.operation?'接管时迁移已核验':'迁移核对通过'):'数量一致 · 发送结果待核对';
     return '<section class="panel status-row '+(ready?'teal':'coral')+'"><span class="flair">'+icon(ready?'shield':'info',20)+'</span><div><h2>'+label+'</h2><p>'+
       fmt(data.verification.sources)+' 个来源库 · '+fmt(done)+' / '+fmt(expected)+' 项数量一致 · '+(data.verification.rebuilt?'记忆索引已重建':data.verification.indexMatches?'印象索引一致':'印象索引待复核')+'</p></div>'+btn('查看明细','migration')+'</section>';
   }
@@ -780,9 +785,10 @@
       ['人物档案',t.people,'含 '+fmt(t.aliases)+' 条别名','people','violet'],
       ['待复核',data.state.review,'不参与记忆检索','shield','coral']
     ])+split(panel(head('记忆分类',tag('共 '+fmt(t.notes)+' 条','blue'))+'<div class="columns">'+bars(categories,t.notes)+'</div>'),
-      panel(head('记忆状态')+ring([['可用',data.state.active,'teal'],['待复核',data.state.review,'coral'],['归档',data.state.archive,'violet']],'全部条目'),'breakdown'),'even')+
+      panel(head('记忆状态')+ring([['可用',data.state.active,'teal'],['待复核',data.state.review,'coral'],['归档',data.state.archive,'violet'],
+        ...(data.state.withdrawn?[['已撤回',data.state.withdrawn,'blue']]:[])],'全部条目'),'breakdown'),'even')+
       split(panel(head('人物互动分布','','按人物档案中记录的接触次数分组')+bars([['0 – 1 次',data.peers.single],['2 – 9 次',data.peers.repeat],['10 – 49 次',data.peers.steady],['50 次及以上',data.peers.close]],t.people)),
-        panel(head('关系记录')+detail([['人物与会话的关联',fmt(t.edges),'people'],['关系状态',fmt(data.byCategory.relationship_states),'heart'],['历史对话轮次',fmt(data.byCategory.turns),'message'],[data.verification.rebuilt?'已重建的记忆索引':'印象搜索索引',fmt(data.verification.indexed??data.verification.indexCount),'search']])+
+        panel(head('关系记录')+detail([['人物与会话的关联',fmt(t.edges),'people'],['关系状态',fmt(data.byCategory.relationship_states),'heart'],['历史对话轮次',fmt(data.byCategory.turns),'message'],[data.verification.rebuilt?'已重建的记忆索引':'印象搜索索引',fmt(data.operation?.indexed??data.verification.indexed??data.verification.indexCount),'search']])+
         notice('已按会话区分记忆。预览只展示汇总数据，无法查看原文或个人资料。')),'even')+
       (a?split(panel(head('近期互动变化','','近七天与此前七天相比')+bars([
         ['发言增多',a.up,'teal'],['发言减少',a.down,'blue'],['次数相同',a.steady,'violet'],['样本较少',a.unknown,'gold']
@@ -848,12 +854,13 @@
     return stats([
       ['来源库',v.sources,'迁移时读取的数据库','data','blue'],
       ['数量一致',fmt(done)+' / '+fmt(expected),matched?'包含摘要检查':'请核对明细','migration',matched?'teal':'coral'],
-      [v.rebuilt?'可检索记忆':'印象索引',v.indexed??v.indexCount,v.rebuilt?'已按正式记录重建':v.indexMatches?'与正式目录一致':'与正式目录有差异','memory',v.indexMatches||v.rebuilt?'violet':'coral'],
-      ['旧发件箱待确认',t.ackRequired,'不自动补发','lock','coral']
+      [v.rebuilt?'可检索记忆':'印象索引',data.operation?.indexed??v.indexed??v.indexCount,v.rebuilt?'已按正式记录重建':v.indexMatches?'与正式目录一致':'与正式目录有差异','memory',v.indexMatches||v.rebuilt?'violet':'coral'],
+      [data.operation?'发送待核对':'旧发件箱待确认',data.operation?.held??t.ackRequired,'不自动补发','lock','coral']
     ])+(t.ackRequired?notice('旧发件箱有 '+fmt(t.ackRequired)+' 条发送结果待核对。请在旧控制台核实是否送达。当前只显示统计，禁止接管，不会自动补发。','coral'):'')+
       (!v.indexMatches?(v.rebuilt?notice('旧版印象索引有 '+fmt(v.indexDrift)+' 条差异。新版已从正式记录重建索引，待复核记忆不会参与检索。','teal'):notice('印象索引和正式目录不一致，需要单独复核。','coral')):'')+
       (v.references?notice('用 '+fmt(v.references)+' 份旧记录的编号、会话和时间核实了 '+fmt(v.provenance.corroborated)+' 条记忆。没有从备份恢复聊天正文。','teal'):'')+
-      (v.provenance&&data.state.review?notice(fmt(data.state.review)+' 条记忆待复核。其中 '+fmt(v.provenance.missing)+' 条缺少引用的原始对话，'+
+      (data.operation?notice('迁移核对记录于 '+text(when(data.operation.migrated))+'。当前统计来自新版工作库，接管后收到 '+fmt(data.operation.received)+' 条，确认发出 '+fmt(data.operation.sent)+' 条，其中语音 '+fmt(data.operation.voices)+' 条。',data.operation.held?'coral':'teal'):'')+
+      (!data.operation&&v.provenance&&data.state.review?notice(fmt(data.state.review)+' 条记忆待复核。其中 '+fmt(v.provenance.missing)+' 条缺少引用的原始对话，'+
         fmt(data.state.review-v.provenance.missing)+' 条需核对会话归属、来源或排除时段。'+fmt(data.state.archive)+' 条归档记忆继续保留。','coral'):'')+
       panel(head('逐项核对',tabs('核对结果',['all','diff'].map((k,i)=>pill(i?'只看差异':'全部',k===shown.verify,'data-verify="'+k+'"'))),
       '按转换后的记录比对，独立检查印象索引。')+
@@ -873,12 +880,12 @@
       '<p class="caption"><span data-session-summary>'+sessionSummary()+'</span><br>使用公共设备时，请在离开前退出登录。</p>'+
       '<div class="session-actions"><button class="primary" type="button" data-refresh-options>'+icon('refresh',17)+'更新快照</button>'+
       '<button type="button" data-exit class="secondary">'+icon('logout',17)+'退出登录</button></div>'):'')+
-      panel(head('独立只读预览',tag(data.demo?'示例快照':staticMode?'离线快照':remote?'主机快照':'本机快照','blue'))+
-      '<p class="intro">当前仅展示匿名汇总，不读取聊天正文或账号。页面不会接管旧版机器人，也不会把操作写入旧系统。</p>'+
-      '<div class="channels">'+channels.map(([name,key],i)=>'<div><span class="flair '+colors[i]+'">'+icon(key)+'</span><div><h3>'+name+'</h3><p>未连接</p></div></div>').join('')+'</div>')+
+      panel(head(data.operation?'独立只读控制台':'独立只读预览',tag(data.demo?'示例快照':staticMode?'离线快照':remote?'主机快照':'本机快照','blue'))+
+      '<p class="intro">页面只读取匿名汇总，不接触聊天正文或账号。以下权限仅指网页，机器人回复状态请看首页。</p>'+
+      '<div class="channels">'+channels.map(([name,key],i)=>'<div><span class="flair '+colors[i]+'">'+icon(key)+'</span><div><h3>'+name+'</h3><p>网页未连接</p></div></div>').join('')+'</div>')+
       split(panel(head('本次快照')+detail([
         ['数据时间（北京）',text(captured()),'calendar'],['角色卡',prefs('hasPersona')?'已保留':'未找到','memory'],
-        ['旧版暂停标记',prefs('hold')?'有记录':'未发现','shield'],['旧发件箱自动重放','关闭','lock']
+        ['旧模型服务限制',prefs('hold')?'有记录':'未发现','shield'],['旧发件箱自动重放','关闭','lock']
       ])+btn('查看迁移核对','migration')),panel(head('使用范围')+
         '<ul class="bounds"><li><h3>仅在本页查看</h3><p>筛选、切换页面和调整动效只影响本机显示。</p></li><li><h3>数据不会实时变化</h3><p>'+
         (staticMode?'当前打开的是离线副本，需要重新导出才能获取更新。':data.demo?'这是固定的示例数据。':
@@ -886,12 +893,12 @@
           remote?'点顶部刷新，可读取主机上次发布的快照。':
           '如果启动窗口提示可更新，输入 U 并回车。看到新时间后点顶部刷新，即可读取新汇总。页面刷新不会触发取数。')+
         '</p></li><li><h3>保护预览入口</h3><p>请妥善保管预览链接，不要转发给他人。</p></li></ul>'),'even')+
-      (data.readiness?split(panel(head('切换前的核对项')+detail([
+      (data.readiness?split(panel(head(data.operation?'接管记录':'切换前的核对项')+detail([
         ['旧版时间限制',data.readiness.timeGuard?'需另行核对':'未启用','time'],
         ['旧版支出限制',data.readiness.budgetGuard?'需另行核对':'未启用','shield'],
         ['原图随快照迁入',fmt(data.readiness.stickerFiles)+' 张','sticker'],
         ['待复核记忆',fmt(data.state.review)+' 条','memory']
-      ])+notice('确认切换前仍由旧版服务。迁移核对通过后，正式接管仍需停写并做最终核对。')),
+      ])+notice(data.operation?'新版工作库独立保存。刷新只更新统计，不会重导旧数据。':'快照反映迁移时的数据。QQ 已连接时，机器人仍可能处于暂停状态。')),
         panel(head('管理演练',tag('独立入口','blue'))+
           '<p class="intro">演练台使用单独的虚构数据。可以练习恢复记忆、调整语音上限、审核好友申请和动态草稿。</p>'+
           '<p class="caption">在本机源码目录运行 <code>npm run lab</code> 打开。关闭演练后改动会清空。</p>'+

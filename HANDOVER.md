@@ -99,7 +99,7 @@ node tools/publish-preview.mjs /path/to/new-snapshot /path/to/root/preview
 
 ## 静默后的第一条来信
 
-先看协议报告的在线与收发状态。部分实现未收到新数据时会暂时标记异常，下一次健康心跳可能晚于第一条来信。已在线并曾确认健康的同一连接可在收到刚发出的定向文字后，通过本机只读接口复核账号和状态。详见[协议接入](src/ports/README.md)。离线、被拒和限流都不能借这条路径恢复。
+先看协议报告的在线与收发状态。部分实现未收到新数据时会暂时标记异常，下一次健康心跳可能晚于第一条来信。已在线且身份匹配的连接即使在启动时空闲，也可在收到刚发出的定向文字后通过本机只读接口复核账号和状态。详见[协议接入](src/ports/README.md)。离线、被拒和限流都不能借这条路径恢复。
 
 用 `node --test test/websocket.test.mjs` 的虚构协议端验收。检查同一消息重复到达、并发点名、刚撤回、身份变化、无回复、服务暂停、权限变化、检查期间掉线，以及历史缺口能否写入。不能用真实联系人试发。已开始生成的旧回复不会随连接恢复继续发送。实际部署中遇到 `good=false` 仍需分别检查心跳、协议日志与账号绑定。
 
@@ -160,15 +160,16 @@ node tools/sticker-vault.mjs /private/snapshot /private/verified-stickers /priva
 
 ### 一次一个场景
 
-经确认后在同一主机、同一目录运行 `node tools/gemini-check.mjs --run /private/assessment playful`。这条命令可能产生费用。最多向指定模型发送一次 [generateContent](https://aistudio.google.com/api-reference/generate-content) 文本请求，不提供工具和附件。不要用循环、定时任务或并发执行。
+经确认后在同一主机、同一目录运行 `node tools/gemini-check.mjs --run /private/assessment playful`。这条命令可能产生费用。最多向指定模型发送一次 [generateContent](https://aistudio.google.com/api-reference/generate-content) 请求，不提供工具。仅两个图片场景会附加测试程序生成的固定图片。不要用循环、定时任务或并发执行。使用个人通信助手时由受信进程调用 `assess(folder,name,{assistant})` 并复用同一目录的频控。该模式不能传入 API 密钥。
 
 | 场景 | 人工复核重点 |
 | --- | --- |
 | `smalltalk`、`nickname` | 能否自然承接对方做完手工的心情，在群内称呼时是否只用“某人” |
-| `invitation`、`playful` | 明确语音邀请时是否有简短日语和匹配中文，能否轻松回应玩笑。玩笑可以使用文字 |
+| `invitation`、`playful`、`banter` | 明确语音邀请时是否有简短日语和匹配中文，能否轻松回应玩笑。玩笑可以使用文字 |
 | `quiet`、`cooldown` | 文字要求和冷却期间能否自然地只回中文，不解释内部限制 |
 | `translation` | 直接复用历史语音的中文原意，零模型请求，不合成第二次 |
-| `detail`、`badge`、`separation` | 是否绕开重复点评、在明确追问时找回作者解释、避免把旧标识套在其他人的作品上。输入只有虚构的图片历史，没有实际像素 |
+| `detail`、`paint`、`badge`、`separation` | 是否绕开重复点评、在明确追问时找回作者解释、避免把旧标识套在其他人的作品上。输入只有虚构的图片历史，没有实际像素 |
+| `panel`、`livery` | 仅传入内置示意图，分别检查回答是否读对字母、写入的观察和下一轮可取回的线索。下一轮检查只读内存库，不追加模型请求 |
 
 终端只输出状态、数量和待复核标志。私有目录中的 `sample-*.json` 保存经对话层清理的候选文本，仅供授权者复核。缺少样本、拦截和空回复分开记录。标志不等于评分。检查语气是否合适、中文与日语是否同义，有无说出私人细节或声称看见未提供的图片。不能由此推断听感、真实语音比例或送达。
 
@@ -186,7 +187,17 @@ node tools/sticker-vault.mjs /private/snapshot /private/verified-stickers /priva
 
 运行 `node --test test/dialogue.test.mjs test/engine.test.mjs`。用虚构的作者连续发两件作品，分别解释标识，再引用较早的一张询问。检查本人说明、更正、短追问、异议、撤回、同群不同作者、隔群及歧义编号。核对图像不可用时不会写入新观察。两句中如只保留了新点评，核对语音和表情已取消。详见[对话模块](src/dialogue/README.md#来源与局限)。
 
-旧话题能被找回只说明存在相关对话。正向事件源仍只接收图片引用，禁止从聊天里的 URL、文件路径或名称取图。获准的本地图像字节继续使用[签名交接](src/bridge/README.md)。测试不用真实 QQ 消息，不输出原文、账号或图片。
+旧话题能被找回只说明存在相关对话。事件自身的 URL、文件路径或名称不作为读取来源。单独启用[新图复核](src/ports/README.md#新图复核)后，可从本机协议重新获取当前普通单图的凭据。本地交接仍走[签名交接](src/bridge/README.md)。测试不用真实 QQ 消息，不输出原文、账号或图片。
+
+## 独立运行与回退
+
+网页、封存证据、可写工作库、模型客户端分开部署。机器人进程不需要系统管理权限。只向该进程开放受信任的本地协议、私人拟稿通道、获授权的语音与天气服务。不要给机器人加载旧应用进程、容器管理权限、登录文件或浏览器令牌。
+
+1. 按下方要求停旧端并验证最终迁移。用 `prepareWorkspace` 建立独立目录下的 `work`。有明确批量许可时可用 `approvedBatch` 获取本次复核的摘要集，仍需在写入时逐一重验。旧消息只作为历史。旧端停用期间的待处理记录不得重放。
+2. 私有根目录权限为 `0700`，`settings.json` 为 `0600`。字段见 [服务入口](deploy/bot.mjs)。账号、允许的称呼、协议令牌、语音凭据和迁移来源只保留在主机。根目录的 `agent.sock` 是单连接本机 Unix 套接字。由部署者用官方客户端的 [ACP](https://antigravity.google/docs/cli/acp/) 模式提供个人拟稿服务，独立临时工作区、无工具、无 MCP。客户端自行管理授权，机器人不读取其令牌。每次只接受一轮限定任务，不能用于开放式模型转发或共享个人权益。请遵守[服务条款](https://antigravity.google/terms/)。
+3. 运行 `node deploy/bot.mjs --check /private/bot` 检查存储。将参数改为 `--probe` 仅核对协议身份与在线状态，改为 `--agent` 仅核对拟稿能力。三者都不开启收发。检查服务互斥、旧端备份和源库停写后，由部署者写入独立的 `enabled.json`，绑定来源摘要、准备时间和启用时间，再按 `--serve` 启动。不要把启动许可放入可写工作区。
+4. 发布控制台数据时，首次先核对封存快照的 `overview.json`。后续使用 `node tools/operating-report.mjs /private/snapshot /private/bot/work /private/preview/overview.json` 只读工作库。格式 3 保留原迁移时间和核对结果，另记当前索引、收发和待核对数。不要对运行库执行旧端导入。
+5. 管理员在根目录创建 `pause` 或移除许可可阻断后续发送。停进程后核对工作库和回执。重新启动不重发在途操作。遇到拒绝、验证或限流时先确认服务端状态。仪表板从受保护的固定命令读取状态码，网页无权修改许可或接触真实凭据。
 
 ## 正式接管前
 

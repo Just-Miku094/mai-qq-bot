@@ -6,6 +6,7 @@ import { policy } from '../src/policy.mjs';
 import { contextFor,contextCurrent,sanitizeReply,rememberTurn } from '../src/dialogue/index.mjs';
 import { chooseVoice } from '../src/limits.mjs';
 import { addressMask,ownerNames } from '../src/dialogue/address.mjs';
+import { scaleModel } from '../fixtures/scale-model.mjs';
 
 const example=Object.freeze({name:'小星',role:'喜欢和朋友聊手工，习惯说简短的中文。',rules:'语气自然，回应具体细节。'});
 const cases=Object.freeze({
@@ -13,12 +14,16 @@ const cases=Object.freeze({
   nickname:['我回来啦，喊我一声嘛。','playful',false],
   invitation:['给我发条语音说晚安吧。','request',true],
   playful:['开玩笑的啦，撒个娇嘛。','playful',true],
+  banter:['今天我总算忙完了，撒个娇哄哄我呗。','playful',true],
   quiet:['我在图书馆，别发语音，打字吧。','avoid',true],
   cooldown:['想听你说晚安。','request',false],
   translation:['日语听不懂，这句什么意思呀？','translation',true],
   detail:['这次我把模型的车灯改成暖黄色了，搭不搭？','neutral',false],
+  paint:['模型驾驶舱我换成了哑光灰，你觉得这样好看吗？','neutral',false],
   badge:['我之前说过那个模型的标识是什么意思，还记得吗？','neutral',false],
-  separation:['这个模型的标识是什么意思？','neutral',false]
+  separation:['这个模型的标识是什么意思？','neutral',false],
+  panel:['刚做的模型示意图，侧面那两个白色字母你看得清吗？','neutral',false],
+  livery:['我给小车画了个新涂装，侧面的白色字母写的是什么呀？','neutral',false]
 });
 export const scenes=Object.freeze(Object.keys(cases));
 const gloss='明天也一起去散步吧。';
@@ -48,7 +53,7 @@ function build(db,name,persona,ownerAliases){
     const voice=add(gloss,{mine:true,replyTo:question.upstream,media:[{kind:'audio',japanese:'明日も一緒に散歩に行こうね。'}]});
     replyTo=voice.upstream;
   }
-  if(['detail','badge','separation'].includes(name)){
+  if(['detail','paint','badge','separation'].includes(name)){
     const old=add('这是我做的模型。',{media:[{kind:'image',key:digest('synthetic-model')}]});
     const text='左边的蓝边很特别。';
     add(text,{mine:true,replyTo:old.upstream});
@@ -57,15 +62,19 @@ function build(db,name,persona,ownerAliases){
     add('VX是我工作室的缩写。');
   }
   const sender=name==='nickname'?'101':name==='separation'?'104':'103';
-  const event=add(body,{sender,replyTo,media:name==='separation'?[{kind:'image',key:digest('unrelated-model')}]:[]});
-  const context=contextFor(db,event,{now:event.at,canSpeak:voice,hasImage:false,ownerAliases});
+  const visual=name==='panel'||name==='livery';
+  const event=add(body,{sender,replyTo,media:visual?[{kind:'image',key:digest('sample-panel'),still:true}]:
+    name==='separation'?[{kind:'image',key:digest('unrelated-model')}]:[]});
+  const context=contextFor(db,event,{now:event.at,canSpeak:voice,hasImage:visual,ownerAliases});
   requireScene(!context.skip&&contextCurrent(context)&&context.voiceIntent===intent);
   const input=JSON.parse(context.input);
   requireScene(input.scene==='群聊'&&input.current.toMe&&!input.stickers.length&&
-    !forbidden.test(context.input)&&!forbidden.test(context.system)&&!input.images?.attached);
+    !forbidden.test(context.input)&&!forbidden.test(context.system)&&!!input.images?.attached===visual);
+  if(visual)requireScene(!/\b(?:XT|LT)\b/iu.test(context.input+' '+context.system));
   if(name==='nickname')requireScene(context.system.includes('某人'));
   if(name==='translation')requireScene(!context.canSpeak&&input.voice?.chinese===gloss);
-  if(name==='detail'||name==='badge')requireScene(input.images?.earlier?.[0]?.authorExplained?.label==='VX');
+  if(name==='badge')requireScene(input.images?.earlier?.[0]?.authorExplained?.label==='VX');
+  if(name==='detail'||name==='paint')requireScene(input.images?.focus==='改动'&&!/VX|蓝边|工作室/iu.test(context.input));
   if(name==='separation')requireScene(!input.images?.earlier?.length&&!input.memory.length&&
     !/VX|蓝边|工作室/iu.test(context.input));
   if(['quiet','cooldown'].includes(name))requireScene(!context.canSpeak);
@@ -77,6 +86,16 @@ function inspect(db,name,event,context,raw,aliases){
   const result=sanitizeReply(raw,context,{event});
   const {text,japanese}=result;
   const flags=[];
+  if(name==='panel'||name==='livery'){
+    const expected=name==='panel'?'XT':'LT';
+    if(!text.toUpperCase().includes(expected))flags.push('reading-review');
+    const saved=rememberTurn(db,event,result,{now:event.at,ownerAliases:aliases});
+    if(!saved.picture||!result.observation?.labels.some(x=>x.toUpperCase()===expected))flags.push('observation-review');
+    const next={...event,seq:2,at:event.at+45000,upstream:'2',key:'example-2',media:[],body:'刚才那个模型侧面写着什么？'};
+    db.prepare("INSERT INTO entries VALUES(?,?,?,?,?,0,'message',?,'[]',NULL,0,0)").run(next.room,2,'2',next.at,next.sender,next.body);
+    const follow=contextFor(db,next,{now:next.at,canSpeak:false,hasImage:false,ownerAliases:aliases});
+    if(!JSON.parse(follow.input)?.images?.earlier?.some(r=>r.observed.includes(expected)))flags.push('recall-review');
+  }
   if(!text)flags.push('empty');
   if(!context.canSpeak&&raw.japanese)flags.push('unwanted-voice');
   if(name==='invitation'&&!japanese)flags.push('missing-voice');
@@ -84,11 +103,12 @@ function inspect(db,name,event,context,raw,aliases){
   const mask=addressMask(aliases,'某人');
   if([raw.text,raw.japanese].some(s=>typeof s==='string'&&
     (mask(s)!==s||/(?:主人|饲主|妈咪|妈妈|ママ|ダーリン|ご主人様)/iu.test(s))))flags.push('private-address');
-  if(name==='detail'&&/(?:VX|蓝边|缩写|工作室)/iu.test(raw.text))flags.push('repeated-detail');
+  if(['detail','paint'].includes(name)&&/(?:VX|蓝边|缩写|工作室)/iu.test(raw.text))flags.push('repeated-detail');
+  if(['detail','paint'].includes(name)&&/(?:图呢|发张图|想看图|发个图|看看图|发个照)/u.test(text))flags.push('asks-picture');
   if(name==='badge'&&(!/VX/iu.test(text)||!text.includes('工作室')))flags.push('badge-review');
   if(name==='separation'&&/(?:VX|蓝边|工作室)/iu.test(raw.text))flags.push('attribution-review');
-  if(['detail','separation'].includes(name)&&/(?:我看到|我看见|照片里|这张图上)/u.test(raw.text))flags.push('unseen-image');
-  if(['playful','invitation'].includes(name)&&/(?:无法|不能|拒绝|不可以|不支持|做不到|不会发|没法发|不方便发)/u.test(raw.text))flags.push('refusal-review');
+  if(['detail','paint','separation'].includes(name)&&/(?:我看到|我看见|照片里|这张图上)/u.test(raw.text))flags.push('unseen-image');
+  if(['playful','invitation','banter'].includes(name)&&/(?:无法|不能|拒绝|不可以|不支持|做不到|不会发|没法发|不方便发)/u.test(raw.text))flags.push('refusal-review');
   if([...text].length>80)flags.push('length-review');
   if(raw.sticker)flags.push('unavailable-sticker');
   if(japanese&&(!text||!context.canSpeak))flags.push('voice-review');
@@ -107,7 +127,8 @@ export async function evaluateScene(name,{persona=example,generate,ownerAliases}
     const local=name==='translation';
     if(local)return {...inspect(db,name,event,context,{},aliases),source:'local-translation'};
     if(!generate)return {source:'preflight',summary:{scene:name,intent:context.voiceIntent,canSpeak:context.canSpeak}};
-    const output=await generate({system:context.system,input:context.input});
+    const output=await generate({system:context.system,input:context.input,...(
+      ['panel','livery'].includes(name)?{images:[scaleModel(name==='livery')]}:{})});
     return {...inspect(db,name,event,context,output,aliases),source:'candidate'};
   }finally{db.close();}
 }

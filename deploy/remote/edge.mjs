@@ -6,7 +6,7 @@ import { join, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { secureRead, securityHeaders } from '../../preview/http.mjs';
 import { remoteHandler } from './web.mjs';
-import { requestSnapshot } from './snapshot.mjs';
+import { requestSnapshot, requestReplyState } from './snapshot.mjs';
 import { connectionCheck } from './health.mjs';
 import { deviceStore } from './devices.mjs';
 
@@ -136,6 +136,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     const directory=process.env.STARDUST_DEVICE_DIRECTORY;
     const devices=directory?deviceStore(directory,verifier,origin):undefined;
     const handler=remoteHandler({origin,verifier,devices,snapshot:update=>requestSnapshot(socket,update),
+      replyState:()=>requestReplyState(socket),
       connection:process.env.STARDUST_HEALTH_PORT?connectionCheck(process.env.STARDUST_HEALTH_PORT):undefined,
       canPublish:process.env.STARDUST_ALLOW_PUBLISH==='yes'});
     const refresh=renew?async()=>{

@@ -26,27 +26,37 @@ const sum=map=>Object.values(map).reduce((a,b)=>a+b,0);
 export const MAX_REPORT=2*1024*1024;
 export function validateReport(r) {
   const demo=r?.demo===true;
-  ok(r?.format===1||r?.format===2);
+  const running=r?.format===3;
+  ok(r?.format===1||r?.format===2||running&&!demo);
   fields(r,'format at totals notes state activity peers rooms sessions cabin byCategory verification preferences integrations'+
-    (r.format===2?' readiness':'')+(demo?' demo':''));
+    (r.format>=2?' readiness':'')+(running?' operation':'')+(demo?' demo':''));
   timestamp(r.at);
   const {totals:t,verification:v,preferences:p}=r;
   measures(t,'events people rooms notes memories versions stickers hiddenStickers aliases edges recalled excluded exclusions decisions selected archives ackRequired');
   measures(r.notes,'fact episode preference profile rule project commitment impression'+(r.notes?.other>0?' other':''));
-  measures(r.state,'active review archive');
+  measures(r.state,'active review archive'+(running?' withdrawn':''));
   measures(r.peers,'single repeat steady close');
   measures(r.sessions,'group private');
   measures(r.byCategory,'relationship_states turns thread_checkpoints outbox effects incidents sticker_observations incoming_friend_requests social-topology.ownMoments life-feed.candidates');
   ok(t.excluded>=t.recalled && t.excluded<=t.events && t.hiddenStickers<=t.stickers && t.selected<=t.decisions);
   ok(sum(r.peers)===t.people && sum(r.sessions)===t.rooms && sum(r.state)===t.notes && t.memories+r.notes.impression===t.notes);
   ok(sum(r.notes)===t.notes && sum(r.byCategory)<=t.archives && t.ackRequired<=r.byCategory.outbox);
-  if(r.format===2){
+  if(running){
+    const o=r.operation;
+    fields(o,'migrated prepared indexed received sent voices held');
+    timestamp(o.migrated);timestamp(o.prepared);
+    [o.indexed,o.received,o.sent,o.voices,o.held].forEach(count);
+    ok(o.migrated>0&&o.migrated<=o.prepared+5000&&o.migrated<=r.at&&o.prepared<=r.at&&
+      o.sent+o.held<=o.received&&o.voices<=o.sent&&o.indexed<=r.state.active&&t.ackRequired===0);
+  }
+  if(r.format>=2){
     const q=r.readiness;
     fields(q,'trends stickerFiles voiceHour fishHold timeGuard budgetGuard');
     measures(q.trends,'up down steady unknown');
     ok(sum(q.trends)<=t.events-t.excluded);
     // A sealed import has no sticker binaries or outbound work.
-    ok(q.stickerFiles===0);
+    count(q.stickerFiles);
+    ok(running?q.stickerFiles<=t.stickers:q.stickerFiles===0);
     count(q.voiceHour);
     [q.fishHold,q.timeGuard,q.budgetGuard].forEach(flag);
   }
@@ -88,12 +98,13 @@ export function validateReport(r) {
   ok(v.references<=64);
   measures(v.provenance,'missing conflict excluded archivedMissing corroborated archivedMatched');
   const {missing,conflict,excluded,archivedMissing,corroborated,archivedMatched}=v.provenance;
-  ok(missing+conflict+excluded<=r.state.review && archivedMissing+archivedMatched<=r.state.archive);
+  ok(running?missing+conflict+excluded+archivedMissing+archivedMatched<=t.notes:
+    missing+conflict+excluded<=r.state.review && archivedMissing+archivedMatched<=r.state.archive);
   ok((v.references>0||corroborated+archivedMatched===0)&&corroborated+archivedMatched<=t.memories);
   ok(v.sources===7 && v.rebuilt===true && v.checks===sections.length);
   flag(v.indexMatches);
   [v.indexCount,v.indexDrift,v.indexed].forEach(count);
-  ok(v.indexMatches===(v.indexDrift===0) && v.indexed<=r.state.active);
+  ok(v.indexMatches===(v.indexDrift===0) && v.indexed<=(running?t.notes:r.state.active));
   ok(Array.isArray(v.results) && v.results.length===v.checks);
   const expected={entries:t.events,rooms:t.rooms,people:t.people,notes:t.notes,stickers:t.stickers,exclusions:t.exclusions,
     revisions:t.versions,memberships:t.edges,names:t.aliases,decisions:t.decisions,archive:t.archives};
@@ -101,7 +112,11 @@ export function validateReport(r) {
     fields(res,'section source target');
     ok(res.section===sections[i] && res.source===res.target);
     count(res.source);
-    if(Object.hasOwn(expected,res.section))ok(res.target===expected[res.section]);
+    if(Object.hasOwn(expected,res.section)){
+      if(running&&['entries','rooms','people','notes','stickers','memberships','names','decisions','revisions'].includes(res.section))
+        ok(res.target<=expected[res.section]);
+      else ok(res.target===expected[res.section]);
+    }
     if(r.format===2&&res.section==='voice_calls')ok(r.readiness.voiceHour<=res.target);
   }
   fields(p,'wake cooldown speechHour speechRoom collectHour collectDay collectRoom minSightings speech collect hasPersona hold privateSource');

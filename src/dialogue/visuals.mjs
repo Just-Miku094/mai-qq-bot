@@ -23,6 +23,21 @@ export function observationOf(candidate,v,attached) {
   return {topic,labels,detail};
 }
 
+// A terse answer may omit a separate observation. Keep one explicit reading
+// only when the user asked about the lettering in this single attached image.
+// Never promote a suggested answer, guess, question, correction or explanation.
+export function readingOf(text,v,attached,observation){
+  if(!attached||!text||observation?.labels.length||v.media.length!==1||!v.media[0].still||
+    !badge.test(v.body)||!/(?:看得清|看清|认得|认出|读出|写的|写着|什么|哪两|哪几|哪个)/u.test(v.body)||
+    tags(v.body).length||sensitive.test(text)||/[?？]|好像|应该|大概|不确定|猜|似乎|可能|也许|不太|看错|认错|不是|缩写|代表|意思|或者|还是|难道|对吗|的话/u.test(text))return observation;
+  const reading=text.replace(/(?:想|要)看不清都难/u,'');
+  if(/不清|不出|没看|没认|看不|不敢|没法|模糊|不认识|不知道|不懂|没见|不确定|上次|之前|以前|听你|你说/u.test(reading))return observation;
+  const labels=tags(text);
+  if(labels.length!==1||!/^[A-Z]{2,4}$/.test(labels[0])||!text.includes(labels[0])||
+    /^(?:OK|YES|NO|LOL|WOW|DIY|PS|UI|ID|CPU|GPU|RGB|LED|DM|ACG)$/.test(labels[0]))return observation;
+  return observationOf({...observation,labels},v,true);
+}
+
 export function rememberPicture(db,v,reply) {
   if(!v.current||!reply?.observation||v.current.kind!=='message')return false;
   const photos=pics(parse(v.current.media));

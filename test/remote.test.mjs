@@ -13,7 +13,7 @@ import { createAccess, accessControl, maxSessions } from '../deploy/remote/acces
 import { deviceStore } from '../deploy/remote/devices.mjs';
 import { remoteHandler } from '../deploy/remote/web.mjs';
 import { plainHandler } from '../deploy/remote/edge.mjs';
-import { requestSnapshot, snapshotBridge } from '../deploy/remote/snapshot.mjs';
+import { requestSnapshot, requestReplyState, snapshotBridge } from '../deploy/remote/snapshot.mjs';
 
 const origin='https://console.invalid:8443';
 const host=new URL(origin).host;
@@ -435,6 +435,24 @@ test('only an authenticated overview can receive the optional connection result,
   }
   assert.equal(reads,4);
 });
+test('reply mode is private, independent of old connectivity and never echoes untrusted values',async t=>{
+  const report=await fixture(t);
+  let reads=0,old=0,mode='legacy-paused';
+  const web=await serve(t,remoteHandler({origin,verifier:credentials.verifier,snapshot:async()=>Buffer.from(JSON.stringify(report)),
+    connection:()=>{old++;return 'connected';},replyState:()=>{reads++;if(mode===null)throw new Error();return mode;}}));
+  assert.equal((await web('/api/overview')).headers['x-stardust-replies'],undefined);
+  const headers={cookie:(await login(web)).headers['set-cookie'][0].split(';')[0]};
+  await web('/api/overview',{method:'HEAD',headers});
+  assert.equal(reads,0);
+  for(const [value,link] of [['legacy-paused','connected'],['active','connected'],['stale','disconnected'],
+    ['degraded','unknown'],['private-value','unknown'],[null,'unknown']]){
+    mode=value;
+    const result=await web('/api/overview',{headers});
+    assert.equal(result.headers['x-stardust-replies'],!value||value==='private-value'?'unknown':value);
+    assert.equal(result.headers['x-stardust-link'],link);
+  }
+  assert.equal(old,1);
+});
 test('health source is fixed to loopback, time bounded, anonymous and fails closed on stale or malformed results',async t=>{
   for(const bad of [0,99,65536,'localhost','/other','443/main','https://example.invalid'])assert.throws(()=>connectionCheck(bad));
   const now=Date.now();
@@ -468,11 +486,20 @@ test('health source is fixed to loopback, time bounded, anonymous and fails clos
 test('private bridge enforces its own update limit and rejects unreadable data',{skip:process.platform==='win32'},async t=>{
   let report=await fixture(t),now=0,calls=0;
   const path=join(createTemp(t),'read.sock');
+  let mode='legacy-paused',checks=0;
   const bridge=snapshotBridge({clock:()=>now,read:()=>Buffer.from(JSON.stringify(report)),
+    replyState:()=>{checks++;return mode;},
     publish:async()=>{calls++;report.at++;}});
   bridge.listen(path);await once(bridge,'listening');
   t.after(()=>new Promise(done=>bridge.close(done)));
   const read=async update=>JSON.parse(await requestSnapshot(path,update));
+  assert.equal(await requestReplyState(path),'legacy-paused');
+  mode='private-data';
+  assert.equal(await requestReplyState(path),'legacy-paused');
+  assert.equal(checks,1);
+  now+=2000;
+  assert.equal(await requestReplyState(path),'unknown');
+  assert.equal(calls,0);
   assert.deepEqual(await read(false),report);
   assert.equal((await read(true)).at,report.at);
   await assert.rejects(read(true),{code:'BUSY',seconds:60});

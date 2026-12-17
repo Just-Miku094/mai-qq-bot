@@ -14,7 +14,7 @@ import { importStickerBytes,stickerFor } from '../src/library.mjs';
 import { imageType,MAX_BYTES } from '../src/bridge/formats.mjs';
 import { outboundSegment } from '../src/ports/media.mjs';
 import { prepareWorkspace } from '../tools/workspace.mjs';
-import { auditStickerVault,restoreApprovedStickers } from '../tools/sticker-vault.mjs';
+import { auditStickerVault,restoreApprovedStickers,approvedBatch } from '../tools/sticker-vault.mjs';
 import { favouriteType } from '../tools/favourite-format.mjs';
 import { favouriteVisibility,stickerLabel } from '../tools/favourite-visibility.mjs';
 import { verify } from '../tools/verify.mjs';
@@ -75,6 +75,17 @@ test('detached inventory exercises verified bytes, with no account, clips or del
   assert.doesNotMatch(JSON.stringify(f.audit()),/10987|[a-f0-9]{32}|开心/);
 });
 
+test('explicit batch permission covers only currently verified originals for the bound account',async t=>{
+  const f=await sample(t);
+  const approve=patch=>approvedBatch(f.args.folder,f.options,{selfId:account,now,confirmed:true,...patch});
+  for(const patch of [{confirmed:1},{confirmed:false},{selfId:'10988'},{now:now+HOUR}]){
+    assert.throws(()=>approve(patch));
+  }
+  const list=approve();
+  assert.deepEqual(list,f.items.slice(0,2).map(i=>i.hash));
+  const db=open(f.approve(list));
+  try{assert.equal(size(db,'SELECT count(*) FROM clip_store'),2);}finally{db.close();}
+});
 test('only approved originals are copied, usable via the existing image port and revocable immediately',async t=>{
   const f=await sample(t);
   const file=f.approve([f.items[0].hash]);

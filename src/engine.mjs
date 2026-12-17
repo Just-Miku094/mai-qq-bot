@@ -92,7 +92,8 @@ export function recover(db,now=Date.now()) {
   });
 }
 export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>false,capacity=3,maxQueue=64,readMedia,mergeMs,ownerAliases}={}) {
-  check(db&&ports&&typeof ports.generate==='function'&&typeof ports.send==='function'&&id(selfId),'Explicit local storage, transport and identity required');
+  check(db&&ports&&(typeof ports.generate==='function')!==(typeof ports.draft==='function')&&
+    typeof ports.send==='function'&&id(selfId),'Explicit local storage, transport and identity required');
   writableRuntime(db,id(selfId));
   check(Number.isInteger(capacity)&&capacity>0&&capacity<=16&&Number.isInteger(maxQueue)&&maxQueue>0,'Invalid concurrency limits');
   const config=policy(property(db,'policy'));
@@ -154,7 +155,12 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     finish('planning',plan.reason);
     let images=[];
     if(e.media.some(m=>m.kind==='image')&&ports.images){
-      try { images=await ports.images(e); } catch {images=[];}
+      try { images=await ports.images(e,()=>allowedNow(e)); }
+      catch(error){
+        if(error?.service==='onebot'&&['verification','denied','limited'].includes(error.code))
+          return finish('stopped',block('onebot',error));
+        images=[];
+      }
     }
     if(!allowedNow(e))return finish('stopped','withdrawn');
     const ctx=contextFor(db,e,{now:clock(),policy:config,persona,ownerAliases:aliases,hasImage:images.length>0,
@@ -164,8 +170,12 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     let draft={};
     if(ctx.voiceIntent!=='translation'||!parse(ctx.input)?.voice?.chinese) {
       try {
-        draft=await ports.generate({system:ctx.system,input:ctx.input,images});
-      }catch(error){return finish('stopped',block('gemini',error));}
+        const task={system:ctx.system,input:ctx.input,images};
+        draft=ports.draft?await ports.draft(task,e.connection):await ports.generate(task);
+      }catch(error){
+        if(error?.code==='offline'&&e.connection?.aborted)return finish('stopped','disconnected');
+        return finish('stopped',block('gemini',error));
+      }
     }
     if(!allowedNow(e)||!contextCurrent(ctx))return finish('stopped','withdrawn');
     const reply=sanitizeReply(draft,ctx,{policy:config,event:e});

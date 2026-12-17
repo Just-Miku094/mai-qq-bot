@@ -47,13 +47,13 @@ export function usageOverview(db,{now,room}){
 }
 export function measurePorts(db,ports,clock){
   const result={...ports};
-  for(const [name,service] of [['generate','gemini'],['send','onebot'],['speak','fish']]){
+  for(const [name,service] of [['generate','gemini'],['draft','gemini'],['send','onebot'],['speak','fish']]){
     if(!ports[name])continue;
-    result[name]=async input=>{
+    result[name]=async (...args)=>{
       const now=clock();
       meter(db,service,now,'request');
       let result;
-      try{result=await ports[name](input);}
+      try{result=await ports[name](...args);}
       catch(err){
         try{meter(db,service,now,'failed');}catch{}
         throw err;

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { check, day, DAY, HOUR, CHINA, parse, list } from './foundation.mjs';
-import { property, size, verifyStorage, exclusions } from './storage.mjs';
+import { property, size, verifyStorage, exclusions, writableRuntime } from './storage.mjs';
+import { suspended } from './limits.mjs';
 import { checkSearch } from './search.mjs';
 import { activityBuckets } from './social/privacy.mjs';
 
@@ -57,9 +58,39 @@ function aggregate(db,at) {
 export function overview(db,{format=2}={}){
   check(format===1||format===2,'Unknown report version');
   const count=verifyImport(db);
-  const at=property(db,'at');
+  return summarize(db,format,count,property(db,'at'));
+}
+
+// Keep the original thirteen migration results intact. Read the current
+// projection in a single read-only transaction, never recertify mutable rows.
+export function operatingOverview(db,{at,prepared,selfId,source}){
+  check(!db.isTransaction&&size(db,'PRAGMA query_only')===1,'Use an independent read-only connection');
+  db.exec('BEGIN');
+  try{
+    writableRuntime(db,selfId);
+    const item=key=>parse(db.prepare('SELECT value FROM service_notes WHERE key=?').get('runtime:'+key)?.value);
+    check(source?.format===2&&source.at===property(db,'at')&&!source.totals.ackRequired&&
+      Number.isSafeInteger(at)&&Number.isSafeInteger(prepared)&&at>=prepared&&at>=source.at&&
+      item('workspace')?.created===prepared&&item('account')?.created===prepared&&
+      item('account')?.account===selfId&&selfId,'Unbound working copy');
+    verifyStorage(db);
+    checkSearch(db);
+    const report=summarize(db,3,source.verification.checks,at);
+    check(JSON.stringify(report.verification.results)===JSON.stringify(source.verification.results)&&
+      report.totals.events===source.totals.events+amount(db,'entries WHERE legacy=0')&&
+      !amount(db,'entries e JOIN exclusions x ON e.happened>x.after_ms AND e.happened<=x.through_ms WHERE e.hidden=0'),
+      'Working copy does not match migration');
+    report.verification=source.verification;
+    report.operation={migrated:source.at,prepared,indexed:amount(db,'note_search'),
+      ...db.prepare("SELECT count(*) AS received,count(*) FILTER(WHERE state='sent') AS sent,"+
+        "count(*) FILTER(WHERE state='sent' AND chosen='audio') AS voices,count(*) FILTER(WHERE state='held') AS held FROM ledger").get()};
+    return report;
+  }finally{db.exec('ROLLBACK');}
+}
+function summarize(db,format,count,at){
+  const running=format===3;
   const p=property(db,'policy');
-  const life=property(db,'cabin');
+  const life=(running?parse(db.prepare("SELECT value FROM service_notes WHERE key='routine:home'").get()?.value):null)??property(db,'cabin');
   const excluded=exclusions(db);
   check(Number.isSafeInteger(at)&&p,'Missing snapshot metadata');
   const category=(table,col,types)=>Object.fromEntries(types.map(t=>[t,amount(db,table+' WHERE '+col+'=?',t)]));
@@ -73,7 +104,7 @@ export function overview(db,{format=2}={}){
      .map(r=>({section:r.section,source:r.source_total,target:r.destination_total}));
   const byCategory=category('archive','family',['relationship_states','turns','thread_checkpoints','outbox','effects',
     'incidents','sticker_observations','incoming_friend_requests','social-topology.ownMoments','life-feed.candidates']);
-  const state=category('notes','state',['active','review','archive']);
+  const state=category('notes','state',running?['active','review','archive','withdrawn']:['active','review','archive']);
   const peers={single:0,repeat:0,steady:0,close:0};
   for(const {contacts} of db.prepare('SELECT contacts FROM people').all()){
     peers[contacts<2?'single':contacts<10?'repeat':contacts<50?'steady':'close']++;
@@ -85,7 +116,7 @@ export function overview(db,{format=2}={}){
     .map(({kind,count,recent,mine},i)=>({type:kind==='group'?'group':'private',number:i+1,
       messages:count,lastDay:day(recent),outbound:mine}));
   const totals={events:total('entries'),people:total('people'),rooms:total('rooms'),notes:total('notes'),
-    memories:amount(db,"notes WHERE origin='memory'"),versions:total('revisions'),stickers:total('stickers'),
+    memories:amount(db,running?"notes WHERE category<>'impression'":"notes WHERE origin='memory'"),versions:total('revisions'),stickers:total('stickers'),
     hiddenStickers:amount(db,'stickers WHERE hidden=1'), aliases:total('names'), edges:total('memberships'),
     recalled:amount(db,"entries WHERE kind='recalled'"),excluded:safety,exclusions:excluded.length,
     decisions:total('decisions'),selected:amount(db,'decisions WHERE responded=1'),
@@ -98,7 +129,7 @@ export function overview(db,{format=2}={}){
     trends:activityBuckets(db,at),
     stickerFiles:amount(db,"clip_store WHERE kind='sticker'"),
     voiceHour:amount(db,'voice_calls WHERE requested>? AND requested<=?',at-HOUR,at),
-    fishHold:property(db,'fishBlockedUntil',0)>at,
+    fishHold:running?!!suspended(db,'fish',at):property(db,'fishBlockedUntil',0)>at,
     timeGuard:configuration?.timeControl===true,budgetGuard:configuration?.costGuard===true
   }};
   return {format,at,totals,notes,state,activity,peers,rooms:hot,sessions,cabin,byCategory,...readiness,

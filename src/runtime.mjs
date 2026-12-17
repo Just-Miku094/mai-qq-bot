@@ -3,6 +3,7 @@ import { check, id, atomic, parse } from './foundation.mjs';
 import { property,verifyStorage,writableRuntime } from './storage.mjs';
 import { createPorts,oneBotIdentity } from './ports/index.mjs';
 import { forwardEvents } from './ports/ws-events.mjs';
+import { currentImage } from './ports/current-image.mjs';
 import { historyMonitor } from './history.mjs';
 import { gateway } from './ingress.mjs';
 import { createEngine,recover } from './engine.mjs';
@@ -37,14 +38,15 @@ export function bindAccount(db,{selfId,now=Date.now()}) {
 }
 
 const inUse=new WeakSet();
-export function createRuntime({db,selfId,secret,eventSocket,services,fetchImpl,readMedia,mediaBridge,clock=Date.now,quiet=()=>false,
-  random,capacity=1,maxQueue,ownerAliases,enableReminders=false,enableSocial=false}={}){
+export function createRuntime({db,selfId,secret,eventSocket,services,assistant,fetchImpl,readMedia,mediaBridge,clock=Date.now,quiet=()=>false,
+  random,capacity=1,maxQueue,ownerAliases,enableReminders=false,enableSocial=false,receivePictures=false}={}){
   check(!inUse.has(db),'This connection already has an engine');
   const bound=parse(db.prepare("SELECT value FROM service_notes WHERE key='runtime:account'").get()?.value);
   check(bound?.account===id(selfId)&&id(selfId),'Separate account binding required');
   writableRuntime(db,id(selfId));
   check(typeof enableSocial==='boolean'&&typeof enableReminders==='boolean','Explicit feature switches required');
   const socketMode=eventSocket!==undefined;
+  check(typeof receivePictures==='boolean'&&(!receivePictures||socketMode),'Current pictures require the local protocol');
   if(socketMode)check(secret===undefined && !mediaBridge && !readMedia && eventSocket?.token,
     'Choose one inbound transport. Signed media requires HTTP.');
   check(readMedia===undefined||typeof readMedia==='function','Invalid media reader');
@@ -52,7 +54,10 @@ export function createRuntime({db,selfId,secret,eventSocket,services,fetchImpl,r
     check(!readMedia&&['readMedia','recall','prune'].every(k=>typeof mediaBridge?.[k]==='function'),'Select one local media source');
     readMedia=(ref,options)=>options?.eventDigest?mediaBridge.readMedia(ref,options):null;
   }
-  check(typeof fetchImpl==='function' && services?.gemini?.model && services?.gemini?.key &&
+  const delegated=assistant!==undefined;
+  if(delegated)check(socketMode&&capacity===1&&services?.gemini===undefined&&
+    assistant?.model==='gemini-4-hydrogen'&&typeof assistant.draft==='function','Choose one private correspondence agent');
+  check(typeof fetchImpl==='function' && (delegated||services?.gemini?.model && services?.gemini?.key) &&
     services?.onebot?.baseUrl && services.onebot.token &&
     (socketMode || (typeof secret==='string' && secret.length>=16)),'Explicit services required');
   check(typeof quiet==='function','Invalid quiet period');
@@ -60,12 +65,15 @@ export function createRuntime({db,selfId,secret,eventSocket,services,fetchImpl,r
   const connected=()=>!socketMode||!!stream?.ready();
   const onebot={baseUrl:services.onebot.baseUrl,token:services.onebot.token};
   const plain=createPorts({...services,onebot},{
-    allowSend:connected,
+    allowSend:()=>connected()&&!quiet({kind:'delivery',at:clock()}),
     now:clock,fetchImpl,resolveImage:ref=>imageFor(db,ref,clock()),resolveSticker:token=>stickerFor(db,token,clock()),
     reportUsage:sample=>{try{meter(db,'gemini',clock(),'usage',sample);}catch{}}
   });
   const fish=services.fish;
-  const ports=measurePorts(db,{...plain,speak:fish?.key&&fish.model&&fish.referenceId?plain.speak:undefined},clock);
+  const ports=measurePorts(db,{...plain,
+    ...(receivePictures?{images:currentImage({onebot,selfId,fetchImpl,clock})}:{}),
+    ...(delegated?{generate:undefined,draft:(task,signal)=>assistant.draft(task,signal)}:{}),
+    speak:fish?.key&&fish.model&&fish.referenceId?plain.speak:undefined},clock);
   const aliases=ownerNames(ownerAliases);
   const owner=property(db,'policy')?.owner;
   const engine=createEngine({db,ports,selfId,clock,quiet:e=>!connected()||quiet(e),readMedia,random,capacity,maxQueue,ownerAliases:aliases});

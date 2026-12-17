@@ -9,10 +9,12 @@ import { decodeReport, MAX_REPORT } from '../../preview/shape.mjs';
 
 const exec=promisify(execFile);
 
-// Two one-byte requests over a private Unix socket. No paths, headers,
+// Fixed one-byte requests over a private Unix socket. No paths, headers,
 // arguments, output from a command or browser credentials cross this boundary.
-export function snapshotBridge({read,publish,clock=Date.now}){
+const modes=['unknown','legacy-paused','legacy-open','paused','checking','active','degraded','limited','blocked','stale'];
+export function snapshotBridge({read,publish,replyState,clock=Date.now}){
   let next=0,updating=false,last;
+  let sample,expires=0;
   function checked(){
     const value=decodeReport(read());
     const body=Buffer.from(JSON.stringify(value));
@@ -25,6 +27,14 @@ export function snapshotBridge({read,publish,clock=Date.now}){
   checked();
   async function respond(action){
     if(action===0)return checked();
+    if(action===2){
+      if(!replyState)return Buffer.of(0);
+      if(!sample||clock()>=expires){
+        expires=clock()+2000;
+        sample=Promise.resolve().then(replyState).then(value=>Math.max(0,modes.indexOf(value)),()=>0);
+      }
+      return Buffer.of(await sample);
+    }
     if(action!==1||!publish)throw new Error('Unknown operation');
     const now=clock();
     if(updating||now<next){
@@ -47,7 +57,7 @@ export function snapshotBridge({read,publish,clock=Date.now}){
     socket.on('error',()=>socket.destroy());
     socket.setTimeout(3000,()=>socket.destroy());
     socket.on('data',chunk=>{
-      if(action!==undefined||chunk.length!==1||chunk[0]>1)return socket.destroy();
+      if(action!==undefined||chunk.length!==1||chunk[0]>2)return socket.destroy();
       action=chunk[0];
     });
     socket.on('end',async()=>{
@@ -59,6 +69,23 @@ export function snapshotBridge({read,publish,clock=Date.now}){
   });
   server.maxConnections=12;
   return server;
+}
+
+export function requestReplyState(socketPath){
+  return new Promise(resolve=>{
+    const client=createConnection(socketPath);
+    const finish=value=>{client.destroy();resolve(value);};
+    let state;
+    client.setTimeout(2200,()=>finish('unknown'));
+    client.on('error',()=>finish('unknown'));
+    client.on('connect',()=>client.end(Buffer.of(2)));
+    client.on('data',chunk=>{
+      if(state!==undefined||chunk.length!==1)return finish('unknown');
+      state=modes[chunk[0]]??'unknown';
+    });
+    client.on('end',()=>finish(state??'unknown'));
+    client.on('close',()=>resolve('unknown'));
+  });
 }
 
 export function requestSnapshot(socketPath,update=false){
@@ -91,16 +118,17 @@ export function requestSnapshot(socketPath,update=false){
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  const {STARDUST_REPORT:report,STARDUST_SOCKET:path,STARDUST_PUBLISH:program}=process.env;
+  const {STARDUST_REPORT:report,STARDUST_SOCKET:path,STARDUST_PUBLISH:program,STARDUST_REPLY_STATUS:status}=process.env;
   process.umask(0o077);
   try{
-    if(!isAbsolute(report)||!isAbsolute(path)||(program&&!isAbsolute(program)))throw new Error();
+    if(!isAbsolute(report)||!isAbsolute(path)||(program&&!isAbsolute(program))||(status&&!isAbsolute(status)))throw new Error();
     const old=lstatSync(path,{throwIfNoEntry:false});
     if(old){
       if(!old.isSocket()||old.uid!==process.getuid())throw new Error();
       unlinkSync(path);
     }
     const bridge=snapshotBridge({read:()=>secureRead(report,MAX_REPORT,true),
+      replyState:status?async()=>(await exec(status,[],{timeout:1500,maxBuffer:64,windowsHide:true})).stdout.trim():undefined,
       publish:program?()=>exec(program,[],{timeout:125_000,maxBuffer:4096,windowsHide:true}):undefined});
     bridge.on('error',()=>{console.error('Snapshot bridge unavailable');process.exitCode=1;});
     bridge.listen(path,()=>chmodSync(path,0o660));
