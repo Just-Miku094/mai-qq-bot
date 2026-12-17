@@ -8,5 +8,6 @@ export const sharedFiles=Object.freeze(Object.fromEntries([
   ...portraits.map(file=>[file,'image/png'])
 ]));
 export const previewFiles=Object.freeze({
-  ...sharedFiles,'index.html':'text/html; charset=utf-8','console.js':'text/javascript; charset=utf-8'
+  ...sharedFiles,'index.html':'text/html; charset=utf-8',
+  'pulse.js':'text/javascript; charset=utf-8','console.js':'text/javascript; charset=utf-8'
 });

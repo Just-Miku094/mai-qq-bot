@@ -528,7 +528,7 @@ test('the appearance controller runs after its rendering helpers in both preview
   const get=await running(t,f);
   const html=(await get('/')).text;
   const external=[...html.matchAll(/<script src="\.\/([^"]+)" defer><\/script>/g)].map(m=>m[1]);
-  assert.deepEqual(external,['scene.js','pour.js','appearance.js','console.js']);
+  assert.deepEqual(external,['scene.js','pour.js','appearance.js','pulse.js','console.js']);
   const offline=renderOffline(readFileSync(f.reportFile));
   let prev=0;
   for(const file of external){

@@ -78,6 +78,9 @@
   const staticMode = Object.hasOwn(window,'STARDUST_SNAPSHOT');
   const remote=!staticMode&&document.documentElement.dataset.remote==='true'&&location.protocol==='https:';
   const canPublish=remote&&document.documentElement.dataset.publish==='true';
+  const pulse=window.StardustPulse;
+  const cooldown=pulse.cooldown(Date.now);
+  let clockTimer,outcome,changes,pendingRead=false;
   if(remote)shown.period='week';
   let site = 'home', data = null, busy=false, motion=true, locked=false, toastTimer;
   const sum = (rows,k) => total(rows,k);
@@ -158,15 +161,51 @@
     tabbar.inert=active;
     if(active)$('#dismissNav').focus({preventScroll:true});
     else if(focus && tablet.matches)(drawerOpener||open).focus({preventScroll:true});
+    if(!active&&pendingRead)queueMicrotask(flushRead);
   }
   function toast(s){
     clearTimeout(toastTimer);
     $('#toast').textContent=s;
     toastTimer=setTimeout(()=>$('#toast').textContent='',3600);
   }
+  function updateClock(){
+    clearTimeout(clockTimer);
+    if(!data||document.hidden||leaving)return;
+    const {age,old,current,next}=pulse.freshness(data.at,Date.now());
+    for(const el of $$('[data-age]')){
+      if(el.textContent!==age)el.textContent=age;
+      el.classList.toggle('older',old);
+    }
+    const issue=outcome?.problem;
+    if(remote){
+      $('#refresh').classList.toggle('attention',!!issue||old);
+      const title=(issue?outcome.title+' · ':'')+'更新快照 · '+age;
+      $('#refresh').title=title;
+      $('#refresh').setAttribute('aria-label',title);
+    }
+    if(site==='home'&&$('[data-period=latest]')){
+      const latest=$('[data-period=latest]');
+      if(latest.textContent!==(current?'今天':'快照日')){
+        latest.textContent=current?'今天':'快照日';
+        $('[data-period=previous]').textContent=current?'昨天':'前一天';
+        updateSummary();
+      }
+    }
+    const publish=$('[data-sync]',modal);
+    const left=cooldown.left();
+    if(modal.open&&publish){
+      publish.disabled=left>0||busy;
+      const hint=$('small',publish);
+      const label=left?'约 '+left+' 秒后可再更新':'重新汇总并核对，每分钟可更新一次';
+      if(hint.textContent!==label)hint.textContent=label;
+    }
+    const delay=modal.open&&publish&&left?1000:next;
+    clockTimer=setTimeout(updateClock,Math.max(100,delay+20));
+  }
   function setTop(){
     const at=captured();
-    $('#stamp').innerHTML=icon('calendar',16)+'<span><span class="stamp-label">快照</span> '+text(at.replace(/^\d{4}\./,''))+'</span>';
+    $('#stamp').innerHTML=icon('calendar',16)+'<span><span class="stamp-label">快照</span> '+text(at.replace(/^\d{4}\./,''))+'</span>'+
+      (remote?'<span data-age></span>':'');
     $('#stamp').dateTime=new Date(data.at).toISOString();
     $('#stamp').title='数据截至 '+at+'（北京时间）';
     $('#stamp').setAttribute('aria-label',$('#stamp').title);
@@ -235,6 +274,8 @@
   }
   function block(label,button=false,title='暂时无法打开快照'){
     locked=true;data=null;site='home';
+    clearTimeout(clockTimer);
+    changes=outcome=null;
     clearTimeout(toastTimer);
     $('#toast').textContent='';
     drawer(false);
@@ -282,12 +323,15 @@
     }
     if(!staticMode&&!access)try{ access=sessionStorage.getItem('stardust-preview')||''; }catch{}
   }
-  async function load(update=false){
-    if(busy)return;
+  async function load(update=false,quiet=false){
+    if(busy||leaving)return;
     update=canPublish&&update===true;
+    if(update&&cooldown.left())return refreshOptions();
     busy=true;
+    pendingRead=false;
     const oldAt=data?.at;
-    const oldCount=data?.totals.events;
+    const started=Date.now();
+    const before=data?.totals;
     const retry=!!$('[data-retry]');
     let cancelled=false,timedOut=false,delayed;
     $('#refresh').disabled=true;
@@ -302,7 +346,7 @@
         if(!data)waiting();
         cancelRead=()=>{cancelled=true;controller.abort();};
         delayed=setTimeout(()=>{
-          if(update)return;
+          if(update||quiet)return;
           if(data)toast('仍在等待读取，当前数据截至 '+captured());
           else{
             const hint=$('.pending [role=status]');
@@ -317,33 +361,61 @@
             headers:update?{'X-Stardust-Intent':'console'}:access?{'x-stardust-preview':access}:{},cache:'no-store',
             credentials:remote?'same-origin':'omit',mode:'same-origin',redirect:'error',signal:controller.signal});
           if(response.status===401||response.status===403)throw new Error('denied');
-          if(response.status===429)throw new Error('busy');
+          if(response.status===429){
+            if(update)cooldown.start(response.headers.get('Retry-After'));
+            throw new Error('busy');
+          }
           if(response.status===503)throw new Error('unavailable');
           if(!response.ok)throw new Error('offline');
+          const wait=response.headers.get('X-Stardust-Wait');
+          if(canPublish&&wait!=null){
+            if(Number(wait)>0)cooldown.start(wait);
+          }else if(update){
+            const seconds=60-Math.floor((Date.now()-started)/1000);
+            if(seconds>0)cooldown.start(seconds);
+          }
           payload=await response.json();
         }finally{clearTimeout(timer);}
       }
+      if(leaving)return;
       const next=validate(payload);
       if(data&&(next.at<oldAt||next.format<data.format||next.demo!==data.demo))throw new Error('stale');
       if(data&&oldAt===next.at){
         if(JSON.stringify(data)!==JSON.stringify(next))throw new Error('stale');
-        toast('暂无新快照，数据截至 '+captured());
+        if(remote&&(!quiet||outcome?.problem)){
+          outcome={title:'已是最近发布的快照',body:'主机上还没有更新的统计。'};
+        }
+        if(!quiet)toast('暂无新快照，数据截至 '+captured());
         return;
       }
-      if(remote&&leaving)return;
+      // A room number belongs to one ranking only. Never replace the page
+      // under a detail sheet with a different ranking.
+      if(remote&&oldAt!=null&&detailOpen()){
+        pendingRead=true;
+        if(update)channel?.postMessage('published');
+        return;
+      }
       if(!data)site=remote?historyPage():'home';
       data=next;
       locked=false;
       for(const e of $$('[data-page],#finder,#more'))e.disabled=false;
       tabbar.hidden=false;
-      if(oldAt!==data.at)shown.offset=0;
+      if(oldAt==null)shown.offset=0;
+      const y=window.scrollY;
       setTop();render();
+      if(oldAt!=null)window.scrollTo({top:y,behavior:'instant'});
       if(retry)$('#pageTitle').focus({preventScroll:true});
       if(oldAt!=null){
-        const diff=data.totals.events-oldCount;
+        const diff=data.totals.events-before.events;
+        if(remote){
+          changes={from:oldAt,to:data.at,rows:pulse.difference(before,data.totals)};
+          outcome={title:update?'主机已发布新快照':'已载入新快照',body:''};
+          if(update)channel?.postMessage('published');
+        }
         toast('已更新至 '+captured()+(diff>0?'，新增 '+fmt(diff)+' 条消息记录':diff<0?'，消息记录减少 '+fmt(-diff)+' 条':'，消息记录数未变'));
       }
     } catch(err){
+      if(leaving)return;
       if(err.message==='denied'){
         if(remote)return leave();
         access='';
@@ -351,8 +423,14 @@
         block('预览凭据已失效或缺失。请从安全入口重新打开星尘。');
       }else if(err.message==='unsafe')block('连接状态不符合只读预览条件，请检查预览文件。');
       else if(staticMode)block('这份离线快照无法读取，请重新导出。');
-      else if(err.message==='busy')toast('主机正在更新或刚完成更新，请稍后读取已有快照。每分钟可更新一次。');
-      else if(data)toast((err.message==='stale'?'快照版本不符':timedOut?'主机响应超时':'暂时无法刷新')+'，仍显示 '+captured()+' 的数据');
+      else if(data){
+        const limited=err.message==='busy';
+        const title=limited?'主机正在更新或刚完成更新':err.message==='stale'?'快照版本不符':
+          timedOut?'主机响应超时':err.message==='invalid'?'快照字段不完整，暂时无法刷新':'暂时无法刷新';
+        if(remote)outcome={title,problem:true,body:limited?'可以先读取已有快照，稍后再更新。':
+          update?'未确认更新结果。请先读取已有快照，避免重复更新。':'已保留原来的数据，请检查网络后重新读取。'};
+        if(!quiet)toast(limited?'主机正在更新或刚完成更新，请稍后读取已有快照。每分钟可更新一次。':title+'，仍显示 '+captured()+' 的数据');
+      }
       else{
         const reason=cancelled?'可以随时重新读取，主机数据保持不变。':
           timedOut?'等候主机响应超时。请确认连接正常后重试。':
@@ -371,6 +449,8 @@
       $('#refresh').classList.remove('spin');
       $('.syncing')?.remove();
       body.setAttribute('aria-busy','false');
+      updateClock();
+      flushRead();
     }
   }
 
@@ -420,7 +500,63 @@
     const ticks=Array.from({length:5},(_,i)=>axis(cap-step*i));
     const tick=ticks.map((v,i)=>'<div class="guide" style="top:'+i*25+'%"><span>'+v+'</span></div>').join('');
     return panel(head(heading,controls)+'<div class="series">'+keys+'</div><div class="chart-pad"><div class="plot" role="group" aria-label="'+heading+'" style="--gutter:'+Math.max(28,...ticks.map(v=>v.length*8+10))+'px">'+
-      tick+'<svg class="line-chart" aria-hidden="true" viewBox="0 0 1000 200" preserveAspectRatio="none">'+lines+'</svg>'+tiles+'</div></div>','trend');
+      tick+'<svg class="line-chart" aria-hidden="true" viewBox="0 0 1000 200" preserveAspectRatio="none">'+lines+'</svg>'+tiles+'</div></div>'+
+      '<button type="button" class="day-open" data-daily="'+(weekly().length-1)+'"><span>'+dayPreview(weekly().at(-1))+
+      '</span><b>逐日明细'+icon('chevron',14)+'</b></button>','trend');
+  }
+
+  function dayPreview(d){
+    const metric=site==='voice'?'发出语音 '+fmt(d.voice):site==='rooms'?'收发图片 '+fmt(d.images):
+      '收发合计 '+fmt(d.inbound+d.outbound);
+    return '<time>'+md(d.date)+'</time> '+metric;
+  }
+  function pointDay(sample){
+    const button=$('[data-daily]');
+    if(!button)return;
+    const days=weekly();
+    const index=sample?days.length-Math.min(shown.day,days.length)+Number(sample.dataset.sample):days.length-1;
+    if(!days[index]||button.dataset.daily===String(index))return;
+    button.dataset.daily=index;
+    $('span',button).innerHTML=dayPreview(days[index]);
+  }
+  function dayDetails(index){
+    const days=weekly(),d=days[index];
+    const visible=d.inbound+d.outbound;
+    const net=pulse.comparison(days,index);
+    const note=index===days.length-1?'当天统计截至 '+captured().slice(-8)+'。':
+      net===null?'这是近七天中最早的一天。':net===0?'收发总量与前一天持平。':
+      '比 '+md(days[index-1].date)+(net>0?' 多 ':' 少 ')+fmt(Math.abs(net))+' 条。';
+    const entries=[['收到消息',d.inbound,'message','blue'],['发出消息',d.outbound,'arrow','teal'],
+      ['收发图片',d.images,'photo','violet'],['发出语音',d.voice,'mic','coral']];
+    return '<h3>'+text(cnDate(d.date))+' · 周'+pulse.dayOfWeek(d.date)+'</h3>'+
+      '<div class="day-total"><strong>'+fmt(visible)+'</strong> 条可见消息</div><p>'+note+'</p>'+
+      '<dl class="daily-grid">'+entries.map(([key,v,glyph,color])=>'<div class="'+color+'"><dt>'+icon(glyph,16)+key+'</dt><dd>'+fmt(v)+'</dd></div>').join('')+'</dl>'+
+      '<p class="voice-share">'+icon('voice',16)+(d.outbound?'语音占发出消息的 '+pct(d.voice,d.outbound):'当天没有发出消息')+'</p>';
+  }
+  function openDay(index){
+    const days=weekly();
+    if(!days[index])return;
+    const strip=days.map((item,i)=>'<button type="button" data-date="'+i+'" aria-label="'+text(cnDate(item.date))+' 周'+pulse.dayOfWeek(item.date)+
+      '" aria-pressed="'+(i===index)+'"><small>'+pulse.dayOfWeek(item.date)+'</small><b>'+text(item.date.slice(-2))+'</b></button>').join('');
+    buildDialog('<section class="daily-sheet"><h2>逐日明细</h2>'+
+      '<p class="caption">北京时间 · '+md(days[0].date)+' – '+md(days.at(-1).date)+'</p>'+
+      '<div class="day-strip" role="group" aria-label="选择统计日期">'+strip+'</div>'+
+      '<div class="daily-values" aria-live="polite" aria-atomic="true">'+dayDetails(index)+'</div></section>','逐日明细');
+  }
+  function selectDate(button){
+    const index=Number(button.dataset.date);
+    const values=$('.daily-values',modal);
+    if(!values||!weekly()[index]||button.getAttribute('aria-pressed')==='true')return;
+    for(const day of $$('[data-date]',modal))day.setAttribute('aria-pressed',day===button);
+    values.innerHTML=dayDetails(index);
+    const samples=$$('.sample',body);
+    const sample=samples[index-(weekly().length-samples.length)];
+    if(sample){
+      clearSample(sample);
+      sample.setAttribute('aria-pressed',true);
+    }
+    if(regular())values.animate?.([{opacity:.5,transform:'translateY(4px)'},{opacity:1,transform:'none'}],
+      {duration:230,easing:'cubic-bezier(.18,.74,.23,1)'});
   }
 
   function ring(entries,title) {
@@ -445,21 +581,35 @@
     desk:'书桌前',sleep:'睡觉',rest:'休息',walk:'散步',cook:'做饭',dinner:'吃饭',study:'学习',balcony:'阳台上',
     read:'阅读',bath:'洗澡',game:'玩游戏',music:'听音乐',window:'窗边',sofa:'沙发上',outside:'外出',other:'日常活动'
   };
-  function scenic(cabin=false){
+  function summary(){
     const days=weekly();
+    if(!days.length)return '快照中还没有近期消息。';
+    if(shown.period==='all')return '累计归档 '+n(data.totals.events)+' 条消息，涵盖 '+n(data.totals.rooms)+' 个会话。';
+    const rows=pulse.range(days,shown.period);
+    const {current}=pulse.freshness(data.at,Date.now());
+    const label=shown.period==='week'?'近 '+rows.length+' 天':shown.period==='previous'?
+      (current?'昨天':'前一天'):(current?'今天':'快照日');
+    return label+'收到 '+n(sum(rows,'inbound'))+' 条消息，发出 '+n(sum(rows,'outbound'))+' 条。';
+  }
+  function updateSummary(){
+    const copy=$('.portal-hero .hero-copy p');
+    if(copy)copy.innerHTML=summary();
+  }
+  function scenic(cabin=false){
     const mood=shown.time;
     const illustrated=document.documentElement.dataset.illustrations==='true';
     const html='<div class="panorama" aria-hidden="true">'+(illustrated?window.drawStardustCoast(cabin ? mood : 'daylight'):'')+'</div>';
     const c=data.cabin;
     const sub=cabin
       ? c? (c.paused?'小屋已暂停':'活动记录 · '+(Object.hasOwn(labels,c.activity)?labels[c.activity]:'日常活动'))+'<br>'+text(when(c.at,'Asia/Tokyo'))+'（日本时间）':'快照中没有小屋活动数据'
-      : days.length?'近 '+days.length+' 天收到 '+n(sum(days,'inbound'))+' 条消息，发出 '+n(sum(days,'outbound'))+' 条。':'快照中还没有近期消息。';
+      : summary();
     const toggle=tabs('海景配色',[['morning','晴空'],['evening','暮色'],['night','星夜']].map(([k,t])=>pill(t,k===mood,'data-light="'+k+'"')));
     const sync=remote?'<button class="primary" type="button" data-refresh-options>'+icon('refresh',17)+'更新快照</button>':'';
     return '<section class="hero'+(cabin?' cabin-view '+mood:' portal-hero')+'">'+html+'<div class="hero-copy">'+
       '<span class="eyebrow"><span></span>'+(cabin?'ENOSHIMA · JAPAN':
         '<b class="hero-brand">STARDUST / QQ BOT</b><time class="hero-stamp" datetime="'+new Date(data.at).toISOString()+
-        '" title="北京时间">'+(staticMode?'离线快照':'只读快照')+' · '+text(captured().replace(/^\d{4}\./,''))+'</time>')+'</span>'+
+        '" title="北京时间">'+(staticMode?'离线快照':'只读快照')+' · '+text(captured().replace(/^\d{4}\./,''))+
+        (remote?' <span data-age></span>':'')+'</time>')+'</span>'+
       '<h2>'+(cabin?'江之岛，神奈川':'QQ Bot 控制台')+star+'</h2><p>'+sub+'</p>'+
       (cabin?toggle:'<div class="hero-actions">'+sync+'<button class="'+(remote?'secondary':'primary')+'" type="button" data-page="rooms">'+icon('rooms',17)+'查看会话</button>'+
         '<button class="secondary" type="button" data-page="memory">'+icon('memory',17)+'记忆与关系</button>'+
@@ -495,7 +645,7 @@
       ['记忆条目',t.notes,'含 '+fmt(data.notes.impression)+' 条人物印象','memory','coral','memory']
     ]);
     const days=weekly(),i=days.length-(shown.period==='previous'?2:1);
-    const rows=shown.period==='week'?days:[days[i]];
+    const rows=pulse.range(days,shown.period);
     const received=sum(rows,'inbound'),sent=sum(rows,'outbound'),images=sum(rows,'images'),voice=sum(rows,'voice');
     const share=(v,base,label)=>base?'占'+label+' '+pct(v,base):'暂无'+label;
     return stats([
@@ -513,7 +663,7 @@
     return icon('calendar',17)+text(label);
   }
   function overview(){
-    const current=weekly().at(-1)?.date===when(Date.now()).slice(0,10).replaceAll('.','-');
+    const current=pulse.freshness(data.at,Date.now()).current;
     const periods=[['all','累计'],['week','近 7 天'],['previous',current?'昨天':'前一天'],['latest',current?'今天':'快照日']];
     const buttons=periods.map(([mode,label])=>pill(label,shown.period===mode,'data-period="'+mode+'"')).join('');
     return '<section class="overview" aria-label="数据速览"><div class="period-head"><h2>'+periodCaption()+'</h2>'+
@@ -528,6 +678,7 @@
     for(const item of options)item.setAttribute('aria-pressed',item===button);
     $('.period-head h2').innerHTML=periodCaption();
     $('.highlights').innerHTML=highlights();
+    updateSummary();
     if(regular())$$('.highlights .stat').forEach((card,i)=>card.animate?.([
       {opacity:.62,transform:'translateY(7px) scale(.984)'},{opacity:1,transform:'none'}
     ],{duration:300,delay:i*28,easing:'cubic-bezier(.16,.82,.19,1)',fill:'backwards'}));
@@ -706,6 +857,7 @@
     activePage();
     body.dataset.current=site;
     body.innerHTML=views[site]();
+    updateClock();
   }
   function refreshPart(selector,content,focusSelector){
     const section=$(selector,body);
@@ -728,32 +880,97 @@
   }
   function clearSample(except){
     for(const sample of $$('.sample[aria-pressed=true]'))if(sample!==except)sample.setAttribute('aria-pressed',false);
+    pointDay(except);
   }
   function buildDialog(content,label='会话详情'){
     window.StardustPour?.cancel();
     modal.innerHTML='<button type="button" class="icon-btn close" aria-label="关闭" data-close>'+icon('close')+'</button>'+content;
+    if($('.daily-sheet,.refresh-box',modal))attachGrip();
     modal.setAttribute('aria-label',label);
     modal.showModal();
+    modal.scrollTop=0;
+  }
+  function attachGrip(){
+    const grip=document.createElement('div');
+    grip.className='sheet-grip';
+    grip.setAttribute('aria-hidden','true');
+    modal.prepend(grip);
+    let drag;
+    const reset=()=>{drag=null;modal.style.removeProperty('translate');};
+    modal.addEventListener('close',reset,{once:true});
+    grip.onpointerdown=e=>{
+      if(!e.isPrimary||e.button!==0||drag)return;
+      drag={id:e.pointerId,start:e.clientY,time:performance.now(),dy:0};
+      grip.setPointerCapture(e.pointerId);
+    };
+    grip.onpointermove=e=>{
+      if(drag?.id!==e.pointerId)return;
+      drag.dy=Math.max(0,e.clientY-drag.start);
+      modal.style.translate='0 '+drag.dy+'px';
+    };
+    grip.onpointercancel=grip.onlostpointercapture=reset;
+    grip.onpointerup=e=>{
+      if(drag?.id!==e.pointerId)return;
+      const {dy,time}=drag;
+      const dismiss=dy>68||(dy>26&&performance.now()-time<185);
+      reset();
+      const finish=()=>{if(dismiss&&grip.isConnected&&modal.open)modal.close();};
+      if(!regular()||!modal.animate||dy<2)return finish();
+      const end=dismiss?modal.offsetHeight:0;
+      modal.animate([{translate:'0 '+dy+'px'},{translate:'0 '+end+'px'}],
+        {duration:dismiss?145:225,easing:dismiss?'ease-in':'cubic-bezier(.17,.76,.22,1)'}).finished.then(finish,()=>{});
+    };
+  }
+  function receipt(){
+    if(!outcome)return '';
+    const state=outcome.problem?'coral':'teal';
+    const status='<div class="sync-state '+state+'">'+icon(outcome.problem?'info':'check',17)+
+      '<strong>'+text(outcome.title)+'</strong></div>';
+    const hint=outcome.body?'<p>'+text(outcome.body)+'</p>':'';
+    let delta='';
+    if(changes){
+      const format=at=>when(at).slice(5);
+      const at=changes.to-changes.from<60_000?x=>when(x,'Asia/Shanghai',true).slice(5):format;
+      delta='<div class="net-caption">最近两次载入的净变化</div>'+
+        '<div class="net-time">'+text(at(changes.from))+' '+icon('arrow',13)+' '+text(at(changes.to))+'</div>'+
+        '<dl class="net-grid">'+changes.rows.map(([label,value])=>'<div><dt>'+label+'</dt><dd>'+
+        (value>0?'+':'')+fmt(value)+'</dd></div>').join('')+'</dl>';
+    }
+    return '<section class="receipt" aria-label="最近一次更新结果">'+status+hint+delta+'</section>';
   }
   function refreshOptions(){
     if(busy){toast('正在获取数据，请稍候。');return;}
     if(!data||!canPublish)return load();
-    const minutes=Math.floor((Date.now()-data.at)/60000);
-    const age=minutes<0?'北京时间':minutes<1?'刚刚':minutes<60?minutes+' 分钟前':
-      minutes<1440?Math.floor(minutes/60)+' 小时前':Math.floor(minutes/1440)+' 天前';
     drawer(false);
-    buildDialog('<div class="refresh-box"><span class="large-icon blue">'+icon('refresh',24)+'</span>'+
-      '<h2>更新快照</h2><p class="caption">'+text(captured())+' · '+age+'</p>'+
+    buildDialog('<div class="refresh-box"><h2>更新快照</h2>'+
+      '<p class="caption">北京 '+text(captured())+' <span data-age></span></p>'+receipt()+
       '<div class="sync-list"><button type="button" data-sync>'+icon('cloud',23)+
       '<span><strong>从主机更新</strong><small>重新汇总并核对，每分钟可更新一次</small></span>'+icon('chevron',17)+'</button>'+
       '<button type="button" data-read>'+icon('data',22)+'<span><strong>读取已有快照</strong><small>仅载入主机最近发布的统计</small></span>'+icon('chevron',17)+'</button></div>'+
       '<p class="caption">两种方式都不会修改旧版数据或发送消息。</p></div>','更新快照');
+    updateClock();
+  }
+  function detailOpen(){
+    return modal.open||$('#appearanceDialog')?.open||document.body.classList.contains('drawer');
+  }
+  function flushRead(){
+    if(!remote||!pendingRead||busy||!data||leaving||document.hidden||detailOpen())return;
+    load(false,true);
+  }
+  function published(){
+    if(!data||leaving)return;
+    pendingRead=true;
+    flushRead();
   }
   let leaving=false,channel;
   function leave(){
     if(leaving)return;
     leaving=true;
     cancelRead?.();
+    clearTimeout(clockTimer);
+    clearTimeout(toastTimer);
+    changes=outcome=null;
+    $('#toast').replaceChildren();
     ++routeId;
     data=null;
     document.documentElement.classList.add('covered');
@@ -842,9 +1059,45 @@
       anim.finished.then(()=>old.remove()).catch(()=>old.remove());
     } else old.remove();
   }
+  // Track only an intentional horizontal gesture. Vertical movement belongs
+  // to the browser, including when the first touch is on a chart point.
+  let swipe,swipeEnd=0;
+  body.addEventListener('pointerdown',event=>{
+    swipe=null;
+    const plot=event.target.closest('.plot');
+    if(!plot||!event.isPrimary||event.button!==0)return;
+    swipeEnd=0;
+    swipe={id:event.pointerId,plot,x:event.clientX,y:event.clientY,active:false};
+  });
+  body.addEventListener('pointermove',event=>{
+    if(!swipe||event.pointerId!==swipe.id||!swipe.plot.isConnected)return;
+    const {plot,x,y}=swipe;
+    if(!swipe.active){
+      const dx=Math.abs(event.clientX-x),dy=Math.abs(event.clientY-y);
+      if(Math.max(dx,dy)<7)return;
+      if(dx<=dy){swipe=null;return;}
+      swipe.active=true;
+      plot.setPointerCapture?.(event.pointerId);
+    }
+    const rect=plot.getBoundingClientRect();
+    const samples=$$('.sample',plot);
+    const i=Math.round(Math.max(0,Math.min(1,(event.clientX-rect.left)/rect.width))*(samples.length-1));
+    const sample=samples[i];
+    if(!sample||sample.getAttribute('aria-pressed')==='true')return;
+    clearSample(sample);
+    sample.setAttribute('aria-pressed',true);
+  });
+  for(const event of ['pointerup','pointercancel'])document.addEventListener(event,e=>{
+    if(e.pointerId!==swipe?.id)return;
+    if(swipe.active)swipeEnd=performance.now()+380;
+    swipe=null;
+  });
   document.addEventListener('click',e=>{
     const b=e.target.closest('button');
-    if(!b || !b.hasAttribute('data-sample'))clearSample();
+    if(b&&Object.hasOwn(b.dataset,'daily')&&data)return openDay(Number(b.dataset.daily));
+    if(b&&Object.hasOwn(b.dataset,'date')&&data)return selectDate(b);
+    if(e.detail&&swipeEnd>performance.now()&&e.target.closest('.plot'))return;
+    if(!modal.open&&(!b||!b.hasAttribute('data-sample')))clearSample();
     if(!b){
       if(e.target.id==='veil')drawer(false,true);
       if(e.target===modal){
@@ -878,7 +1131,7 @@
     if(d.days&&shown.day!==Number(d.days)){shown.day=Number(d.days);updateGraph('[data-days="'+d.days+'"]');}
     if(d.sample!=null){
       const active=b.getAttribute('aria-pressed')==='true';
-      clearSample(b);
+      clearSample(active?null:b);
       b.setAttribute('aria-pressed',!active);
       if(active)b.blur();
     }
@@ -919,6 +1172,12 @@
       if(document.body.classList.contains('drawer'))drawer(false,true);
       clearSample();
       if(event.target.hasAttribute?.('data-sample'))event.target.blur();
+    }else if(event.target.hasAttribute?.('data-date') && ['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){
+      event.preventDefault();
+      const options=$$('[data-date]',modal);
+      const next=event.key==='Home'?options[0]:event.key==='End'?options.at(-1):
+        options[(options.indexOf(event.target)+(event.key==='ArrowLeft'?-1:1)+options.length)%options.length];
+      next.focus();selectDate(next);
     }else if(event.target.hasAttribute?.('data-period') && ['ArrowLeft','ArrowRight'].includes(event.key)){
       event.preventDefault();
       const options=$$('[data-period]');
@@ -927,8 +1186,10 @@
     }else if(event.target.hasAttribute?.('data-sample') && ['ArrowLeft','ArrowRight'].includes(event.key)){
       event.preventDefault();
       const buttons=$$('.sample');
-      clearSample();
-      buttons[(buttons.indexOf(event.target)+(event.key==='ArrowLeft'?-1:1)+buttons.length)%buttons.length].focus();
+      const next=buttons[(buttons.indexOf(event.target)+(event.key==='ArrowLeft'?-1:1)+buttons.length)%buttons.length];
+      clearSample(next);
+      next.focus();
+      next.setAttribute('aria-pressed',true);
     }
   });
   for(const e of ['pointerover','focusin'])body.addEventListener(e,event=>{
@@ -952,12 +1213,21 @@
   if(remote){
     try{
       channel=new BroadcastChannel('stardust-session');
-      channel.onmessage=e=>{if(e.data==='logout')leave();};
+      channel.onmessage=e=>{
+        if(e.data==='logout')leave();
+        if(e.data==='published')published();
+      };
     }catch{}
     addEventListener('pagehide',()=>{document.documentElement.classList.add('covered');});
     addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
+    addEventListener('online',published);
+    document.addEventListener('close',flushRead,true);
     document.addEventListener('visibilitychange',async()=>{
-      if(document.hidden||leaving)return;
+      if(document.hidden||leaving||!data)return;
+      if(!detailOpen()&&!busy)return published();
+      // Check the session immediately but wait for the open sheet to close
+      // before replacing the data it describes.
+      pendingRead=true;
       try{
         const res=await fetch('/session',{method:'HEAD',mode:'same-origin',credentials:'same-origin',
           cache:'no-store',redirect:'error',signal:AbortSignal.timeout(9000)});
@@ -965,6 +1235,7 @@
       }catch{}
     });
   }
+  document.addEventListener('visibilitychange',updateClock);
   try{history.scrollRestoration='manual';}catch{}
   addEventListener('popstate',event=>{
     if($('#appearanceDialog')?.open)$('#appearanceDialog').close();

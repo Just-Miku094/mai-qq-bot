@@ -483,3 +483,85 @@ body:has(#appearanceDialog.peek[open]) #bottom{visibility:hidden}
 @media(forced-colors:active){
   :root[data-solid=false] :is(#page .panel,#rail,#bottom,dialog,#page .portal-hero){background:Canvas;backdrop-filter:none}
 }
+
+/* The timestamp remains readable when the page is left open overnight. */
+[data-age]{display:inline-flex;align-items:center;padding:2px 8px;border-radius:12px;font-weight:640;
+  font-size:11px;line-height:1.55;color:var(--blue);background:var(--tint);white-space:nowrap;letter-spacing:0}
+[data-age].older{color:var(--ink);background:color-mix(in srgb,#ffbd4f 26%,var(--pane))}
+.hero-stamp [data-age]{margin-left:3px}
+#head #refresh{position:relative}
+#refresh.attention::after{content:"";width:7px;height:7px;position:absolute;top:2px;right:2px;
+  background:#e79530;border:1.5px solid var(--paper);border-radius:50%}
+.receipt{margin-top:16px;padding:14px 16px;border-radius:18px;background:var(--pane);border:1px solid var(--edge)}
+.sync-state,.net-time{display:flex;align-items:center;gap:6px}
+.sync-state{color:var(--accent);font-size:14px}
+.refresh-box .receipt p,.net-caption,.net-time,.net-grid dt{font-size:12px;line-height:1.5;color:var(--muted)}
+.net-caption{margin-top:12px}
+.net-time{margin-top:3px;font-variant-numeric:tabular-nums;flex-wrap:wrap}
+.net-grid,.daily-grid{display:grid;margin:0;font-variant-numeric:tabular-nums}
+.net-grid{grid-template-columns:repeat(3,1fr);margin-top:10px;gap:6px}
+.net-grid dd,.daily-grid dd{margin:2px 0 0;color:var(--ink);font-size:20px;line-height:1.3;font-weight:680;overflow-wrap:anywhere}
+.receipt+.sync-list{margin-top:12px}
+.refresh-box [data-sync]:disabled{background:var(--soft);color:var(--sub);opacity:1;box-shadow:none;cursor:default}
+.refresh-box .caption{font-variant-numeric:tabular-nums}
+.refresh-box h2,.daily-sheet h2{padding-right:28px;margin:0}
+.refresh-box [data-sync] small{font-variant-numeric:tabular-nums}
+
+/* The chart can be inspected with a touch, keyboard or pointer. */
+.plot,.sample{touch-action:pan-y pinch-zoom;user-select:none;-webkit-user-select:none}
+.sample[aria-pressed=true] .tick{color:var(--blue);font-weight:700}
+.day-open,.day-open span,.day-open b,.daily-grid dt,.voice-share{display:flex;align-items:center;gap:7px}
+.day-open{margin-top:11px;min-height:40px;justify-content:space-between;flex-wrap:wrap;
+  color:var(--sub);font-size:12px;border-radius:14px;padding:8px 13px;background:var(--soft);width:100%;font-variant-numeric:tabular-nums}
+.day-open b{font-weight:650;gap:2px;color:var(--blue);margin-left:auto}
+.day-open time{color:var(--ink);font-weight:650}
+.day-open span{flex-wrap:wrap;gap:6px}
+.day-strip{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;padding:4px;border-radius:17px;
+  border:1px solid var(--edge);background:var(--soft);margin:17px 0}
+.day-strip button{display:grid;place-items:center;gap:4px;border-radius:13px;min-height:53px;padding:6px 0;color:var(--sub);
+  font-size:14px;font-variant-numeric:tabular-nums;transition:color .18s,background-color .22s,box-shadow .22s,scale .24s var(--spring)}
+.day-strip small{font-size:11px;font-weight:500}
+.day-strip [aria-pressed=true]{background:var(--button);color:white;box-shadow:var(--shadow)}
+.daily-sheet .caption{margin:5px 0}
+.daily-values h3{margin:0 0 3px;color:var(--blue);font-size:14px}
+.day-total{font-size:14px;color:var(--sub)}
+.day-total strong{font-size:32px;color:var(--ink);letter-spacing:-.02em;line-height:1.36;margin-right:4px;overflow-wrap:anywhere}
+.daily-values p{margin:3px 0 0;font-size:13px;line-height:1.6;color:var(--muted)}
+.daily-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:15px 0}
+.daily-grid div{border-radius:16px;border:1px solid var(--edge);padding:12px 15px;background:var(--pane)}
+.daily-grid dt{font-size:12px;color:var(--sub)}
+.daily-grid dt .i{color:var(--accent)}
+.daily-grid dd{font-size:22px;margin-top:5px}
+.daily-values .voice-share{color:var(--blue);font-weight:580}
+.sheet-grip{display:none}
+#dialog{overscroll-behavior:contain}
+body:has(#dialog[open]) .sample .tooltip{visibility:hidden;opacity:0}
+@media(hover:hover){
+  .day-open:hover,.day-strip button[aria-pressed=false]:hover{background:var(--tint);color:var(--blue)}
+}
+@media(max-width:550px){
+  #dialog:has(.daily-sheet){width:min(100%,490px);margin:auto auto 0;border-radius:26px 26px 0 0;
+    padding:24px 20px calc(24px + env(safe-area-inset-bottom));border-bottom:0}
+  #dialog:has(.sheet-grip){max-width:100%;padding-top:31px;animation-name:sheet-enter;animation-duration:.34s}
+  .sheet-grip{display:grid;place-items:center;position:absolute;top:0;inset-inline:18%;height:32px;
+    cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+  .sheet-grip:active{cursor:grabbing}
+  .sheet-grip:before{content:"";width:40px;height:4px;border-radius:6px;background:var(--muted);opacity:.42}
+  @keyframes sheet-enter{from{opacity:.52;transform:translateY(34px) scale(.985)}to{opacity:1;transform:none}}
+  .day-open{min-height:44px}
+  .refresh-box .sync-list{margin-bottom:10px}
+}
+@media(max-width:355px){
+  #dialog:has(.daily-sheet,.refresh-box){padding-inline:14px}
+  .day-open{gap:3px;padding-inline:9px;font-size:11px}
+  .day-strip{gap:1px}
+  .day-strip button{font-size:13px}
+  .daily-grid div{padding:10px}
+  .receipt{padding:12px}
+  .net-grid dt,.net-time{font-size:11px}
+  .hero-stamp [data-age]{padding-inline:5px;font-size:10px}
+}
+@media(forced-colors:active){.day-strip [aria-pressed=true]{outline:2px solid Highlight}}
+@media(prefers-reduced-motion:reduce){#dialog:has(.sheet-grip){animation:none}}
+.still #dialog:has(.sheet-grip){animation:none}
+@media print{.day-open,[data-age]{display:none}}

@@ -183,6 +183,51 @@ test('snapshot publication is explicit, has no parameters and cannot race anothe
   assert.equal((await first).status,401);
   assert.equal(actions,1);
 });
+test('a published snapshot shares the actual remaining wait across devices without extending it on reads',async t=>{
+  const report=await fixture(t);
+  let now=1000,writes=0;
+  const web=await serve(t,remoteHandler({origin,verifier:credentials.verifier,clock:()=>now,canPublish:true,
+    snapshot:async update=>{
+      if(update){writes++;now+=6500;}
+      return Buffer.from(JSON.stringify(report));
+    }}));
+  const first=(await login(web)).headers['set-cookie'][0].split(';')[0];
+  const second=(await login(web)).headers['set-cookie'][0].split(';')[0];
+  const publish=cookie=>web('/api/snapshot',{method:'POST',headers:{...intent,cookie}});
+  const read=cookie=>web('/api/overview',{headers:{cookie}});
+  assert.equal((await read(first)).headers['x-stardust-wait'],'0');
+  assert.equal((await publish(first)).headers['x-stardust-wait'],'54');
+  now+=20_000;
+  assert.equal((await read(second)).headers['x-stardust-wait'],'34');
+  const blocked=await publish(second);
+  assert.equal(blocked.status,429);
+  assert.equal(blocked.headers['retry-after'],'34');
+  assert.equal(blocked.text,'');
+  assert.equal((await web('/api/overview')).headers['x-stardust-wait'],undefined);
+  assert.equal(writes,1);
+  now+=33_500;
+  assert.equal((await read(second)).headers['x-stardust-wait'],'0');
+  assert.equal((await publish(second)).status,200);
+  assert.equal(writes,2);
+});
+test('the web process respects an existing bridge cooldown after restart',async t=>{
+  const report=await fixture(t);
+  let now=1000,attempts=0;
+  const web=await serve(t,remoteHandler({origin,verifier:credentials.verifier,clock:()=>now,canPublish:true,
+    snapshot:async update=>{
+      if(update&&++attempts===1)throw Object.assign(new Error('Busy'),{code:'BUSY',seconds:9});
+      return Buffer.from(JSON.stringify(report));
+    }}));
+  const cookie=(await login(web)).headers['set-cookie'][0].split(';')[0];
+  const publish=()=>web('/api/snapshot',{method:'POST',headers:{...intent,cookie}});
+  assert.equal((await publish()).headers['retry-after'],'9');
+  now+=8_999;
+  assert.equal((await publish()).headers['retry-after'],'1');
+  assert.equal(attempts,1);
+  now++;
+  assert.equal((await publish()).status,200);
+  assert.equal(attempts,2);
+});
 test('a remote response cannot include raw values, demos, stale reports or conflicting revisions',async t=>{
   const report=await fixture(t);
   let next=report;
@@ -205,8 +250,12 @@ test('private bridge enforces its own update limit and rejects unreadable data',
   const read=async update=>JSON.parse(await requestSnapshot(path,update));
   assert.deepEqual(await read(false),report);
   assert.equal((await read(true)).at,report.at);
-  await assert.rejects(read(true),{code:'BUSY'});
-  now+=60_000;
+  await assert.rejects(read(true),{code:'BUSY',seconds:60});
+  now+=49_999;
+  await assert.rejects(read(true),{code:'BUSY',seconds:11});
+  now+=10_000;
+  await assert.rejects(read(true),{code:'BUSY',seconds:1});
+  now+=1;
   assert.equal((await read(true)).at,report.at);
   assert.equal(calls,2);
   report={...report,raw:'not allowed'};

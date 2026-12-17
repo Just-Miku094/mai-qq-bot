@@ -26,8 +26,13 @@ export function snapshotBridge({read,publish,clock=Date.now}){
   async function respond(action){
     if(action===0)return checked();
     if(action!==1||!publish)throw new Error('Unknown operation');
-    if(updating||clock()<next)return Buffer.from('B');
-    next=clock()+60_000;
+    const now=clock();
+    if(updating||now<next){
+      // One bounded, unsigned byte after the busy marker, never a timestamp.
+      const seconds=Math.min(60,Math.max(1,Math.ceil((next-now)/1000)));
+      return Buffer.of(0x42,seconds);
+    }
+    next=now+60_000;
     updating=true;
     try{
       const before=checked();
@@ -72,7 +77,11 @@ export function requestSnapshot(socketPath,update=false){
     });
     client.on('end',()=>{
       const body=Buffer.concat(chunks);
-      if(body.equals(Buffer.from('B')))return reject(Object.assign(new Error('Busy'),{code:'BUSY'}));
+      if(body[0]===0x42){
+        if(body.length===1)return reject(Object.assign(new Error('Busy'),{code:'BUSY',seconds:60}));
+        if(body.length!==2||body[1]<1||body[1]>60)return fail();
+        return reject(Object.assign(new Error('Busy'),{code:'BUSY',seconds:body[1]}));
+      }
       try{
         if(decodeReport(body).demo)return fail();
         resolve(body);

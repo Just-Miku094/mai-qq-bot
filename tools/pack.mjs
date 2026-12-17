@@ -8,7 +8,7 @@ const asset=file=>readFileSync(new URL('../preview/'+file,import.meta.url),'utf8
 export function renderOffline(bytes) {
   const report=decodeReport(bytes);
   const data=JSON.stringify(report).replaceAll('<','\\u003c');
-  const js=['window.STARDUST_SNAPSHOT='+data+';',...jsFiles.map(asset),asset('console.js')].join('\n;\n');
+  const js=['window.STARDUST_SNAPSHOT='+data+';',...jsFiles.map(asset),asset('pulse.js'),asset('console.js')].join('\n;\n');
   let css=cssFiles.map(asset).join('\n');
   for(const file of portraits){
     const uri='data:image/png;base64,'+readFileSync(new URL('../preview/'+file,import.meta.url)).toString('base64');
@@ -21,7 +21,7 @@ export function renderOffline(bytes) {
     .replace('<meta charset="utf-8">',m=>m+'\n  <meta http-equiv="Content-Security-Policy" content="'+csp+'">')
     .replace('<link rel="stylesheet" href="./theme.css">',()=>'<style>'+css+'</style>')
     .replace(/<link rel="stylesheet" href="\.\/(?:glass|palette)\.css">/g,'')
-    .replace(/<script src="\.\/(console|scene|pour|appearance)\.js" defer><\/script>/g,'')
+    .replace(/<script src="\.\/(console|scene|pour|appearance|pulse)\.js" defer><\/script>/g,'')
     .replace('</body>',()=>'<script>'+js+'</script>\n</body>');
   if(!page.includes(csp)||!page.includes(js)||!page.includes(css)||/<script[^>]*\bsrc=|<link[^>]*\brel="stylesheet"|url\(["']?\.\/art\//i.test(page))
     throw new Error('Unexpected preview template');

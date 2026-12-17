@@ -38,12 +38,15 @@ async function input(req){
   return payload;
 }
 
-export function remoteHandler({origin,verifier,snapshot,clock,canPublish=false}){
+export function remoteHandler({origin,verifier,snapshot,clock=Date.now,canPublish=false}){
   const url=new URL(origin);
   if(url.protocol!=='https:'||url.origin!==origin)throw new Error('An exact HTTPS origin is required');
   const auth=accessControl(verifier,clock);
   const files=assets(canPublish===true);
-  let pending,latest;
+  let pending,latest,opensAt=0;
+  // All devices share the same publisher. A read can show its remaining
+  // wait without starting or extending it. The bridge guards restarts.
+  const remaining=()=>Math.min(60,Math.max(pending?1:0,Math.ceil((opensAt-clock())/1000)));
   const fetchSnapshot=async update=>{
     const bytes=await snapshot(update);
     const value=decodeReport(bytes);
@@ -89,18 +92,26 @@ export function remoteHandler({origin,verifier,snapshot,clock,canPublish=false})
         if(post!==update)return send(405);
         if(!active)return send(401);
         if(update&&canPublish!==true)return send(404);
-        if(update&&pending)return send(429,undefined,undefined,{'Retry-After':60});
+        const left=remaining();
+        if(update&&left)return send(429,undefined,undefined,{'Retry-After':left});
         if(update)res.setTimeout(145_000);
         let body;
         try{
-          if(update)pending=fetchSnapshot(true);
+          if(update){
+            opensAt=clock()+60_000;
+            pending=fetchSnapshot(true);
+          }
           body=await (update?pending:fetchSnapshot(false));
         }catch(e){
-          if(e.code==='BUSY')return send(429,undefined,undefined,{'Retry-After':60});
+          if(e.code==='BUSY'){
+            const seconds=Number.isInteger(e.seconds)&&e.seconds>0&&e.seconds<=60?e.seconds:60;
+            if(update)opensAt=clock()+seconds*1000;
+            return send(429,undefined,undefined,{'Retry-After':seconds});
+          }
           return send(503);
         }finally{if(update)pending=null;}
         if(!auth.check(h.cookie))return send(401);
-        return send(200,body,json);
+        return send(200,body,json,canPublish===true?{'X-Stardust-Wait':remaining()}:{});
       }
       if(post)return send(404);
       if(path==='/favicon.ico')return send(204);

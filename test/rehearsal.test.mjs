@@ -73,7 +73,7 @@ test('staging copies only the allowlisted UI and summary and refuses reuse', {sk
   const files=readdirSync(args.destination).sort();
   assert.deepEqual(files,['overview.json','preview.key','site','stardust-preview.service']);
   assert.deepEqual(readdirSync(join(args.destination,'site')).sort(),
-    ['appearance.js','art','catalog.mjs','console.js','glass.css','http.mjs','index.html','palette.css','pour.js','scene.js','shape.mjs','theme.css','ticket.mjs']);
+    ['appearance.js','art','catalog.mjs','console.js','glass.css','http.mjs','index.html','palette.css','pour.js','pulse.js','scene.js','shape.mjs','theme.css','ticket.mjs']);
   assert.deepEqual(readdirSync(join(args.destination,'site','art')).sort(),['ATTRIBUTION.md','claude.png','gemini.png','glm.png','grok.png','kimi.png','minimax.png','qwen.png']);
   const unit=readFileSync(join(args.destination,'stardust-preview.service'),'utf8');
   assert.match(unit,/SystemCallFilter=~connect/);
