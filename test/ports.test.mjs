@@ -116,6 +116,31 @@ test('数组与 CQ 字符串结果一致，引用和其他人的提及不改写�
   assert.equal(literal.body,'[CQ:at,qq=12]&#91;');
 });
 
+test('只有普通单图的规范消息段能用于回查，标记不泄露地址或文件名',()=>{
+  const file='A1'.repeat(16)+'.jpg';
+  const data={file,sub_type:0,summary:'[图片]',url:'https://example.invalid/never-open'};
+  const image=(extra={})=>({type:'image',data:{...data,...extra}});
+  const read=message=>normalizeEvent({...user,message},auth);
+  for(const extension of ['jpg','Jpeg','PNG','webp']){
+    const f=file.replace('jpg',extension);
+    const event=read([{type:'at',data:{qq:'12'}},image({file:f}),{type:'text',data:{text:'这张呢'}}]);
+    assert.deepEqual(event.media,[{kind:'image',summary:'[图片]',key:digest(f),still:true}]);
+    assert.ok(!JSON.stringify(event).includes(file.slice(0,32)));
+    assert.doesNotMatch(JSON.stringify(event),/never-open|example\.invalid/u);
+  }
+  for(const change of [{sub_type:1},{sub_type:'0'},{sub_type:undefined},{subType:1},{summary:'[动画表情]'},
+    {type:'other'},{isSticker:true},{file_id:'another'},{fileId:'else'},{md5:'x'},{file:'../'+file},
+    {file:'file:///'+file},{file:'text.png'},{file:file+'.gif'},{file:file.replace('jpg','gif')},
+    {file:undefined},{file:'https://example.invalid/'+file}]){
+    assert.equal(read([image(change)]).media[0].still,undefined);
+  }
+  for(const extra of [image(),image({type:'flash'}),{type:'face',data:{id:5}},{type:'video',data:{file}},
+    {type:'reply',data:{id:8}},{type:'file',data:{}},{type:'forward',data:{}}]){
+    assert.ok(!read([image(),extra]).media.some(m=>m.still));
+  }
+  assert.equal(read('[CQ:image,file='+file+',sub_type=0,summary=&#91;图片&#93;]').media[0].still,undefined);
+});
+
 test('消息层限制无效 CQ、超长内容、过多分段、闪照和可疑媒体路径',()=>{
   for(const message of ['','[CQ:reply,id=45]','[CQ:at,qq=12','[CQ:at,qq=12,qq=35]',
     '[CQ:reply,id=1][CQ:reply,id=2]正文','[CQ:image,file=ignore,type=flash]',[],[{}],

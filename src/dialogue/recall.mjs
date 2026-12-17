@@ -49,7 +49,9 @@ export function recentFor(db,v,event) {
     (wanted&&!wanted.mine&&editOf(authored(wanted)))?null:wanted;
   // Keep the local sequence out of the model input. A failed reference must
   // not be treated as an invitation to pick a different picture by recency.
-  const quotedImage=pictureReference(v,event,quotation,parent);
+  const quoted=pictureReference(v,event,quotation,parent);
+  const repeated=quoted===undefined?repostedImages(db,v):undefined;
+  const quotedImage=repeated===undefined?quoted:repeated?.[0]??null;
   const prior=[],mine=[],spoken=[];
   let heard=null,foundVoice=false;
   const rows=db.prepare('SELECT * FROM entries WHERE room=? AND happened BETWEEN ? AND ? ORDER BY happened DESC,seq DESC LIMIT 90')
@@ -100,13 +102,41 @@ export function recentFor(db,v,event) {
     }
     // A neighbouring work by the same person is still a different subject.
     // Unthreaded explanations are handled by the bounded photo lookup.
+    if(repeated!==undefined)continue;
     if(quotedImage&&(!same||!addressed||addressed.seq!==quotedImage&&addressed.seq!==quotation?.seq))continue;
     if(!same&&!v.direct&&(ambient.size>=5||v.media.some(m=>m?.kind==='image')))continue;
     if(!same&&!v.direct)ambient.add(r.seq);
     if(prior.length<14&&r.seq!==quotation?.seq)prior.push(summarize(r));
   }
-  return {history:prior.reverse(),quote:quotation?summarize(quotation):null,quotedImage,
+  return {history:prior.reverse(),quote:quotation?summarize(quotation):null,quotedImage,repeated,
     heard,foundVoice,mine:mine.filter(Boolean).slice(0,5),spoken:spoken.filter(Boolean).slice(0,4)};
+}
+
+// A QQ file identifier can locate a conversation, never authenticate an
+// image. Unresolved or ambiguous matches must not select a different work.
+function repostedImages(db,v) {
+  if(v.media.length!==1||v.media[0]?.kind!=='image'||v.media[0].still!==true)return;
+  const key=v.media[0].key;
+  if(typeof key!=='string'||!/^[a-f0-9]{64}$/u.test(key))return null;
+  if(v.current){
+    const parts=mediaOf(v.current);
+    if(parts.length!==1||parts[0]?.kind!=='image'||parts[0].still!==true||parts[0].key!==key)return null;
+  }
+  const candidates=db.prepare("SELECT * FROM entries WHERE room=? AND sender=? AND mine=0 AND kind='message' "+
+    "AND hidden=0 AND json_extract(media,'$[0].still')=1 AND json_extract(media,'$[0].key')=? "+
+    "AND happened BETWEEN ? AND ? AND seq<? ORDER BY happened DESC,seq DESC LIMIT 5")
+    .all(v.room,v.sender,key,v.at-120*DAY,v.at,v.current?.seq??Number.MAX_SAFE_INTEGER);
+  if(!candidates.length)return;
+  if(candidates.length>4)return null;
+  const lookup=db.prepare('SELECT seq FROM entries WHERE room=? AND upstream=? AND happened<=? LIMIT 2');
+  for(const row of candidates){
+    const parts=mediaOf(row);
+    if(!v.visible(row)||row.reply_to||!row.upstream||editOf(authored(row))||
+      parts.length!==1||parts[0]?.kind!=='image'||parts[0].still!==true||parts[0].key!==key)return null;
+    const [only,duplicate]=lookup.all(v.room,row.upstream,v.at);
+    if(duplicate||only?.seq!==row.seq)return null;
+  }
+  return candidates.map(row=>v.keep(row).seq);
 }
 
 function pictureReference(v,event,quote,parent) {

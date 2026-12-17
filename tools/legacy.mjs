@@ -6,6 +6,7 @@ import { check, scope, list, id, masked, compact, parse, digest, fingerprint } f
 import { policy } from '../src/policy.mjs';
 import { outreachSettings } from '../src/routine/outreach.mjs';
 import { readLegacySpeech } from './legacy-speech.mjs';
+import { ordinaryImage } from '../src/ports/onebot.mjs';
 
 const databases = {
   chat:'messages.sqlite', living:'living-memory/living-memory.sqlite', identity:'identity-pilot.sqlite',
@@ -46,6 +47,8 @@ function plainMedia(raw,mine,body) {
   return parts.map(a=>{
     const kind=['record','voice','audio'].includes(a?.kind)?'audio':compact(a?.kind,20);
     const media={kind,summary:compact(a?.summary,300),key:a?.file?digest(String(a.file)):'',face:compact(a?.faceId,15)};
+    if(kind==='image'&&mine===0&&parts.length===1&&(a.sub_type===undefined||a.sub_type===0)&&ordinaryImage(a))
+      media.still=true;
     if(kind==='audio'&&mine===1&&parts.length===1)Object.assign(media,readLegacySpeech(body));
     return media;
   });

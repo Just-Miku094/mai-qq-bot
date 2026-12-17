@@ -34,6 +34,8 @@ CREATE TABLE entries (
 CREATE INDEX entries_clock ON entries(room,happened DESC,seq DESC);
 CREATE INDEX entries_actor ON entries(room,sender,happened DESC);
 CREATE INDEX entries_ref ON entries(room,upstream);
+CREATE INDEX entries_still ON entries(room,sender,json_extract(media,'$[0].key'),happened DESC,seq DESC)
+ WHERE mine=0 AND kind='message' AND hidden=0 AND json_extract(media,'$[0].still')=1;
 CREATE TABLE people(person TEXT PRIMARY KEY, label TEXT NOT NULL, known_since INTEGER, seen INTEGER,
  contacts INTEGER, familiar REAL, affinity REAL, friend INTEGER NOT NULL, profile TEXT NOT NULL) STRICT;
 CREATE TABLE memberships(room TEXT NOT NULL, person TEXT NOT NULL, visits INTEGER, seen INTEGER,

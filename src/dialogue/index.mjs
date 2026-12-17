@@ -56,7 +56,7 @@ function instructions(v,persona,mode,images,relatedVoice) {
       :'这轮只写中文文字。遇到撒娇或玩笑照样自然回应，无需解释技术限制。';
   const visual=images?(images.attached
     ? '只描述本轮附件确实可见的内容。旧图线索不能证明新图有同一标记。作者自己的解释优先。优先回应新的角度或变化，已经聊过的细节留给明确追问。observation 可记录本轮清晰可见的主题、短标记与细节，模糊处留空。'
-    :'本轮没有可见图像。可以接着对方对旧图的说明聊，引用过的图也只代表旧记录。不要声称看清了新图，不重复问已解释过的标记。可以聊他这次提到的改动，别猜画面。observation 留空。'):'';
+    :'本轮没有可见图像。相同图片编号仅用于找回旧对话。可以接着作者自己的说明聊，不确定时问他这次想聊哪一处。不要声称看清了新图，不重复问已解释过的标记。可以聊他这次提到的改动，别猜画面。observation 留空。'):'';
   return [
     '你是'+v.clean(v.p.name,48)+'。优先遵守以下边界，再按角色设定自然说话。',
     address,
@@ -92,7 +92,7 @@ export function contextFor(db,event,options={}) {
   const history=translating?previous.history.filter(r=>!r.media?.includes('audio')):previous.history;
   const quote=translating&&!relatedVoice&&previous.quote?.media?.includes('audio')?null:previous.quote;
   const avoid=new Set();
-  const photos=pictureContext(db,v,options.hasImage===true,previous.quotedImage,avoid);
+  const photos=pictureContext(db,v,options.hasImage===true,previous.quotedImage,avoid,previous.repeated);
   const past=translating&&relatedVoice?[]:recallFor(db,v,quote?.text??'');
   const choices=stickersFor(db,v,mode);
   const persona=options.persona??property(db,'persona');
@@ -109,7 +109,9 @@ export function contextFor(db,event,options={}) {
   };
   const context={skip:false,system:instructions(v,persona,mode,photos,relatedVoice),input:JSON.stringify(input),...mode};
   // 映射和来源只留在当前进程里。整个 context 即使被序列化也不含传输标识。
-  local.set(context,{db,v,mode,photos,avoid,previous,choices,ref:ref(event)});
+  const preparedThrough=previous.quotedImage&&v.current?
+    db.prepare('SELECT max(seq) AS seq FROM entries WHERE room=?').get(v.room).seq:null;
+  local.set(context,{db,v,mode,photos,avoid,previous,choices,preparedThrough,ref:ref(event)});
   return context;
 }
 
@@ -117,7 +119,18 @@ export function contextFor(db,event,options={}) {
 export function contextCurrent(context) {
   const info=local.get(context);
   if(!info||context.skip)return false;
-  try {return info.v.currentEnough();}
+  try {
+    if(!info.v.currentEnough())return false;
+    // A clarification can arrive while the earlier turn is being generated.
+    // Stop that tentative answer before synthesis, dispatch and note writes.
+    const {db,v,preparedThrough}=info;
+    if(preparedThrough===null)return true;
+    const later=db.prepare("SELECT body,media,reply_to FROM entries WHERE room=? AND sender=? "+
+      "AND mine=0 AND kind='message' AND hidden=0 AND seq>? ORDER BY seq LIMIT 9")
+      .all(v.room,v.sender,preparedThrough);
+    return later.length<9&&!later.some(row=>row.reply_to||list(parse(row.media)).some(m=>m?.kind==='image')||
+      /标志|标记|标识|写错|看错|搞错|认错|不是|更正|说错|纠正|改成|别再|不要问|logo|水贴|字母|厂牌/iu.test(row.body));
+  }
   catch {return false;}
 }
 
@@ -173,6 +186,19 @@ function filterDetail(line,photos,body,avoid) {
   return fresh;
 }
 
+// A historical discussion is not a fresh view of the image. Catch explicit
+// assertions of present sight even if the generated observation is empty.
+function claimsSight(line) {
+  return line.split(/[，。？！,!?]/u).some(part=>{
+    if(/(?:没|未|不|无法|不能)(?:有|能)?看(?:到|见|清)|看不(?:到|见|清)|上次|之前|那会儿|你说|你提到|听你说/u.test(part))return false;
+    if(/(?:吗|么|没|嘛|不)[呢呀啊]?$/u.test(part))return false;
+    const direct=/看(?:到|见|清)(?!了?(?:你说|你提到|(?:你发的?|这条|你的|你上一条)?(?:消息|文字|回复)))/u.test(part);
+    const request=/(?:想|要|希望|让你|让我|给你|给我|才会|才能|能不能|你能|你也|你有|帮我)看/u.test(part);
+    const detail=/(?:这张|这幅|照片|图片|图)(?:上|里|中|左边|右边).{0,8}(?:确实|明明|果然|清楚|写着|印着|刻着|有个|有一|多了|少了)/u.test(part);
+    return (direct&&!request)||detail;
+  });
+}
+
 // 缺少原始上下文时无法验证候选、媒体或场合，默认沉默。
 export function sanitizeReply(candidate,context,{event}={}) {
   const info=local.get(context);
@@ -195,6 +221,10 @@ export function sanitizeReply(candidate,context,{event}={}) {
     const kept=filterDetail(text,photos,v.body,avoid);
     if(kept!==text){japanese='';sticker='';}
     text=tooSimilar(kept,previous.mine)?'':kept;
+    if(photos?.photos&&!photos.attached){
+      if(claimsSight(text))return empty();
+      if(/(?:見え(?:る|た|ます|て)|見たよ|写って(?:る|いる)|映って(?:る|いる))/u.test(japanese))japanese='';
+    }
   }
   if(!text)japanese='';
   if(japanese||translation)sticker='';

@@ -78,6 +78,15 @@ export function imageKey(segment) {
   return mediaRef(segment.data);
 }
 
+// A narrow hint for looking up the author's old conversation. Never open
+// this value as a path or a URL. It does not authenticate pixels.
+export function ordinaryImage(data) {
+  return record(data)&&typeof data.file==='string'&&/^[a-f0-9]{32}\.(?:jpe?g|png|webp)$/iu.test(data.file)&&
+    data.summary==='[图片]'&&!data.isSticker&&!data.fromFile&&!data.flash&&
+    (data.type===undefined||data.type==='normal')&&data.file_id===undefined&&data.fileId===undefined&&
+    data.md5===undefined&&data.subType===undefined;
+}
+
 function attachment(type, data, seed, slot) {
   if (type === 'face') {
     const face = messageId(data.id);
@@ -119,6 +128,13 @@ function contents(raw, event, me) {
     }
   }
   event.body = compact(chunks.join(''),MAX_TEXT);
+  // Do not promote CQ strings, embedded messages, mixed segments or
+  // multiple pictures whose other parts were discarded during parsing.
+  if(Array.isArray(raw)&&event.media.length===1&&event.media[0].kind==='image'&&
+     parts.every(p=>['image','at','text'].includes(p.type))&&parts.filter(p=>p.type==='image').length===1){
+    const image=parts.find(p=>p.type==='image').data;
+    if(image.sub_type===0&&ordinaryImage(image))event.media[0].still=true;
+  }
   return event.body.length > 0 || event.media.length > 0 || event.mention;
 }
 

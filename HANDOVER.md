@@ -182,6 +182,8 @@ node tools/sticker-vault.mjs /private/snapshot /private/verified-stickers /priva
 
 ## 引用单图与防重复
 
+普通单图重发的检查使用 `node --test test/ports.test.mjs test/dialogue.test.mjs test/engine.test.mjs test/migration.test.mjs`。重新迁移到新目录以生成普通图片标记和查询索引。旧快照仍可只读验证。不可在封存库上补写标记。只用编号摘要找同一人同一会话的旧说明，不用消息中的 URL、路径、文件名读取附件。无原图时检查中文回复、日语候选、撤回、明确更正和语音计费。细节见[图片线索](src/dialogue/README.md#来源与局限)。
+
 运行 `node --test test/dialogue.test.mjs test/engine.test.mjs`。用虚构的作者连续发两件作品，分别解释标识，再引用较早的一张询问。检查本人说明、更正、短追问、异议、撤回、同群不同作者、隔群及歧义编号。核对图像不可用时不会写入新观察。两句中如只保留了新点评，核对语音和表情已取消。详见[对话模块](src/dialogue/README.md#来源与局限)。
 
 旧话题能被找回只说明存在相关对话。正向事件源仍只接收图片引用，禁止从聊天里的 URL、文件路径或名称取图。获准的本地图像字节继续使用[签名交接](src/bridge/README.md)。测试不用真实 QQ 消息，不输出原文、账号或图片。

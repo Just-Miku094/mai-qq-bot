@@ -16,6 +16,39 @@ function fixture(t){
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   return {...buildExample(root),root};
 }
+test('migrated stills retain a private lookup digest only for ordinary inbound pictures',async t=>{
+  const input=fixture(t);
+  const legacy=new DatabaseSync(join(input.source,'messages.sqlite'));
+  const file='BC'.repeat(16)+'.png';
+  const picture={kind:'image',file,summary:'[图片]',url:'https://example.invalid/old-image'};
+  const samples=[{}, {isSticker:true},{summary:'[动画表情]'},{fromFile:true},{fileId:'another'},
+    {file:'file:///'+file},{type:'flash'},{sub_type:1},{file:file+'.gif'},'self','hidden','mixed'];
+  const sql=legacy.prepare("INSERT INTO messages VALUES('group:11',?,?,?,'101',?,?,'',?,null)");
+  const now=Date.now()-500;
+  for(const [i,kind] of samples.entries()){
+    const media=kind==='mixed'?[picture,picture]:[{...picture,...(typeof kind==='object'?kind:{})}];
+    sql.run(800+i,'upload'+i,now+i,+('self'===kind),kind==='hidden'?'recalled':'message',JSON.stringify(media));
+  }
+  legacy.close();
+  assert.deepEqual(await migrate(input),verify(input.out));
+  const db=open(join(input.out,'stardust.sqlite'),{readOnly:true});
+  try{
+    const rows=db.prepare('SELECT media FROM entries WHERE seq>=800 ORDER BY seq').all();
+    assert.equal(rows.length,samples.length);
+    assert.equal(JSON.parse(rows[0].media)[0].key,digest(file));
+    assert.equal(JSON.parse(rows[0].media)[0].still,true);
+    assert.ok(!rows.slice(1).some(r=>JSON.parse(r.media).some(m=>m.still)));
+    assert.ok(!JSON.stringify(rows).includes(file));
+    assert.doesNotMatch(JSON.stringify(rows),/old-image|example\.invalid/);
+    const q="SELECT seq FROM entries WHERE room=? AND sender=? AND mine=0 AND kind='message' AND hidden=0 "+
+      "AND json_extract(media,'$[0].still')=1 AND json_extract(media,'$[0].key')=? AND happened BETWEEN ? AND ? "+
+      "AND seq<? ORDER BY happened DESC,seq DESC LIMIT 5";
+    const args=['group:11','101',digest(file),now-100,now+100,2000];
+    assert.deepEqual(db.prepare(q).all(...args).map(r=>r.seq),[800]);
+    assert.match(db.prepare('EXPLAIN QUERY PLAN '+q).all(...args).map(r=>r.detail).join(' '),/entries_still/);
+  }finally{db.close();}
+});
+
 test('convert seven databases, reopen, compare checksums and preserve boundaries',async t=>{
   const input=fixture(t);
   const hash=()=>digest(readFileSync(join(input.source,'messages.sqlite')));

@@ -5,7 +5,8 @@ import { createEngine, recover } from '../src/engine.mjs';
 import { policy, decide } from '../src/policy.mjs';
 import { availableVoice, reserveVoice, settleVoice, suspended, acknowledge, stopService, chooseVoice } from '../src/limits.mjs';
 import { findNotes, checkSearch } from '../src/search.mjs';
-import { HOUR } from '../src/foundation.mjs';
+import { HOUR,digest } from '../src/foundation.mjs';
+import { normalizeEvent } from '../src/ports/onebot.mjs';
 
 const start=Date.UTC(2026,5,15,3);
 const config={owner:'101',groupAllow:['11','12','13'],privateAllow:['103'],blocked:['105'],speech:true,collect:true};
@@ -37,6 +38,67 @@ function demo(t,extra={},options={}) {
   const recall=(n,room='group:11')=>accept(n,{room,key:'revoke'+n,kind:'recall',hidden:true});
   return {db,engine,ports,accept,event,recall,generated,received,spoken,clock,tick:(dt=1000)=>{now+=dt;}};
 }
+
+test('an ordinary repost without pixels recalls a prior explanation, with no fabricated observation or voice charge',async t=>{
+  const calls=[];
+  const w=demo(t,{generate:async request=>{
+    calls.push(request);
+    const text=['这上面的RV是哪家的标识？','我看到这张图里有两盏灯。','你想先改车灯还是车轮？'][calls.length-1];
+    return {text,japanese:calls.length===3?'':'このマークは何かな？',observation:{topic:'模型',labels:['RV'],detail:'车身'}};
+  }});
+  const file='CA'.repeat(16)+'.png';
+  const picture=mention=>normalizeEvent({post_type:'message',self_id:102,message_type:'group',group_id:11,
+    time:Math.floor(w.clock()/1000),user_id:101,message_id:mention||1,
+    message:[...(mention?[{type:'at',data:{qq:'102'}}]:[]),
+      {type:'text',data:{text:mention?'这张呢？语音说说':'车身'}},
+      {type:'image',data:{file,sub_type:0,summary:'[图片]',url:'https://example.invalid/do-not-follow'}}]},
+    {selfId:'102',now:w.clock()});
+  assert.equal((await w.engine.accept(picture())).reason,'listen');
+  w.tick();
+  assert.equal((await w.accept(2,{body:'RV是我自己的工作室标识',replyTo:'1',mention:false})).reason,'listen');
+  w.tick(25*HOUR);
+  for(let i=0;i<202;i++){
+    w.tick();await w.accept(10+i,{body:'另外聊聊',mention:false});
+  }
+  for(const i of [301,302,303]){
+    w.tick(26*HOUR);
+    const result=await w.engine.accept(picture(i));
+    if(i<303)assert.equal(result.reason,'silence');
+    else assert.equal(result.state,'sent');
+  }
+  assert.equal(calls.length,3);
+  for(const request of calls){
+    const input=JSON.parse(request.input);
+    assert.equal(input.images.earlier[0].authorExplained.label,'RV');
+    assert.equal(input.images.attached,false);
+    assert.deepEqual(request.images,[]);
+    assert.ok(!request.input.includes(file)&&!request.input.includes(digest(file)));
+    assert.doesNotMatch(request.input,/do-not-follow|example\.invalid/);
+  }
+  assert.deepEqual(w.received,[{room:'group:11',text:'你想先改车灯还是车轮？'}]);
+  assert.equal(w.spoken.length,0);
+  for(const table of ['visuals','voice_calls','clip_store','sightings'])assert.equal(size(w.db,'SELECT count(*) FROM '+table),0);
+});
+
+test('an author correction after resending invalidates an in-flight answer before speech or dispatch',async t=>{
+  const pending=deferred();
+  const w=demo(t,{generate:async()=>pending.promise});
+  const media=[{kind:'image',key:digest('frame'),still:true}];
+  await w.accept(1,{body:'模型',media,mention:false});
+  w.tick();
+  await w.accept(2,{body:'UV是我自己画的厂牌标识',replyTo:'1',mention:false});
+  w.tick(20*HOUR);
+  const run=w.accept(3,{body:'语音说说这个呢',media});
+  await later();
+  assert.equal(size(w.db,"SELECT count(*) FROM ledger WHERE state='planning'"),1);
+  w.tick();
+  const update=w.accept(4,{body:'之前看错了，不是UV，是VK',replyTo:'1',mention:false});
+  pending.resolve(draft);
+  assert.equal((await run).reason,'withdrawn');
+  await update;
+  assert.equal(w.received.length+w.spoken.length,0);
+  assert.equal(size(w.db,'SELECT count(*) FROM voice_calls'),0);
+});
 
 test('quoted photo without media access remembers the author and suppresses a repeated question before voice',async t=>{
   const captured=[];
