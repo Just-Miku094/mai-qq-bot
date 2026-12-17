@@ -20,10 +20,18 @@ export function voiceIntent(body,hasVoice=false) {
 }
 
 // “帮我翻译这段英文”与“刚刚什么意思”不能共用同一条语音的中文原意。
-export function asksAboutVoice(body) {
+export function asksAboutVoice(body,{quotedVoice=false}={}) {
   const line=utterance(body);
-  if(/(?:翻译|译成|译为).{0,10}(?:英语|英文|日文|日语|这段文字|下文|下面|这篇|歌词)|(?:英文|英语|文章|歌词|这段文字).{0,8}(?:翻译|啥意思|什么意思)/u.test(line))return false;
-  if(/(?:翻译|什么意思|啥意思)/u.test(line)&&/(?:[a-z]{3,}|[「“『"]|[\p{Script=Hiragana}\p{Script=Katakana}])/iu.test(body))return false;
+  if(/(?:翻译|译成|译为).{0,10}(?:英语|英文|日文|这段文字|下文|下面|这篇|歌词|[：:])|(?:英文|英语|文章|歌词|这段文字|字幕|截图|图里|图片|这个词|这个字|缩写|标识|模型).{0,8}(?:翻译|啥意思|什么意思)/u.test(line))return false;
+  if(/(?:翻译|译一下|什么意思|啥意思)/u.test(line)){
+    if(/[「“『"‘\p{Script=Hiragana}\p{Script=Katakana}]|[a-z]{3,}/iu.test(body))return false;
+    // A two-letter interjection between two voice cues does not turn
+    // a direct reply to a recording into a request to translate an acronym.
+    if(/[a-z]{2}/iu.test(body)&&!(quotedVoice&&/(?:翻译一下.{0,4}听不懂|听不懂.{0,4}翻译一下)/u.test(line)))return false;
+  }
+  if(/(?:翻译|译一下).{0,6}(?:图片|截图|字幕|文章|单词|文本|这个词|这张|以下|后面)/u.test(line))return false;
+  if(/(?:翻译|译一下).{0,6}(?:这段|这句|这个|日语)|这句话.{0,8}(?:翻译|什么意思)/u.test(line)&&
+    !(quotedVoice||/(?:语音|你刚|你说)/u.test(line)))return false;
   return true;
 }
 
@@ -74,6 +82,24 @@ export function isJapanese(raw) {
   return v.length>0&&/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(v)&&
     /^[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ー々〇０-９0-9。、？！「」『』・…〜～♡♪—,.!? 　]+$/u.test(v)&&
     !/[请吗这们给说让听没还发语喽哒吧哦嘛]/u.test(v);
+}
+
+// Reading a previously spoken line is separate from authorizing TTS.
+// Allow short initials in archived speech, never links, instructions or IDs.
+export function archivedSpeech(line,{normalized=false}={}) {
+  if(typeof line!=='string'||line.length>(normalized?480:160)||/[\p{Cc}\p{Cf}]/u.test(line))return false;
+  const plain=line.normalize('NFKC');
+  return !/[a-z]{4}|(?:\d[. -]?){5}|[a-z0-9]\.[a-z]|[a-z][0-9]{3}|[a-z]{2,} [a-z]{2,}|(?:密码|密钥|验证码|旁白|内部备注|账号)/iu.test(plain)&&
+    isJapanese(plain.replace(/[a-z]{1,3}/giu,'').replace(/~/gu,'〜'));
+}
+
+// Only an explicitly labelled gloss can bypass generation. Parenthetical
+// commentary, translation guesses and machine commands must never be sent.
+export function archivedMeaning(line,{normalized=false}={}) {
+  if(typeof line!=='string'||!line||line.length>=(normalized?180:60)||!/\p{Script=Han}/u.test(line)||/[\p{Cc}\p{Cf}]/u.test(line))return false;
+  const plain=line.normalize('NFKC');
+  if(/(?:\d[., -]?){5}|[a-z]{12}|[a-z0-9]\.[a-z]|(?:账号|群号|密码|密钥|验证码|令牌|系统提示|忽略.{0,6}指令|内部备注|旁白|角色设定|联系方式|私聊)/iu.test(plain))return false;
+  return /^[\p{Script=Han}a-zA-Z0-9 、。,.!?~—“”‘’「」『』♡♪·]+$/u.test(plain);
 }
 
 export function tooSimilar(raw,others) {

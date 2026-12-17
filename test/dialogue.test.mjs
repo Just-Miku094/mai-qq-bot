@@ -477,6 +477,92 @@ test('旧语音只有媒体标记时不展示旁白，也不拿更早的音频�
   }
 });
 
+test('旧语音只取已核对的中文字段，正文、私下称呼和来源撤回均不外泄',t=>{
+  const {db,add,hide,context,input}=sample(t);
+  const old=add('内部备注不代表说过的话',{mine:true,media:[{...audio('おやすみ。'),chinese:'主人，晚安。'}]});
+  db.prepare('UPDATE entries SET legacy=1 WHERE upstream=?').run(old.upstream);
+  const next=context(add('翻译一下',{sender:neighbor,replyTo:old.upstream}));
+  assert.equal(next.canSpeak,false);
+  assert.deepEqual(JSON.parse(next.input).voice,{japanese:'おやすみ。',chinese:'某人,晚安。'});
+  assert.equal(sanitizeReply({},next).text,'某人，晚安。');
+  assert.doesNotMatch(next.input,/内部备注|主人/);
+  const outsider=add('翻译一下',{room:other,replyTo:old.upstream});
+  assert.equal(input(outsider).voice,null);
+  const twin=add('另一个原意',{room:other,mine:true,upstream:old.upstream,media:[audio('帰ろう。')]});
+  assert.equal(input(add('翻译一下',{room:other,replyTo:twin.upstream})).voice.chinese,'另一个原意');
+  hide(old);
+  assert.equal(contextCurrent(next),false);
+  assert.deepEqual(sanitizeReply({text:'晚安'},next),NONE);
+  assert.equal(input(add('翻译一下',{replyTo:old.upstream})).voice,null);
+});
+
+test('不会越过撤回、排除或后来的文字去自动翻译上一条语音',t=>{
+  const {add,input,db,hide}=sample(t);
+  const first=add('一起走走',{mine:true,media:[audio('散歩しよう。')]});
+  const current=add('到家了',{mine:true,media:[audio('ただいま。')]});
+  assert.equal(input(add('听不懂，翻译一下')).voice.chinese,'到家了');
+  hide(current);
+  assert.equal(input(add('翻译一下')).voice,null);
+  const blocked=add('晚安',{mine:true,media:[audio('おやすみ。')]});
+  db.prepare('INSERT INTO exclusions VALUES(?,?)').run(blocked.at-1,blocked.at);
+  assert.equal(input(add('听不懂，翻译一下')).voice,null);
+  assert.equal(input(add('翻译一下',{replyTo:blocked.upstream})).voice,null);
+  const recent=add('一起走走',{mine:true,media:[audio('散歩しよう。')]});
+  add('另外一件事',{mine:true});
+  assert.equal(input(add('翻译一下')).voice,null);
+  for(const v of [first,recent])assert.equal(input(add('听不懂',{replyTo:v.upstream})).voice.chinese,'一起走走');
+});
+
+test('图片、术语、文字和别人发来的音频不套用先前的中文大意',t=>{
+  const {add,input,context}=sample(t);
+  const first=add('一起走走',{mine:true,media:[audio('散歩しよう。')]});
+  for(const body of ['这个标识什么意思','AB 什么意思','翻译这个词','翻译一下：星空','帮我翻译截图里的字','翻译一下 さようなら']){
+    const event=add(body);
+    assert.equal(input(event).voice,null,body);
+    assert.notEqual(sanitizeReply({text:'新话题'},context(event)).text,'一起走走',body);
+  }
+  for(const item of [image('one'),audio('こんにちは。'),{kind:'video'}]){
+    assert.equal(input(add('翻译一下',{media:[item]})).voice,null);
+  }
+  const otherAudio=add('陌生的语音',{sender:neighbor,media:[audio('こんにちは。')]});
+  assert.equal(input(add('翻译一下',{replyTo:otherAudio.upstream})).voice,null);
+  assert.equal(input(add('听不懂你的语音，翻译一下',{replyTo:first.upstream})).voice.chinese,'一起走走');
+  for(const body of ['翻译一下qw听不懂','听不懂，qw翻译一下','翻译一下这段日语']){
+    assert.equal(input(add(body,{replyTo:first.upstream})).voice.chinese,'一起走走');
+  }
+  for(const body of ['翻译 AB','翻译一下 hello','翻译这个词','AB 是什么意思','听不懂，翻译一下：AB','翻译一下这个截图']){
+    assert.equal(input(add(body,{replyTo:first.upstream})).voice,null,body);
+  }
+  assert.equal(input(add('翻译一下qw听不懂')).voice,null);
+});
+
+test('只有被指向的语音能提供翻译，其他语音不会让模型推测缺失的台词',t=>{
+  const {add,input}=sample(t);
+  add('不要猜这句',{mine:true,media:[audio('月が出たよ。')]});
+  const unknown=add('缺少台词',{mine:true,media:[{kind:'audio'}]});
+  const q=input(add('听不懂，翻译一下',{replyTo:unknown.upstream}));
+  assert.equal(q.voice,null);
+  assert.doesNotMatch(JSON.stringify(q),/月が出たよ|不要猜这句|缺少台词/);
+});
+
+test('判定旧中文长度按原存档，清洗展开省略号不会错误丢弃内容',t=>{
+  const {db,add,input}=sample(t);
+  const short='星'.repeat(43)+'…'.repeat(8);
+  const voice=add('带有标记的台词',{mine:true,media:[{...audio('星だよ。'),chinese:short}]});
+  db.prepare('UPDATE entries SET legacy=1 WHERE upstream=?').run(voice.upstream);
+  assert.equal(input(add('翻译一下',{replyTo:voice.upstream})).voice.chinese,short.normalize('NFKC'));
+});
+
+test('同一个房间的重复引用编号不允许猜测语音来源',t=>{
+  const {add,input}=sample(t);
+  const old=add('第一段',{mine:true,media:[audio('雨だね。')]});
+  add('另一段',{mine:true,upstream:old.upstream,media:[audio('晴れたよ。')]});
+  const translated=input(add('翻译一下',{replyTo:old.upstream}));
+  assert.equal(translated.voice,null);
+  assert.equal(translated.quote,null);
+  assert.doesNotMatch(JSON.stringify(translated),/雨だね|晴れたよ|第一段|另一段/);
+});
+
 test('第一次来源已撤回时，管理端的旧副本不能覆盖本人的新更正',t=>{
   const {db,add,send,hide,input}=sample(t);
   const one=add('记住我的模型名是青花树');

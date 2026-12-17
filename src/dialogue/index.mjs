@@ -41,7 +41,7 @@ function stickersFor(db,v,mode) {
   return choices.sort((a,b)=>b.fit-a.fit).slice(0,5);
 }
 
-function instructions(v,persona,mode,images) {
+function instructions(v,persona,mode,images,relatedVoice) {
   const card=(s,max)=>v.clean(s,max).split(/\n|(?<=[。！？])/u)
     .filter(line=>v.privateOwner||!/(?:真实姓名|本名|真名|私聊|私信|身份证|家庭住址|仅限本人|专属昵称|私人称呼|联系方式)/u.test(line)).join('\n');
   const role=card(persona?.role,6000);
@@ -49,7 +49,8 @@ function instructions(v,persona,mode,images) {
   const address=v.direct?'私聊中按角色设定自然称呼对方。':
     '群里提到“某人”时始终沿用这一称呼，不换成其他昵称，不解释身份关系。'+(v.p.owner===v.sender?'此刻的对方如需称呼，只用“某人”。':'');
   const voice=mode.voiceIntent==='translation'
-    ? '对方要听懂先前的话。只给简短的中文意思。没有对应语音时，先确认是哪一句。'
+    ? relatedVoice?'对方想听懂你发过的语音。只按 voice 中的台词给出简短中文意思。原话缺失时请对方确认是哪一句，别猜译其他语音。'
+      :'先看本轮明确要翻译的文字、引用或附件。只用中文回答。没有明确内容时先确认是哪一句，别猜之前的语音。'
     : mode.canSpeak?'以文字为主。被明确邀请可用简短自然的日语回应。撒娇和玩笑可以轻松接住。若用语音，japanese 只写可直接朗读的日语，text 存对应的中文原意供故障回退和追问。'
       :'这轮只写中文文字。遇到撒娇或玩笑照样自然回应，无需解释技术限制。';
   const visual=images?(images.attached
@@ -82,25 +83,29 @@ export function contextFor(db,event,options={}) {
   const v=viewOf(db,event,options);
   if(!v)return {skip:true,system:'',input:'',canSpeak:false,voiceIntent:'avoid',preference:'neutral'};
   const previous=recentFor(db,v,event);
-  const relatedVoice=asksAboutVoice(v.body)&&previous.foundVoice;
+  const relatedVoice=previous.foundVoice&&asksAboutVoice(v.body,{quotedVoice:!!event.replyTo})&&
+    !v.media.some(m=>['audio','voice','record','image','video'].includes(m?.kind));
   if(!relatedVoice)previous.heard=null;
   const mode=expressionFor(db,v,options.canSpeak===true,relatedVoice);
+  const translating=mode.voiceIntent==='translation';
+  const history=translating?previous.history.filter(r=>!r.media?.includes('audio')):previous.history;
+  const quote=translating&&!relatedVoice&&previous.quote?.media?.includes('audio')?null:previous.quote;
   const photos=pictureContext(db,v,options.hasImage===true);
-  const past=recallFor(db,v,previous.quote?.text??'');
+  const past=translating&&relatedVoice?[]:recallFor(db,v,quote?.text??'');
   const choices=stickersFor(db,v,mode);
   const persona=options.persona??property(db,'persona');
   const input={
     scene:v.direct?'私聊':'群聊',
     cabin:homeFor(db,v),
-    previous:previous.history,quote:previous.quote,
+    previous:history,quote,
     memory:past,images:photos,
-    voice:mode.voiceIntent==='translation'?previous.heard:null,
+    voice:translating?previous.heard:null,
     expression:mode,
     stickers:choices.map(({purpose,tags},i)=>({id:'s'+(i+1),purpose,tags})),
     current:{text:v.body,kind:event.kind==='poke'?'轻戳':'消息',toMe:!!(v.direct||event.mention||event.repliesToMe),
       media:v.media.filter(m=>['audio','image','video','face'].includes(m?.kind)).map(m=>m.kind).slice(0,12)}
   };
-  const context={skip:false,system:instructions(v,persona,mode,photos),input:JSON.stringify(input),...mode};
+  const context={skip:false,system:instructions(v,persona,mode,photos,relatedVoice),input:JSON.stringify(input),...mode};
   // 映射和来源只留在当前进程里。整个 context 即使被序列化也不含传输标识。
   local.set(context,{db,v,mode,photos,previous,choices,ref:ref(event)});
   return context;

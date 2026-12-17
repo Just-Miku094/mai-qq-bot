@@ -202,6 +202,31 @@ test('revoking consent during generation prevents sending and new admission',asy
   assert.equal(w.received.length,0);
   assert.equal(size(w.db,'SELECT count(*) FROM entries'),1);
 });
+test('a verified archived gloss answers with just text, without generation, speech synthesis or quota use',async t=>{
+  const w=demo(t);
+  w.db.exec("INSERT INTO rooms VALUES ('group:11','group')");
+  const media=JSON.stringify([{kind:'audio',japanese:'もうすぐ着くよ。',chinese:'马上就到了。'}]);
+  w.db.prepare("INSERT INTO entries VALUES('group:11',1,'40',?,'self',1,'message','不可信旁白',?,NULL,0,1)").run(start-30000,media);
+  assert.equal((await w.accept(41,{body:'什么意思呀',mention:false,replyTo:'40'})).kind,'text');
+  assert.deepEqual(w.received,[{room:'group:11',text:'马上就到了。'}]);
+  assert.equal(w.generated.length,0);
+  assert.equal(w.spoken.length,0);
+  assert.equal(size(w.db,'SELECT count(*) FROM voice_calls'),0);
+});
+
+test('a Japanese-only archive supplies the exact spoken line for translation and never triggers Fish',async t=>{
+  const w=demo(t);
+  w.db.exec("INSERT INTO rooms VALUES ('group:11','group')");
+  const media=JSON.stringify([{kind:'audio',japanese:'もうすぐ着くよ。'}]);
+  w.db.prepare("INSERT INTO entries VALUES('group:11',1,'40',?,'self',1,'message','没有核实的翻译',?,NULL,0,1)").run(start-30000,media);
+  assert.equal((await w.accept(41,{body:'翻译一下',replyTo:'40'})).kind,'text');
+  assert.equal(w.generated.length,1);
+  assert.deepEqual(JSON.parse(w.generated[0].input).voice,{japanese:'もうすぐ着くよ。',chinese:''});
+  assert.doesNotMatch(w.generated[0].input,/没有核实的翻译/);
+  assert.equal(w.spoken.length,0);
+  assert.equal(size(w.db,'SELECT count(*) FROM voice_calls'),0);
+});
+
 test('explicit Japanese audio is one payload, a request for a translation receives its Chinese meaning',async t=>{
   const w=demo(t);
   assert.equal((await w.accept(1,{body:'发语音撒个娇'})).kind,'audio');

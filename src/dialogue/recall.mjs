@@ -1,6 +1,6 @@
 import {DAY,HOUR,list,parse,masked,fingerprint} from '../foundation.mjs';
 import {readableNote,saveRevision} from '../search.mjs';
-import {isJapanese} from './expression.mjs';
+import {archivedMeaning,archivedSpeech,isJapanese} from './expression.mjs';
 import {words,overlap,signature,utterance,authored} from './guard.mjs';
 
 function mediaOf(row) {
@@ -11,15 +11,20 @@ const voice=m=>['audio','voice','record'].includes(m?.kind);
 // 只在当前会话内找引用。旧记录有时使用本地序号，不能用它去另一个房间碰运气。
 export function recentFor(db,v,event) {
   const speakers=new Map();
-  const spokenText=media=>{
-    const text=v.clean(media.find(voice)?.japanese,100);
-    return isJapanese(text)?text:'';
+  const spokenText=row=>{
+    const media=mediaOf(row);
+    if(media.length!==1||!voice(media[0]))return '';
+    const raw=media[0].japanese;
+    if(typeof raw!=='string'||(row.legacy&&!archivedSpeech(raw)))return '';
+    const text=v.clean(raw,row.legacy?480:100);
+    return (row.legacy?archivedSpeech(text,{normalized:true}):isJapanese(text))?text:'';
   };
-  const get=db.prepare('SELECT * FROM entries WHERE room=? AND upstream=? AND happened<=? ORDER BY seq DESC LIMIT 1');
+  const get=db.prepare('SELECT * FROM entries WHERE room=? AND upstream=? AND happened<=? ORDER BY seq DESC LIMIT 2');
   const before=r=>v.visible(r)&&(!v.current||r.happened<v.at||r.seq<v.current.seq);
   const reference=ref=>{
     if(!ref)return null;
-    const row=get.get(v.room,String(ref),v.at);
+    const [row,duplicate]=get.all(v.room,String(ref),v.at);
+    if(duplicate)return null;
     return before(row)?v.keep(row):null;
   };
   const author=r=>{
@@ -35,7 +40,7 @@ export function recentFor(db,v,event) {
     // 未知旧语音的 body 可能是旁白、译文或内部备注，不能视为听到的原话。
     const spoken=row.mine&&media.find(voice);
     const types=media.slice(0,4).map(m=>voice(m)?'audio':['image','video','face'].includes(m?.kind)?m.kind:'other');
-    return {who:author(row),text:spoken?spokenText(media):v.clean(authored(row),190),...(types.length?{media:types}:{})};
+    return {who:author(row),text:spoken?spokenText(row):v.clean(authored(row),190),...(types.length?{media:types}:{})};
   }
   const isVoice=r=>!!r?.mine&&mediaOf(r).some(voice);
   const wanted=reference(event.replyTo);
@@ -43,20 +48,38 @@ export function recentFor(db,v,event) {
     (wanted&&!wanted.mine&&editOf(authored(wanted)))?null:wanted;
   const prior=[],mine=[],spoken=[];
   let heard=null,foundVoice=false;
-  const rows=db.prepare('SELECT * FROM entries WHERE room=? AND happened BETWEEN ? AND ? AND hidden=0 ORDER BY happened DESC,seq DESC LIMIT 90')
+  const rows=db.prepare('SELECT * FROM entries WHERE room=? AND happened BETWEEN ? AND ? ORDER BY happened DESC,seq DESC LIMIT 90')
     .iterate(v.room,v.at-DAY,v.at);
   const ambient=new Set();
   const addVoice=r=>{
     v.keep(r);
-    const sound=spokenText(mediaOf(r));
+    const sound=spokenText(r);
     const first=!foundVoice;
     foundVoice=true;
     if(!sound)return;
     spoken.push(sound);
-    if(first)heard={japanese:sound,chinese:r.legacy||/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(r.body)?'':v.clean(r.body,180)};
+    if(first){
+      let chinese='';
+      if(r.legacy){
+        const gloss=mediaOf(r)[0]?.chinese;
+        if(archivedMeaning(gloss)){
+          const clean=v.clean(gloss,180);
+          // NFKC expands an ellipsis into three characters after the legacy
+          // storage limit has already been checked against the raw field.
+          if(archivedMeaning(clean,{normalized:true}))chinese=clean;
+        }
+      }else if(!/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(r.body))chinese=v.clean(r.body,180);
+      heard={japanese:sound,chinese};
+    }
   };
   if(isVoice(quotation))addVoice(quotation);
+  // A bare follow-up can refer to the latest turn only. A withdrawn reply
+  // no longer carries a media kind, so it also closes the lookup window.
+  let canFollow=!event.replyTo;
   for(const r of rows) {
+    if(v.current&&r.happened===v.at&&r.seq>=v.current.seq)continue;
+    const nearest=canFollow&&!!r.mine;
+    if(nearest)canFollow=false;
     if(!before(r)||r.kind!=='message'||v.joined.has(r.seq))continue;
     const addressed=r.reply_to?reference(r.reply_to):null;
     // 原问题已被撤回时不从机器人的答复间接取回。
@@ -66,10 +89,10 @@ export function recentFor(db,v,event) {
     if(v.at-r.happened>(same||v.direct?DAY:HOUR/4))continue;
     if(r.mine) {
       if(isVoice(r)) {
-        if(!event.replyTo&&v.at-r.happened<=HOUR/4)addVoice(r);
-        else spoken.push(spokenText(mediaOf(r)));
+        if(nearest&&v.at-r.happened<=HOUR/4)addVoice(r);
+        else spoken.push(spokenText(r));
       }
-      if(same||!addressed||v.direct)mine.push(v.clean(authored(r),220));
+      if((!r.legacy||!isVoice(r))&&(same||!addressed||v.direct))mine.push(v.clean(authored(r),220));
     }
     if(!same&&!v.direct&&ambient.size>=5)continue;
     if(!same&&!v.direct&&v.media.some(m=>m?.kind==='image'))continue;

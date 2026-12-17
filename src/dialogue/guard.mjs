@@ -20,8 +20,15 @@ export function authored(row) {
   const raw=typeof row?.body==='string'?row.body:'';
   if(!row?.legacy)return raw;
   const s=raw.normalize('NFKC').trim();
+  // A rendered audio tag includes private annotations. Only a verified
+  // outbound recording can supply its public words, through its media fields.
+  if(/^\[语音(?:\d|[·:\]])/u.test(s))return '';
   if(!s.startsWith('[引用#'))return raw;
-  const header=/^\[引用#(-?\d{1,20})(?!\d)[^\]\r\n]{0,1024}\]\s*/u.exec(s);
+  // Older clients nested a literal audio marker in the quotation. Consume
+  // both delimiters only for this grammar. A generic last-bracket match
+  // could turn quoted content into an instruction from the current sender.
+  const audio=/^\[引用#(-?\d{1,20})[·|][^\[\]:\r\n]{1,64}:(?:@\d{1,20}\s*)?\[语音\]\]\s*/u.exec(s);
+  const header=audio??/^\[引用#(-?\d{1,20})(?!\d)[^\[\]\r\n]{0,1024}\]\s*/u.exec(s);
   if(!header||header[1]!==row.reply_to)return '';
   const tail=s.slice(header[0].length).replace(/^@[^\n]{1,64}?\([^)\n]{1,28}\)\s+/u,'').trim();
   if(tail.startsWith('@')||tail.includes(']')||tail.includes('[引用#'))return '';

@@ -5,6 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { check, id, scope, fingerprint, parse, list, masked } from '../src/foundation.mjs';
 import { open,property,exclusions,size,verifyStorage } from '../src/storage.mjs';
 import { contextFor,contextCurrent } from '../src/dialogue/index.mjs';
+import { archivedMeaning,archivedSpeech } from '../src/dialogue/expression.mjs';
+import { readLegacySpeech } from './legacy-speech.mjs';
 import { decide,policy } from '../src/policy.mjs';
 import { checkSearch } from '../src/search.mjs';
 import { recover } from '../src/engine.mjs';
@@ -13,6 +15,32 @@ import { verify,verifyPreview } from './verify.mjs';
 import { prepareWorkspace } from './workspace.mjs';
 import { fileHash } from './receipt.mjs';
 import { exerciseCopy } from './exercise.mjs';
+
+function voiceAudit(row,current,counts) {
+  const media=list(parse(row.media));
+  const recordings=media.filter(m=>m?.kind==='audio');
+  const eligible=row.mine===1&&row.kind==='message'&&recordings.length===1&&media.length===1;
+  if(!eligible){
+    if(current)check(media.every(m=>m?.japanese==null&&m?.chinese==null),'Unexpected transcript source');
+    return;
+  }
+  counts.recordings++;
+  const {japanese,chinese}=recordings[0];
+  if(!current){
+    if(japanese)counts.japanese++;
+    return;
+  }
+  const expected=readLegacySpeech(row.body);
+  check(japanese===expected.japanese&&chinese===expected.chinese,'Recording fields differ from the source');
+  if(japanese!=null){
+    check(archivedSpeech(japanese),'Invalid recording transcript');
+    counts.japanese++;
+  }
+  if(chinese!=null){
+    check(japanese&&archivedMeaning(chinese),'Invalid recording meaning');
+    counts.chinese++;
+  }
+}
 
 // Offline structural checks only. No engine, listener, model or TTS is started.
 // Historical mentions and the original random draw aren't reconstructed.
@@ -26,6 +54,8 @@ export function rehearse(folder,{statisticsOnly=false}={}){
     indexed:0,bootCopy:false,sourceUnchanged:false,workRemoved:false};
   try {
     const settings=policy(property(db,'policy')),periods=exclusions(db);
+    const current=property(db,'speechArchive')===1;
+    result.speech={current,recordings:0,japanese:0,chinese:0};
     const me=db.prepare("SELECT sender,count(*) AS total FROM entries WHERE mine=1 AND sender<>'' GROUP BY sender ORDER BY total DESC").all();
     const ids=me.filter(row=>row.sender!=='self');
     check(ids.length<=1&&ids.every(row=>id(row.sender)),'Review account history');
@@ -42,6 +72,7 @@ export function rehearse(folder,{statisticsOnly=false}={}){
         continue;
       }
       check(!masked(r.happened,periods),'Excluded time');
+      if(r.media!=='[]')voiceAudit(r,current,result.speech);
       if(r.mine){result.own++;continue;}
       if(!['message','poke'].includes(r.kind)||!id(r.sender)){result.other++;continue;}
       const event={key:fingerprint([r.room,r.seq]),room:r.room,sender:r.sender,seq:r.seq,upstream:r.upstream,at:r.happened,

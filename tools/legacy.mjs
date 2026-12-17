@@ -5,6 +5,7 @@ import { DatabaseSync, backup } from 'node:sqlite';
 import { check, scope, list, id, masked, compact, parse, digest, fingerprint } from '../src/foundation.mjs';
 import { policy } from '../src/policy.mjs';
 import { outreachSettings } from '../src/routine/outreach.mjs';
+import { readLegacySpeech } from './legacy-speech.mjs';
 
 const databases = {
   chat:'messages.sqlite', living:'living-memory/living-memory.sqlite', identity:'identity-pilot.sqlite',
@@ -45,11 +46,7 @@ function plainMedia(raw,mine,body) {
   return parts.map(a=>{
     const kind=['record','voice','audio'].includes(a?.kind)?'audio':compact(a?.kind,20);
     const media={kind,summary:compact(a?.summary,300),key:a?.file?digest(String(a.file)):'',face:compact(a?.faceId,15)};
-    if(kind==='audio'&&mine&&parts.length===1&&/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(body)&&
-      /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー々〇。、？！「」『』・…〜～♡♪—,.!? 　]{1,160}$/u.test(body)){
-      // Old outbound bodies may contain the Japanese literal, without a Chinese counterpart.
-      media.japanese=body;
-    }
+    if(kind==='audio'&&mine===1&&parts.length===1)Object.assign(media,readLegacySpeech(body));
     return media;
   });
 }
@@ -173,7 +170,7 @@ export function convert(root,life,db,put,at,{evidence=new Map(),fingerprints=[]}
   const prefs={
     ...config,at,dbCount:Object.keys(db).length,provenance,referenceDigests:fingerprints,
     indexCount:impressions.searchCount,indexMatches:impressions.indexMatches,indexDrift:impressions.drift,
-    window:'Asia/Shanghai', weather:'江之岛',profileVersion:1
+    window:'Asia/Shanghai', weather:'江之岛',profileVersion:1,speechArchive:1
   };
   const state=life ? JSON.parse(readFileSync(inside(life,'state.json'),'utf8')) : {};
   if(life) prefs.cabin={activity:compact(state.activity,50),energy:numeric(state.energy),mood:numeric(state.mood),
@@ -193,7 +190,8 @@ export function convert(root,life,db,put,at,{evidence=new Map(),fingerprints=[]}
   put('entries',table('chat','messages'),r=>{
     const hide=isExcluded(r,periods);
     return [r.chat_key,r.id,r.mid==null?null:String(r.mid),r.ts,String(r.sender_id||''),r.self?1:0,
-      text(r.event_kind)||'message',hide?'':text(r.text),json(hide?[]:plainMedia(r.media,r.self,text(r.text))),
+      text(r.event_kind)||'message',hide?'':text(r.text),json(hide?[]:plainMedia(r.media,
+        !r.event_kind||r.event_kind==='message'?r.self:0,text(r.text))),
       hide?null:refs(r.reply),+hide,1];
   });
   const relationships=new Map([...table('relations','relationship_states')].map(r=>[String(r.uin),r]));
