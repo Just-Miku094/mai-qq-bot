@@ -565,3 +565,26 @@ body:has(#dialog[open]) .sample .tooltip{visibility:hidden;opacity:0}
 @media(prefers-reduced-motion:reduce){#dialog:has(.sheet-grip){animation:none}}
 .still #dialog:has(.sheet-grip){animation:none}
 @media print{.day-open,[data-age]{display:none}}
+
+/* The transport check has its own clock, independent of the statistics. */
+.host-line{display:flex;flex-wrap:wrap;align-items:center;gap:5px 9px;grid-column:1;margin-top:3px}
+.host-line:not(:has(button:not([hidden]))){display:none}
+:root[data-illustrations=false] #page .portal-hero .hero-copy:has(.host-line){grid-template-rows:auto auto auto auto}
+.host-line button{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:620;min-height:30px;
+  background:var(--pane);border-radius:12px;border:1px solid var(--edge);padding:5px 10px;color:var(--ink);
+  font-variant-numeric:tabular-nums;line-height:1.35;box-shadow:inset 0 1px 0 var(--glint)}
+.host-line button[hidden]{display:none}
+.host-line i{width:7px;height:7px;border-radius:50%;background:#109781;box-shadow:0 0 0 3px #0fa38518}
+.host-line .uncertain i{background:#de8b28;box-shadow:0 0 0 3px #e69b231c}
+.host-line .uncertain,.host-line .held-count{background:color-mix(in srgb,#f0a54f 12%,var(--pane))}
+.host-line .held-count .i:first-child{color:var(--ink)}
+.host-line [data-link-check] .i{color:var(--sub)}
+:root[data-illustrations=true] .host-line button{background:var(--lift)}
+@media(max-width:550px){
+  .host-line{column-gap:6px;margin-top:5px}
+  .host-line button{min-height:34px;padding-inline:9px}
+  :root[data-illustrations=false] #page .portal-hero:has(.host-line button:not([hidden])) .hero-actions{margin-top:6px}
+}
+@media(max-width:399px){.host-line button{font-size:11.5px;padding-inline:7px;gap:5px}}
+@media(max-width:365px){.host-line button{font-size:11px;gap:4px}}
+@media print{.host-line{display:none}}

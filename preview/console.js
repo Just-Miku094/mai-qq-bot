@@ -80,7 +80,7 @@
   const canPublish=remote&&document.documentElement.dataset.publish==='true';
   const pulse=window.StardustPulse;
   const cooldown=pulse.cooldown(Date.now);
-  let clockTimer,outcome,changes,pendingRead=false;
+  let clockTimer,outcome,changes,linkState,pendingRead=false;
   if(remote)shown.period='week';
   let site = 'home', data = null, busy=false, motion=true, locked=false, toastTimer;
   const sum = (rows,k) => total(rows,k);
@@ -178,6 +178,7 @@
     }
     const issue=outcome?.problem;
     if(remote){
+      paintLink();
       $('#refresh').classList.toggle('attention',!!issue||old);
       const title=(issue?outcome.title+' · ':'')+'更新快照 · '+age;
       $('#refresh').title=title;
@@ -276,6 +277,7 @@
     locked=true;data=null;site='home';
     clearTimeout(clockTimer);
     changes=outcome=null;
+    linkState=null;
     clearTimeout(toastTimer);
     $('#toast').textContent='';
     drawer(false);
@@ -367,6 +369,11 @@
           }
           if(response.status===503)throw new Error('unavailable');
           if(!response.ok)throw new Error('offline');
+          if(remote){
+            const link=response.headers.get('X-Stardust-Link');
+            const at=Date.parse(response.headers.get('Date'));
+            linkState=link?{link,at:Number.isFinite(at)?at:Date.now()}:null;
+          }
           const wait=response.headers.get('X-Stardust-Wait');
           if(canPublish&&wait!=null){
             if(Number(wait)>0)cooldown.start(wait);
@@ -416,6 +423,7 @@
       }
     } catch(err){
       if(leaving)return;
+      if(linkState&&err.message!=='busy')linkState={link:'unknown',at:Date.now()};
       if(err.message==='denied'){
         if(remote)return leave();
         access='';
@@ -592,8 +600,32 @@
     return label+'收到 '+n(sum(rows,'inbound'))+' 条消息，发出 '+n(sum(rows,'outbound'))+' 条。';
   }
   function updateSummary(){
-    const copy=$('.portal-hero .hero-copy p');
+    const copy=$('.portal-hero .hero-summary');
     if(copy)copy.innerHTML=summary();
+  }
+  function paintLink(){
+    const el=$('[data-link-check]');
+    if(!el)return;
+    el.disabled=busy;
+    if(!linkState){el.hidden=true;return;}
+    el.hidden=false;
+    const {link,at}=linkState;
+    const stale=Date.now()-at>=300_000||at-Date.now()>60_000;
+    const label=stale?'连接待检查':link==='connected'?'QQ 已连接':link==='disconnected'?'QQ 未连接':'QQ 状态未知';
+    const stamp=when(at).slice(pulse.freshness(at,Date.now()).current?-5:5);
+    const caption=label+' · '+stamp;
+    if(el.dataset.label===caption)return;
+    el.dataset.label=caption;
+    el.classList.toggle('uncertain',stale||link!=='connected');
+    el.innerHTML='<i aria-hidden="true"></i>'+text(caption)+icon('refresh',13);
+    el.title='北京时间 '+when(at)+' 检查 OneBot 连接。点此重新检查并读取已有快照';
+    el.setAttribute('aria-label',label+'，'+el.title);
+  }
+  function hostLine(){
+    const held=data.totals.ackRequired;
+    if(!remote&&!held)return '';
+    return '<div class="host-line">'+(remote?'<button type="button" data-link-check hidden></button>':'')+
+      (held?'<button class="held-count" type="button" data-page="migration">'+icon('info',14)+fmt(held)+' 条发送待核对'+icon('chevron',13)+'</button>':'')+'</div>';
   }
   function scenic(cabin=false){
     const mood=shown.time;
@@ -610,7 +642,7 @@
         '<b class="hero-brand">STARDUST / QQ BOT</b><time class="hero-stamp" datetime="'+new Date(data.at).toISOString()+
         '" title="北京时间">'+(staticMode?'离线快照':'只读快照')+' · '+text(captured().replace(/^\d{4}\./,''))+
         (remote?' <span data-age></span>':'')+'</time>')+'</span>'+
-      '<h2>'+(cabin?'江之岛，神奈川':'QQ Bot 控制台')+star+'</h2><p>'+sub+'</p>'+
+      '<h2>'+(cabin?'江之岛，神奈川':'QQ Bot 控制台')+star+'</h2><p class="hero-summary">'+sub+'</p>'+(cabin?'':hostLine())+
       (cabin?toggle:'<div class="hero-actions">'+sync+'<button class="'+(remote?'secondary':'primary')+'" type="button" data-page="rooms">'+icon('rooms',17)+'查看会话</button>'+
         '<button class="secondary" type="button" data-page="memory">'+icon('memory',17)+'记忆与关系</button>'+
         '<button class="secondary optional-hero" type="button" data-page="voice">'+icon('mic',17)+'表达与语音</button></div>')+'</div>'+
@@ -623,7 +655,9 @@
   }
   function statusRow(){
     const {done,expected,matched}=countChecks();
-    return '<section class="panel status-row '+(matched?'teal':'coral')+'"><span class="flair">'+icon(matched?'shield':'info',20)+'</span><div><h2>'+(matched?'迁移核对通过':'迁移结果待核对')+'</h2><p>'+
+    const ready=matched&&!data.totals.ackRequired;
+    const label=!matched?'迁移结果待核对':ready?'迁移核对通过':'数量一致 · 发送结果待核对';
+    return '<section class="panel status-row '+(ready?'teal':'coral')+'"><span class="flair">'+icon(ready?'shield':'info',20)+'</span><div><h2>'+label+'</h2><p>'+
       fmt(data.verification.sources)+' 个来源库 · '+fmt(done)+' / '+fmt(expected)+' 项数量一致 · '+(data.verification.rebuilt?'记忆索引已重建':data.verification.indexMatches?'印象索引一致':'印象索引待复核')+'</p></div>'+btn('查看明细','migration')+'</section>';
   }
   function spark(key,active){
@@ -810,7 +844,8 @@
       ['数量一致',fmt(done)+' / '+fmt(expected),matched?'包含摘要检查':'请核对明细','migration',matched?'teal':'coral'],
       [v.rebuilt?'可检索记忆':'印象索引',v.indexed??v.indexCount,v.rebuilt?'已按正式记录重建':v.indexMatches?'与正式目录一致':'与正式目录有差异','memory',v.indexMatches||v.rebuilt?'violet':'coral'],
       ['旧发件箱待确认',t.ackRequired,'不自动补发','lock','coral']
-    ])+(!v.indexMatches?(v.rebuilt?notice('旧版印象索引有 '+fmt(v.indexDrift)+' 条差异。新版已从正式记录重建索引，待复核记忆不会参与检索。','teal'):notice('印象索引和正式目录不一致，需要单独复核。','coral')):'')+
+    ])+(t.ackRequired?notice('旧发件箱有 '+fmt(t.ackRequired)+' 条发送结果待核对。请在旧控制台核实是否送达。当前只显示统计，禁止接管，不会自动补发。','coral'):'')+
+      (!v.indexMatches?(v.rebuilt?notice('旧版印象索引有 '+fmt(v.indexDrift)+' 条差异。新版已从正式记录重建索引，待复核记忆不会参与检索。','teal'):notice('印象索引和正式目录不一致，需要单独复核。','coral')):'')+
       (v.references?notice('用 '+fmt(v.references)+' 份旧记录的编号、会话和时间核实了 '+fmt(v.provenance.corroborated)+' 条记忆。没有从备份恢复聊天正文。','teal'):'')+
       (v.provenance&&data.state.review?notice(fmt(data.state.review)+' 条记忆待复核。其中 '+fmt(v.provenance.missing)+' 条缺少引用的原始对话，'+
         fmt(data.state.review-v.provenance.missing)+' 条需核对会话归属、来源或排除时段。'+fmt(data.state.archive)+' 条归档记忆继续保留。','coral'):'')+
@@ -1109,6 +1144,7 @@
     const d=b.dataset;
     if(b.disabled)return;
     if(remote){
+      if(Object.hasOwn(d,'linkCheck'))return load();
       if(b.id==='refresh'||Object.hasOwn(d,'refreshOptions'))return refreshOptions();
       if(Object.hasOwn(d,'sync')||Object.hasOwn(d,'read')){modal.close();return load(Object.hasOwn(d,'sync'));}
       if(b.id==='logout'||Object.hasOwn(d,'exit'))return askLogout();

@@ -13,6 +13,9 @@ import { buildExample } from '../fixtures/source.mjs';
 import { migrate } from '../tools/migrate.mjs';
 import { stagePreview } from '../tools/stage-preview.mjs';
 import { publishPreview } from '../tools/publish-preview.mjs';
+import { rehearse } from '../tools/rehearse.mjs';
+import { prepareWorkspace } from '../tools/workspace.mjs';
+import { verifyPreview } from '../tools/verify.mjs';
 import { renderOffline } from '../tools/pack.mjs';
 import { preview } from '../preview/http.mjs';
 import { previewFiles, portraits, cssFiles } from '../preview/catalog.mjs';
@@ -237,9 +240,58 @@ test('a failed upload, conflicting writer or unexplained outgoing item leaves th
   const pending=join(f.base,'pending');
   await migrate({...f.input,out:pending,at:f.report.at+2000});
   assert.throws(()=>publishPreview({folder:pending,destination}),/legacy output/);
+  assert.throws(()=>publishPreview({folder:pending,destination,statisticsOnly:true}),/legacy output/);
   assert.throws(()=>publishPreview({folder:pending,destination:pending}),/isolated/);
   assert.deepEqual(readFileSync(target),before);
   assert.equal(existsSync(lock),false);
+});
+test('an uncertain historical delivery can be counted without preparing a working copy or changing the evidence',async t=>{
+  const f=await setup(t);
+  const destination=join(f.base,'preview');
+  makePreview(f,destination);
+  const db=new DatabaseSync(join(f.input.source,'messages.sqlite'));
+  try{db.exec("UPDATE outbox SET state='unknown', id='private-unconfirmed-operation'");}finally{db.close();}
+  const folder=join(f.base,'uncertain');
+  await migrate({...f.input,out:folder,at:f.report.at+2000});
+  const evidence=join(folder,'stardust.sqlite');
+  const bytes=readFileSync(evidence);
+  assert.throws(()=>publishPreview({folder,destination}),/legacy output/);
+  assert.throws(()=>stagePreview({folder,destination:join(f.base,'another')}),/legacy output/);
+  assert.throws(()=>rehearse(folder),/unresolved/);
+  for(const offline of [false,true]){
+    const target=join(f.base,'blocked');
+    assert.throws(()=>prepareWorkspace({folder,target,offline,now:f.report.at+3000}),/unresolved/);
+    assert(!existsSync(target));
+  }
+  const result=rehearse(folder,{statisticsOnly:true});
+  assert.equal(result.pendingReview,1);
+  assert.equal(result.sourceUnchanged,true);
+  assert.equal(result.bootCopy,false);
+  assert.equal(result.workRemoved,false);
+  assert.equal(result.controls,undefined);
+  assert.equal(result.records,f.report.totals.events);
+  assert.throws(()=>publishPreview({folder,destination,statisticsOnly:'true'}));
+  publishPreview({folder,destination,statisticsOnly:true});
+  const raw=readFileSync(join(destination,'overview.json'),'utf8');
+  assert.equal(JSON.parse(raw).totals.ackRequired,1);
+  assert(!raw.includes('private-unconfirmed-operation'));
+  assert.deepEqual(readFileSync(evidence),bytes);
+  assert.throws(()=>publishPreview({folder,destination,statisticsOnly:true}),/newer/);
+});
+test('statistics mode still rejects in-flight, unidentified and mixed legacy actions',async t=>{
+  const f=await setup(t);
+  for(const [index,state] of ['sending',null,'unexpected'].entries()){
+    const db=new DatabaseSync(join(f.input.source,'messages.sqlite'));
+    try{
+      db.exec("DELETE FROM outbox; INSERT INTO outbox VALUES('first','unknown',1)");
+      db.prepare("INSERT INTO outbox VALUES('other',?,2)").run(state);
+    }finally{db.close();}
+    const folder=join(f.base,'mixed-'+index);
+    const report=await migrate({...f.input,out:folder,at:f.report.at+1000+index});
+    assert.equal(report.totals.ackRequired,2);
+    assert.throws(()=>verifyPreview(folder,{statisticsOnly:true}),/legacy output/);
+    assert.throws(()=>rehearse(folder,{statisticsOnly:true}),/legacy output/);
+  }
 });
 test('a missing, malformed, unsafe or replayed report is never served as current and recovery needs no restart',async t=>{
   const f=await setup(t);

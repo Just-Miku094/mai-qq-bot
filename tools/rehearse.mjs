@@ -9,15 +9,16 @@ import { decide,policy } from '../src/policy.mjs';
 import { checkSearch } from '../src/search.mjs';
 import { recover } from '../src/engine.mjs';
 import { advanceHome } from '../src/routine/index.mjs';
-import { verify } from './verify.mjs';
+import { verify,verifyPreview } from './verify.mjs';
 import { prepareWorkspace } from './workspace.mjs';
 import { fileHash } from './receipt.mjs';
 import { exerciseCopy } from './exercise.mjs';
 
 // Offline structural checks only. No engine, listener, model or TTS is started.
 // Historical mentions and the original random draw aren't reconstructed.
-export function rehearse(folder){
-  const report=verify(folder);
+export function rehearse(folder,{statisticsOnly=false}={}){
+  check(typeof statisticsOnly==='boolean','Unexpected rehearsal mode');
+  const report=statisticsOnly?verifyPreview(folder,{statisticsOnly}):verify(folder);
   const original=join(folder,'stardust.sqlite');
   const hash=fileHash(original);
   const db=open(original,{readOnly:true});
@@ -66,6 +67,10 @@ export function rehearse(folder){
     check(result.records===report.totals.events&&result.hidden===report.totals.excluded,'Unexpected totals');
     check(result.hidden+result.own+result.blocked+result.eligible+result.other===result.records,'Incomplete classification');
   } finally {db.close();}
+  if(statisticsOnly){
+    check(hash===fileHash(original),'Read-only evidence changed');
+    return {...result,statisticsOnly:true,pendingReview:report.totals.ackRequired,sourceUnchanged:true};
+  }
   const temp=mkdtempSync(join(tmpdir(),'stardust-rehearsal-'));
   try {
     const file=prepareWorkspace({folder,target:join(temp,'working'),offline:true,now:report.at});
@@ -94,7 +99,10 @@ export function rehearse(folder){
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   process.umask(0o077);
-  try{console.log(JSON.stringify(rehearse(process.argv[2])));}
+  try{
+    check(process.argv.length===3||(process.argv.length===4&&process.argv[3]==='--statistics-only'),'Unexpected rehearsal arguments');
+    console.log(JSON.stringify(rehearse(process.argv[2],{statisticsOnly:process.argv[3]==='--statistics-only'})));
+  }
   catch(err){
     // Never log SQL arguments, chat text or personal identifiers.
     const location=err?.stack?.match(/(?:rehearse|workspace|verify|review|search|exercise|settings)\.mjs:\d+/)?.[0]??'initialization';

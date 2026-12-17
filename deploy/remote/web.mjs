@@ -38,7 +38,7 @@ async function input(req){
   return payload;
 }
 
-export function remoteHandler({origin,verifier,snapshot,clock=Date.now,canPublish=false}){
+export function remoteHandler({origin,verifier,snapshot,clock=Date.now,canPublish=false,connection}){
   const url=new URL(origin);
   if(url.protocol!=='https:'||url.origin!==origin)throw new Error('An exact HTTPS origin is required');
   const auth=accessControl(verifier,clock);
@@ -111,7 +111,15 @@ export function remoteHandler({origin,verifier,snapshot,clock=Date.now,canPublis
           return send(503);
         }finally{if(update)pending=null;}
         if(!auth.check(h.cookie))return send(401);
-        return send(200,body,json,canPublish===true?{'X-Stardust-Wait':remaining()}:{});
+        const extra={};
+        if(connection&&method!=='HEAD'){
+          let state;
+          try{state=await connection();}catch{}
+          extra['X-Stardust-Link']=['connected','disconnected'].includes(state)?state:'unknown';
+          if(!auth.check(h.cookie))return send(401);
+        }
+        if(canPublish===true)extra['X-Stardust-Wait']=remaining();
+        return send(200,body,json,extra);
       }
       if(post)return send(404);
       if(path==='/favicon.ico')return send(204);

@@ -66,7 +66,7 @@ export function overview(db,{format=2}={}){
   const notes=category('notes','category',['fact','episode','preference','profile','rule','project','commitment','impression']);
   const categorized=Object.values(notes).reduce((a,n)=>a+n,0);
   if(categorized<amount(db,'notes'))notes.other=amount(db,'notes')-categorized;
-  const backlog=amount(db,"archive WHERE family='outbox' AND json_extract(payload,'$.state') NOT IN ('sent','failed')");
+  const backlog=amount(db,"archive WHERE family='outbox' AND coalesce(json_extract(payload,'$.state'),'') NOT IN ('sent','failed')");
   const safety=amount(db,"entries WHERE hidden=1");
   const snapshot=property(db,'indexMatches')===true;
   const results = db.prepare('SELECT section,source_total,destination_total FROM checks ORDER BY rowid').all()

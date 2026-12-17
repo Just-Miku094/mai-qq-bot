@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { secureRead, securityHeaders } from '../../preview/http.mjs';
 import { remoteHandler } from './web.mjs';
 import { requestSnapshot } from './snapshot.mjs';
+import { connectionCheck } from './health.mjs';
 
 const limits={headersTimeout:6500,requestTimeout:9500,connectionsCheckingInterval:1500,maxHeaderSize:8192};
 function challengeFile(folder,url){
@@ -132,6 +133,7 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     const verifier=secureRead(access,150,true).toString('utf8').trim();
     const identity=()=>tlsIdentity(secureRead(chain,65536,false),secureRead(key,8192,true),hostname);
     const handler=remoteHandler({origin,verifier,snapshot:update=>requestSnapshot(socket,update),
+      connection:process.env.STARDUST_HEALTH_PORT?connectionCheck(process.env.STARDUST_HEALTH_PORT):undefined,
       canPublish:process.env.STARDUST_ALLOW_PUBLISH==='yes'});
     const refresh=renew?async()=>{
       const { execFile }=await import('node:child_process');

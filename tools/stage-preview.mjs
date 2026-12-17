@@ -2,15 +2,15 @@ import { mkdirSync, writeFileSync, readFileSync, lstatSync, mkdtempSync, existsS
 import { randomBytes } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { verify } from './verify.mjs';
+import { verifyPreview } from './verify.mjs';
 import { preview } from '../preview/http.mjs';
 import { previewFiles } from '../preview/catalog.mjs';
 import { check } from '../src/foundation.mjs';
 
 // This command stages a *new* directory and never restarts or changes any service.
-export function stagePreview({folder,destination,port=3202}){
+export function stagePreview({folder,destination,port=3202,statisticsOnly=false}){
   check(Number.isInteger(port)&&port>=1024&&port<=65535,'Unusable port');
-  const report=verify(folder);
+  const report=verifyPreview(folder,{statisticsOnly});
   check(report.integrations.send===false&&!report.demo,'Use the demo task for examples');
   const target=resolve(destination);
   const base=realpathSync(dirname(target));
@@ -43,9 +43,10 @@ export function stagePreview({folder,destination,port=3202}){
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   process.umask(0o077);
-  const [folder,destination,port='3202']=process.argv.slice(2);
+  const [folder,destination,port='3202',flag]=process.argv.slice(2);
   try {
     check(process.platform==='linux','Linux deployment only');
-    console.log(JSON.stringify(stagePreview({folder,destination,port:Number(port)})));
+    check(process.argv.length<=5||(process.argv.length===6&&flag==='--statistics-only'),'Unexpected preview arguments');
+    console.log(JSON.stringify(stagePreview({folder,destination,port:Number(port),statisticsOnly:flag==='--statistics-only'})));
   }catch{console.error('Cannot stage preview. Check the source receipt, destination and permissions.');process.exitCode=1;}
 }

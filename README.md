@@ -74,6 +74,8 @@ npm start
 
 仅在可信数据所在的主机执行。在源目录和小屋目录之外准备新路径，设置仅当前用户可读的权限。SQLite 文件使用只读连接和在线备份。各库和 JSON 文件按序读取，活跃系统上得到的是演练快照。正式接管前还需在旧端停止写入后做最终迁移。
 
+首页若出现「发送待核对」，请在原系统核实送达情况。只读统计会保留未知数量。新版不会重发这些操作，也不能用含待核对记录的快照创建运行工作库。详见[交接说明](HANDOVER.md)。
+
 ```sh
 node tools/migrate.mjs /path/to/old-data /path/to/new-snapshot /path/to/old-life
 node tools/verify.mjs /path/to/new-snapshot

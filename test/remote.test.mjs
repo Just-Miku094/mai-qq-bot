@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { createServer, request } from 'node:http';
+import { connectionCheck } from '../deploy/remote/health.mjs';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -239,6 +240,57 @@ test('a remote response cannot include raw values, demos, stale reports or confl
     const r=await web('/api/overview',{headers});
     assert.equal(r.status,503);assert.equal(r.text,'');
   }
+});
+test('only an authenticated overview can receive the optional connection result, without changing its snapshot',async t=>{
+  const report=await fixture(t);
+  const bytes=Buffer.from(JSON.stringify(report));
+  let reads=0,link='connected';
+  const web=await serve(t,remoteHandler({origin,verifier:credentials.verifier,snapshot:async()=>bytes,
+    connection:()=>{reads++;if(!link)throw new Error('offline');return link;}}));
+  for(const path of ['/','/session','/api/overview']){
+    assert.equal((await web(path)).headers['x-stardust-link'],undefined);
+  }
+  const headers={cookie:(await login(web)).headers['set-cookie'][0].split(';')[0]};
+  await web('/api/overview',{method:'HEAD',headers});
+  assert.equal(reads,0);
+  for(const [value,expected] of [['connected','connected'],['disconnected','disconnected'],['private-value','unknown'],[null,'unknown']]){
+    link=value;
+    const response=await web('/api/overview',{headers});
+    assert.equal(response.headers['x-stardust-link'],expected);
+    assert.equal(response.status,200);
+    assert.deepEqual(JSON.parse(response.text),report);
+  }
+  assert.equal(reads,4);
+});
+test('health source is fixed to loopback, time bounded, anonymous and fails closed on stale or malformed results',async t=>{
+  for(const bad of [0,99,65536,'localhost','/other','443/main','https://example.invalid'])assert.throws(()=>connectionCheck(bad));
+  const now=Date.now();
+  const valid={ok:true,timestamp:now,onebotConnected:true};
+  let answer=valid,status=200;
+  const paths=[];
+  const server=createServer((req,res)=>{
+    paths.push(req.url);
+    assert.equal(req.method,'GET');
+    assert.equal(req.headers.cookie,undefined);
+    assert.equal(req.headers.authorization,undefined);
+    if(answer===null)return;
+    res.writeHead(status,{'Content-Type':'application/json','Location':'/other'});
+    res.end(JSON.stringify(answer));
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>new Promise(done=>server.close(done)));
+  const check=connectionCheck(server.address().port,{clock:()=>now,deadline:600});
+  assert.deepEqual(await Promise.all([check(),check()]),['connected','connected']);
+  assert.equal(paths.length,1);
+  answer={...valid,onebotConnected:false};
+  assert.equal(await check(),'disconnected');
+  for(const candidate of [{...valid,ok:false},{...valid,timestamp:now-16_000},
+    {...valid,onebotConnected:1},{...valid,name:'x'.repeat(3000)},null]){
+    answer=candidate;assert.equal(await check(),'unknown');
+  }
+  status=302;answer=valid;
+  assert.equal(await check(),'unknown');
+  assert(paths.every(path=>path==='/healthz'));
 });
 test('private bridge enforces its own update limit and rejects unreadable data',{skip:process.platform==='win32'},async t=>{
   let report=await fixture(t),now=0,calls=0;
