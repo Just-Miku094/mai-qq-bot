@@ -6,6 +6,7 @@ import { stickerFor, noteSticker, forgetMedia,collect,saveImage } from './librar
 import { contextFor, contextCurrent, sanitizeReply, rememberTurn, recordPreference,forgetRequested } from './dialogue/index.mjs';
 import { refreshSearch } from './search.mjs';
 import { canMerge,combine } from './sequence.mjs';
+import { ownerNames } from './dialogue/address.mjs';
 
 const done=(state,reason,kind=null)=>({state,reason,kind});
 const safeFailure=err=>['limited','timeout','invalid','denied','verification','unavailable','ambiguous'].includes(err?.code)?err.code:'unavailable';
@@ -52,7 +53,7 @@ function previousTurn(db,event) {
     'ORDER BY mine.happened DESC,mine.seq DESC LIMIT 1').get(event.room,event.at);
   return last??null;
 }
-function history(db,event,p,now,selfId) {
+function history(db,event,p,now,selfId,ownerAliases) {
   const key=event.key;
   const s=scope(event.room);
   if(!s||!key||!event.upstream||!id(event.sender)||!Number.isSafeInteger(event.at))return done('ignored','invalid');
@@ -73,7 +74,7 @@ function history(db,event,p,now,selfId) {
   db.prepare('INSERT INTO memberships VALUES(?,?,1,?) ON CONFLICT(room,person) DO UPDATE SET '+
     'visits=coalesce(visits,0)+1,seen=max(coalesce(seen,0),excluded.seen)').run(e.room,e.sender,e.at);
   recordPreference(db,e);
-  if(forgetRequested(db,e,{now,policy:p}))refreshSearch(db);
+  if(forgetRequested(db,e,{now,policy:p,ownerAliases}))refreshSearch(db);
   return {event:e};
 }
 export function recover(db,now=Date.now()) {
@@ -85,11 +86,12 @@ export function recover(db,now=Date.now()) {
     return {held,stopped};
   });
 }
-export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>false,capacity=3,maxQueue=64,readMedia,mergeMs}={}) {
+export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>false,capacity=3,maxQueue=64,readMedia,mergeMs,ownerAliases}={}) {
   check(db&&ports&&typeof ports.generate==='function'&&typeof ports.send==='function'&&id(selfId),'Explicit local storage, transport and identity required');
   writableRuntime(db,id(selfId));
   check(Number.isInteger(capacity)&&capacity>0&&capacity<=16&&Number.isInteger(maxQueue)&&maxQueue>0,'Invalid concurrency limits');
   const config=policy(property(db,'policy'));
+  const aliases=ownerNames(ownerAliases);
   const delay=mergeMs??(config.merge?750:0);
   check(Number.isInteger(delay)&&delay>=0&&delay<=2500,'Invalid merge window');
   const persona=property(db,'persona');
@@ -148,7 +150,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
       try { images=await ports.images(e); } catch {images=[];}
     }
     if(!allowedNow(e))return finish('stopped','withdrawn');
-    const ctx=contextFor(db,e,{now:clock(),policy:config,persona,hasImage:images.length>0,
+    const ctx=contextFor(db,e,{now:clock(),policy:config,persona,ownerAliases:aliases,hasImage:images.length>0,
       canSpeak:!!ports.speak&&!availableVoice(db,config,e.room,clock())});
     if(ctx.skip)return finish('ignored','context');
     // The spoken line already has a checked Chinese counterpart. Reuse it verbatim.
@@ -194,7 +196,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
       }
       if(channel==='sticker')noteSticker(db,reply.sticker,at);
       if(included(db,e)&&contextCurrent(ctx)) {
-        rememberTurn(db,e,reply,{now:at,policy:config});refreshSearch(db);
+        rememberTurn(db,e,reply,{now:at,policy:config,ownerAliases:aliases});refreshSearch(db);
       }
       return change(db,e.key,'sent',plan.reason,at,channel,output.id);
     });
@@ -244,7 +246,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     if(closing||!event)return Promise.resolve(done('ignored','closed'));
     if(event.kind!=='recall'&&id(event.sender)===id(selfId))return Promise.resolve(done('ignored','self'));
     if(event.kind!=='recall'&&!permitted(policy(property(db,'policy')),event.room,event.sender))return Promise.resolve(done('ignored','access'));
-    const incoming=atomic(db,()=>history(db,event,config,clock(),selfId));
+    const incoming=atomic(db,()=>history(db,event,config,clock(),selfId,aliases));
     if(!incoming.event)return Promise.resolve(incoming);
     if(pending>=maxQueue||!allowedNow(incoming.event))
       return Promise.resolve(change(db,event.key,'stopped',pending>=maxQueue?'backlog':'paused',clock()));

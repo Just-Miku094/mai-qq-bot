@@ -6,6 +6,8 @@ import { forwardEvents } from './ports/ws-events.mjs';
 import { historyMonitor } from './history.mjs';
 import { gateway } from './ingress.mjs';
 import { createEngine,recover } from './engine.mjs';
+import { ownerNames } from './dialogue/address.mjs';
+import { reminderText } from './dialogue/guard.mjs';
 import { imageFor,stickerFor,pruneImages } from './library.mjs';
 import { stopService,suspended } from './limits.mjs';
 import { usageOverview,measurePorts,meter } from './usage.mjs';
@@ -36,7 +38,7 @@ export function bindAccount(db,{selfId,now=Date.now()}) {
 
 const inUse=new WeakSet();
 export function createRuntime({db,selfId,secret,eventSocket,services,fetchImpl,readMedia,mediaBridge,clock=Date.now,quiet=()=>false,
-  random,capacity=1,maxQueue,enableReminders=false,enableSocial=false}={}){
+  random,capacity=1,maxQueue,ownerAliases,enableReminders=false,enableSocial=false}={}){
   check(!inUse.has(db),'This connection already has an engine');
   const bound=parse(db.prepare("SELECT value FROM service_notes WHERE key='runtime:account'").get()?.value);
   check(bound?.account===id(selfId)&&id(selfId),'Separate account binding required');
@@ -64,7 +66,9 @@ export function createRuntime({db,selfId,secret,eventSocket,services,fetchImpl,r
   });
   const fish=services.fish;
   const ports=measurePorts(db,{...plain,speak:fish?.key&&fish.model&&fish.referenceId?plain.speak:undefined},clock);
-  const engine=createEngine({db,ports,selfId,clock,quiet:e=>!connected()||quiet(e),readMedia,random,capacity,maxQueue});
+  const aliases=ownerNames(ownerAliases);
+  const owner=property(db,'policy')?.owner;
+  const engine=createEngine({db,ports,selfId,clock,quiet:e=>!connected()||quiet(e),readMedia,random,capacity,maxQueue,ownerAliases:aliases});
   const admission={engine,selfId,clock,onFriend:enableSocial?request=>acceptFriend(db,request):undefined};
   const history=socketMode?historyMonitor(db,{selfId,clock}):null;
   if(socketMode){
@@ -110,12 +114,14 @@ export function createRuntime({db,selfId,secret,eventSocket,services,fetchImpl,r
       const result={changes:home.events.length,expired,reminder:'idle'};
       if(mediaBridge)result.removed=await mediaBridge.prune();
       const blocked=()=>!connected()||engine.status().closing||suspended(db,'onebot',clock())||suspended(db,'gemini',clock())||engine.status().active;
-      if(!enableReminders||blocked()||quiet({kind:'reminder',at:now}))return result;
+      if(!enableReminders||blocked()||quiet({kind:'reminder',at:now})||property(db,'policy')?.owner!==owner)return result;
       const [due]=takeDue(db,{now,quiet:quietWindow,limit:1});
       if(!due)return result;
-      if(blocked())return {...result,reminder:'held'};
+      if(blocked()||property(db,'policy')?.owner!==owner)return {...result,reminder:'held'};
+      const text=reminderText(db,due,aliases);
+      if(!text)return {...result,reminder:'held'};
       try{
-        const receipt=await ports.send({room:due.room,text:'提醒一下，'+due.text,...(stream?{connection:stream.signal()}:{})});
+        const receipt=await ports.send({room:due.room,text:'提醒一下，'+text,...(stream?{connection:stream.signal()}:{})});
         if(!receipt?.id)return {...result,reminder:'held'};
       }catch(error){
         if(error?.code==='offline')return {...result,reminder:'held'};

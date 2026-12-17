@@ -148,6 +148,77 @@ test('同场归因、群昵称、引用隔离与私聊称呼，原始标识不�
   assert.deepEqual(sanitizeReply({text:'不应发出'},ctx,{event:forged}),NONE);
 });
 
+test('本地补充称呼和历史昵称在群里统一遮盖，保留相似词、无关姓名和普通亲属称谓',t=>{
+  const {db,add,context}=sample(t);
+  db.prepare('INSERT INTO names VALUES(?,?,?,?)').run(dm,sender,'Pine.Leaf',epoch);
+  const ownerAliases=['林小芽','林小芽子','测试松'];
+  add('Pine-Leaf和林 小芽见过吗？',{sender:neighbor});
+  const event=add('ＰＩＮＥ＿Ｌｅａｆ和林·小芽子，来聊天吧');
+  const ctx=context(event,{ownerAliases,persona:{role:'Pine.Leaf喜欢收集树叶，林小芽喜欢松树。'}});
+  assert.equal(contextCurrent(ctx),true);
+  assert.doesNotMatch(JSON.stringify(ctx),/林|pine|leaf|芽|测试松|ownerAliases/iu);
+  assert.equal(JSON.parse(ctx.input).current.text,'某人和某人,来聊天吧');
+  assert.equal(JSON.parse(ctx.input).previous.at(-1).text,'某人和某人见过吗?');
+  for(const spelling of ['PINE.LEAF','Pine-Leaf','Pine Leaf','PINELEAF','pInE_Leaf','Ｐｉｎｅ。Ｌｅａｆ',
+    'Pine\u200bLeaf','Pine\u2060Leaf','Pine・Leaf','Pine         Leaf','林.小.芽','林小芽子','林\u200e小芽','林小芽','测试松']){
+    assert.equal(sanitizeReply({text:'嘿，'+spelling+'你来啦！'},ctx).text,'嘿，某人你来啦！');
+  }
+  for(const line of ['我妈妈的花开了','林小河也到了','PineLeaflet','repineleaf','作品是 PineLeaf9','叶子叫 Pine']){
+    assert.equal(sanitizeReply({text:line},ctx).text,line);
+  }
+  assert.equal(sanitizeReply({text:'林小芽主人，早呀。'},ctx).text,'某人，早呀。');
+  assert.equal(sanitizeReply({text:'回复：妈妈，你好。'},ctx).text,'某人，你好。');
+  assert.equal(sanitizeReply({text:'“妈妈”你回来啦'},ctx).text,'“某人”你回来啦');
+  assert.equal(sanitizeReply({text:'山'.repeat(252)+'PineLeaflet'},ctx).text,'山'.repeat(252)+'某人');
+});
+
+test('其他私聊不使用绑定者的私人称呼，日语不能朗读被遮盖的姓名，自己的私聊保留原称',t=>{
+  const {db,add,context,stamp}=sample(t);
+  const privateRoom='private:'+neighbor;
+  db.prepare('INSERT INTO rooms VALUES(?,?)').run(privateRoom,'private');
+  setProperty(db,'policy',{...stamp,privateAllow:[neighbor]});
+  const options={ownerAliases:['林小芽','测试松']};
+  const payload={text:'林小芽，早呀。',japanese:'林小芽、おはよう。'};
+  for(const e of [add('发语音喊林小芽'),add('发语音喊林小芽',{room:privateRoom,sender:neighbor,direct:true})]){
+    const ctx=context(e,options);
+    assert.ok(ctx.canSpeak);
+    assert.doesNotMatch(JSON.stringify(ctx),/林小芽|测试松|主人/);
+    assert.deepEqual(sanitizeReply(payload,ctx),{...NONE,text:'某人，早呀。'});
+    assert.equal(sanitizeReply({...payload,japanese:'おはよう。'},ctx).japanese,'おはよう。');
+  }
+  const own=context(add('发语音喊林小芽',{room:dm,direct:true}),options);
+  assert.match(own.system,/测试松/);
+  assert.equal(JSON.parse(own.input).current.text,'发语音喊林小芽');
+  assert.deepEqual(sanitizeReply(payload,own),{...NONE,...payload});
+});
+
+test('昵称、绑定或上下文场合发生变化时，不再复用旧的称呼规则',t=>{
+  const {db,add,context,stamp}=sample(t);
+  const event=add('你好');
+  const ctx=context(event);
+  db.prepare('INSERT INTO names VALUES(?,?,?,?)').run(dm,sender,'新松树',epoch);
+  assert.equal(contextCurrent(ctx),false);
+  assert.deepEqual(sanitizeReply({text:'新松树，早呀'},ctx),NONE);
+  assert.equal(sanitizeReply({text:'新松树，早呀'},context(event)).text,'某人，早呀');
+  const ownEvent=add('你好',{room:dm,direct:true});
+  const own=context(ownEvent);
+  setProperty(db,'policy',{...stamp,owner:neighbor,privateAllow:[sender]});
+  assert.equal(contextCurrent(own),false);
+  assert.deepEqual(sanitizeReply({text:'主人，再见'},own),NONE);
+  assert.equal(context(ownEvent,{policy:stamp}).skip,true);
+  assert.equal(sanitizeReply({text:'主人，再见'},context(ownEvent)).text,'某人，再见');
+});
+
+test('显式名单限制大小和格式，调用者提供的任意消息字段不能向名单添加词语',t=>{
+  const {add,context}=sample(t);
+  const event=add('你觉得小桃子怎么样',{ownerAliases:['小桃子']});
+  assert.equal(JSON.parse(context(event).input).current.text,event.body);
+  for(const ownerAliases of [42,null,'测试松',{},[null],[''],['a'],['. .'],['ab\ncd'],['ab\u200dcd'],
+    ['1234'],['abc@example.invalid'],['x'.repeat(49)],new Array(33).fill('测试松')]){
+    assert.throws(()=>context(event,{ownerAliases}),/^Error: Invalid local address/);
+  }
+});
+
 test('发言者或房间不匹配、被拒绝、无效时间及已撤回事件直接跳过',t=>{
   const {add,context,hide,stamp}=sample(t);
   const event=add('测试事件');
@@ -475,6 +546,20 @@ test('旧语音只有媒体标记时不展示旁白，也不拿更早的音频�
     assert.equal(input(add('翻译一下')).voice,null);
     assert.equal(input(add('翻译一下',{replyTo:earlier.upstream})).voice.chinese,'上句的中文意思');
   }
+});
+
+test('旧语音回译和图片描述也使用本机补充的称呼，图片标签保留无关缩写',t=>{
+  const {db,add,context}=sample(t);
+  const options={ownerAliases:['风铃草','Pine.Leaf']};
+  const archive=add('内部备注',{mine:true,media:[{...audio('おやすみ。'),chinese:'风铃草，早点睡。'}]});
+  db.prepare('UPDATE entries SET legacy=1 WHERE upstream=?').run(archive.upstream);
+  const translated=context(add('翻译一下',{sender:neighbor,replyTo:archive.upstream}),options);
+  assert.equal(sanitizeReply({},translated).text,'某人，早点睡。');
+  assert.doesNotMatch(JSON.stringify(translated),/风铃草|内部备注/);
+  const photo=context(add('这是我的模型',{media:[image('sample')]}),{...options,hasImage:true});
+  const reply=sanitizeReply({text:'叶子像真的一样。',observation:{topic:'Pine Leaf的模型',labels:['VX','风铃草'],detail:'风·铃草在右侧'}},photo);
+  assert.deepEqual(reply.observation,{topic:'某人的模型',labels:['VX','某人'],detail:'某人在右侧'});
+  assert.doesNotMatch(JSON.stringify(reply),/风|Pine|Leaf/i);
 });
 
 test('旧语音只取已核对的中文字段，正文、私下称呼和来源撤回均不外泄',t=>{

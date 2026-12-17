@@ -1,6 +1,7 @@
 import {compact, id, list, masked, scope} from '../foundation.mjs';
 import {exclusions, property} from '../storage.mjs';
 import {policy as readPolicy,permitted} from '../policy.mjs';
+import {addressMask,ownerNames} from './address.mjs';
 
 const account = /\b(?:group|private|user|uin|qq|openid)\s*[:=#：]?\s*\d+\b|(?:群号|扣扣号?|账号|企鹅号)\s*[:：]?\s*\d+|(?:\d[\s.-]?){5,}\d|\d{5,}/gi;
 const link = /(?:https?|file):\/\/[^\s<>"，。]+|\b[\w.-]+@[\w.-]+\.\w+\b/giu;
@@ -35,8 +36,36 @@ export function authored(row) {
   return tail;
 }
 
+function registered(db,owner) {
+  if(!owner)return [];
+  const label=db.prepare('SELECT label FROM people WHERE person=?').get(owner)?.label;
+  const rows=db.prepare('SELECT alias FROM names WHERE person=? GROUP BY alias ORDER BY max(seen) DESC,alias LIMIT 48').all(owner);
+  return [label,...rows.map(row=>row.alias)].map(v=>scrub(v,50)).filter(v=>v&&!/[〔〕]/u.test(v));
+}
+
+function addresses(db,p,privateOwner,extras) {
+  const local=ownerNames(extras);
+  const registeredNow=()=>privateOwner?[]:registered(db,p.owner);
+  const keys=registeredNow();
+  const hide=privateOwner?line=>line:addressMask([...keys,...local],p.alias);
+  const current=()=>readPolicy(property(db,'policy')).owner===p.owner&&
+    JSON.stringify(registeredNow())===JSON.stringify(keys);
+  return {hide,current};
+}
+
+// Reminders have no conversation context. Check their destination explicitly
+// and preserve ordinary dates, amounts and links in the approved text.
+export function reminderText(db,due,ownerAliases) {
+  const p=readPolicy(property(db,'policy'));
+  const room=scope(due.room);
+  if(!room||!p.owner||!permitted(p,room.key,due.person))return '';
+  if(room.kind==='private'&&room.id===p.owner)return due.text;
+  return addresses(db,p,false,ownerAliases).hide(due.text);
+}
+
 export function viewOf(db,event,options={}) {
   const p=readPolicy(options.policy??property(db,'policy'));
+  if(options.policy&&p.owner!==readPolicy(property(db,'policy')).owner)return null;
   const room=scope(event?.room);
   const sender=id(event?.sender);
   const periods=exclusions(db);
@@ -52,6 +81,7 @@ export function viewOf(db,event,options={}) {
     :db.prepare('SELECT * FROM entries WHERE room=? AND sender=? AND happened=? AND mine=0 ORDER BY seq DESC LIMIT 1')
       .get(room.key,sender,event.at);
   const privateOwner=room.kind==='private'&&p.owner===sender;
+  const address=addresses(db,p,privateOwner,options.ownerAliases);
   const blocked=new Set([...p.blocked,...p.privateDeny]);
   const visible=row=>Boolean(row&&!row.hidden&&['message','poke'].includes(row.kind)&&row.happened<=event.at&&
     !(row.upstream&&retracted.get(room.key,row.upstream))&&
@@ -64,7 +94,7 @@ export function viewOf(db,event,options={}) {
   keep(current);
   // 模型在等待期间，源消息或引用可能已经撤回。只复查实际使用的本房间来源。
   function currentEnough() {
-    if(masked(event.at,exclusions(db)))return false;
+    if(!address.current()||masked(event.at,exclusions(db)))return false;
     const visibleCount=db.prepare("SELECT count(*) AS n FROM entries e WHERE room=? AND hidden=0 AND kind IN ('message','poke') "+
       "AND seq IN (SELECT value FROM json_each(?)) AND NOT EXISTS(SELECT 1 FROM retractions t WHERE t.room=e.room AND t.upstream=e.upstream) "+
       "AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE e.happened>x.after_ms AND e.happened<=x.through_ms)")
@@ -93,27 +123,11 @@ export function viewOf(db,event,options={}) {
       joined.add(seq);pieces.push(row.body);
     }
   }
-  const aliases=new Set();
-  if(!privateOwner&&p.owner) {
-    const label=db.prepare('SELECT label FROM people WHERE person=?').get(p.owner)?.label;
-    if(label)aliases.add(label);
-    for(const row of db.prepare('SELECT DISTINCT alias FROM names WHERE person=? ORDER BY seen DESC LIMIT 48').all(p.owner))
-      aliases.add(row.alias);
-  }
-  const names=[...aliases].map(v=>scrub(v,50)).filter(v=>v&&!/[〔〕]/u.test(v))
-    .sort((a,b)=>b.length-a.length).map(s=>{
-      const escaped=s.replace(/[.*+?^$()|[\]\\]/g,'\\$&');
-      return new RegExp(s.length>1?escaped:'(?<![\\p{Letter}\\p{Number}])'+escaped+'(?![\\p{Letter}\\p{Number}])','giu');
-    });
   function clean(value,max=360) {
-    let line=scrub(value,Math.max(max+100,500));
-    if(!privateOwner) {
-      for(const alias of names)line=line.replace(alias,p.alias);
-      line=line.replace(/(?:ご主人様|小?主人(?:大人)?|饲主|マスター|ダーリン|\bdarling\b)/giu,p.alias)
-        .replace(/(^|[\s,，。!！?？~～、])(?:妈妈|妈咪|麻麻|親愛的|亲爱的|ママ)(?=[,，。!！?？~～、\s]|[你您听来看说呀啊]|$)/gu,'$1'+p.alias)
-        .replace(/(?:某人){2,}/gu,p.alias);
-    }
-    return compact(line,max);
+    const clean=address.hide(scrub(value,Math.max(max+256,500)));
+    // Cutting a longer handle may turn its prefix into a complete private
+    // address. Inspect the exact string that leaves this boundary.
+    return compact(address.hide(compact(clean,max)),max);
   }
   return {p,room:room.key,direct:room.kind==='private',sender,privateOwner,now,at:event.at,periods,
     current,visible,source,clean,keep,notes,currentEnough,joined,media:list(event.media),

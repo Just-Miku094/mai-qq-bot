@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { check,day,parse } from '../src/foundation.mjs';
 import { createPorts,PortError } from '../src/ports/index.mjs';
 import { checkScenarios,evaluateScene,scenes } from './dialogue-check.mjs';
+import { ownerNames } from '../src/dialogue/address.mjs';
 
 const source=dirname(dirname(fileURLToPath(import.meta.url)));
 const requireCheck=ok=>check(ok,'Invalid private assessment settings');
@@ -57,6 +58,9 @@ function durable(folder,name,value,unique=false){
 function config(folder){
   const persona=read(folder,'profile.json',true);
   const service=read(folder,'provider.json',true);
+  const local=read(folder,'owner-aliases.json',true);
+  if(local)requireCheck(Array.isArray(local)&&local.length>0);
+  const ownerAliases=ownerNames(local??[]);
   if(persona){
     requireCheck(exact(persona,'name role rules')&&['name','role','rules'].every(k=>typeof persona[k]==='string')&&
       persona.name.trim()&&persona.name.length<=48&&persona.role.trim()&&persona.role.length<=6000&&persona.rules.length<=4200);
@@ -68,7 +72,7 @@ function config(folder){
       /^[a-zA-Z0-9._~-]{16,4096}$/.test(service.key));
     requireCheck(!persona||!JSON.stringify(persona).includes(service.key));
   }
-  return {persona,service};
+  return {persona,service,ownerAliases};
 }
 
 function previous(folder,now){
@@ -95,7 +99,7 @@ export async function preflight(folder,now=Date.now()){
   const dir=location(folder);
   const settings=config(dir);
   const status=readiness(dir,settings,previous(dir,now),now);
-  return {...await checkScenarios(settings.persona??undefined),...status};
+  return {...await checkScenarios(settings.persona??undefined,settings.ownerAliases),...status};
 }
 
 function exclusive(folder){
@@ -122,9 +126,9 @@ export async function assess(folder,name,{clock=Date.now,fetchImpl}={}){
   const now=clock();
   requireCheck(time(now)&&now>0);
   const settings=config(dir);
-  const {persona,service}=settings;
+  const {persona,service,ownerAliases}=settings;
   if(name==='translation'){
-    const local=await evaluateScene(name,{persona:persona??undefined});
+    const local=await evaluateScene(name,{persona:persona??undefined,ownerAliases});
     return {mode:'local-translation',requests:0,qq:false,fish:false,...local.summary};
   }
   const status=readiness(dir,settings,previous(dir,now),now);
@@ -134,7 +138,7 @@ export async function assess(folder,name,{clock=Date.now,fetchImpl}={}){
     const old=previous(dir,now);
     requireCheck(!locked.includes(old.reason)&&old.next<=now);
     if(old.attempts.includes(name))return {mode:'blocked',blocked:'already-sampled',requests:0,qq:false,fish:false};
-    await checkScenarios(persona);
+    await checkScenarios(persona,ownerAliases);
     const state={last:now,next:now+60_000,reason:'interrupted',attempts:[...old.attempts,name]};
     let requests=0,usage=null;
     const limitedFetch=(url,options)=>{
@@ -155,7 +159,7 @@ export async function assess(folder,name,{clock=Date.now,fetchImpl}={}){
     }});
     let result;
     try{
-      result=await evaluateScene(name,{persona,generate:async request=>{
+      result=await evaluateScene(name,{persona,ownerAliases,generate:async request=>{
         const raw=await generate(request);
         // Scrubbing may turn an exposed identifier into an empty reply. Reject
         // credential echoes before that transformation and do not save a sample.

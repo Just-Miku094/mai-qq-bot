@@ -24,6 +24,7 @@ config.json
 credentials*
 provider.json
 profile.json
+owner-aliases.json
 assessment.json
 assessment.lock
 sample-*.json

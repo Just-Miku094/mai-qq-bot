@@ -5,10 +5,18 @@
 ## 调用顺序
 
 1. 上游鉴权并保存规范化的用户事件后调用 `recordPreference(db,event)`。只解析本人新正文中的长期声明，按房间和人分别保存 `text`、`voice` 或 `neutral`。无变化返回 `null`。
-2. `contextFor(db,event,{now,policy,persona,canSpeak,hasImage})` 只读。遇到禁用、撤回、时间排除等条件返回 `skip: true`。只把结果中的 `system` 和 `input` 交给模型。两个能力开关默认关闭，仅当实际可用时才打开。意图值为 `request`、`playful`、`translation`、`avoid` 或 `neutral`。频率、预算和合成由上游控制。
+2. `contextFor(db,event,{now,policy,persona,canSpeak,hasImage,ownerAliases})` 只读。遇到禁用、撤回、时间排除等条件返回 `skip: true`。只把结果中的 `system` 和 `input` 交给模型。两个能力开关默认关闭，仅当实际可用时才打开。意图值为 `request`、`playful`、`translation`、`avoid` 或 `neutral`。频率、预算和合成由上游控制。
 3. `sanitizeReply(candidate,ctx,{event,policy})` 必须接收同一进程内的原始上下文。返回 `{text,japanese,sticker,observation}`。表情候选按本轮代号映射并复核本地内容。中文文字和表情都为空时保持沉默。语音仅含可朗读日语，配套的中文原意留作回退或应邀翻译。翻译不再带日语或表情。
 4. 每次异步处理后、发送前及落记忆前使用 `contextCurrent(ctx)` 复核来源。引用被撤回、排除时间变动、记忆改动、连接不可用或传入副本时返回 `false`。实际发送时仍由上游复核访问权限、服务状态和限流。
-5. 仅在实际投递成功后调用 `rememberTurn(db,event,cleanReply,{now,policy})`。有外层事务时复用，返回 `{note,picture}`。仅写 `notes`、`revisions` 和 `visuals`。索引由数据库触发器排队，调用方在事务内执行 `refreshSearch(db)`。消息、回执、发送状态和撤回由引擎维护。
+5. 仅在实际投递成功后调用 `rememberTurn(db,event,cleanReply,{now,policy,ownerAliases})`。有外层事务时复用，返回 `{note,picture}`。仅写 `notes`、`revisions` 和 `visuals`。索引由数据库触发器排队，调用方在事务内执行 `refreshSearch(db)`。消息、回执、发送状态和撤回由引擎维护。
+
+## 场合和称呼
+
+只有绑定者本人的私聊保留私人称呼。群聊和其他私聊使用“某人”。识别绑定者的资料名称、最近 48 个不同昵称及可信本地配置补充的名字。支持常见全半角、大小写、点号、连接符和空格变体。英文名不匹配更长英文单词中的片段。没有登记的别名、谐音和图片里的文字仍需人工核对。不要从群聊、模型回答或自报身份自动增补名单。
+
+由受信任的启动程序为每个账号单独向 `createRuntime` 传入 `ownerAliases` 字符串数组。直接使用 `createEngine` 或对话函数时也传入同一份名单。最多 32 项，每项规范化后 2 至 48 个字符，不能含控制符、链接和长编号。不传时仅依据已有资料与常见称呼处理。变更私有名单后重新创建对应实例。不要将名单放入角色提示、公共配置、快照或日志。
+
+日语台词若带出受保护称呼，取消该语音，仍可使用合规的中文回复。绑定者或相关昵称在等待期间发生变化时，待处理的旧草稿作废。提醒按实际发送房间再次核对。历史原文不会被改写。
 
 ## 来源与局限
 

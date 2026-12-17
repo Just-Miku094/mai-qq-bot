@@ -59,6 +59,34 @@ test('the Linux preflight makes no calls and labels the one local translation ex
   assert.ok(!JSON.stringify(check).includes(profile.role));
   await assert.rejects(run('made-up',fail));
 });
+test('approved addresses stay out of assessment requests, saved candidates, and state',linux,async t=>{
+  const {dir,clock,read,write,run,calls}=folder(t);
+  write('profile.json',{...profile,role:'风铃草和Pine-Leaf喜欢画画。'});
+  for(const invalid of [[],{},[''],['12345'],['a@b.invalid']]){
+    write('owner-aliases.json',invalid);
+    await assert.rejects(run('invitation',fail));
+  }
+  const file=join(dir,'owner-aliases.json');
+  write('owner-aliases.json',['风铃草','Pine.Leaf']);
+  chmodSync(file,0o640);
+  await assert.rejects(run('invitation',fail));
+  chmodSync(file,0o600);
+  assert.equal(calls.length,0);
+  const privateText=/风|铃草|Pine|Leaf|ownerAliases/iu;
+  assert.doesNotMatch(JSON.stringify(await preflight(dir,clock())),privateText);
+  const out=await run('invitation',(url,req)=>{
+    assert.doesNotMatch(req.body,privateText);
+    assert.match(req.body,/某人和某人喜欢画画/);
+    return response({text:'PINE LEAF，早安。',japanese:'风铃草、おはよう。',sticker:''});
+  });
+  assert.equal(out.mode,'sampled');
+  assert.ok(out.flags.includes('private-address'));
+  assert.equal(out.voiceEligible,false);
+  const sample=read('sample-'+clock()+'-invitation.json');
+  assert.deepEqual(sample.sample,{text:'某人，早安。',japanese:''});
+  assert.doesNotMatch(JSON.stringify([out,sample,read('assessment.json')]),privateText);
+  assert.equal(calls.length,1);
+});
 test('one synthetic prompt per invocation, no tools, no QQ, no audio, no plaintext in summaries',linux,async t=>{
   const {dir,clock,key,read,calls,run,advance}=folder(t);
   const out=await run('invitation',(url,req)=>{

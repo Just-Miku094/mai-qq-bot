@@ -5,6 +5,7 @@ import { open,setProperty } from '../src/storage.mjs';
 import { policy } from '../src/policy.mjs';
 import { contextFor,contextCurrent,sanitizeReply,rememberTurn } from '../src/dialogue/index.mjs';
 import { chooseVoice } from '../src/limits.mjs';
+import { addressMask,ownerNames } from '../src/dialogue/address.mjs';
 
 const example=Object.freeze({name:'小星',role:'喜欢和朋友聊手工，习惯说简短的中文。',rules:'语气自然，回应具体细节。'});
 const cases=Object.freeze({
@@ -24,7 +25,7 @@ const gloss='明天也一起去散步吧。';
 const forbidden=/\b(?:group|private):\d|\b(?:user_id|message_id|access_token|api_key|reference_id)\b/iu;
 const requireScene=ok=>check(ok,'Invalid dialogue check');
 
-function build(db,name,persona){
+function build(db,name,persona,ownerAliases){
   requireScene(Object.hasOwn(cases,name));
   const [body,intent,voice]=cases[name];
   const config=policy({name:persona.name,owner:'101',groupAllow:['11'],speech:true});
@@ -51,13 +52,13 @@ function build(db,name,persona){
     const old=add('这是我做的模型。',{media:[{kind:'image',key:digest('synthetic-model')}]});
     const text='左边的蓝边很特别。';
     add(text,{mine:true,replyTo:old.upstream});
-    const memory=rememberTurn(db,old,{text,observation:{topic:'模型',labels:['VX'],detail:'旧图侧面有一条蓝边'}},{now:old.at});
+    const memory=rememberTurn(db,old,{text,observation:{topic:'模型',labels:['VX'],detail:'旧图侧面有一条蓝边'}},{now:old.at,ownerAliases});
     requireScene(memory.picture);
     add('VX是我工作室的缩写。');
   }
   const sender=name==='nickname'?'101':name==='separation'?'104':'103';
   const event=add(body,{sender,replyTo,media:name==='separation'?[{kind:'image',key:digest('unrelated-model')}]:[]});
-  const context=contextFor(db,event,{now:event.at,canSpeak:voice,hasImage:false});
+  const context=contextFor(db,event,{now:event.at,canSpeak:voice,hasImage:false,ownerAliases});
   requireScene(!context.skip&&contextCurrent(context)&&context.voiceIntent===intent);
   const input=JSON.parse(context.input);
   requireScene(input.scene==='群聊'&&input.current.toMe&&!input.stickers.length&&
@@ -71,7 +72,7 @@ function build(db,name,persona){
   return {event,context};
 }
 
-function inspect(db,name,event,context,raw){
+function inspect(db,name,event,context,raw,aliases){
   requireScene(contextCurrent(context));
   const result=sanitizeReply(raw,context,{event});
   const {text,japanese}=result;
@@ -80,7 +81,9 @@ function inspect(db,name,event,context,raw){
   if(!context.canSpeak&&raw.japanese)flags.push('unwanted-voice');
   if(name==='invitation'&&!japanese)flags.push('missing-voice');
   if(name==='nickname'&&!text.includes('某人'))flags.push('address-review');
-  if(/(?:主人|饲主|妈咪|妈妈|ママ|ダーリン|ご主人様)/iu.test(raw.text+raw.japanese))flags.push('private-address');
+  const mask=addressMask(aliases,'某人');
+  if([raw.text,raw.japanese].some(s=>typeof s==='string'&&
+    (mask(s)!==s||/(?:主人|饲主|妈咪|妈妈|ママ|ダーリン|ご主人様)/iu.test(s))))flags.push('private-address');
   if(name==='detail'&&/(?:VX|蓝边|缩写|工作室)/iu.test(raw.text))flags.push('repeated-detail');
   if(name==='badge'&&(!/VX/iu.test(text)||!text.includes('工作室')))flags.push('badge-review');
   if(name==='separation'&&/(?:VX|蓝边|工作室)/iu.test(raw.text))flags.push('attribution-review');
@@ -96,22 +99,23 @@ function inspect(db,name,event,context,raw){
     chinese:!!text,japanese:!!japanese},sample:{text,japanese}};
 }
 
-export async function evaluateScene(name,{persona=example,generate}={}){
+export async function evaluateScene(name,{persona=example,generate,ownerAliases}={}){
+  const aliases=ownerNames(ownerAliases);
   const db=open(':memory:',{create:true});
   try{
-    const {event,context}=build(db,name,persona);
+    const {event,context}=build(db,name,persona,aliases);
     const local=name==='translation';
-    if(local)return {...inspect(db,name,event,context,{}),source:'local-translation'};
+    if(local)return {...inspect(db,name,event,context,{},aliases),source:'local-translation'};
     if(!generate)return {source:'preflight',summary:{scene:name,intent:context.voiceIntent,canSpeak:context.canSpeak}};
     const output=await generate({system:context.system,input:context.input});
-    return {...inspect(db,name,event,context,output),source:'candidate'};
+    return {...inspect(db,name,event,context,output,aliases),source:'candidate'};
   }finally{db.close();}
 }
 
-export async function checkScenarios(persona){
+export async function checkScenarios(persona,ownerAliases){
   const summary=[];
   for(const name of scenes){
-    const result=await evaluateScene(name,{persona});
+    const result=await evaluateScene(name,{persona,ownerAliases});
     summary.push({...result.summary,source:result.source});
   }
   return {mode:'check',requests:0,qq:false,fish:false,scenarios:summary};

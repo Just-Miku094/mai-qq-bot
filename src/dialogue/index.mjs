@@ -46,8 +46,9 @@ function instructions(v,persona,mode,images,relatedVoice) {
     .filter(line=>v.privateOwner||!/(?:真实姓名|本名|真名|私聊|私信|身份证|家庭住址|仅限本人|专属昵称|私人称呼|联系方式)/u.test(line)).join('\n');
   const role=card(persona?.role,6000);
   const rules=card(persona?.rules,4200);
-  const address=v.direct?'私聊中按角色设定自然称呼对方。':
-    '群里提到“某人”时始终沿用这一称呼，不换成其他昵称，不解释身份关系。'+(v.p.owner===v.sender?'此刻的对方如需称呼，只用“某人”。':'');
+  const address=v.privateOwner?'私聊中按角色设定自然称呼对方。':
+    (v.direct?'自然称呼当前对话者。谈到“某人”时':'群里提到“某人”时')+
+    '始终沿用这一称呼，不换成其他昵称，不解释身份关系。'+(v.p.owner===v.sender?'此刻的对方如需称呼，只用“某人”。':'');
   const voice=mode.voiceIntent==='translation'
     ? relatedVoice?'对方想听懂你发过的语音。只按 voice 中的台词给出简短中文意思。原话缺失时请对方确认是哪一句，别猜译其他语音。'
       :'先看本轮明确要翻译的文字、引用或附件。只用中文回答。没有明确内容时先确认是哪一句，别猜之前的语音。'
@@ -156,7 +157,7 @@ export function sanitizeReply(candidate,context,{event}={}) {
     .get(requestedSticker.token,requestedSticker.resource);
   let sticker=same&&stickerFor(db,requestedSticker.token,v.now)?requestedSticker.token:'';
   let japanese=mode.canSpeak?singleLine(v.clean(candidate.japanese,100)):'';
-  if(!isJapanese(japanese)||tooSimilar(japanese,previous.spoken)||(!v.direct&&japanese.includes(v.p.alias)))japanese='';
+  if(!isJapanese(japanese)||tooSimilar(japanese,previous.spoken)||(!v.privateOwner&&japanese.includes(v.p.alias)))japanese='';
   if(translation)text=text.split(/[【\[]?(?:日语|原文|日文)[:：]/u)[0].trim();
   if(/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)||/〔(?:已隐藏|编号|链接)〕/u.test(text))text='';
   if(!translation&&(tooSimilar(text,previous.mine)||recentPoint(text,photos,v.body)))text='';

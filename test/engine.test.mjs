@@ -38,6 +38,31 @@ function demo(t,extra={},options={}) {
   return {db,engine,ports,accept,event,recall,generated,received,spoken,clock,tick:(dt=1000)=>{now+=dt;}};
 }
 
+test('a new alias learned during planning invalidates a draft before speaking or sending',async t=>{
+  const hold=deferred();
+  const w=demo(t,{generate:()=>hold.promise});
+  const pending=w.accept(1,{body:'发语音说早安'});
+  await later();
+  w.db.prepare('INSERT INTO names VALUES(?,?,?,?)').run('group:11','101','风铃草',start);
+  hold.resolve({text:'风铃草，早上好。',japanese:'風鈴、おはよう。'});
+  assert.equal((await pending).reason,'withdrawn');
+  assert.equal(w.received.length,0);
+  assert.equal(w.spoken.length,0);
+});
+
+test('an extra local address is masked in model text and derived memory without modifying the original',async t=>{
+  const ownerAliases=['风铃草'];
+  const w=demo(t,{}, {ownerAliases});
+  ownerAliases.splice(0);
+  const body='记住我的代号是风铃草';
+  assert.equal((await w.accept(1,{body})).state,'sent');
+  assert.doesNotMatch(JSON.stringify(w.generated),/风铃草/);
+  assert.match(w.generated[0].input,/某人/);
+  assert.equal(w.db.prepare('SELECT body FROM notes').get().body,'某人');
+  assert.equal(w.db.prepare('SELECT body FROM entries WHERE mine=0').get().body,body);
+  assert.doesNotMatch(JSON.stringify(w.engine.status()),/风铃草|ownerAliases/);
+});
+
 test('addressed chat is admitted before generating, saved once and linked to one output',async t=>{
   const w=demo(t);
   const first=w.accept(1);

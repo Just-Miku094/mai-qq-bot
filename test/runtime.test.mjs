@@ -185,6 +185,41 @@ test('no media resolver, no network fallback and no ungrounded observation',asyn
   assert.equal(size(w.db,'SELECT count(*) FROM clip_store'),0);
   assert.throws(()=>w.runtime.reminder({}),/disabled/);
 });
+test('only the Chinese fallback is dispatched when an address appears in a Japanese draft',async t=>{
+  const ownerAliases=['风铃草'];
+  const w=await setup(t,{ownerAliases,generate:()=>answer({text:'风铃草，早安。',japanese:'风铃草、おはよう。',sticker:''})});
+  ownerAliases.length=0;
+  assert.equal(await w.post(payload(6,start,'风 铃草，发语音说一下早安')),204);
+  assert.equal(w.calls.length,2);
+  assert.doesNotMatch(body(w.calls),/风|铃草|fish\.audio/);
+  assert.equal(w.calls[1].b.message[0].data.text,'某人，早安。');
+  assert.equal(w.runtime.usage('group:11').voice.attempts,0);
+});
+
+test('reminders use current aliases at delivery and keep private names only for the bound DM',async t=>{
+  const ownerAliases=['风铃草'];
+  const w=await setup(t,{enableReminders:true,ownerAliases});
+  ownerAliases.length=0;
+  const p=policy({owner:'101',groupAllow:['11'],privateAllow:['103']});
+  setProperty(w.db,'policy',p);
+  const text='风 铃草和Pine-Leaf，明早 08:15 取件 123456';
+  const due=start+60000;
+  for(const [room,person] of [['private:101','101'],['private:103','103'],['group:11','101']]){
+    assert.ok(w.runtime.reminder({room,person,due,text,key:'unique'}).created);
+  }
+  w.db.prepare('INSERT INTO names VALUES(?,?,?,?)').run('group:11','101','Pine.Leaf',start);
+  w.next(60000);
+  setProperty(w.db,'policy',{...p,owner:'103'});
+  assert.equal((await w.runtime.tick()).reminder,'idle');
+  assert.equal(w.calls.length,0);
+  setProperty(w.db,'policy',p);
+  for(let i=0;i<3;i++)assert.equal((await w.runtime.tick()).reminder,'sent');
+  assert.equal(w.calls.length,3);
+  for(const {b} of w.calls){
+    assert.equal(b.message[0].data.text,'提醒一下，'+(b.user_id===101?text:'某人和某人，明早 08:15 取件 123456'));
+  }
+});
+
 test('manual tick only delivers explicit reminders once, ambiguous errors never replay',async t=>{
   const w=await setup(t,{enableReminders:true,send:()=>{throw new Error('lost acknowledgement');}});
   const item={person:'101',room:'private:101',key:'stable',text:'等海风',due:start+60000};
