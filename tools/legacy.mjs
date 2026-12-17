@@ -119,6 +119,11 @@ function traceSource(r,periods,turns,evidence) {
     ('turnIds' in source && !Array.isArray(source.turnIds)))return 'conflict';
   const ids=list(source.turnIds);
   if(source.turnCount>0&&!ids.length)return 'missing';
+  if('turnCount' in source&&(!Number.isSafeInteger(source.turnCount)||source.turnCount!==ids.length))return 'conflict';
+  if(new Set(ids.map(String)).size!==ids.length)return 'conflict';
+  const sessions=source.sessionIds;
+  if('sessionIds' in source&&(!Array.isArray(sessions)||sessions.some(s=>
+    !(typeof s==='string'&&s.trim()||Number.isSafeInteger(s)))))return 'conflict';
   if(masked(r.created_at,periods)||masked(r.updated_at,periods)||masked(asTime(source.createdAt),periods))return 'excluded';
   let result='ok';
   for(const id of ids){
@@ -129,21 +134,22 @@ function traceSource(r,periods,turns,evidence) {
     const turn=primary?turns.get(key):evidence.get(key);
     if(!turn||!scope(turn.scope_key)||turn.scope_key!==r.scope_key||!Number.isSafeInteger(turn.created_at))return 'conflict';
     if(masked(turn.created_at,periods))return 'excluded';
-    if(!primary){
-      if(!turn.session_id||!list(source.sessionIds).map(String).includes(String(turn.session_id))||
+    if(!primary||sessions&&'session_id' in turn){
+      if(!turn.session_id||!list(sessions).map(String).includes(String(turn.session_id))||
          turn.created_at>r.updated_at+300000||turn.created_at<=0)return 'conflict';
-      if(result==='ok')result='corroborated';
+      if(!primary&&result==='ok')result='corroborated';
     }
   }
   return result;
 }
 const numeric = v=>Number.isFinite(v)?v:0;
-export function convert(root,life,db,put,at,{evidence=new Map(),fingerprints=[]}={}) {
+export function convert(root,life,db,put,at,{evidence=new Map(),fingerprints=[],retention}={}) {
   const read=(p,fallback)=>{
     if(fallback!==undefined && !existsSync(join(root,p))) return fallback;
     return JSON.parse(readFileSync(inside(root,p),'utf8'));
   };
-  const config=convertConfig(read('config.json'));
+  const rawConfig=read('config.json');
+  const config=convertConfig(rawConfig);
   const excluded=read('history-exclusions.json');
   check(Array.isArray(excluded.intervals),'Missing history exclusions');
   const periods=excluded.intervals.map(p=>{
@@ -156,16 +162,27 @@ export function convert(root,life,db,put,at,{evidence=new Map(),fingerprints=[]}
   const table=(from,name,cols='*')=>rows(from,'SELECT '+cols+' FROM '+name+' ORDER BY rowid');
   const turns=new Map(),traces=new Map();
   const provenance={missing:0,conflict:0,excluded:0,archivedMissing:0,corroborated:0,archivedMatched:0};
-  for(const t of table('living','turns','id,scope_key,created_at')){
+  const sessions=db.living.prepare('PRAGMA table_info(turns)').all().some(c=>c.name==='session_id');
+  for(const t of table('living','turns','id,scope_key,created_at'+(sessions?',session_id':''))){
     const key=String(t.id);
     turns.set(key,turns.has(key)?null:t);
   }
-  for(const r of table('living','memories','id,scope_key,created_at,updated_at,source_json,status')){
-    const result=traceSource(r,periods,turns,evidence);
+  const existing=retention?new Set([...table('chat','chats','chat_key')].map(r=>r.chat_key)):null;
+  const fields='id,scope_key,created_at,updated_at,source_json,status'+
+    (retention?',type,summary,content,tags_json,importance,expires_at':'');
+  for(const r of table('living','memories',fields)){
+    const trace=traceSource(r,periods,turns,evidence);
+    const result=retention?retention.checkNote({row:r,trace,turns,evidence,policy:config.policy,periods,
+      days:rawConfig.livingMemory?.turnRetentionDays,rooms:existing}):trace;
     traces.set(r.id,result);
     if(r.status==='active'&&result!=='ok')provenance[result]++;
     if(r.status!=='active'&&result==='missing')provenance.archivedMissing++;
     if(r.status!=='active'&&result==='corroborated')provenance.archivedMatched++;
+  }
+  const reference=retention?.reference();
+  if(reference){
+    check(fingerprints.length<64,'Too many corroboration files');
+    fingerprints=[...fingerprints,reference].sort();
   }
   const prefs={
     ...config,at,dbCount:Object.keys(db).length,provenance,referenceDigests:fingerprints,

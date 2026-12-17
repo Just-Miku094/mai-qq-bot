@@ -1,5 +1,5 @@
 import { resolve, join, dirname, relative, sep, isAbsolute } from 'node:path';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, renameSync, writeFileSync, chmodSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, renameSync, writeFileSync, chmodSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { check, atomic, fingerprint } from '../src/foundation.mjs';
 import { open } from '../src/storage.mjs';
@@ -9,6 +9,7 @@ import { refreshSearch } from '../src/search.mjs';
 import { validateReport } from '../preview/shape.mjs';
 import { fileHash } from './receipt.mjs';
 import { evidenceFrom } from './evidence.mjs';
+import { openRetention } from './retention.mjs';
 
 function sink(db) {
   const values=db.prepare('INSERT INTO checks VALUES(?,?,?,?,?)');
@@ -31,12 +32,13 @@ function sink(db) {
     values.run(name,n,after.count,hash,after.hash);
   };
 }
-export async function migrate({source,life,out,at=Date.now(),evidence=[]}) {
+export async function migrate({source,life,out,at=Date.now(),evidence=[],retention,initialize=false}) {
   check(source&&out,'Expected source and new output directory');
+  check(!initialize||retention,'Missing retention directory');
   const root=realpathSync(source);
   const target=resolve(out);
   const parent=dirname(target);
-  check(!existsSync(target),'Destination already exists');
+  check(!lstatSync(target,{throwIfNoEntry:false}),'Destination already exists');
   const protectedRoots=[root,...(life?[realpathSync(life)]:[])];
   const outside=path=>protectedRoots.every(dir=>{
     const part=relative(dir,path);
@@ -50,9 +52,14 @@ export async function migrate({source,life,out,at=Date.now(),evidence=[]}) {
   const work=mkdtempSync(join(parent,'.migrating-'));
   const scratch=mkdtempSync(join(work,'.source-'));
   const file=join(work,'stardust.sqlite');
-  let snapshots={},db;
+  let snapshots={},db,proof;
   try {
     const corroboration=evidenceFrom(evidence);
+    if(retention!==undefined){
+      check(realpathSync(parent)===parent&&at<=Date.now(),'Untrusted retention context');
+      proof=openRetention(retention,{roots:protectedRoots,target,at,initialize});
+      corroboration.retention=proof;
+    }
     snapshots=await freeze(root,scratch);
     db=open(file,{create:true});
     const checkIndex=atomic(db,()=>{
@@ -73,20 +80,29 @@ export async function migrate({source,life,out,at=Date.now(),evidence=[]}) {
     writeFileSync(join(work,'overview.json'),JSON.stringify(summary,null,2)+'\n',{mode:0o600});
     writeFileSync(join(work,'receipt.json'),JSON.stringify({format:summary.format,at,hashes,checkIndex,summary:fingerprint(summary),
       database:fileHash(file)},null,2)+'\n',{mode:0o600});
-    check(!existsSync(target),'Destination appeared while migrating');
+    check(!lstatSync(target,{throwIfNoEntry:false}),'Destination appeared while migrating');
+    // Only publish a complete snapshot after its optional evidence is durable.
+    proof?.save();
     renameSync(work,target);
     return summary;
   } finally {
-    db?.close();
-    for(const source of Object.values(snapshots))source.close();
-    if(existsSync(work))rmSync(work,{recursive:true,force:true});
+    try {
+      db?.close();
+      for(const source of Object.values(snapshots))source.close();
+      if(existsSync(work))rmSync(work,{recursive:true,force:true});
+    }finally{proof?.close();}
   }
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   process.umask(0o077);
-  const [source,out,life,...evidence]=process.argv.slice(2);
+  const [source,out,life,...args]=process.argv.slice(2);
   try{
-    const result=await migrate({source,out,life:life==='-'?undefined:life,evidence});
+    const initialize=args[0]==='--init-retention';
+    const optedIn=initialize||args[0]==='--retention';
+    if(optedIn)check(args.length>=2&&args[1],'Missing retention directory');
+    const retention=optedIn?args[1]:undefined;
+    const evidence=optedIn?args.slice(2):args;
+    const result=await migrate({source,out,life:life==='-'?undefined:life,evidence,retention,initialize});
     console.log(JSON.stringify({totals:result.totals,sources:result.verification.sources,
       verified:result.verification.checks,indexMatches:result.verification.indexMatches}));
   } catch(err) {
