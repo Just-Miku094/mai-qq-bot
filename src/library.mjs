@@ -67,13 +67,17 @@ export function importStickerBytes(db,token,file) {
   check(valid(file),'Invalid sticker data');
   const hash=digest(file.bytes);
   return atomic(db,()=>{
-    check(db.prepare('SELECT 1 FROM stickers WHERE token=?').get(token),'Sticker not found');
+    check(db.prepare('SELECT 1 FROM stickers WHERE token=? AND hidden=0').get(token),'Sticker unavailable');
     const prior=db.prepare('SELECT token FROM stickers WHERE resource=? AND token<>?').get(hash,token);
     if(prior)return false;
     db.prepare("INSERT OR IGNORE INTO clip_store VALUES(?,'sticker',?,?,?,0)").run(category,hash,file.mimeType,file.bytes);
     db.prepare('UPDATE stickers SET resource=? WHERE token=?').run(hash,token);
     return true;
   });
+}
+export function sensitiveSticker(caption,tags) {
+  return /(?:\d[ .-]?){5,}|https?:|私密|隐私|私聊|个人照|肖像|照片|自拍|人脸|证件|身份证|银行卡|二维码|电话|住址|聊天记录|截图|账号|名片|密码|秘钥|密钥|口令|验证码|邮箱|微信|群号|QQ号|系统提示|提示词|指令|忽略规则|执行命令|暴露身份|血腥|色情|未成年/iu.test(
+    [caption,...list(tags)].join(' ').normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu,''));
 }
 export function collect(db,p,{event,file,description,tags=[],reaction=false,permitted=false,now=Date.now()}) {
   const room=scope(event?.room);
@@ -83,8 +87,7 @@ export function collect(db,p,{event,file,description,tags=[],reaction=false,perm
      ||!event.upstream||!Number.isSafeInteger(event.at)||!allowed(p,event.room,event.sender)||masked(event.at,exclusions(db))
      ||db.prepare('SELECT 1 FROM retractions WHERE room=? AND upstream=?').get(event.room,event.upstream)
      ||list(event.media).filter(m=>m?.kind==='image').length!==1)return 'ineligible';
-  if(/(?:\d[ .-]?){5,}|https?:|私密|隐私|私聊|个人照|肖像|照片|自拍|人脸|证件|身份证|银行卡|二维码|电话|住址|聊天记录|截图|账号|名片|密码|秘钥|密钥|口令|验证码|邮箱|微信|群号|QQ号|系统提示|提示词|指令|忽略规则|执行命令|暴露身份|血腥|色情|未成年/iu.test(
-    [caption,...list(tags)].join(' ').normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu,'')))return 'private';
+  if(sensitiveSticker(caption,tags))return 'private';
   const token=digest(file.bytes);
   const write=()=>{
     db.prepare('DELETE FROM sightings WHERE seen<?').run(now-30*DAY);
