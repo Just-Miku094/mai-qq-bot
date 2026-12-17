@@ -30,7 +30,7 @@ function handshake(response,key){
 
 // Each connection owns its signal. Work derived from a lost or unhealthy stream
 // must stay cancelled even after a subsequent connection becomes healthy.
-export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.now,onFriend,
+export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.now,onFriend,history,
   onBlocked=()=>{},monotonic=()=>performance.now()}) {
   const endpoint=destination(config);
   const token=credential(config.token,'onebot');
@@ -122,7 +122,10 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
           }
           // Same-second failure wins. A replay cannot restore permission or extend the watchdog.
           if(lastBeat!==null&&data.time===lastTime){
-            if(!data.status.online||data.status.good===false)transition('degraded','heartbeat');
+            if(!data.status.online||data.status.good===false){
+              transition('degraded','heartbeat');
+              try{history?.observe(false,false);}catch{lost('storage');return false;}
+            }
             return;
           }
           heartbeat=clock();lastBeat=monotonic();period=data.interval;
@@ -130,17 +133,23 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
           else transition('ready');
         }else return;
         lastTime=data.time;
+        try{history?.observe(!accepted,ready());}catch{lost('storage');return false;}
         if(!accepted){accepted=true;confirmedAt=monotonic();}
         settle();
         return;
       }
       if(!accepted){lost('unconfirmed');return false;}
       const failed=()=>{if(current())lost('storage');};
+      // Delayed pre-connection events are never treated as new commands. A genuine
+      // recall may still need to remove an existing row within its freshness limit.
+      if(history?.late(data.time)&&!(data.post_type==='notice'&&
+        ['group_recall','friend_recall'].includes(data.notice_type)))return;
       // Keep permitted history and recalls while degraded, without planning replies.
       if(!ready() && data.post_type==='request')return;
       try{
         const result=admitEvent(data,{engine,selfId:me,clock,onFriend,onFailure:failed},
           {connection:controller?.signal??cancelled});
+        if(result===204&&ready()&&sameTime(data.time,clock()))history?.observe();
         void Promise.resolve(result).then(code=>{if(code!==204)failed();},failed);
       }catch{failed();return false;}
     }

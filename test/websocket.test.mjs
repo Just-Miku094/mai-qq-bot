@@ -368,6 +368,73 @@ test('a dropped stream cancels generation and reconnects only after checking ide
   } finally {resume();}
 });
 
+test('a recovered connection ignores delayed commands, records the gap and still honors an earlier recall',async t=>{
+  const {db,server,runtime,advance,calls}=await demo(t,{social:true});
+  const historical=chat(44,{message:[{type:'text',data:{text:'帆布包刚画好了'}}],time:start/1000+2});
+  const input={from:start,until:start+8000,room:'group:11',checkedAt:start+8000,items:[{event:historical,visible:true}]};
+  assert.throws(()=>runtime.history.review(input));
+  await runtime.connect();
+  assert.deepEqual(runtime.history.status().gaps,[]);
+  server.write(chat(1));
+  await eventually(()=>calls.send===1&&!runtime.status().active);
+  server.sockets.at(-1).destroy();
+  await eventually(()=>runtime.connection().state==='retry');
+  advance(8000);
+  await eventually(()=>runtime.connection().state==='ready');
+  assert.deepEqual(runtime.history.status().gaps,[{from:start,until:start+8000,partial:false}]);
+  server.write(chat(4),historical,recall(1),
+    {post_type:'request',request_type:'friend',flag:'old',user_id:105,self_id:102,time:start/1000+4},frame(Buffer.of(93),9));
+  await eventually(()=>server.frames.length>0);
+  assert.equal(size(db,'SELECT count(*) FROM social_items'),0);
+  assert.equal(size(db,'SELECT count(*) FROM entries WHERE hidden=1'),1);
+  assert.equal(size(db,'SELECT count(*) FROM ledger'),1);
+  const review=runtime.history.review(input);
+  assert.equal(review.eligible,1);
+  assert.equal(runtime.history.review(input,{confirmed:true,proof:review.proof}).imported,1);
+  assert.deepEqual(calls,{login:2,generation:1,send:1});
+  const at=start/1000+8;
+  server.write({...historical,time:at},chat(9,{time:at}));
+  await eventually(()=>calls.send===2&&!runtime.status().active);
+  assert.deepEqual(calls,{login:2,generation:2,send:2});
+  assert.equal(size(db,"SELECT count(*) FROM ledger WHERE reason='history'"),1);
+  assert.equal(size(db,'SELECT count(*) FROM ledger'),3);
+  server.write({...beat(false),time:at+1});
+  await eventually(()=>runtime.connection().state==='degraded');
+  assert.throws(()=>runtime.history.review(input));
+  await runtime.close();
+  assert.throws(()=>runtime.history.review(input));
+});
+
+test('a restarted receiver does not execute buffered input or reuse old history authority',async t=>{
+  const {db,server,args,runtime,advance,calls}=await demo(t);
+  await runtime.connect();
+  await runtime.close();
+  advance(9000);
+  const again=createRuntime(args);
+  try {
+    await again.connect();
+    assert.deepEqual(again.history.status().gaps,[{from:start,until:start+9000,partial:false}]);
+    const gap=again.history.status().gaps[0];
+    const input={...gap,room:'group:11',items:[],checkedAt:start+9000};
+    assert.equal(again.history.review(input).total,0);
+    assert.throws(()=>runtime.history.review(input));
+    server.write(chat(5),chat(6,{time:start/1000+9}));
+    await eventually(()=>calls.send===1&&!again.status().active);
+    assert.equal(size(db,'SELECT count(*) FROM ledger'),1);
+    assert.equal(size(db,"SELECT count(*) FROM entries WHERE upstream='5'"),0);
+  }finally{await again.close();}
+});
+
+test('failure to persist an observation stops the stream before accepting the first message',async t=>{
+  const {db,server,runtime,calls}=await demo(t);
+  db.exec("CREATE TRIGGER reject_observation BEFORE INSERT ON service_notes WHEN NEW.key='runtime:stream-history' BEGIN SELECT raise(ABORT,'hidden'); END");
+  await assert.rejects(runtime.connect(),/storage/);
+  assert.equal(runtime.connection().state,'blocked');
+  assert.equal(server.requests.length,1);
+  assert.equal(runtime.history.status().last,null);
+  assert.deepEqual(calls,{login:1,generation:0,send:0});
+});
+
 test('disconnect between building an outbound media segment and dispatch cancels the HTTP request',async()=>{
   const active=new AbortController();
   const ports=createPorts({onebot:{baseUrl:'http://127.0.0.1:4444',token:apiSecret}},
@@ -411,10 +478,11 @@ test('degraded login only records allowed history, recalls require the original 
   await eventually(()=>size(db,'SELECT count(*) FROM ledger')===3);
   assert.equal(size(db,"SELECT count(*) FROM entries WHERE hidden=1 AND body=''"),1);
   assert.equal(runtime.connection().state,'degraded');
-  server.write({...beat(),time:start/1000+2},chat(1),chat(5),chat(7));
+  server.write({...beat(),time:start/1000+2},chat(1),chat(5),chat(7,{time:start/1000+2}));
   await eventually(()=>runtime.status().active===0&&calls.send===1);
   assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='sent'"),1);
   assert.equal(size(db,'SELECT count(*) FROM ledger'),4);
+  assert.deepEqual(runtime.history.status().gaps,[{from:start,until:start+2000,partial:false}]);
   assert.equal(calls.generation,1);
 });
 

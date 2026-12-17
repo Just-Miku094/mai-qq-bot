@@ -3,6 +3,7 @@ import { check, id, atomic, parse } from './foundation.mjs';
 import { property,verifyStorage,writableRuntime } from './storage.mjs';
 import { createPorts,oneBotIdentity } from './ports/index.mjs';
 import { forwardEvents } from './ports/ws-events.mjs';
+import { historyMonitor } from './history.mjs';
 import { gateway } from './ingress.mjs';
 import { createEngine,recover } from './engine.mjs';
 import { imageFor,stickerFor,pruneImages } from './library.mjs';
@@ -65,9 +66,10 @@ export function createRuntime({db,selfId,secret,eventSocket,services,fetchImpl,r
   const ports=measurePorts(db,{...plain,speak:fish?.key&&fish.model&&fish.referenceId?plain.speak:undefined},clock);
   const engine=createEngine({db,ports,selfId,clock,quiet:e=>!connected()||quiet(e),readMedia,random,capacity,maxQueue});
   const admission={engine,selfId,clock,onFriend:enableSocial?request=>acceptFriend(db,request):undefined};
+  const history=socketMode?historyMonitor(db,{selfId,clock}):null;
   if(socketMode){
     const verify=oneBotIdentity(onebot,fetchImpl,selfId);
-    stream=forwardEvents({...admission,config:eventSocket,
+    stream=forwardEvents({...admission,config:eventSocket,history,
       onBlocked:error=>stopService(db,'onebot',error,clock()),
       verifyIdentity:signal=>{
         const hold=suspended(db,'onebot',clock());
@@ -145,6 +147,14 @@ export function createRuntime({db,selfId,secret,eventSocket,services,fetchImpl,r
     outreach:(room,optedIn=false)=>outreachStatus(db,{room,now:clock(),optedIn,
       quiet:!connected()||engine.status().closing||engine.status().active>0||quiet({room,kind:'outreach',at:clock()})}),
     connection:()=>stream?.status()??{state:inbound.listening?'listening':engine.status().closing?'closed':'idle'},
+    history:history?Object.freeze({
+      status:history.status,
+      review:(input,approval)=>{
+        const q=engine.status();
+        check(!q.closing&&!q.active&&!q.waiting&&!dispatching&&stream.ready(),'History review requires a healthy idle stream');
+        return history.review(input,approval);
+      }
+    }):null,
     connect:async()=>{
       check(stream&&!engine.status().closing,'Forward event stream is not configured');
       return stream.start();

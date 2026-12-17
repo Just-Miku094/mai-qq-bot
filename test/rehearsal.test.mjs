@@ -12,6 +12,8 @@ import { prepareWorkspace } from '../tools/workspace.mjs';
 import { bindAccount } from '../src/runtime.mjs';
 import { stagePreview } from '../tools/stage-preview.mjs';
 import { fileHash } from '../tools/receipt.mjs';
+import { auditSnapshot } from '../tools/history-audit.mjs';
+import { historyMonitor } from '../src/history.mjs';
 
 async function data(t){
   const base=mkdtempSync(join(tmpdir(),'rehearse-'));
@@ -21,6 +23,22 @@ async function data(t){
   const db=join(f.out,'stardust.sqlite');
   return {...f,base,report,db};
 }
+test('only metadata is audited on a sealed snapshot and a new workspace tracks the cutover gap',async t=>{
+  const f=await data(t),before=fileHash(f.db),at=f.report.at,end=Math.floor(at/1000)*1000;
+  const input={selfId:'102',checkedAt:at,windows:[{room:'group:11',from:end-600000,until:end,rows:[]}]};
+  const counts=auditSnapshot(f.out,input,at+1);
+  assert.equal(counts.rooms,1);
+  assert.ok(counts.localOnly>0);
+  assert.throws(()=>auditSnapshot(f.out,{...input,selfId:'103'},at+1));
+  assert.equal(fileHash(f.db),before);
+  const work=open(prepareWorkspace({folder:f.out,target:join(f.base,'new-work'),selfId:'102',now:at+11000}));
+  try{
+    const monitor=historyMonitor(work,{selfId:'102',clock:()=>end+15000});
+    monitor.observe(true);
+    assert.deepEqual(monitor.status().gaps,[{from:end,until:end+15000,partial:false}]);
+  }finally{work.close();}
+  assert.equal(fileHash(f.db),before);
+});
 test('offline quarantine and copy boot leave every byte of the evidence untouched',async t=>{
   const f=await data(t),before=fileHash(f.db);
   const result=rehearse(f.out);
