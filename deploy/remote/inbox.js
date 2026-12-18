@@ -1083,6 +1083,13 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     root.classList.remove('ib-detail','desk-inbox','ib-loading');
   };
   dispose.dirty=()=>drafts.size>0;
+  dispose.locate=(room,seq)=>{
+    if(!live()||writing||!Number.isSafeInteger(seq)||seq<1)return false;
+    if(!state?.rooms.some(item=>item.room===room))return false;
+    if(room===current)resetSearch({},'',seq);
+    else enter(room,{push:true,around:seq});
+    return true;
+  };
   dispose.refresh=()=>readRooms(true);
   return dispose;
 };

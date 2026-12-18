@@ -58,6 +58,29 @@ function fixture(t,params={}){
   return {db,clock,engine,ports,rt,opts,call,dispatch,generated,sent,advance,receive,
     offline:()=>{mode='degraded';},lock:()=>{live=false;}};
 }
+test('message search uses the read channel and never contacts QQ, marks read or calls the model',async t=>{
+  let called=0;
+  const w=fixture(t,{directory:async()=>{called++;}});
+  const op='messages.search',params={q:'收到',type:'all',kind:'all',day:''};
+  assert(validAction({op,params}));
+  assert(validPacket({op,params,actor:alice}));
+  w.offline();
+  const changes=()=>w.db.prepare('SELECT total_changes() n').get().n;
+  const before=changes();
+  const result=await w.call(op,params);
+  assert.deepEqual(result.items.map(x=>x.room),[peer,room]);
+  assert.equal(changes(),before);assert.equal(called,0);
+  assert.deepEqual(w.generated,[]);assert.deepEqual(w.sent,[]);
+  w.lock();await assert.rejects(w.call(op,params),{code:'offline'});
+});
+test('message search caps concurrent readers per device and releases them after failures',async t=>{
+  const w=fixture(t),op='messages.search',p={q:'收到'};
+  const one=w.call(op,p),two=w.call(op,p,bob);
+  const again=w.call(op,p),third=w.call(op,p,'3'.repeat(64));
+  await Promise.all([one,two,assert.rejects(again,{code:'busy'}),assert.rejects(third,{code:'busy'})]);
+  await assert.rejects(w.call(op,{q:' '}));
+  assert.equal((await w.call(op,p)).items.length,2);
+});
 test('desk is pinned to a live account, local permit, allowed rooms and directory',async t=>{
   const w=fixture(t),list=await w.call('rooms');
   assert.equal(list.rooms.length,2);

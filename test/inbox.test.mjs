@@ -32,6 +32,93 @@ function workspace(t){
 }
 const seqs=result=>result.messages.map(m=>m.seq);
 
+test('global search pages by time, canonical room and local sequence, including backfilled ties',async t=>{
+  const {db,add,box}=workspace(t),expected=[];
+  for(const key of [dm,room,other])for(let i=1;i<=32;i++){
+    const time=start+(i%3)*100;
+    add(i,{room:key,body:'Ｑｘ 纸模型',time,legacy:i%2===0});
+    expected.push({room:key,seq:i,at:time});
+  }
+  expected.sort((a,b)=>b.at-a.at||b.room.localeCompare(a.room)||b.seq-a.seq);
+  let cursor={};
+  const seen=[];
+  for(let i=0;i<5;i++){
+    const page=await box.search({q:'  qX ',...cursor});
+    assert.equal(page.items.length,i===4?16:20);
+    assert.equal(page.more,i<4);assert.equal(page.at,at);
+    seen.push(...page.items.map(({room,seq,at})=>({room,seq,at})));
+    const last=page.items.at(-1);
+    assert(seqs(box.thread({room:last.room,around:last.seq})).includes(last.seq));
+    cursor={beforeRoom:last.room,beforeSeq:last.seq};
+    if(!i)add(99,{body:'QX 新到的消息',time:at-1});
+    assert(!db.isTransaction);
+  }
+  assert.deepEqual(seen,expected);
+});
+
+test('global filters only search rendered text, glosses and safe media descriptions',async t=>{
+  const {db,box,add,name,groups,friends}=workspace(t);
+  groups.set('11','微缩社');name(peer,'风铃');friends.set(peer,'白桦');
+  add(1,{body:'风'.repeat(300)+' ＱＸ 纸船',time:start-1});
+  add(2,{room:dm,body:'qx 纸船',time:start});
+  add(3,{body:'',media:[{kind:'image',summary:'QX 模型',key:'never-ref',url:'never-link'}]});
+  add(4,{mine:true,body:'never-annotation',legacy:true,
+    media:[{kind:'audio',japanese:'おやすみ。',chinese:'晚安。',url:'never-url'}]});
+  add(5,{body:'never-hidden https://invalid.local'});
+  add(6,{body:'',media:[{kind:'file',summary:'never-summary'}]});
+  add(7,{body:'',media:[{kind:'voice',japanese:'never-voice'}]});
+  const find=async (q,filters={})=>(await box.search({q,...filters})).items;
+  assert.deepEqual(await find('never'),[]);
+  const hits=await find('qx');
+  assert.deepEqual(hits.map(x=>x.seq),[3,2,1]);
+  assert.deepEqual(hits[0],{room,at:start+3,type:'group',name:'微缩社',author:'风铃',mine:false,seq:3,snippet:'QX 模型'});
+  assert.deepEqual(hits[1],{room:dm,at:start,type:'private',name:'白桦',author:'白桦',mine:false,seq:2,snippet:'qx 纸船'});
+  assert(hits[2].snippet.startsWith('…')&&hits[2].snippet.includes('QX')&&hits[2].snippet.length<115);
+  assert.deepEqual(await find('qx',{kind:'image'}),[hits[0]]);
+  assert.deepEqual(await find('qx',{kind:'text',type:'group'}),[hits[2]]);
+  assert.deepEqual(await find('qx',{day:'2026-05-08'}),[hits[2]]);
+  assert.deepEqual(await find('qx',{day:'2026-05-09',type:'private'}),[hits[1]]);
+  const japanese=await find('やすみ',{kind:'audio'});
+  assert.equal(japanese[0].snippet,'おやすみ。');assert.equal(japanese[0].author,'蓝鲸');
+  assert.equal((await find('晚安',{kind:'mine'}))[0].seq,4);
+  assert.deepEqual(await find('晚安',{kind:'text'}),[]);
+  assert(!db.isTransaction);
+});
+
+test('cross-room search rejects invalid selectors and obsolete or unrelated cursors',async t=>{
+  const {db,add,box}=workspace(t);
+  add(1);add(2,{room:dm});
+  const cursor={q:'模型',beforeRoom:dm,beforeSeq:2};
+  for(const value of [null,[],{},'x',{q:''},{q:'  '},{q:'猫'.repeat(101)},{q:'\0'},{q:1},{q:'x',room},
+    {q:'x',type:'allrooms'},{q:'x',kind:'video'},{q:'x',day:'2026-02-29'},{q:'x',beforeRoom:dm},
+    {q:'x',beforeSeq:1},{...cursor,beforeSeq:-1},{...cursor,beforeRoom:'group:011'}])
+    await assert.rejects(box.search(value));
+  for(const filter of [{type:'group'},{q:'别的内容'},{day:'2026-05-10'},{kind:'image'},{beforeRoom:room}])
+    await assert.rejects(box.search({...cursor,...filter}),{code:'missing'});
+  assert.deepEqual((await box.search(cursor)).items.map(x=>x.seq),[1]);
+  db.prepare('INSERT INTO retractions VALUES(?,?,?)').run(dm,'2',at);
+  await assert.rejects(box.search(cursor),{code:'missing'});
+  assert.throws(()=>box.thread({room:dm,around:2}));
+  assert(!db.isTransaction);
+});
+
+test('a long search yields without a transaction and rechecks a hit recalled during the scan',async t=>{
+  const {db,add,box}=workspace(t);
+  for(let i=1;i<=620;i++)add(i,{body:i===620?'开船':'今天'});
+  const query=box.search({q:'开船'});
+  assert(!db.isTransaction);
+  db.prepare('INSERT INTO retractions VALUES(?,?,?)').run(room,'620',at);
+  await assert.rejects(query,{code:'missing'});
+  assert.deepEqual((await box.search({q:'开船'})).items,[]);
+  let online=true;
+  const stop=box.search({q:'没有这句话'},()=>online);
+  online=false;
+  await assert.rejects(stop,{code:'busy'});
+  db.exec('BEGIN');
+  await assert.rejects(box.search({q:'今天'}));
+  assert(db.isTransaction);db.exec('ROLLBACK');
+});
+
 test('conversation names, unread and members reflect current visible rows in exactly one room',t=>{
   const {db,box,add,name,person,seen,mode,groups,friends}=workspace(t);
   person(peer,'全局名');
@@ -70,7 +157,7 @@ test('conversation names, unread and members reflect current visible rows in exa
   assert.equal(db.isTransaction,false);
 });
 
-test('authorization is rechecked in all projections, including deleted profiles, invalid private senders and recalls',t=>{
+test('authorization is rechecked in all projections, including deleted profiles, invalid private senders and recalls',async t=>{
   const {db,prefs,add,box,person,name}=workspace(t);
   person('104','不公开',{profile:{deleted:true}});
   person('105','黑名单');
@@ -99,6 +186,8 @@ test('authorization is rechecked in all projections, including deleted profiles,
   assert.equal(box.members(room).length,1);
   assert.equal(box.rooms().rooms[0].unread,1);
   assert.equal(box.thread({room,q:'不可见'}).messages.length,0);
+  assert.deepEqual((await box.search({q:'不可见'})).items,[]);
+  assert.deepEqual((await box.search({q:'纸模型'})).items.map(i=>i.seq),[1]);
   for(const id of ['104','105','106'])assert.equal(box.person(room,id),'');
   for(const target of ['private:105','private:104','private:106','private:102',dm,'group:14',other,'group:13','group:011']){
     assert.equal(box.has(target),false);
@@ -109,6 +198,7 @@ test('authorization is rechecked in all projections, including deleted profiles,
   }
   setProperty(db,'policy',{...prefs,groupAllow:[],openGroups:false});
   assert(!box.has(room));assert.throws(()=>box.thread({room}));
+  assert.deepEqual((await box.search({q:'纸模型'})).items,[]);
   setProperty(db,'policy',{...prefs,groupAllow:[],openGroups:true});
   assert(box.has(room));assert(box.has('group:14'));
   db.prepare("INSERT INTO service_notes VALUES('runtime:account',?)").run(JSON.stringify({account:'999'}));

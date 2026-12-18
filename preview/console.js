@@ -219,6 +219,13 @@
     clockTimer=setTimeout(updateClock,Math.max(100,delay+20));
   }
   function setTop(){
+    if(desk){
+      const finder=$('#finder'),label=manager&&desk.messageFinder?'搜索页面和消息':'搜索页面';
+      finder.setAttribute('aria-label',label);
+      finder.title=label+'（Ctrl / ⌘ + K）';
+      const hint=$('span',finder);
+      if(hint)hint.textContent=label;
+    }
     const at=captured();
     $('#stamp').innerHTML=icon('calendar',16)+'<span><span class="stamp-label">快照</span> '+text(at.replace(/^\d{4}\./,''))+'</span>'+
       (remote?'<span data-age></span>':'');
@@ -1147,13 +1154,15 @@
     }
   }
   function search(){
-    if(!data||modal.open)return;
+    if(!data||leaving||$('dialog[open]'))return;
     drawer(false);
     let index=0;
-    buildDialog('<div class="finder-title"><h2>搜索页面</h2>'+
+    const messages=desk&&manager&&desk.messageFinder;
+    buildDialog('<div id="findPages"><div class="finder-title"><h2>搜索页面</h2>'+
       '<p id="searchState" role="status">按功能或名称快速跳转</p></div><label class="search-field">'+icon('search',20)+
       '<input id="term" type="search" placeholder="搜索记忆、语音、迁移…" aria-label="输入页面或功能" autocomplete="off" aria-controls="results" aria-expanded="true" role="combobox" aria-autocomplete="list"></label>'+
-      '<div id="results" role="listbox" aria-label="匹配页面"></div><div class="keys"><kbd>↑</kbd> <kbd>↓</kbd> 选择 <kbd>Enter</kbd> 前往 <kbd>Esc</kbd> 关闭</div>','搜索页面');
+      '<div id="results" role="listbox" aria-label="匹配页面"></div><div class="keys"><kbd>↑</kbd> <kbd>↓</kbd> 选择 <kbd>Enter</kbd> 前往 <kbd>Esc</kbd> 关闭</div></div>',
+      messages?'搜索页面和消息':'搜索页面');
     const term=$('#term');
     const box=$('#results');
     function highlight(){
@@ -1185,6 +1194,14 @@
         highlight();
       }
     });
+    if(messages)messages(modal,{text,icon,when,manager,leave,locate(room,seq){
+      if(site==='rooms'){
+        if(disposeDesk?.locate?.(room,seq)){modal.close();return true;}
+        return false;
+      }
+      openDesk('rooms',{room,around:seq});
+      return true;
+    }});
     match();
     term.focus();
   }

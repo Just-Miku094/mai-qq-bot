@@ -75,13 +75,8 @@ function brief({text,media},kind){
   return short((text||media.map(m=>m.summary).join(' ')||
     (kind==='poke'?'[戳一戳]':kind==='emoji-like'?'[表态]':kind==='face'?'[表情]':'[消息]')).replace(/\s+/gu,' '),110);
 }
-function validate(input){
-  ensure(input&&typeof input==='object'&&[null,Object.prototype].includes(Object.getPrototypeOf(input))&&
-    Object.hasOwn(input,'room')&&Object.keys(input).every(k=>filters.has(k)));
-  const {room,before,around,person='',day:date='',q='',kind='all'}=input;
-  ensure(scope(room)&&kinds.has(kind)&&(!Object.hasOwn(input,'before')||positive(before))&&
-    (!Object.hasOwn(input,'around')||positive(around))&&!(before&&around));
-  ensure(person===''||typeof person==='string'&&id(person)===person);
+function criteria({q='',day:date='',kind='all'}){
+  ensure(kinds.has(kind));
   ensure(typeof q==='string'&&q.length<=200&&[...q].length<=100&&!/[\p{Cc}\p{Cs}]/u.test(q));
   let start;
   if(date!==''){
@@ -89,7 +84,16 @@ function validate(input){
     start=Date.parse(date+'T00:00:00Z')-CHINA;
     ensure(Number.isSafeInteger(start)&&day(start)===date);
   }
-  return {room,before,around,person,start,q:fold(q.trim()),kind};
+  return {start,q:fold(q.trim()),kind};
+}
+function validate(input){
+  ensure(input&&typeof input==='object'&&[null,Object.prototype].includes(Object.getPrototypeOf(input))&&
+    Object.hasOwn(input,'room')&&Object.keys(input).every(k=>filters.has(k)));
+  const {room,before,around,person=''}=input;
+  ensure(scope(room)&&(!Object.hasOwn(input,'before')||positive(before))&&
+    (!Object.hasOwn(input,'around')||positive(around))&&!(before&&around));
+  ensure(person===''||typeof person==='string'&&id(person)===person);
+  return {room,before,around,person,...criteria(input)};
 }
 
 // Every projection, including counts, reply targets, members and pagination
@@ -104,6 +108,28 @@ const visible=" FROM entries e WHERE e.room=:room AND e.seq BETWEEN 1 AND 900719
   "AND (:peer='' OR e.sender=:peer) AND e.sender NOT IN (SELECT value FROM json_each(:denied))))";
 const columns='SELECT e.seq,e.happened,e.sender,e.mine,e.kind,e.body,e.media,e.reply_to,e.upstream,e.legacy';
 const latest=' ORDER BY e.happened DESC,e.seq DESC';
+const searchLimit=20;
+const searchFields=new Set(['q','kind','type','day','beforeRoom','beforeSeq']);
+const fieldsOf=value=>[value.text,...value.media.flatMap(m=>[m.summary,m.japanese??''])];
+function matchingContent(row,kind,q){
+  if(kind==='mine'&&!row.mine)return;
+  const value=content(row);
+  if(kind==='text'&&(!value.text||value.media.length))return;
+  if((kind==='image'||kind==='audio')&&!value.media.some(m=>m.kind===kind))return;
+  if(q&&!fieldsOf(value).some(v=>fold(v).includes(q)))return;
+  return value;
+}
+function excerpt(value,q){
+  const field=fieldsOf(value).find(v=>fold(v).includes(q)).normalize('NFKC');
+  // Only produce excerpts from a field already visible in the thread.
+  const offset=fold(field).indexOf(q);
+  const chars=[...field],start=Math.max(0,[...field.slice(0,offset)].length-36);
+  const end=start+Math.max(112,[...q].length+64);
+  return (start?'…':'')+chars.slice(start,end).join('')+(end<chars.length?'…':'');
+}
+function messageOrder(a,b){
+  return b.at-a.at||(a.room===b.room?b.seq-a.seq:a.room<b.room?1:-1);
+}
 
 export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),friends=()=>new Map(),
   mode=()=>'auto',seen=()=>0}={}){
@@ -330,6 +356,85 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
     '(e.mine=0 AND e.sender=:sender) OR (e.mine=1 AND :sender=:me))';
   const older=db.prepare(columns+visible+byTime+' AND (e.happened,e.seq)<(:time,:seq)'+latest);
   const newer=db.prepare(columns+visible+byTime+' AND (e.happened,e.seq)>(:time,:seq) ORDER BY e.happened,e.seq');
+  // Read a bounded slice of one authorized room at a time. No open SQLite
+  // transaction, statement iterator or message body survives a yield.
+  async function search(input,allowed=()=>true){
+    ensure(input&&typeof input==='object'&&[null,Object.prototype].includes(Object.getPrototypeOf(input))&&
+      Object.hasOwn(input,'q')&&Object.keys(input).every(k=>searchFields.has(k))&&!db.isTransaction);
+    const {type='all',beforeRoom,beforeSeq}=input;
+    ensure(['all','private','group'].includes(type));
+    const cursor=Object.hasOwn(input,'beforeRoom')||Object.hasOwn(input,'beforeSeq');
+    ensure(!cursor||scope(beforeRoom)&&positive(beforeSeq));
+    const {q,start,kind}=criteria(input);
+    ensure(q&&q.length<=256);
+    const includes=s=>s&&(type==='all'||type===s.kind);
+    const fits=row=>row&&(start===undefined||row.happened>=start&&row.happened<start+DAY);
+    const checkCursor=roomScope=>{
+      if(!cursor)return null;
+      const s=roomScope(beforeRoom);
+      const row=includes(s)&&anchor.get({...s.args,seq:beforeSeq});
+      if(!fits(row)||!matchingContent(row,kind,q))
+        throw Object.assign(new Error('Message unavailable'),{code:'missing'});
+      return row.happened;
+    };
+    const begin=performance.now();
+    const assertLive=()=>{
+      if(!allowed()||performance.now()-begin>18000)throw Object.assign(new Error('Search unavailable'),{code:'busy'});
+    };
+    assertLive();
+    const {at,keys,edge}=read(({at,roomScope})=>({
+      at,edge:checkCursor(roomScope),keys:db.prepare('SELECT room FROM rooms ORDER BY room DESC').all()
+        .map(x=>x.room).filter(room=>includes(roomScope(room)))
+    }));
+    const refs=[];
+    let slice=performance.now(),scanned=0;
+    for(const room of keys){
+      // Descending (timestamp, canonical room key, room-local sequence).
+      // Preserve ties across group and private chats and late history imports.
+      let time=cursor?edge:at+1,seq=0,done=false;
+      if(cursor&&room===beforeRoom)seq=beforeSeq;
+      else if(cursor&&room<beforeRoom)time++;
+      while(!done){
+        if(scanned>=256||performance.now()-slice>=6){
+          await new Promise(resolve=>setImmediate(resolve));
+          slice=performance.now();scanned=0;
+        }
+        assertLive();
+        read(({roomScope})=>{
+          const s=roomScope(room);
+          if(!includes(s)){done=true;return;}
+          const args={...s.args,at:Math.min(at,s.args.at),sender:'',start:start??0,end:start===undefined?at+1:start+DAY,time,seq};
+          for(const row of older.iterate(args)){
+            time=row.happened;seq=row.seq;
+            const ref={at:time,room,seq};
+            if(refs.length>searchLimit&&messageOrder(ref,refs.at(-1))>=0){done=true;return;}
+            if(matchingContent(row,kind,q)){
+              refs.push(ref);refs.sort(messageOrder);
+              if(refs.length>searchLimit+1)refs.pop();
+            }
+            if(++scanned>=256||scanned%16===0&&performance.now()-slice>=6)return;
+          }
+          done=true;
+        });
+      }
+    }
+    assertLive();
+    return read(({roomScope,roomName,contact})=>{
+      if(checkCursor(roomScope)!==edge)throw Object.assign(new Error('Message unavailable'),{code:'missing'});
+      const items=[];
+      for(const ref of refs){
+        const s=roomScope(ref.room);
+        const row=includes(s)&&anchor.get({...s.args,seq:ref.seq});
+        const value=fits(row)&&row.happened===ref.at&&matchingContent(row,kind,q);
+        if(!value)throw Object.assign(new Error('Message unavailable'),{code:'missing'});
+        const author=contact(s,row.mine?me:row.sender).name;
+        items.push({...ref,name:roomName(s),type:s.kind,author,mine:!!row.mine,snippet:excerpt(value,q)});
+      }
+      const more=items.length>searchLimit;
+      if(more)items.pop();
+      return {items,more,at};
+    });
+  }
   function thread(input){
     const {room,person:sender,q,kind,start,before,around}=validate(input);
     return read(({roomScope,contact,at})=>{
@@ -340,14 +445,7 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
       if(ref!==undefined&&!target)throw Object.assign(new Error('Message unavailable'),{code:'missing'});
       const params={...s.args,sender,start:start??0,end:start===undefined?at+1:start+DAY,
         time:target?.happened??at+1,seq:ref??0};
-      function match(row){
-        if(kind==='mine'&&!row.mine)return;
-        const value=content(row);
-        if(kind==='text'&&(!value.text||value.media.length))return;
-        if((kind==='image'||kind==='audio')&&!value.media.some(m=>m.kind===kind))return;
-        if(q&&![value.text,...value.media.flatMap(m=>[m.summary,m.japanese??''])].some(v=>fold(v).includes(q)))return;
-        return value;
-      }
+      const match=row=>matchingContent(row,kind,q);
       // The cursor is a local sequence number. Resolve its time in this room
       // on every read, then order by (happened,seq), including backfilled rows.
       // Never test a search term against unredacted text or serialized media.
@@ -391,5 +489,5 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
       return {room,messages,more,before:more?messages[0].seq:null,at};
     });
   }
-  return Object.freeze({rooms,thread,has,members,label,person,receipts,roster});
+  return Object.freeze({rooms,thread,search,has,members,label,person,receipts,roster});
 }

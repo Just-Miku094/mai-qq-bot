@@ -98,7 +98,7 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
   const bound=()=>parse(db.prepare("SELECT value FROM service_notes WHERE key='runtime:account'").get()?.value)?.account===selfId;
   check(bound(),'Unbound control receiver');
   writableRuntime(db,selfId);
-  const tickets=new Map();
+  const tickets=new Map(),searching=new Set();
   let book={groups:new Map(),friends:new Map()},pending,refreshAt=0,sending=false;
   const inbox=createInbox(db,{selfId,clock,groups:()=>book.groups,friends:()=>book.friends,
     mode:room=>roomGate(db,room).mode,seen:room=>note(db,'seen:'+room,0)});
@@ -373,6 +373,15 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
   return async function dispatch({actor,op,params}){
     requireOk(hex(actor)&&params&&typeof params==='object'&&!Array.isArray(params));
     requireOk(alive(),'offline');
+    if(op==='messages.search'){
+      requireOk(searching.size<2&&!searching.has(actor),'busy');
+      searching.add(actor);
+      try{
+        const result=await inbox.search(params,alive);
+        requireOk(alive(),'offline');
+        return result;
+      }finally{searching.delete(actor);}
+    }
     if(op==='roster')return roster(params);
     if(['rooms','notes','people','events'].includes(op))await names();
     requireOk(alive(),'offline');

@@ -41,6 +41,28 @@
       '<li><h3>暂停与发信</h3><p>暂停期间保留来信，恢复后只处理新消息。手动发信会展示收件人和完整文字，确认后才提交。没有明确回执的消息需要人工核对。</p></li></ul></section>';
   }
   const errorText={400:'数据格式或范围有误，请核对输入。',403:'当前设备尚未解锁管理。',404:'这条记录已不可用。',409:'其他操作已经更新了数据。请刷新当前页后再核对。',410:'本次确认已过期，请重新核对。',423:'正在处理其他请求，请稍后再试。',429:'操作较频繁，请稍后再试。',502:'投递结果不确定，请先核对聊天记录。',503:'接收端暂时无法处理，请查看运行状态。'};
+  function managementApi({signal,current,manager,leave}){
+    return async function api(op,params={}){
+      if(!current()||!manager)throw Error('当前页面已关闭。');
+      const ctl=new AbortController();
+      const abort=()=>ctl.abort();
+      signal.addEventListener('abort',abort,{once:true});
+      const timeout=setTimeout(abort,op==='text.send'||op==='roster'?31000:22000);
+      try{
+        const response=await fetch('/api/manage',{method:'POST',mode:'same-origin',cache:'no-store',redirect:'error',credentials:'same-origin',
+          headers:{'Content-Type':'application/json','X-Stardust-Intent':'console'},body:JSON.stringify({op,params}),signal:ctl.signal});
+        if(response.status===401||response.status===403){leave();throw Error('登录需要重新确认。');}
+        if(!response.ok)throw Object.assign(Error(errorText[response.status]||'请求未完成，请核对最新记录。'),{status:response.status});
+        const data=await response.json();
+        if(!current())throw Error('当前页面已关闭。');
+        return data;
+      }catch(e){
+        if(e.name==='AbortError'||e instanceof TypeError||e instanceof SyntaxError)
+          throw Error(op==='messages.search'?'搜索暂时中断，请稍后重试。':'未收到主机确认。请先刷新核对，请勿重复提交。');
+        throw e;
+      }finally{clearTimeout(timeout);signal.removeEventListener('abort',abort);}
+    };
+  }
   function mount(root,page,h){
     const {text,toast,when,fmt,icon,openPage,manager,leave,params,verify,onState}=h;
     const one=s=>root.querySelector(s);
@@ -69,26 +91,7 @@
     const badge=(s,ok=true)=>'<span class="tag '+(ok?'teal':'gold')+'">'+text(s)+'</span>';
     const item=(key,v)=>'<div class="dc-line"><span>'+text(key)+'</span><strong>'+text(v)+'</strong></div>';
     const time=t=>when(t,'Asia/Shanghai',true).slice(5);
-    async function api(op,params={}){
-      if(!current()||!manager)throw Error('当前页面已关闭。');
-      const ctl=new AbortController();
-      const abort=()=>ctl.abort();
-      signal.addEventListener('abort',abort,{once:true});
-      const timeout=setTimeout(abort,op==='text.send'||op==='roster'?31000:22000);
-      try{
-        const response=await fetch('/api/manage',{method:'POST',mode:'same-origin',cache:'no-store',redirect:'error',credentials:'same-origin',
-          headers:{'Content-Type':'application/json','X-Stardust-Intent':'console'},body:JSON.stringify({op,params}),signal:ctl.signal});
-        if(response.status===401||response.status===403){leave();throw Error('登录需要重新确认。');}
-        if(!response.ok)throw Object.assign(Error(errorText[response.status]||'请求未完成，请核对最新记录。'),{status:response.status});
-        const data=await response.json();
-        if(!current())throw Error('当前页面已关闭。');
-        return data;
-      }catch(e){
-        if(e.name==='AbortError'||e instanceof TypeError||e instanceof SyntaxError)
-          throw Error('未收到主机确认。请先刷新核对，请勿重复提交。');
-        throw e;
-      }finally{clearTimeout(timeout);signal.removeEventListener('abort',abort);}
-    }
+    const api=managementApi({signal,current,manager,leave});
     function confirm({title,detail,action,danger}){
       if(!current()||box?.open)return Promise.resolve(false);
       return new Promise(resolve=>{
@@ -155,6 +158,7 @@
     if(!manager){unlock();return finish;}
     if(page==='rooms'){
       dispose=window.StardustInbox(root,{...opts,room:params.room,person:params.person,around:params.around,explainTrace});
+      finish.locate=dispose.locate;
       finish.refresh=dispose.refresh;return finish;
     }
     if(page==='memory'||page==='stickers'){
@@ -438,5 +442,135 @@
     }
     return finish;
   }
-  window.StardustControl=Object.freeze({live,permissions,mount});
+  // This dialog is also used by the static preview. Attach message controls
+  // only for a device with management access, never to the public snapshot.
+  function messageFinder(modal,{text,icon,when,manager,leave,locate}){
+    const one=s=>modal.querySelector(s),pages=one('#findPages'),term=one('#term');
+    if(!manager||!pages||!term)return;
+    pages.insertAdjacentHTML('beforebegin','<div class="dc-find-tabs" role="group" aria-label="搜索范围">'+
+      '<button type="button" data-find="pages" aria-pressed="true" aria-controls="findPages">'+icon('search',16)+'页面</button>'+
+      '<button type="button" data-find="messages" aria-pressed="false" aria-controls="findMessages">'+icon('message',16)+'消息</button></div>');
+    pages.insertAdjacentHTML('afterend','<section id="findMessages" hidden aria-label="搜索聊天记录">'+
+      '<form autocomplete="off"><div class="dc-find-line"><label class="search-field">'+icon('search',18)+
+      '<input type="search" id="messageTerm" aria-label="消息关键词" placeholder="搜索聊天记录" spellcheck="false" autocomplete="off" autocapitalize="off" enterkeyhint="search" maxlength="200" required></label>'+
+      '<button class="primary" type="submit">搜索</button></div>'+
+      '<div class="dc-find-filters"><label>会话<select data-find="type"><option value="all">全部会话</option>'+
+      '<option value="group">群聊</option><option value="private">私聊</option></select></label>'+
+      '<label>消息<select data-find="kind"><option value="all">全部消息</option><option value="text">纯文字</option>'+
+      '<option value="image">图片</option><option value="audio">语音</option><option value="mine">机器人发出</option></select></label>'+
+      '<label>日期 · 北京时间<input type="date" aria-label="日期（北京时间）" autocomplete="off" data-find="day"></label>'+
+      '</div></form><div class="dc-find-info"><p role="status"></p><button type="button" data-find="reset" hidden>清空筛选</button></div>'+
+      '<div class="dc-find-hits" aria-label="消息搜索结果" role="group"></div>'+
+      '<div class="dc-find-pager" hidden><button class="secondary" type="button" data-find="prev">上一页</button>'+
+      '<span></span><button class="secondary" type="button" data-find="next">更早</button></div></section>');
+    const pane=one('#findMessages'),form=pane.querySelector('form'),input=one('#messageTerm');
+    const control=key=>one('[data-find="'+key+'"]');
+    const type=control('type'),kind=control('kind'),day=control('day'),reset=control('reset');
+    const submit=form.querySelector('[type=submit]'),info=pane.querySelector('[role=status]');
+    const hits=one('.dc-find-hits'),pager=one('.dc-find-pager');
+    const prev=control('prev'),next=control('next'),page=control('pages'),messages=control('messages');
+    const lifetime=new AbortController(),{signal}=lifetime;
+    let pending=null,cursors=[],older=null,typed=false,composing=false;
+    const current=()=>modal.open&&pane.isConnected&&!signal.aborted&&!document.hidden;
+    function clear(){
+      pending?.abort();pending=null;
+      submit.disabled=false;
+      hits.removeAttribute('aria-busy');
+      hits.replaceChildren();pager.hidden=true;older=null;cursors=[];
+      reset.hidden=type.value==='all'&&kind.value==='all'&&!day.value;
+      info.textContent='只查有权查看的文字和媒体说明。按搜索后才查询。';
+    }
+    function dispose(){
+      if(signal.aborted)return;
+      lifetime.abort();clear();form.reset();term.value='';
+      if(pane.isConnected){
+        if(modal.open)modal.close();
+        modal.replaceChildren();
+      }
+    }
+    modal.addEventListener('close',dispose,{signal});
+    window.addEventListener('pagehide',dispose,{signal});
+    document.addEventListener('visibilitychange',()=>{if(document.hidden)dispose();},{signal});
+    function switchTo(chat){
+      if(!current())return;
+      if(chat&&!typed)input.value=term.value.slice(0,200);
+      if(!chat)clear();
+      pages.hidden=chat;pane.hidden=!chat;
+      page.setAttribute('aria-pressed',String(!chat));messages.setAttribute('aria-pressed',String(chat));
+      modal.scrollTop=0;
+      (chat?input:term).focus({preventScroll:true});
+    }
+    page.onclick=()=>switchTo(false);
+    messages.onclick=()=>switchTo(true);
+    input.oncompositionstart=()=>{composing=true;};
+    input.oncompositionend=()=>{composing=false;};
+    input.oninput=()=>{typed=true;clear();};
+    for(const field of [type,kind,day])field.oninput=field.onchange=clear;
+    reset.onclick=()=>{type.value=kind.value='all';day.value='';clear();input.focus();};
+    const fold=value=>value.normalize('NFKC').toLowerCase();
+    function snippet(value,q){
+      const source=value.normalize('NFKC'),word=fold(q);
+      const offset=fold(source).indexOf(word);
+      if(offset<0||fold(source.slice(offset,offset+word.length))!==word)return text(value);
+      return text(source.slice(0,offset))+'<mark>'+text(source.slice(offset,offset+word.length))+'</mark>'+
+        text(source.slice(offset+word.length));
+    }
+    function show(items,more,q){
+      const last=items.at(-1);
+      older=more&&last?{beforeRoom:last.room,beforeSeq:last.seq}:null;
+      info.textContent=items.length?'本页 '+items.length+' 条 · 选择一条查看上下文':'没有找到可见消息，试试其他关键词或筛选条件。';
+      for(const item of items){
+        const b=document.createElement('button');
+        b.type='button';b.className='dc-find-hit';
+        b.innerHTML='<span class="dc-find-meta"><small>'+ (item.type==='group'?'群聊':'私聊')+'</small>'+
+          '<strong><bdi>'+text(item.name)+'</bdi></strong><time>'+text(when(item.at))+'</time></span>'+
+          '<span class="dc-find-copy"><bdi class="dc-find-author">'+text(item.author)+'</bdi><bdi>'+snippet(item.snippet,q)+'</bdi></span>';
+        b.onclick=()=>{
+          if(!current()||pane.hidden||!hits.contains(b))return;
+          if(!locate(item.room,item.seq)){
+            clear();info.textContent='暂时无法定位，请稍后刷新会话列表。';
+          }
+        };
+        hits.append(b);
+      }
+      hits.scrollTop=0;
+      pager.hidden=!(cursors.length>1||older);
+      pager.querySelector('span').textContent='第 '+cursors.length+' 页';
+      prev.disabled=cursors.length===1;next.disabled=!older;
+    }
+    async function run(stack){
+      if(pending||composing||pane.hidden||!current())return;
+      const q=input.value.trim();
+      clear();
+      if(!q||[...q].length>100){
+        info.textContent='请输入 1 至 100 个字符。';input.focus();return;
+      }
+      const request=new AbortController();
+      pending=request;
+      const active=()=>current()&&!pane.hidden&&pending===request;
+      const api=managementApi({signal:request.signal,current:active,manager,leave});
+      submit.disabled=true;hits.setAttribute('aria-busy','true');
+      info.textContent='正在查找可见消息…';
+      try{
+        const data=await api('messages.search',{q,type:type.value,kind:kind.value,day:day.value,...stack.at(-1)});
+        if(!active())return;
+        cursors=stack;
+        show(data.items,data.more,q);
+        if(document.activeElement===input)input.blur();
+        if(hits.firstElementChild)hits.firstElementChild.focus({preventScroll:true});
+        if(hits.childElementCount)hits.scrollIntoView({block:'nearest'});
+      }catch(e){
+        if(!active())return;
+        clear();
+        info.textContent=e.status===404?'可见范围已变化，请重新搜索。':e.message;
+      }finally{
+        if(active()){pending=null;submit.disabled=false;hits.removeAttribute('aria-busy');}
+      }
+    }
+    form.onsubmit=e=>{e.preventDefault();void run([{}]);};
+    next.onclick=()=>{if(older)void run([...cursors,older]);};
+    prev.onclick=()=>{if(cursors.length>1)void run(cursors.slice(0,-1));};
+    clear();
+  }
+  window.StardustControl=Object.freeze({live,permissions,mount,messageFinder});
 })();
