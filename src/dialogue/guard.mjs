@@ -135,11 +135,14 @@ export function viewOf(db,event,options={}) {
 }
 
 // 意图仅取本人在这一条新说的内容。引用、转述、代码和链接均不当作指令。
-export function utterance(value) {
+export function unquoted(value) {
   return scrub(value,1800)
     .replace(/^[ \t]*>.*$/gm,'')
     .replace(/\x60{3}[\s\S]*?\x60{3}|\x60[^\x60]*\x60|“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"|‘[^’]*’/gu,' ')
-    .split(/[\n,。！!？?;]/u)
+    .trim();
+}
+export function utterance(value) {
+  return unquoted(value).split(/[\n,。！!？?;]/u)
     .filter(s=>!/(?:群友|朋友|别人|他们|她们|同学|有人|对方|他|她|大家|上面|上一句|引用|转发|原话).{0,8}(?:想听|想让|让我|叫我|说|问|喜欢|示范|发过)|^(?:引用|转发|原文)\s*[:：]/u.test(s))
     .join('，').replace(/\s+/gu,'').trim();
 }

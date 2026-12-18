@@ -385,6 +385,36 @@ test('a Japanese-only archive supplies the exact spoken line for translation and
   assert.equal(size(w.db,'SELECT count(*) FROM voice_calls'),0);
 });
 
+test('one choice per response guides drafting without adding a request or bypassing speech limits',async t=>{
+  const scenarios=[
+    ['语音来一个',0.999,true],['发条语音，不用翻译',0.999,true],
+    ['撒个娇嘛',0.379,true],['撒个娇嘛',0.38,false],
+    ['晚上好呀',0.0849,true],['晚上好呀',0.085,false],
+    ['我发不了语音',0,false],['不必发语音',0,false],['听不懂，翻译一下',0,false]
+  ];
+  for(const [body,chance,speak] of scenarios){
+    let choices=0;
+    const w=demo(t,{}, {random:(_e,key)=>{if(key==='voice'){choices++;return chance;}return 0.5;}});
+    const result=await w.accept(1,{body});
+    assert.equal(result.kind,speak?'audio':'text',body);
+    assert.equal(choices,1);assert.equal(w.generated.length,1);
+    assert.equal(JSON.parse(w.generated[0].input).expression.canSpeak,speak,body);
+    assert.equal(w.spoken.length,Number(speak));assert.equal(w.received.length,1);
+    assert.equal(size(w.db,'SELECT count(*) FROM voice_calls'),Number(speak));
+    if(speak)assert.equal(w.spoken[0],draft.japanese);
+  }
+});
+test('a quota consumed during drafting forces the checked Chinese fallback exactly once',async t=>{
+  const pending=deferred(),w=demo(t,{generate:async()=>pending.promise});
+  const run=w.accept(1,{body:'语音说说这个'});
+  await later();
+  assert.equal(reserveVoice(w.db,policy(config),'group:11',w.clock(),'other'),true);
+  settleVoice(w.db,'other',false);
+  pending.resolve(draft);
+  assert.equal((await run).kind,'text');
+  assert.deepEqual(w.spoken,[]);assert.equal(w.received.length,1);
+  assert.equal(w.received[0].text,draft.text);assert.equal(size(w.db,'SELECT count(*) FROM voice_calls'),1);
+});
 test('explicit Japanese audio is one payload, a request for a translation receives its Chinese meaning',async t=>{
   const w=demo(t);
   assert.equal((await w.accept(1,{body:'发语音撒个娇'})).kind,'audio');

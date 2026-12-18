@@ -632,7 +632,8 @@ test('明示排除、撤回和过期内容不出现在引用、上下文、记�
 
 test('工具不替用户发话，声线偏好只从本人新正文的明确持久声明产生',t=>{
   const {db,add,context,hide}=sample(t);
-  for(const line of ['朋友说“以后只要文字”','> 以后只要文字','他说以后只要文字','今天别发语音','语音怎么设置','如果我喜欢语音','以后我朋友想听语音']) {
+  for(const line of ['朋友说“以后只要文字”','> 以后只要文字','他说以后只要文字','今天别发语音','语音怎么设置','如果我喜欢语音','以后我朋友想听语音',
+    '我喜欢听你以前的语音','以后不许撒娇','我喜欢听语音，但我在开会','以后我给你发语音','以后不要给他发语音']) {
     assert.equal(recordPreference(db,add(line)),null,line);
   }
   const wish=add('以后给我只发文字');
@@ -651,6 +652,29 @@ test('工具不替用户发话，声线偏好只从本人新正文的明确持�
   assert.equal(recordPreference(db,add('以后文字和语音都可以')),'neutral');
 });
 
+test('语音开头的邀请、拒绝翻译和明确拒绝语音分别处理',t=>{
+  const {add,context}=sample(t);
+  for(const line of ['给我发条语音','再用语音回我','能不能发个语音呀','语音发一条呗','语音来一个',
+    '语音说说这个呢','语音喊一声晚安','语音撒个娇嘛','想听你的声音','发条语音，不用翻译','别翻译，来段语音',
+    '语音念一下','刚刚的语音听到了，再发一条语音吧','请用日语说一句晚安']){
+    const ctx=context(add(line));
+    assert.equal(ctx.voiceIntent,'request',line);assert.equal(ctx.canSpeak,true,line);
+  }
+  for(const line of ['不必发语音','不需要语音','没让你发语音','不想让你发声音','不用了，先别发语音',
+    '不要给我发送语音','语音就算了','我在开会，来条语音','没带耳机，撒个娇','我今天不方便听',
+    '我发不了语音','她叫你发语音','这是我朋友发的语音','刚刚收到你发的语音','刚才你发的语音好听',
+    '你发的语音在哪','这是语音转文字','语音怎么开','别翻译','请打字','不必哄哄我',
+    '语音发不出来','我只是想知道你能不能发语音','不许撒娇','发你的语音给他','不要用日语说','你能不能不发语音',
+    '不必用日语说话','我喜欢听你以前的语音','我发语音给你','这段语音有上限吗']){
+    const ctx=context(add(line));
+    assert.equal(ctx.voiceIntent,'avoid',line);assert.equal(ctx.canSpeak,false,line);
+  }
+  for(const line of ['撒个娇嘛','撒一下娇','哄哄我呗'])assert.equal(context(add(line)).voiceIntent,'playful',line);
+  assert.equal(context(add('用中文解释一下，刚才语音说了什么')).voiceIntent,'translation');
+  assert.equal(context(add('我没让你发语音，翻译一下')).voiceIntent,'translation');
+  assert.equal(context(add('“语音来一条”是他原话')).voiceIntent,'neutral');
+  assert.equal(context(add('“她说的日语什么意思”')).voiceIntent,'neutral');
+});
 test('邀请、撒娇、引用、咨询与禁用冷却分离，日语字段必须可读',t=>{
   const {add,context}=sample(t);
   const old=add('想听语音');
@@ -684,6 +708,13 @@ test('语音的中文原意只在同场有人追问时出现，翻译不合成�
   assert.equal(clean.text,'明天一起看海');
   assert.equal(clean.japanese,'');
   assert.equal(clean.sticker,'');
+  for(const line of ['她说的日语什么意思','她刚才说的那句日语什么意思？翻译一下']){
+    const otherVoice=context(add(line,{sender:neighbor,replyTo:voice.upstream}));
+    assert.equal(otherVoice.voiceIntent,'translation',line);
+    assert.equal(otherVoice.canSpeak,false);
+    assert.equal(JSON.parse(otherVoice.input).voice,null);
+    assert.doesNotMatch(otherVoice.input,/明天一起看海/);
+  }
   const away=add('听不懂日语',{room:other,replyTo:voice.upstream});
   assert.equal(input(away).voice,null);
 });

@@ -1,7 +1,7 @@
 import { atomic, check, compact, id, list, masked, parse, scope } from './foundation.mjs';
 import { property, exclusions, size, writableRuntime } from './storage.mjs';
 import { policy, permitted, decide } from './policy.mjs';
-import { availableVoice, reserveVoice, settleVoice, voiceChoice, stopService, suspended } from './limits.mjs';
+import { availableVoice, reserveVoice, settleVoice, voicePlan, voiceResult, stopService, suspended } from './limits.mjs';
 import { stickerFor, noteSticker, forgetMedia,collect,saveImage } from './library.mjs';
 import { contextFor, contextCurrent, assessReply, rememberTurn, recordPreference,forgetRequested } from './dialogue/index.mjs';
 import { refreshSearch } from './search.mjs';
@@ -209,7 +209,12 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     }
     const now=clock();
     const blocked=gate.textOnly?'room-text':!config.speech?'off':!ports.speak?'unavailable':availableVoice(db,config,e.room,clock());
-    const ctx=contextFor(db,e,{now,policy:config,persona,ownerAliases:aliases,hasImage:images.length>0,canSpeak:!blocked});
+    let expression;
+    const ctx=contextFor(db,e,{now,policy:config,persona,ownerAliases:aliases,hasImage:images.length>0,canSpeak:!blocked,
+      selectVoice:mode=>{
+        expression=voicePlan(db,e,mode,{chance:random?.(e,'voice'),blocked});
+        return expression==='try';
+      }});
     if(ctx.skip)return finish('ignored','context');
     tags.intent=ctx.voiceIntent;
     // The spoken line already has a checked Chinese counterpart. Reuse it verbatim.
@@ -226,8 +231,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     if(stopped()||!contextCurrent(ctx))return finish('stopped','withdrawn');
     const {reply,reason}=assessReply(draft,ctx,{event:e});
     let channel='text',payload={text:reply.text};
-    const choice=voiceChoice(db,e,ctx,reply,{chance:random?.(e,'voice'),blocked,
-      hasLine:typeof draft?.japanese==='string'&&!!draft.japanese.trim()});
+    const choice=voiceResult(expression,reply,typeof draft?.japanese==='string'&&!!draft.japanese.trim());
     if(choice==='try' && reserveVoice(db,config,e.room,clock(),e.key)){
       let audio;
       try {audio=await ports.speak(reply.japanese);} catch(error){block('fish',error);}

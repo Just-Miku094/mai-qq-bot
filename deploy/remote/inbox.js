@@ -2,7 +2,7 @@
 
 // Conversation content stays in memory. History only records the page and navigation depth.
 window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPage,confirm,room:initialRoom,person:initialPerson,
-  around:initialSeq,explainTrace=()=>[]}){
+  around:initialSeq,explainTrace=()=>[],voicePanel}){
   const $=s=>root.querySelector(s);
   const $$=s=>Array.from(root.querySelectorAll(s));
   const envelope=new AbortController();
@@ -562,7 +562,27 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
         (r.mode===k?svg('check',17):'')+'</button>').join('')+'</div>'+
       '<p class="ib-note">只影响本会话。恢复后从新消息开始，不补发。全局暂停时仍受全局设置限制。</p>'+
       '<div class="ib-options"><button type="button" data-ib="preferences">'+svg('mode',21)+'<span><strong>'+
-      (r.type==='group'?'群聊参与率与语音':'本会话语音')+'</strong><small>'+escape(roomSummary(r))+'</small></span>'+svg('chevron',15)+'</button></div>');
+      (r.type==='group'?'群聊参与率与语音':'本会话语音')+'</strong><small>'+escape(roomSummary(r))+'</small></span>'+svg('chevron',15)+'</button>'+
+      '<button type="button" data-ib="voice-status">'+svg('mic',21)+'<span><strong>语音使用情况</strong>'+
+        '<small>查看冷却、用量和最近判断</small></span>'+svg('chevron',15)+'</button></div>');
+  }
+  async function voiceStatus(){
+    const r=activeRoom();
+    if(!r)return;
+    const {room}=r;
+    const id=showSheet('语音使用情况','<p class="ib-note">'+roomType(r)+' · '+label(displayName(r))+'</p>'+
+      '<div class="ib-voice" role="status">'+loading('正在读取本机用量')+'</div>'+
+      '<div class="ib-menu"><button type="button" data-ib="voice-log">'+svg('time')+'查看本会话语音记录'+svg('chevron',15)+'</button>'+
+      '<button type="button" data-ib="voice-status">'+svg('refresh')+'刷新使用情况</button>'+
+      '<button type="button" data-ib="mode">'+svg('back')+'返回回复模式</button></div>');
+    try{
+      const d=await api('voice.status',{room});
+      if(!selected(room)||id!==sheetRun||!sheet.open)return;
+      $('.ib-voice').innerHTML=voicePanel(d,room)+'<p class="ib-note">本会话冷却 '+fmt(d.cooldown/1000)+
+        ' 秒。可用时仍以文字为主，是否合成取决于本轮内容和个人偏好。</p>';
+    }catch(e){
+      if(selected(room)&&id===sheetRun&&sheet.open)$('.ib-voice').innerHTML=fail(errorText(e));
+    }
   }
   function roomSummary(r){
     const wake=r.wake>=0?r.wake+'%':'跟随全局 '+state.wake+'%';
@@ -917,6 +937,8 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
       case 'explain':explain(seq);break;
       case 'mode':modeSheet();break;
       case 'preferences':preferences();break;
+      case 'voice-status':void voiceStatus();break;
+      case 'voice-log':closeSheet();openPage('events',{room:current,speech:true});break;
       case 'set-mode':void changeRoom('room.mode',key);break;
       case 'seen':void changeRoom('room.seen');break;
       case 'latest':resetSearch();break;

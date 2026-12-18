@@ -1,6 +1,6 @@
-import { day, HOUR, DAY, parse, check } from './foundation.mjs';
-import { suspended, availableVoice } from './limits.mjs';
-import { property, size } from './storage.mjs';
+import { day, DAY, parse, check } from './foundation.mjs';
+import { suspended, voiceWindow } from './limits.mjs';
+import { property } from './storage.mjs';
 import { policy } from './policy.mjs';
 
 const peers=['gemini','fish','onebot'];
@@ -40,8 +40,7 @@ export function usageOverview(db,{now,room}){
   }
   return {
     day:day(now),daily,
-    voice:{attempts:size(db,'SELECT count(*) FROM voice_calls WHERE requested>?',now-HOUR),
-      ceiling:p.speechHour,roomCeiling:p.speechRoom,restriction:room?availableVoice(db,p,room,now):null},
+    voice:voiceWindow(db,p,room,now),
     providerRemaining:null
   };
 }

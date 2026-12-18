@@ -21,7 +21,7 @@
   const voice={off:'全局语音已关闭','room-text':'本会话已关闭语音',unavailable:'语音接口未启用',paused:'语音服务暂停',
     hourly:'已达每小时语音上限',serial:'其他合成正在进行或间隔不足',cooldown:'本会话语音冷却中',
     translation:'用文字解释语音',avoid:'本轮按文字处理',preference:'发言人偏好文字','no-line':'本轮没有日语稿',
-    filtered:'日语稿未通过检查',recent:'近期已使用语音',balance:'本轮优先文字',reservation:'未取得合成额度',
+    filtered:'日语稿未通过检查',recent:'近期已使用语音',balance:'本轮优先文字',reservation:'未取得语音预留',
     failed:'语音合成失败，回退文字',synthesized:'日语语音已合成'};
   function explainTrace(d){
     const t=d.trace||{};
@@ -134,7 +134,22 @@
       });
     }
     const warn=e=>{if(current())toast(e.message);};
-    const opts={api,icon,text,toast,when,fmt,openPage,confirm};
+    function voicePanel(data,scope=''){
+      const w=data.window,reason=data.reason;
+      const descriptions={global:'全局回复已暂停',room:'本会话回复已暂停',connection:'等待 QQ 恢复连接',
+        gemini:'模型服务暂停',hourly:w.roomFull&&w.globalFull?'本会话和全局均已达上限':w.roomFull?'本会话已达上限':'全局已达上限',
+        paused:w.until?'语音服务暂时受限':'语音服务需要人工核验',serial:'正在合成或等待请求间隔'};
+      const label=reason?(descriptions[reason]||voice[reason]||'暂不可用'):'可按语境使用';
+      const meter=(name,n,limit)=>'<div class="dc-budget-meter"><div><span>'+name+'</span><b>'+fmt(n)+' / '+fmt(limit)+'</b></div>'+
+        '<progress aria-label="'+name+'" value="'+Math.min(n,limit)+'" max="'+Math.max(limit,1)+'"></progress></div>';
+      const wait=reason===w.restriction&&w.until>data.at?
+        '按当前记录，最早可在 '+time(w.until)+' 再核对。':'';
+      return '<div class="dc-budget"><div class="dc-budget-head"><strong>'+icon('mic',16)+'近 60 分钟</strong>'+badge(label,!reason)+'</div>'+
+        '<div class="dc-budget-grid">'+(scope?meter('本会话',w.here,w.roomCeiling):'')+meter('全局用量',w.attempts,w.ceiling)+'</div>'+
+        '<p>'+text(wait)+'统计至 '+text(time(data.at))+'。'+(scope&&w.unknown?'含 '+fmt(w.unknown)+' 次来源不明的历史用量。':'')+
+        '计入预留和失败次数，显示本机限制。不会自动补发。</p></div>';
+    }
+    const opts={api,icon,text,toast,when,fmt,openPage,confirm,voicePanel};
     if(!manager){unlock();return finish;}
     if(page==='rooms'){
       dispose=window.StardustInbox(root,{...opts,room:params.room,person:params.person,around:params.around,explainTrace});
@@ -191,9 +206,13 @@
         '<input type="checkbox" role="switch" name="'+key+'" '+(x[key]?'checked ':'')+(key==='speech'&&!d.hasSpeech?'disabled':'')+'></label>';
       return '<form class="dc-editor" id="dc-settings"><div class="dc-columns">'+pane('聊天习惯',settingFields.slice(0,2).map(field).join('')+toggles.slice(1).map(toggle).join('')+
         note('被点名、收到私聊和连续交谈时会单独判断。各会话的暂停和仅点名规则优先。'),go('rooms','会话管理'))+
-        pane('日语语音',toggle(toggles[0])+settingFields.slice(2).map(field).join('')+note('最多每小时 80 次，每会话 24 次，冷却至少 90 秒。失败请求也会占用额度。'),badge('Fish Audio'))+'</div>'+
-        '<div class="panel dc-bottom"><span>近一小时已请求 <b>'+fmt(d.usage.voice.attempts)+'</b> 次语音</span><div class="dc-actions">'+btn('reset','还原未保存的更改','secondary')+
-        '<button class="primary" type="submit">保存设置</button></div></div><p role="status" class="dc-error"></p></form>';
+        pane('日语语音',toggle(toggles[0])+settingFields.slice(2).map(field).join('')+note('每小时全局最多 80 次，单个会话最多 24 次，冷却至少 90 秒。'),badge('Fish Audio'))+'</div>'+
+        '<div class="panel dc-bottom"><span>保存后从新消息开始生效</span><div class="dc-actions">'+btn('reset','还原未保存的更改','secondary')+
+        '<button class="primary" type="submit">保存设置</button></div></div><p role="status" class="dc-error"></p></form>'+
+        pane('语音使用情况',voicePanel({at:d.at,window:d.usage.voice,
+          reason:d.paused?'global':!x.speech?'off':!d.hasSpeech?'unavailable':!d.ready?'connection':d.usage.daily.gemini.hold?'gemini':d.usage.voice.restriction})+
+          note('只统计已生效的设置。单个会话还受独立开关和冷却限制。可在会话回复模式中查看。'),
+          btn('speech-log','语音记录','secondary','time'));
     }
     function profile(d){
       const input=(key,title,max,rows)=>'<label class="dc-card"><span><strong>'+title+'</strong><small data-length="'+key+'">'+d[key].length+' / '+max+'</small></span>'+
@@ -206,7 +225,7 @@
           '<p>'+text(p.role)+'\n\n'+text(p.rules)+'</p>'+btn('restore-'+i,'恢复此版本','secondary')+'</details>').join('')||
           note('第一次保存时会自动保留修改前的版本。最多保留六份，可随时查看和恢复。'));
     }
-    let filter=params.room||'',kind=params.held?'held':'all';
+    let filter=params.room||'',kind=params.held?'held':params.speech?'decisions':'all';
     function events(d){
       const choices=new Map([...d.items,...d.log].filter(x=>x.room).map(x=>[x.room,x.name]));
       if(filter&&!choices.has(filter))choices.set(filter,'当前会话');
@@ -214,15 +233,23 @@
       const toolbar='<div class="dc-filters"><select aria-label="会话" id="dc-room">'+opt('','全部会话',filter)+
         [...choices].map(([room,name])=>opt(room,name+' · '+room.split(':')[1],filter)).join('')+'</select><select id="dc-kind" aria-label="记录类型">'+
         [['all','全部处理'],['sent','已发出'],['ignored','未回复'],['empty','模型空稿'],['voice','语音请求与互动'],
-          ['audio','已发语音'],['held','待核对'],['stopped','已停止'],['manual','手动发信'],['log','控制台操作']].map(([v,k])=>opt(v,k,kind)).join('')+'</select></div>';
+          ['decisions','全部语音判断'],['missing','日语稿缺失或未通过'],['restricted','语音冷却或受限'],['audio','已发语音'],
+          ['held','待核对'],['stopped','已停止'],['manual','手动发信'],['log','控制台操作']].map(([v,k])=>opt(v,k,kind)).join('')+'</select></div>';
       const list=kind==='log'?d.log:d.items;
       const copy=s=>Object.hasOwn(reasons,s)?reasons[s]:'其他';
+      const missing=row=>['no-line','filtered'].includes(row.trace?.voice);
+      const restricted=row=>['cooldown','hourly','paused','reservation','serial'].includes(row.trace?.voice);
+      const spoken=row=>row.chosen==='audio'&&row.state==='sent';
+      const speech=row=>!!(row.trace?.intent||row.trace?.voice||spoken(row));
       function matches(row){
         if(filter&&row.room!==filter)return false;
         if(kind==='all'||kind==='log')return true;
         if(kind==='empty')return row.reason==='empty-draft';
         if(kind==='voice')return ['request','playful','translation'].includes(row.trace?.intent);
-        if(kind==='audio')return row.chosen==='audio'&&row.state==='sent';
+        if(kind==='decisions')return speech(row);
+        if(kind==='missing')return missing(row);
+        if(kind==='restricted')return restricted(row);
+        if(kind==='audio')return spoken(row);
         if(kind==='manual')return row.chosen==='manual';
         return row.state===kind;
       }
@@ -239,8 +266,16 @@
           (row.state==='held'?'<div class="dc-check">'+note('请在 QQ 核实结果。这里只登记核对结论，不会重新发送。')+btn('sent-'+i,'确认已送达','secondary')+
             btn('failed-'+i,'确认未送达','secondary')+'</div>':'')+'</div>';
       }).join('');
-      return pane('回复与操作记录',note('查看最近 120 条处理记录中的可见项，待核对的排在前面。点「定位」回到原消息。操作记录保留最近 100 条，不含正文。')+toolbar+
-        (kind==='empty'?note('空稿表示没有可发送的内容，模型没有说明留空的原因。'):kind==='voice'?note('仅列出有表达判断记录的语音请求、互动和翻译。较早的消息可能没有这项记录。'):'')+
+      const sample=d.items.filter(row=>(!filter||row.room===filter)&&speech(row));
+      const breakdown=['decisions','restricted','missing','voice','audio'].includes(kind)?
+        '<div class="dc-breakdown" role="group" aria-label="当前会话筛选范围的语音统计">'+
+        [['decisions','全部判断',sample.length],['voice','邀请与翻译',sample.filter(row=>['request','playful','translation'].includes(row.trace?.intent)).length],
+          ['audio','已发语音',sample.filter(spoken).length],['restricted','冷却或受限',sample.filter(restricted).length],
+          ['missing','稿件问题',sample.filter(missing).length]].map(([key,label,n])=>
+            '<button type="button" data-d-do="trend-'+key+'" aria-pressed="'+(key===kind)+'"><b>'+fmt(n)+'</b>'+label+'</button>').join('')+'</div>'+
+        note('按上方会话统计最近可见记录，类别可能重叠。模型空稿和没有日语稿是不同情况。缺少历史标签时不推测原因。'):'';
+      return pane('回复与操作记录',note('查看最近 120 条处理记录中的可见项，待核对的排在前面。点「定位」回到原消息。操作记录保留最近 100 条，不含正文。')+toolbar+breakdown+
+        (kind==='empty'?note('空稿表示没有可发送的内容，模型没有说明留空的原因。'):'')+
         '<div class="dc-list">'+(content||note('没有符合条件的记录。'))+'</div>',btn('reload','刷新','secondary','refresh'));
     }
     let serial=0;
@@ -329,6 +364,14 @@
       if(key==='reload'&&!busy)return redraw();
       if(key==='reset')return one('form').reset();
       if(!model||busy)return;
+      if(key==='speech-log')return openPage('events',{speech:true});
+      if(page==='events'&&key.startsWith('trend-')){
+        const next=key.slice(6);
+        if(!['decisions','restricted','missing','voice','audio'].includes(next))return;
+        kind=next;root.innerHTML=events(model);
+        one('[data-d-do="trend-'+kind+'"]').focus({preventScroll:true});
+        return;
+      }
       if(key==='pause'){
         const paused=!model.paused;
         return commit('pause',{paused},{title:paused?'暂停所有会话的回复？':'恢复所有会话的回复？',

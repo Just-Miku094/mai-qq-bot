@@ -256,7 +256,7 @@
   justify-content:flex-start;align-items:center;gap:11px;min-width:0;min-height:46px;border:1px solid transparent;
   border-radius:15px;padding:9px 12px;
 }
-.desk-inbox :is(.ib-menu,.ib-options,.ib-roster) button>svg:last-child{margin-left:auto;color:var(--blue)}
+.desk-inbox :is(.ib-menu,.ib-options,.ib-roster) button>svg:last-child:not(:first-child){margin-left:auto;color:var(--blue)}
 .desk-inbox .ib-menu button>svg:first-child{color:var(--blue)}
 .desk-inbox .ib-note{margin:8px 0;color:var(--sub);font-size:13px;line-height:1.7;overflow-wrap:anywhere}
 .desk-inbox .ib-options{gap:10px;margin-bottom:16px}

@@ -1,5 +1,5 @@
 import {masked} from '../foundation.mjs';
-import {signature, utterance, viewOf} from './guard.mjs';
+import {signature, unquoted, utterance, viewOf} from './guard.mjs';
 
 const avoid=/(?:别|不要|不用|不想听|不方便听|不能听|没法听|别再|别给我|不要给我|不喜欢|禁用|不准).{0,8}(?:语音|声音|发声|说话|出声|念|读)|(?:只|改|还是|直接|想|请|用|就|给我|回我|发)(?:要|用|发|回|听)?(?:文字|打字)|文字(?:就行|就好|吧)|打字吧|语音(?:免了|别发|不要|不方便)/u;
 const speaking=/(?:发|来|说|回|给|录|听|用).{0,8}(?:语音|你的声音|你说话|你念|你读)|(?:语音|声音).{0,6}(?:来一条|发来|回我|说一下|念一遍)|(?:读|念)(?:给我听|出来)|用日语(?:说|读|念)|想听你(?:说|叫|喊|撒娇)/u;
@@ -7,14 +7,36 @@ const playful=/(?:撒(?:一?个|一下|个小|次|小小的)?娇|哄哄我|哄�
 const consult=/(?:语音|声音|音色|日语).{0,12}(?:设置|怎么开|如何开|在哪|什么意思|是什么|怎么用|怎么发|配置|费用|计费|收费|功能|模型|按钮|开关|介绍|技术|支持吗|怎么做)|(?:怎么|如何|哪里|什么是|是不是|是不是能).{0,8}(?:发语音|语音|声音模型)|(?:会不会|会|能不能)发语音吗|(?:举例|示范文本|教程|功能咨询)/u;
 const translating=/(?:翻译|译成中文|译一下|中文(?:意思|啥意思|怎么说|解释|说一遍)|用中文(?:说|解释)|(?:语音|日语).{0,6}(?:听不懂|啥意思|什么意思|说了什么)|听不懂(?:日语|这段语音))/u;
 const indirect=/(?:换句话|你说过|我说过|转述|引号|他要|她要|不想让你|别让|你怎么|为什么|拒绝|截图|台词|例子|按钮).{0,20}(?:撒娇|撒个娇|语音|念|读|说话)/u;
+// Keep explicit invitations separate from comments about an earlier recording.
+// A new request may follow such a comment in another clause.
+const decline=/(?:不必|无需|不需要|不方便|不准|没让|没叫|没说要|没想让|不想|不打算|不许|禁止|不可以|不该|不再|不敢|不爱听|不支持|无法|免得|别|不用|不要|莫发).{0,8}(?:语音|出声|发声|念给|朗读|你的声音|日语|撒个?娇|哄哄?我|晚安)/u;
+const cancel=/(?:语音|声音)(?:就)?(?:算了|算啦|别了|不用了|不需要|不必|不要了|不想听|关掉|先停|打住)|(?:不发|不回|不用|不来|不录|别来)(?:个|条|一条|日语)?语音/u;
+const noSpeaker=/(?:我在|正在)(?:上课|开会|自习|图书馆)|(?:没带|没戴)耳机|不方便听|听不了|不能外放|没法外放/u;
+const askingHow=/(?:只是想知道|只想问|问下功能|支持不支持|支持发|了解一下|能否支持).{0,15}(?:语音|日语|声音)|语音(?:发不出|发不了|能发吗|有上限|限制|上限|冷却|额度)/u;
+const thirdParty=/(?:他|她|别人|朋友|群友|有人|同学|大家|对方)(?:刚才|刚刚|刚|也|想|要|在|让我|让你|叫你|请你|给我|给你|能|会|又|说要|说想){0,3}(?:(?:发|录|来|回|听|用).{0,7}(?:语音|声音)|撒个?娇)|(?:语音.{0,5}给(?:他|她|别人|群友)|给(?:他|她|别人|群友).{0,5}语音)/u;
+const ownRecording=/(?:^|是|可是|但|而且|以后|今后|平时|往后|现在|接下来)我(?:给你|给他|给她|自己|也|刚|就|要|能|会|来|想|试着)?(?:发|录|回).{0,7}语音|我(?:发|录)(?:不出|不成|不了|的|过|了).{0,5}语音|(?:你|他|她|朋友|群友)(?:刚|刚才|刚刚|之前)?(?:发|录|回)的.{0,5}语音/u;
+const previousAudio=/(?:收到|听完|听到|听过|听了|听见|点开|播放|撤回|转发|保存|下载|收藏|识别|转写|删除|刚才|刚刚|上次|之前|以前|刚发|昨天).{0,12}(?:语音|你的声音)|语音(?:条|消息)?(?:转文字|通话|聊天|频道|识别|输入|助手|包|没声|听不了|听不到|过期|已撤回)/u;
+const audioFirst=/语音(?:来|发|回|录)(?:给我|一下|一个|一?条|一?段|个|句|一声)|语音(?:说说|说句|说一声|说个|念念|读读|读一下|念一下|读给我听|回答|回复|喊|叫|撒娇|撒个娇|哄哄我)|(?:想听|给我听听|让我听听)(?:一下|听)?你(?:的)?(?:声音|嗓音|语音)|(?:说|来|念)(?:一句|句|段)日语给我听/u;
+const noTranslation=/(?:别|不要|不用|不必|无需|不需要|不想)(?:再|你|给我|专门|帮我|另外|附带|附上){0,2}(?:翻译|译成|译为|说中文|中文翻译)/gu;
+const reported=part=>thirdParty.test(part)||ownRecording.test(part)||previousAudio.test(part);
+const clauses=line=>line.split(/[，,、；;]+/u);
+const prefersText=line=>avoid.test(line)||decline.test(line)||cancel.test(line);
+// Asking about a third party's Japanese is not a request to replay our own line.
+const otherSpeaker=body=>/(?:他|她|朋友|群友|别人)(?:刚才|刚刚)?说的(?:那句|那段)?日语.{0,6}(?:啥意思|什么意思|翻译)/u.test(unquoted(body));
+function voiceRequest(line){
+  return clauses(line).some(part=>!reported(part)&&(audioFirst.test(part)||speaking.test(part)));
+}
 
 export function voiceIntent(body,hasVoice=false) {
-  const line=utterance(body);
-  if(!line)return 'neutral';
-  if(/(?:别|不要|不用|不必|无需|不想).{0,4}(?:翻译|译成|译为|说中文)/u.test(line))return 'avoid';
+  const original=utterance(body);
+  const line=original.replace(noTranslation,'');
+  if(otherSpeaker(body))return 'translation';
+  if(!line)return original?'avoid':'neutral';
+  if(line!==original&&!voiceRequest(line))return 'avoid';
   if(translating.test(line)||(hasVoice&&/(?:听不懂|什么意思|啥意思|听不明白|说了啥|中文呢|中文来一遍|刚(?:才|刚)说.{0,3}什么|^中文[啊呀嘛吧]*$)/u.test(line))) return 'translation';
-  if(avoid.test(line)||indirect.test(line)||consult.test(line)||/(?:别|不要|不用|不想听).{0,5}(?:撒娇|撒个娇|哄我|晚安)/u.test(line))return 'avoid';
-  if(speaking.test(line))return 'request';
+  if(prefersText(line)||noSpeaker.test(line)||indirect.test(line)||consult.test(line)||askingHow.test(line))return 'avoid';
+  if(voiceRequest(line))return 'request';
+  if(clauses(line).some(reported))return 'avoid';
   if(playful.test(line))return 'playful';
   return 'neutral';
 }
@@ -22,6 +44,7 @@ export function voiceIntent(body,hasVoice=false) {
 // “帮我翻译这段英文”与“刚刚什么意思”不能共用同一条语音的中文原意。
 export function asksAboutVoice(body,{quotedVoice=false}={}) {
   const line=utterance(body);
+  if(!line||otherSpeaker(body))return false;
   if(/(?:翻译|译成|译为).{0,10}(?:英语|英文|日文|这段文字|下文|下面|这篇|歌词|[：:])|(?:英文|英语|文章|歌词|这段文字|字幕|截图|图里|图片|这个词|这个字|缩写|标识|模型).{0,8}(?:翻译|啥意思|什么意思)/u.test(line))return false;
   if(/(?:翻译|译一下|什么意思|啥意思)/u.test(line)){
     if(/[「“『"‘\p{Script=Hiragana}\p{Script=Katakana}]|[a-z]{3,}/iu.test(body))return false;
@@ -37,12 +60,14 @@ export function asksAboutVoice(body,{quotedVoice=false}={}) {
 
 function preferenceOf(body) {
   const line=utterance(body);
-  if(!line||consult.test(line)||indirect.test(line)||/[?？]/u.test(body)||
+  if(!line||consult.test(line)||askingHow.test(line)||indirect.test(line)||noSpeaker.test(line)||/[?？]/u.test(body)||
      /(?:如果|假如|假设|要是|我朋友|可能|以后会|可以吗|要不要|是不是|今天|这次|这回|现在(?!起)|暂时|先别|偶尔|刚才)/u.test(line))return null;
   if(!/(?:以后|今后|从现在起|从今往后|往后|平时|一直|记住|我(?:更|比较|一直|平时)?(?:偏好|喜欢|习惯|不喜欢|不爱))/u.test(line))return null;
   if(/(?:语音|文字|打字).{0,12}(?:随意|随便|不限|都可以|都行|无所谓|不限制)|取消.{0,4}(?:文字|语音).{0,4}(?:偏好|限制)/u.test(line))return 'neutral';
-  if(avoid.test(line)||/我(?:更|比较|一直|平时)?(?:喜欢|习惯|偏好)(?:你)?(?:用|发)?(?:文字|打字)|我不爱听语音/u.test(line))return 'text';
-  if(speaking.test(line)||/语音优先|我(?:更|比较|一直|平时)?(?:喜欢|习惯|偏好)(?:听|收)?(?:你(?:的)?)?(?:语音|声音)/u.test(line))return 'voice';
+  if(clauses(line).some(reported))return null;
+  if((prefersText(line)&&/(?:语音|出声|发声|声音|朗读|文字|打字|说话)/u.test(line))||
+     /我(?:更|比较|一直|平时)?(?:喜欢|习惯|偏好)(?:你)?(?:用|发)?(?:文字|打字)|我不爱听语音/u.test(line))return 'text';
+  if(voiceRequest(line)||/语音优先|我(?:更|比较|一直|平时)?(?:喜欢|习惯|偏好)(?:听|收)?(?:你(?:的)?)?(?:语音|声音)/u.test(line))return 'voice';
   return null;
 }
 

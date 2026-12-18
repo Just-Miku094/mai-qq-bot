@@ -3,7 +3,7 @@ import {atomic,check,fingerprint,id,masked,parse,scope} from '../foundation.mjs'
 import {exclusions,property,setProperty,size,writableRuntime} from '../storage.mjs';
 import {policy} from '../policy.mjs';
 import {usageOverview} from '../usage.mjs';
-import {stopService,suspended} from '../limits.mjs';
+import {stopService,suspended,voiceWindow} from '../limits.mjs';
 import {saveEntry} from '../engine.mjs';
 import {advanceCabin} from '../life/index.mjs';
 import {createInbox} from './inbox.mjs';
@@ -189,6 +189,17 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
     if(readCollections.has(op))return collections.read(op,params);
     if(op==='thread')return inbox.thread(params);
     if(op==='members'){fields(params,'room');return {members:inbox.members(params.room)};}
+    if(op==='voice.status'){
+      fields(params,'room');
+      const {room}=params;
+      requireOk(inbox.has(room));
+      const at=clock(),p=policy(property(db,'policy')),gate=replyGate(db,room);
+      const window=voiceWindow(db,p,room,at);
+      const reason=gate.global?'global':gate.mode==='paused'?'room':gate.textOnly?'room-text':
+        !p.speech?'off':!hasSpeech?'unavailable':!ready()?'connection':
+        suspended(db,'gemini',at)?'gemini':window.restriction;
+      return {at,window,reason,cooldown:p.cooldown};
+    }
     fields(params);
     if(op==='rooms'){
       const data=inbox.rooms(),p=policy(property(db,'policy'));

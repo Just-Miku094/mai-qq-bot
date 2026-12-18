@@ -228,6 +228,77 @@ test('voice trace follows actual synthesis, translation and rate gating without 
   assert.equal(calls,1);
   assert.equal((await w.call('thread',{room})).messages.at(-1).decision.trace.voice,'cooldown');
 });
+test('voice status is scoped and read only, even for deleted or disabled rooms',async t=>{
+  const w=fixture(t);
+  const read=(room)=>w.call('voice.status',{room});
+  const before=size(w.db,'SELECT total_changes()');
+  const first=await read(room);
+  assert.equal(first.reason,null);assert.equal(first.window.here,0);
+  assert.equal(first.window.until,first.at);
+  for(const other of ['private:109','private:101','group:12','group:011','unknown',null])
+    await assert.rejects(read(other));
+  await assert.rejects(w.call('voice.status',{room,now:0}));
+  assert.equal(size(w.db,'SELECT total_changes()'),before);
+  assert.equal((await w.call('events')).log.length,0);
+  await w.call('room.settings',{room,wake:-1,textOnly:true,revision:0});
+  assert.equal((await read(room)).reason,'room-text');
+  assert.equal((await read(peer)).reason,null);
+  await w.call('room.mode',{room,mode:'paused',revision:1});
+  assert.equal((await read(room)).reason,'room');
+  w.offline();assert.equal((await read(peer)).reason,'connection');
+  await w.call('pause',{paused:true,revision:2});
+  assert.equal((await read(room)).reason,'global');
+  setProperty(w.db,'policy',{...property(w.db,'policy'),groupDeny:['11']});
+  await assert.rejects(read(room));
+  w.lock();await assert.rejects(read(peer),{code:'offline'});
+  assert.deepEqual(w.sent,[]);assert.deepEqual(w.generated,[]);
+});
+test('voice status shows the later of global, local and rolling limits without disclosing callers',async t=>{
+  const w=fixture(t);
+  const at=w.clock(),p=property(w.db,'policy'),hour=3600000;
+  setProperty(w.db,'policy',{...p,speechHour:3,speechRoom:2});
+  const insert=w.db.prepare('INSERT INTO voice_calls VALUES(?,?,?,?)');
+  insert.run('old',peer,at-hour,'synthesized');
+  insert.run('unmapped','unknown',at-hour+100,'imported');
+  insert.run('hidden','group:99',at-800000,'failed');
+  insert.run('first',room,at-600000,'failed');
+  insert.run('second',room,at-240000,'synthesized');
+  const read=(key=room)=>w.call('voice.status',{room:key});
+  const initial=await read();
+  assert.equal(initial.window.attempts,4);assert.equal(initial.window.here,3);
+  assert(initial.window.globalFull&&initial.window.roomFull);
+  assert.equal(initial.window.until,at+hour-600000);
+  assert.equal(initial.window.unknown,1);
+  assert.equal((await read(peer)).window.until,at+hour-800000);
+  assert.equal(initial.reason,'hourly');
+  assert.doesNotMatch(JSON.stringify(initial),/group:99|hidden|unmapped|synthesized|failed/);
+  w.advance(hour-600000-1);
+  assert.equal((await read()).reason,'hourly');
+  w.advance(1);assert.equal((await read()).reason,null);
+  assert.equal((await read()).window.unknown,0);
+  assert.equal((await w.call('summary')).usage.providerRemaining,null);
+});
+test('speech availability includes serialized calls, partial failures and manual provider holds',async t=>{
+  const w=fixture(t),at=w.clock();
+  const read=(key=room)=>w.call('voice.status',{room:key});
+  w.db.prepare("INSERT INTO voice_calls VALUES('slot',?,?,'reserved')").run(room,at);
+  assert.equal((await read()).window.until,at+90000);
+  assert.equal((await read(peer)).window.until,at+45000);
+  w.db.exec("UPDATE voice_calls SET status='failed'");
+  assert.equal((await read(peer)).window.until,at+5000);
+  w.advance(5000);
+  assert.equal((await read(peer)).reason,null);assert.equal((await read()).reason,'cooldown');
+  assert.equal((await read()).window.here,1);
+  w.db.prepare("INSERT INTO holds VALUES('fish','limited',?,?)").run(at,at+92000);
+  assert.equal((await read()).reason,'paused');
+  assert.equal((await read()).window.until,at+92000);
+  w.db.exec("UPDATE holds SET until_ms=0,code='verification'");
+  assert.equal((await read()).window.until,null);
+  w.db.exec("DELETE FROM holds");
+  w.advance(85000);assert.equal((await read()).reason,null);
+  assert.equal((await w.call('summary')).usage.voice.attempts,1);
+  assert.equal((await w.call('events')).log.length,0);
+});
 test('no Japanese line, rejected line, mix and failed synthesis have separate explanations',async t=>{
   const w=fixture(t);
   w.ports.speak=async()=>{throw new Error('vendor details');};
@@ -235,7 +306,7 @@ test('no Japanese line, rejected line, mix and failed synthesis have separate ex
     ['试试换个方向走吧。','別の道を歩こう。','balance'],['晚上好呀。','こんばんは。','failed']];
   for(const [i,[text,japanese,reason]] of choices.entries()){
     w.ports.generate=async()=>({text,japanese});
-    assert.equal((await w.receive(30+i,{body:i===3?'发语音':'今日小记'})).kind,'text');
+    assert.equal((await w.receive(30+i,{body:i===2?'今日小记':'发语音'})).kind,'text');
     const item=(await w.call('events')).items[0];
     assert.equal(item.trace.voice,reason);
     assert(!JSON.stringify(item).includes('vendor details'));
@@ -503,6 +574,7 @@ test('roster failure is not retried by searching and revocation during a request
   assert.equal(size(target.db,'SELECT count(*) FROM ledger'),0);
 });
 test('desk protocol accepts flat typed requests only and never treats browser keys as identities',()=>{
+  assert(validAction({op:'voice.status',params:{room}}));
   assert(validAction({op:'roster',params:rosterQuery()}));
   assert(validAction({op:'rooms',params:{}}));
   assert(validPacket({actor:alice,op:'summary',params:{}}));

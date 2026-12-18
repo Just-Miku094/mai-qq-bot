@@ -65,6 +65,32 @@ html[data-desk] #page:not([data-current=home]) #deskView{min-width:0}
 .dc-event .tag{justify-self:end}
 .dc-event .dc-check{grid-column:1/-1;flex-wrap:wrap}
 .dc-event .dc-check p{margin:0 auto 0 0}
+.dc-budget,.dc-breakdown button{background:color-mix(in srgb,var(--base) 8%,var(--pane));border:1px solid var(--stroke);border-radius:18px}
+.dc-budget{padding:clamp(12px,2vw,19px);margin:14px 0 10px;display:grid;gap:16px;min-width:0}
+.dc-budget-head,.dc-budget-head strong,.dc-budget-meter>div{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.dc-budget-head,.dc-budget-meter>div{justify-content:space-between}
+.dc-budget-head strong{font-size:14px;color:var(--ink)}
+.dc-budget-head .i,.dc-budget-meter b{color:var(--blue)}
+.dc-budget-head .tag{white-space:normal;max-width:100%;line-height:1.5}
+.dc-budget-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:17px}
+.dc-budget-meter{display:grid;gap:9px;font-size:13px;min-width:0;color:var(--sub)}
+.dc-budget-meter b,.dc-breakdown b{font-variant-numeric:tabular-nums}
+.dc-budget-meter progress{display:block;width:100%;height:7px;appearance:none;border:0;border-radius:12px;overflow:hidden;background:var(--stroke);accent-color:var(--blue)}
+.dc-budget-meter progress::-webkit-progress-bar{background:transparent}
+.dc-budget-meter progress::-webkit-progress-value{background:var(--blue);border-radius:12px}
+.dc-budget-meter progress::-moz-progress-bar{background:var(--blue);border-radius:12px}
+.dc-budget p{color:var(--muted);font-size:12.5px;line-height:1.7;margin:0;text-wrap:pretty}
+.dc-breakdown{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:9px;min-width:0}
+.dc-breakdown button{padding:13px 6px;display:grid;gap:3px;white-space:normal;text-align:center;color:var(--sub);font-size:13px;min-width:0;line-height:1.45}
+.dc-breakdown b{color:var(--ink);font-size:21px}
+.dc-breakdown button[aria-pressed=true]{color:var(--blue);background:var(--tint);border-color:var(--blue)}
+.dc-breakdown button[aria-pressed=true] b{color:inherit}
+@media(max-width:840px){
+  .dc-breakdown{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+  .dc-breakdown button:first-child{grid-row:span 2;align-content:center}
+  .dc-breakdown button{font-size:12px;border-radius:14px;padding:9px 3px}
+  .dc-breakdown button:first-child b{font-size:25px}
+}
 .dc-old{border-top:1px solid var(--stroke);padding:12px 0}
 .dc-old summary{cursor:pointer;padding:6px 0;color:var(--blue)}
 .dc-old p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8;margin:8px 0 15px;max-height:42dvh;overflow:auto}

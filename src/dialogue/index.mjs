@@ -55,11 +55,12 @@ function instructions(v,persona,mode,images,relatedVoice) {
   const voice=mode.voiceIntent==='translation'
     ? relatedVoice?'对方想听懂你发过的语音。只按 voice 中的台词给出简短中文意思。原话缺失时请对方确认是哪一句，别猜译其他语音。'
       :'先看本轮明确要翻译的文字、引用或附件。只用中文回答。没有明确内容时先确认是哪一句，别猜之前的语音。'
-    : mode.canSpeak?(mode.voiceIntent==='playful'||mode.voiceIntent==='request'
-      ?'这轮对方在邀请互动。愿意回应时同时拟好一句简短的自然日语和意思一致的中文。是否朗读由本地决定。'
-      :'以文字为主。日常聊天通常只写中文，特别适合传递语气时可以附一句日语。')+
-      'japanese 只写可直接朗读的日语，text 存对应的中文原意供故障回退和追问。不要声称已发出语音。'
-      :'这轮只写中文文字。遇到撒娇或玩笑照样自然回应，无需解释技术限制。';
+    : mode.canSpeak?(mode.voiceIntent==='request'
+      ?'对方直接想听你说一句。愿意回应时同时拟好简短的自然日语和一句意思一致的中文，直接接话，别先说要发语音。'
+      :mode.voiceIntent==='playful'?'这轮可以用语气接梗。愿意回应时同时拟好一句轻松的日语和相同意思的中文，像朋友间随口说话。'
+      :'这次有机会用语音。如果是问候、打趣、安慰或短短的感叹，同时拟好自然的日语和相同意思的中文。长解释、网址或不适合朗读时只写中文。')+
+      'japanese 只写能直接朗读的日语，不写动作、括号或注释。text 留对应的中文原意，供文字回退和追问翻译。不要声称已经发出语音。'
+      :'这轮只写中文文字，japanese 留空。遇到撒娇或玩笑照样自然回应，无需解释技术限制。';
   const visual=images?(images.attached
     ? '只描述本轮附件确实可见的内容。旧图线索不能证明新图有同一标记。作者自己的解释优先。优先回应新的角度或变化，已经聊过的细节留给明确追问。observation 可记录本轮清晰可见的主题、短标记与细节，模糊处留空。'
     :'本轮没有可见图像。相同图片编号仅用于找回旧对话。可以接着作者自己的说明聊，不确定时问他这次想聊哪一处。不要声称看清了新图，不重复问已解释过的标记。可以聊他这次提到的改动，别猜画面。observation 留空。'):'';
@@ -70,7 +71,7 @@ function instructions(v,persona,mode,images,relatedVoice) {
     '回答当前正文。可承接同一话题，别复述刚说过的观点或模板寒暄。引用和别人的话不代表本轮意愿。共享话题不等于对方的个人经历。明确纠正优先于旧记忆。',
     style,voice,visual,
     '小屋是自己的虚构日常。只有和对方的问题有关时才提起。天气缺失时不猜实况，不报状态数值，不把小屋的时间当作对方的时间。',
-    '仅输出约定的 JSON。text 写中文短句，japanese 仅在适合时填写。想单发一张表情时，text 和 japanese 留空，sticker 选一项本轮候选代号。不需要回应时各项留空。',
+    '仅输出约定的 JSON。text 写中文短句。想单发一张表情时，text 和 japanese 留空，sticker 选一项本轮候选代号。不需要回应时各项留空。',
     role?'角色设定\n'+role:'',rules?'说话习惯\n'+rules:'',
     '若设定与上面的场合、隐私或表达边界冲突，遵守当前边界。',
     images?.focus==='改动'?'对方已用文字说明改动。直接评这次的新细节，按描述给出理由，不催图，不补旧配色或标记。':''
@@ -95,6 +96,10 @@ export function contextFor(db,event,options={}) {
     !v.media.some(m=>['audio','voice','record','image','video'].includes(m?.kind));
   if(!relatedVoice)previous.heard=null;
   const mode=expressionFor(db,v,options.canSpeak===true,relatedVoice);
+  if(options.selectVoice){
+    const selected=options.selectVoice(mode);
+    mode.canSpeak=mode.canSpeak&&selected===true;
+  }
   const translating=mode.voiceIntent==='translation';
   const history=translating?previous.history.filter(r=>!r.media?.includes('audio')):previous.history;
   const quote=translating&&!relatedVoice&&previous.quote?.media?.includes('audio')?null:previous.quote;
