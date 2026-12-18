@@ -8,6 +8,7 @@ import {readTrace} from './trace.mjs';
 const ensure=ok=>check(ok,'Invalid conversation request');
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 const pageSize=40;
+const rosterNames=new Intl.Collator('zh-CN',{numeric:true});
 const budget=950*1024;
 const filters=new Set(['room','before','around','person','day','q','kind']);
 const kinds=new Set(['all','text','image','audio','mine']);
@@ -32,11 +33,14 @@ function privateValue(s){
 }
 function nameOf(...choices){
   for(const v of choices){
-    if(typeof v!=='string'||v.length>160||privateValue(v))continue;
-    const name=clean(v).replace(/\s+/gu,' ');
+    const name=memberName(v);
     if(name)return short(name,64);
   }
   return '';
+}
+function memberName(value){
+  if(typeof value!=='string'||value.length>160||privateValue(value))return '';
+  return clean(value).replace(/\s+/gu,' ');
 }
 function textOf(s,n){
   if(typeof s!=='string')return '';
@@ -150,7 +154,7 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
         chats??=groups();
         return nameOf(chats.get(s.id),s.id);
       }
-      return fn({at,roomScope,contact,roomName});
+      return fn({at,roomScope,contact,roomName,denied});
     }finally{if(begin)db.exec('ROLLBACK');}
   }
   const counts=db.prepare("SELECT count(*) n,max(e.seq) seq,sum(e.mine) mine,"+
@@ -216,6 +220,35 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
       const s=roomScope(room);
       ensure(s&&any.get(s.args));
       return participants.all(s.args).map(({sender,count,at})=>({person:sender,...contact(s,sender),count,at}));
+    });
+  }
+  function roster(room,rows,{q,kind,page}){
+    return read(({roomScope,denied})=>{
+      const s=roomScope(room);
+      ensure(s?.kind==='group'&&any.get(s.args)&&Array.isArray(rows)&&rows.length<=12000);
+      const visibleCounts=new Map(participants.all(s.args).map(m=>[m.sender,m]));
+      const members=[],seen=new Set(),needle=fold(q.trim());
+      let active=0,managers=0,total=0;
+      for(const row of rows){
+        const who=row?.person;
+        if(!who||id(who)!==who||denied.has(who)||who===me||seen.has(who))continue;
+        seen.add(who);
+        const {count=0,at=0}=visibleCounts.get(who)??{};
+        const role=['owner','admin','member'].includes(row.role)?row.role:'unknown';
+        const manager=role==='owner'||role==='admin';
+        total++;
+        if(manager)managers++;
+        if(count)active++;
+        if(kind==='leaders'&&!manager||kind==='active'&&!count||kind==='quiet'&&count)continue;
+        const card=memberName(row.card),nickname=memberName(row.nickname);
+        if(needle&&![card,nickname,who].some(v=>fold(v).includes(needle)))continue;
+        members.push({person:who,name:card||nickname||who,card,nickname,role,count,at});
+      }
+      const rank={owner:0,admin:1,member:2,unknown:3};
+      members.sort((a,b)=>rank[a.role]-rank[b.role]||b.at-a.at||rosterNames.compare(a.name,b.name)||a.person.localeCompare(b.person));
+      const pages=Math.max(1,Math.ceil(members.length/pageSize)),current=Math.min(page,pages);
+      return {total,active,managers,matched:members.length,page:current,pages,
+        members:members.slice((current-1)*pageSize,current*pageSize)};
     });
   }
 
@@ -358,5 +391,5 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
       return {room,messages,more,before:more?messages[0].seq:null,at};
     });
   }
-  return Object.freeze({rooms,thread,has,members,label,person,receipts});
+  return Object.freeze({rooms,thread,has,members,label,person,receipts,roster});
 }

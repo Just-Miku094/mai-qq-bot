@@ -182,6 +182,7 @@ export function createRuntime({db,selfId,secret,eventSocket,services,assistant,f
     outreach:(room,optedIn=false)=>outreachStatus(db,{room,now:clock(),optedIn,
       quiet:!connected()||engine.status().closing||engine.status().active>0||quiet({room,kind:'outreach',at:clock()})}),
     connection:()=>stream?.status()??{state:inbound.listening?'listening':engine.status().closing?'closed':'idle'},
+    connectionSignal:()=>stream?.signal(),
     history:history?Object.freeze({
       status:history.status,
       review:(input,approval)=>{

@@ -107,6 +107,55 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
     return pending;
   }
   const ready=()=>rt.connection().state==='ready'&&!suspended(db,'onebot',clock());
+  // A roster is separate from the sender history. Never create a contact,
+  // message, permission or memory for a newly seen member.
+  const rosters=new Map();
+  let loading=0;
+  async function roster(params){
+    const cached=Object.hasOwn(params,'snapshot');
+    fields(params,cached?'kind page q room snapshot':'kind page q room');
+    const {room,q,kind,page,snapshot}=params;
+    if(cached)requireOk(integer(snapshot,1,Number.MAX_SAFE_INTEGER));
+    requireOk(scope(room)?.kind==='group'&&typeof q==='string'&&q.length<=100&&!/[\p{Cc}\p{Cs}]/u.test(q)&&
+      ['all','leaders','active','quiet'].includes(kind)&&integer(page,1,300)&&inbox.has(room));
+    const connection=rt.connectionSignal?.();
+    const permitRoom=()=>alive()&&ready()&&!connection?.aborted&&rt.connectionSignal?.()===connection&&inbox.has(room);
+    if(typeof directory?.roster!=='function'||!permitRoom()){rosters.delete(room);fail('offline');}
+    const now=clock();
+    let slot=rosters.get(room);
+    if(slot&&(slot.connection!==connection||now<slot.start||now>=slot.until)){
+      rosters.delete(room);slot=null;
+    }
+    // Paging and a returning tab may only consult the original snapshot.
+    // A changed link, expired cache or restart requires a new explicit lookup.
+    if(cached)requireOk(slot?.rows&&slot.at===snapshot,'expired');
+    if(!slot){
+      requireOk(loading<2,'busy');
+      if(rosters.size>=8){
+        const idle=[...rosters].find(([,entry])=>!entry.pending&&now>=entry.until);
+        requireOk(idle,'busy');
+        rosters.delete(idle[0]);
+      }
+      loading++;
+      slot={start:now,until:now+60000,connection};
+      rosters.set(room,slot);
+      const current=()=>rosters.get(room)===slot&&permitRoom();
+      const expire=ms=>setTimeout(()=>{if(rosters.get(room)===slot)rosters.delete(room);},ms).unref();
+      slot.pending=Promise.resolve().then(()=>directory.roster(room,current,connection)).then(rows=>{
+        requireOk(current()&&Array.isArray(rows)&&rows.length<=12000,'offline');
+        slot.rows=rows;
+        slot.at=clock();slot.until=slot.at+180000;
+        expire(180000);
+      }).catch(()=>{
+        slot.until=clock()+60000;
+        expire(60000);
+      }).finally(()=>{loading--;slot.pending=null;});
+    }
+    if(slot.pending)await slot.pending;
+    const remaining=slot.until-clock();
+    requireOk(slot.rows&&rosters.get(room)===slot&&permitRoom()&&remaining>0&&remaining<=180000,'offline');
+    return {...inbox.roster(room,slot.rows,{q,kind,page}),at:slot.at,expires:slot.until,remaining,revision:revision(db)};
+  }
   function summary(){
     const at=clock(),p=policy(property(db,'policy')),state=rt.connection(),stats=rt.status();
     const counts=db.prepare("SELECT count(*) FILTER(WHERE chosen IS NOT 'manual') received,"+
@@ -276,6 +325,7 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
   return async function dispatch({actor,op,params}){
     requireOk(hex(actor)&&params&&typeof params==='object'&&!Array.isArray(params));
     requireOk(alive(),'offline');
+    if(op==='roster')return roster(params);
     if(['rooms','notes','people','events'].includes(op))await names();
     requireOk(alive(),'offline');
     if(op==='text.preview')return preview(actor,params);

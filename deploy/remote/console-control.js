@@ -72,7 +72,7 @@
       const ctl=new AbortController();
       const abort=()=>ctl.abort();
       signal.addEventListener('abort',abort,{once:true});
-      const timeout=setTimeout(abort,op==='text.send'?31000:22000);
+      const timeout=setTimeout(abort,op==='text.send'||op==='roster'?31000:22000);
       try{
         const response=await fetch('/api/manage',{method:'POST',mode:'same-origin',cache:'no-store',redirect:'error',credentials:'same-origin',
           headers:{'Content-Type':'application/json','X-Stardust-Intent':'console'},body:JSON.stringify({op,params}),signal:ctl.signal});

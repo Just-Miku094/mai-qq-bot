@@ -353,7 +353,157 @@ test('contact lookup uses only local identity and two read routes, filtering nam
   assert.deepEqual([...book.friends],[['103','小树']]);
   assert.deepEqual(called,['/get_login_info','/get_status','/get_group_list','/get_friend_list']);
 });
+const rosterQuery=(patch={})=>({room,q:'',kind:'all',page:1,...patch});
+const directoryOf=roster=>Object.assign(async()=>({groups:new Map(),friends:new Map()}),{roster});
+const accountRow={group_id:11,user_id:102,nickname:'测试助手',role:'member'};
+const commonRow={group_id:11,user_id:103,card:'小舟',nickname:'水草',role:'admin'};
+function protocol(rows,{swap=false,good=true}={}){
+  const calls=[];
+  let attempts=0;
+  const dir=directoryReader({selfId:'102',onebot:{baseUrl:'http://127.0.0.1:1245',token:'synthetic'},
+    fetchImpl:async(url,opts)=>{
+      const u=new URL(url);
+      calls.push(u.pathname);
+      assert.equal(u.origin,'http://127.0.0.1:1245');
+      assert.equal(opts.method,'POST');assert.equal(opts.redirect,'error');assert.equal(opts.credentials,'omit');
+      if(u.pathname==='/get_group_member_list'){
+        assert.deepEqual(JSON.parse(opts.body),{group_id:11});
+        return Response.json({status:'ok',retcode:0,data:rows});
+      }
+      assert.deepEqual(JSON.parse(opts.body),{});
+      if(u.pathname==='/get_login_info')return Response.json({status:'ok',retcode:0,data:{user_id:swap&&attempts++?200:102}});
+      assert.equal(u.pathname,'/get_status');
+      return Response.json({status:'ok',retcode:0,data:good===null?{online:true}:{online:true,good}});
+    }});
+  return {dir,calls};
+}
+test('current roster requires positive login, group, membership and a second identity check',async()=>{
+  const {dir,calls}=protocol([accountRow,{...commonRow,age:28,title:'never',area:'never'}]);
+  const yes=()=>true;
+  const unsafeGroup='group:'+(BigInt(Number.MAX_SAFE_INTEGER)+2n);
+  for(const key of [peer,'group:011',unsafeGroup,'/invalid'])await assert.rejects(dir.roster(key,yes));
+  await assert.rejects(dir.roster(room,()=>false));assert.equal(calls.length,0);
+  assert.deepEqual(await dir.roster(room,yes),[{person:'103',card:'小舟',nickname:'水草',role:'admin'}]);
+  assert.deepEqual(calls,['/get_login_info','/get_status','/get_group_member_list','/get_login_info','/get_status']);
+  for(const bad of [null,[],[accountRow,commonRow,commonRow],[accountRow,{...commonRow,group_id:12}],
+    [accountRow,{...commonRow,group_id:null}],[commonRow],[accountRow,null],[accountRow,{...commonRow,user_id:'0123'}]])
+    await assert.rejects(protocol(bad).dir.roster(room,yes));
+  for(const opts of [{swap:true},{good:false},{good:null}])await assert.rejects(protocol([accountRow,commonRow],opts).dir.roster(room,yes));
+});
+test('roster is requested only by an explicit group read and never expands conversation access',async t=>{
+  let hits=0;
+  const w=fixture(t,{directory:directoryOf(async(key,stillAllowed)=>{
+    hits++;assert.equal(key,room);assert(stillAllowed());
+    return [{person:'102',card:'测试助手'},{person:'103',card:'小 舟',nickname:'海草',role:'admin'},
+      {person:'105',nickname:'清风',role:'owner'},{person:'106',nickname:'blocked'},
+      {person:'107',nickname:'deleted'},{person:'108',nickname:'private deny'},
+      {person:'110',card:'https://example.invalid',nickname:'token:secret',role:'never'}];
+  })});
+  w.db.prepare("INSERT INTO people VALUES('107','',0,0,0,NULL,NULL,0,?)").run('{"deleted":true}');
+  setProperty(w.db,'policy',{...property(w.db,'policy'),blocked:['106'],privateDeny:['108']});
+  const before=size(w.db,'SELECT total_changes()');
+  await w.call('rooms');await w.call('members',{room});assert.equal(hits,0);
+  for(const bad of [{room:peer},{room:'group:13'},{room:'group:12'},{room:'group:011'},{q:'\t'},{q:'x'.repeat(101)},
+    {page:-1},{page:1.2},{page:301},{role:'manager'},{kind:'unknown'},{group_id:11},{actor:alice},{q:null}])
+    await assert.rejects(w.call('roster',rosterQuery(bad)));
+  assert.equal(hits,0);
+  const data=await w.call('roster',rosterQuery());
+  assert.equal(data.total,3);assert.equal(data.managers,2);assert.equal(data.active,1);
+  assert.deepEqual(data.members.map(x=>x.person),['105','103','110']);
+  assert.equal(data.members[2].name,'110');assert.equal(data.members[2].role,'unknown');
+  assert.equal(data.members[1].count,1);assert.equal(data.members[0].count,0);
+  assert.doesNotMatch(JSON.stringify(data),/never|blocked|deleted|测试助手|private deny|secret|example|alias/);
+  for(const [patch,n] of [[{q:'小 舟'},1],[{q:'海草'},1],[{q:'１０５'},1],[{q:'secret'},0],[{kind:'active'},1],
+    [{kind:'leaders'},2],[{kind:'quiet'},2],[{kind:'quiet',q:'海草'},0]])
+    assert.equal((await w.call('roster',rosterQuery(patch))).matched,n);
+  await assert.rejects(w.call('thread',{room:'private:105'}));
+  await assert.rejects(w.call('text.preview',{room:'private:105',text:'模拟'}));
+  assert.equal(size(w.db,'SELECT total_changes()'),before);
+  assert.equal(hits,1);assert.equal(w.sent.length,0);
+});
+test('cached roster filters blocked people again and never serves an offline or closed desk',async t=>{
+  const w=fixture(t,{directory:directoryOf(async()=>[{person:'105',role:'member'},{person:'103',role:'admin'}])});
+  const read=()=>w.call('roster',rosterQuery());
+  assert.equal((await read()).total,2);
+  const p=property(w.db,'policy');
+  setProperty(w.db,'policy',{...p,blocked:['105']});assert.equal((await read()).total,1);
+  setProperty(w.db,'policy',{...p,groupDeny:['11']});await assert.rejects(read());
+  setProperty(w.db,'policy',p);w.offline();
+  await assert.rejects(read(),{code:'offline'});
+  assert.equal((await w.call('members',{room})).members.length,1);
+  w.lock();await assert.rejects(read(),{code:'offline'});
+});
+test('roster loads are coalesced, bounded and expire, keeping pages and safe filters consistent',async t=>{
+  let calls=0;
+  const w=fixture(t,{directory:directoryOf(async()=>{
+    calls++;
+    return Array.from({length:92},(_,i)=>({person:String(i+200),nickname:'测试者'+i,role:'member'}));
+  })});
+  const get=(page,actor)=>w.call('roster',rosterQuery({page}),actor);
+  const data=await Promise.all([get(1,alice),get(2,bob),get(3,alice)]);
+  assert.equal(calls,1);
+  assert.deepEqual(data.map(x=>x.members.length),[40,40,12]);
+  assert.equal(new Set(data.flatMap(x=>x.members.map(p=>p.person))).size,92);
+  assert.equal((await get(300)).page,3);
+  assert(data.every(d=>d.pages===3&&d.expires-d.at===180000));
+  w.advance(179999);await get(1);assert.equal(calls,1);
+  w.advance(1);await get(1);assert.equal(calls,2);
+});
+test('a transport reconnect invalidates the member cache, including in-flight results',async t=>{
+  let calls=0,link=new AbortController(),release;
+  const w=fixture(t,{directory:directoryOf(async()=>{
+    calls++;
+    if(calls===2)return new Promise(resolve=>{release=resolve;});
+    return [{person:'103',role:'member',card:'小舟'.repeat(40)}];
+  })});
+  w.rt.connectionSignal=()=>link.signal;
+  const read=()=>w.call('roster',rosterQuery());
+  const first=await read();assert.equal(first.members[0].card.length,80);
+  link.abort();link=new AbortController();
+  const pending=read();await Promise.resolve();
+  link.abort();link=new AbortController();release([{person:'103',role:'owner',card:'stale'}]);
+  await assert.rejects(pending,{code:'offline'});
+  assert.equal((await read()).members[0].role,'member');
+  assert.equal(calls,3);
+});
+test('returning to an open roster only rechecks the same snapshot and cannot refresh QQ',async t=>{
+  let calls=0,link=new AbortController();
+  const w=fixture(t,{directory:directoryOf(async()=>{
+    calls++;return [{person:'103',role:'member'},{person:'105',role:'admin'}];
+  })});
+  w.rt.connectionSignal=()=>link.signal;
+  const get=snapshot=>w.call('roster',rosterQuery({snapshot}));
+  for(const bad of [null,-1,0,'1',false,1.2])await assert.rejects(get(bad),{code:'invalid'});
+  await assert.rejects(get(w.clock()),{code:'expired'});assert.equal(calls,0);
+  const first=await w.call('roster',rosterQuery());
+  const p=property(w.db,'policy');
+  setProperty(w.db,'policy',{...p,blocked:['105']});
+  w.advance(45000);
+  const resumed=await get(first.at);
+  assert.equal(resumed.total,1);assert.equal(resumed.remaining,135000);
+  assert.equal(resumed.members[0].person,'103');
+  await assert.rejects(get(first.at+1),{code:'expired'});
+  link.abort();link=new AbortController();
+  await assert.rejects(get(first.at),{code:'expired'});assert.equal(calls,1);
+  const next=await w.call('roster',rosterQuery());
+  await assert.rejects(get(first.at),{code:'expired'});
+  w.advance(180000);await assert.rejects(get(next.at),{code:'expired'});
+  assert.equal(calls,2);assert.equal(w.sent.length,0);
+});
+test('roster failure is not retried by searching and revocation during a request discards it',async t=>{
+  let hits=0;
+  const w=fixture(t,{directory:directoryOf(async()=>{hits++;throw new Error('private response');})});
+  for(const q of ['','a','b'])await assert.rejects(w.call('roster',rosterQuery({q})),{code:'offline',message:'Control refused'});
+  assert.equal(hits,1);w.advance(60000);
+  await assert.rejects(w.call('roster',rosterQuery()));assert.equal(hits,2);
+  let release;
+  const target=fixture(t,{directory:directoryOf(()=>new Promise(resolve=>{release=resolve;}))});
+  const work=target.call('roster',rosterQuery());await Promise.resolve();
+  target.lock();release([{person:'203',card:'never'}]);await assert.rejects(work,{code:'offline'});
+  assert.equal(size(target.db,'SELECT count(*) FROM ledger'),0);
+});
 test('desk protocol accepts flat typed requests only and never treats browser keys as identities',()=>{
+  assert(validAction({op:'roster',params:rosterQuery()}));
   assert(validAction({op:'rooms',params:{}}));
   assert(validPacket({actor:alice,op:'summary',params:{}}));
   for(const candidate of [null,{},[],{op:'rooms',params:{a:{}}},{op:'rooms',params:{x:null}},{op:'run',params:{}},

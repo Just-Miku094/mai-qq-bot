@@ -1,6 +1,6 @@
 {
   "name": "stardust-qq-bot",
-  "version": "0.3.0-rc.3",
+  "version": "0.3.0-rc.4",
   "description": "自托管 QQ Bot、远程控制台与离线演练台",
   "private": true,
   "type": "module",

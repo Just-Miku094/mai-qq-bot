@@ -267,6 +267,32 @@
 .desk-inbox .ib-roster button{padding-inline:5px;gap:9px}
 .desk-inbox .ib-roster button>span:nth-child(2){min-width:0;flex:1}
 .desk-inbox .ib-roster button>span:nth-child(3){text-align:right;font-size:12.5px;color:var(--blue)}
+.desk-inbox .ib-roster-tabs{margin:0 0 14px}
+.desk-inbox .ib-roster-tabs button{min-height:39px;opacity:1}
+.desk-inbox .ib-roster button{white-space:normal;text-align:left}
+.desk-inbox .ib-roster button:disabled{cursor:default;opacity:1}
+.desk-inbox .ib-roster button>span:nth-child(2){overflow-wrap:anywhere}
+.desk-inbox .ib-roster button>span.ib-silent{color:var(--muted)}
+.desk-inbox .ib-person-name{display:flex;align-items:center;min-width:0}
+.desk-inbox .ib-person-name strong{min-width:0}
+.desk-inbox .ib-roster .ib-alias{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.desk-inbox .ib-member-card .ib-return{color:var(--blue);font-size:13px;min-height:40px;gap:7px}
+.desk-inbox .ib-person-card{display:flex;align-items:center;gap:12px;padding:14px 10px;margin:12px 0;
+  border-radius:17px;background:var(--tint)}
+.desk-inbox .ib-person-card>div{min-width:0;overflow-wrap:anywhere;line-height:1.55}
+.desk-inbox .ib-person-card small{display:block;color:var(--sub);margin-top:4px}
+.desk-inbox .ib-rank{display:inline-flex;align-items:center;margin-left:6px;padding:2px 6px;border-radius:8px;
+  flex:none;font-size:11px;color:var(--blue);background:var(--tint);font-style:normal}
+.desk-inbox :is(.ib-roster-filter,.ib-roster-nav){display:flex;align-items:center;gap:9px;justify-content:space-between;
+  margin:12px 0;color:var(--sub);font-size:13px;flex-wrap:wrap}
+.desk-inbox .ib-roster-filter select{min-height:40px;max-width:100%;padding:6px 9px;border:1px solid var(--stroke);
+  background:var(--pane);border-radius:12px;color:var(--ink)}
+.desk-inbox .ib-roster-filter option{color:var(--ink);background:var(--paper)}
+.desk-inbox .ib-roster-nav button{padding:9px 14px;min-height:39px;border-radius:12px;background:var(--soft);color:var(--blue)}
+.desk-inbox .ib-roster-nav button:disabled{opacity:.46}
+.desk-inbox .ib-roster-page .ib-note{font-size:12px;margin-block:4px}
+.desk-inbox .ib-roster-controls{position:sticky;top:0;z-index:1;background:var(--lift);backdrop-filter:blur(22px);
+  padding:6px 2px 1px;border-radius:15px}
 .desk-inbox .ib-reason{font-size:14px;padding:14px 16px;background:var(--tint);border-radius:16px;line-height:1.6;margin-bottom:12px}
 .desk-inbox .ib-reason strong{color:var(--blue)}
 .desk-inbox .ib-filters label{display:grid;gap:6px;font-size:13px;color:var(--sub);margin-bottom:16px}
@@ -333,7 +359,7 @@
   .desk-inbox .ib-avatar{width:46px;height:46px;border-radius:17px;font-size:20px}
   .desk-inbox .ib-tabs button{min-height:35px;font-size:14px}
   .desk-inbox .ib-search{min-height:43px}
-  .desk-inbox .ib-search input,.desk-inbox .ib-write textarea,.desk-inbox .ib-filters :is(select,input){font-size:16px}
+  .desk-inbox .ib-search input,.desk-inbox .ib-write textarea,.desk-inbox .ib-filters :is(select,input),.desk-inbox .ib-roster-filter select{font-size:16px}
   .desk-inbox .ib-tools{gap:5px}
   .desk-inbox .ib-identity .ib-avatar{width:38px;height:38px;border-radius:13px}
   .desk-inbox .ib-identity strong{font-size:16px}
