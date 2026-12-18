@@ -3,6 +3,7 @@ import { property, writableRuntime } from '../storage.mjs';
 import { policy, permitted } from '../policy.mjs';
 import { authored } from '../dialogue/guard.mjs';
 import { archivedMeaning, archivedSpeech, isJapanese } from '../dialogue/expression.mjs';
+import {readTrace} from './trace.mjs';
 
 const ensure=ok=>check(ok,'Invalid conversation request');
 const positive=n=>Number.isSafeInteger(n)&&n>0;
@@ -221,20 +222,64 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
   const anchor=db.prepare(columns+visible+' AND e.seq=:seq');
   const quote=db.prepare(columns+visible+" AND e.upstream=:ref AND (e.happened,e.seq)<(:time,:seq) "+
     'AND (SELECT count(*) FROM entries i WHERE i.room=:room AND i.upstream=:ref)=1');
-  const incoming=db.prepare('SELECT state,reason,chosen FROM ledger WHERE room=? AND event=?');
-  const outgoing=db.prepare("SELECT state,reason,chosen FROM ledger WHERE room=? AND output=? AND state='sent' LIMIT 2");
-  function decision(room,row){
-    if(row.legacy||!row.upstream)return;
+  const incoming=db.prepare('SELECT event,state,reason,chosen FROM ledger WHERE room=? AND event=?');
+  const outgoing=db.prepare("SELECT event,state,reason,chosen FROM ledger WHERE room=? AND output=? AND state='sent' LIMIT 2");
+  const unique=db.prepare('SELECT count(*)=1 ok FROM entries WHERE room=? AND upstream=?');
+  const source=db.prepare('SELECT e.kind,e.upstream'+visible+' AND e.legacy=0 AND e.mine=0 AND e.upstream=:ref');
+  function summary(receipt){
+    if(!receipt||!states.has(receipt.state))return;
+    const {state,reason,chosen}=receipt;
+    const trace=chosen!=='manual'&&readTrace(db,receipt.event);
+    return {state,reason:reasons.has(reason)?reason:'other',chosen:['manual','text','audio','sticker'].includes(chosen)?chosen:null,
+      ...(trace?{trace}:{})};
+  }
+  // Map only recent, unambiguous visible messages. Never infer an anchor from
+  // timestamps or reveal the transport identifier to a browser.
+  const recent=db.prepare('SELECT e.seq,e.kind,e.upstream,e.mine'+visible+
+    ' AND e.legacy=0 AND e.upstream IS NOT NULL ORDER BY e.seq DESC LIMIT 1024');
+  function receipts(rows){
+    return read(({roomScope})=>{
+      const indexes=new Map(),items=[];
+      for(const row of rows){
+        const s=roomScope(row.room);
+        if(!s)continue;
+        if(!indexes.has(row.room)){
+          const lookup=new Map();
+          for(const message of recent.iterate(s.args)){
+            const key=message.mine?'out:'+message.upstream:eventKey(row.room,message);
+            lookup.set(key,message);
+          }
+          indexes.set(row.room,lookup);
+        }
+        const manual=row.chosen==='manual';
+        const msg=indexes.get(row.room).get(manual?'out:'+row.output:row.event);
+        const seq=msg?.upstream&&unique.get(row.room,msg.upstream).ok?msg.seq:null;
+        // A missing receipt still needs human review even if the source is
+        // no longer visible. Never attach a trigger or jump in that case.
+        if(!seq&&row.state!=='held'&&!(manual&&!row.output))continue;
+        const detail=summary(row);
+        if(!detail)continue;
+        if(!seq&&!manual){delete detail.trace;detail.reason='uncertain';}
+        items.push({row,seq,detail});
+      }
+      return items;
+    });
+  }
+  function decision(s,row){
+    const room=s.key;
+    if(row.legacy||!row.upstream||!unique.get(room,row.upstream).ok)return;
     let receipt;
     if(row.mine){
       const results=outgoing.all(room,row.upstream);
       if(results.length===1)receipt=results[0];
+      if(receipt&&receipt.chosen!=='manual'){
+        const src=row.reply_to&&source.get({...s.args,ref:row.reply_to});
+        if(!src||!unique.get(room,row.reply_to).ok||eventKey(room,src)!==receipt.event)return;
+      }
     }else{
       receipt=incoming.get(room,eventKey(room,row));
     }
-    if(!receipt||!states.has(receipt.state))return;
-    const {state,reason,chosen}=receipt;
-    return {state,reason:reasons.has(reason)?reason:'other',chosen:['manual','text','audio','sticker'].includes(chosen)?chosen:null};
+    return summary(receipt);
   }
   function describe(s,row,contact,data){
     const sender=row.mine?me:row.sender;
@@ -244,7 +289,7 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
       const r=quote.get({...s.args,ref:row.reply_to,time:row.happened,seq:row.seq});
       if(r)message.reply={seq:r.seq,name:contact(s,r.mine?me:r.sender).name,text:brief(content(r),r.kind)};
     }
-    const item=decision(s.key,row);
+    const item=decision(s,row);
     if(item)message.decision=item;
     return message;
   }
@@ -259,7 +304,7 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
       ensure(s&&any.get(s.args));
       const ref=around??before;
       const target=ref===undefined?null:anchor.get({...s.args,seq:ref});
-      ensure(ref===undefined||target);
+      if(ref!==undefined&&!target)throw Object.assign(new Error('Message unavailable'),{code:'missing'});
       const params={...s.args,sender,start:start??0,end:start===undefined?at+1:start+DAY,
         time:target?.happened??at+1,seq:ref??0};
       function match(row){
@@ -313,5 +358,5 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
       return {room,messages,more,before:more?messages[0].seq:null,at};
     });
   }
-  return Object.freeze({rooms,thread,has,members,label,person});
+  return Object.freeze({rooms,thread,has,members,label,person,receipts});
 }

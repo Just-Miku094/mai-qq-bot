@@ -6,7 +6,7 @@ import {dirname,isAbsolute} from 'node:path';
 import {once} from 'node:events';
 
 export const reads=['summary','rooms','thread','members','events','profile','notes','versions','people','stickers','sticker'];
-export const writes=['room.seen','room.mode','pause','life.pause','settings','profile.save','profile.restore','note.edit','note.archive',
+export const writes=['room.seen','room.mode','room.settings','pause','life.pause','settings','profile.save','profile.restore','note.edit','note.archive',
   'note.restore','sticker.hide','sticker.show','text.preview','text.send','receipt'];
 const commands=new Set([...reads,...writes]);
 const plain=o=>o!==null&&typeof o==='object'&&!Array.isArray(o)&&Object.getPrototypeOf(o)===Object.prototype;

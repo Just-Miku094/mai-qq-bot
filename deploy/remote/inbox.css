@@ -275,6 +275,10 @@
   width:100%;max-width:100%;min-width:0;min-height:44px;font-size:14px;border:1px solid var(--stroke);
 }
 .desk-inbox .ib-filters option{color:var(--ink);background:var(--paper)}
+.desk-inbox .ib-pref{margin:20px 0 6px}
+.desk-inbox .ib-pref label{margin-bottom:6px}
+.desk-inbox .ib-pref .ib-note{margin:0 0 22px}
+.desk-inbox .ib-pref .ib-filter-actions{gap:8px;flex-wrap:wrap}
 .desk-inbox .ib-filter-actions{display:flex;align-items:center;justify-content:space-between;gap:20px}
 .desk-inbox .ib-filter-actions button{padding:10px 15px;min-height:42px;border-radius:14px}
 .desk-inbox .ib-filter-actions button:first-child{background:var(--soft)}

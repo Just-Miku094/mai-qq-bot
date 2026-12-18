@@ -1,7 +1,8 @@
 'use strict';
 
 // Conversation content stays in memory. History only records the page and navigation depth.
-window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPage,confirm,room:initialRoom,person:initialPerson}){
+window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPage,confirm,room:initialRoom,person:initialPerson,
+  around:initialSeq,explainTrace=()=>[]}){
   const $=s=>root.querySelector(s);
   const $$=s=>Array.from(root.querySelectorAll(s));
   const envelope=new AbortController();
@@ -33,7 +34,7 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     recalled:'原消息已撤回',access:'不在允许的会话范围内',excluded:'消息在排除范围内',interrupted:'处理中断',uncertain:'未收到明确的发送回执',
     denied:'服务拒绝了请求',limited:'受到频率限制',verification:'服务要求验证',ambiguous:'无法核实消息是否送达',
     disconnected:'连接已中断',timeout:'服务响应超时',unavailable:'服务暂时不可用',backlog:'等待处理的消息过多',
-    history:'仅存为历史记录',mention:'当前会话只回复点名',saved:'来信已入库'
+    history:'仅存为历史记录',mention:'当前会话只回复点名',saved:'来信已入库',reviewed:'已由操作员核对回执'
   };
   const get=(o,key,fallback)=>Object.hasOwn(o,key)?o[key]:fallback;
   const digits=n=>String(n).padStart(2,'0');
@@ -93,7 +94,7 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
   const selected=room=>live()&&current===room;
   const filtered=()=>Object.keys(filter).length>0;
   const atLatest=()=>!filtered()&&around===null;
-  const gateOpen=r=>r&&state.send&&state.ready&&!state.paused&&!unavailable&&r.mode!=='paused'&&!pending.has(r.room);
+  const gateOpen=r=>r&&state.send&&state.ready&&!state.paused&&!unavailable&&r.mode!=='paused'&&!r.held&&!pending.has(r.room);
   const nearEnd=()=>feed.scrollHeight-feed.clientHeight-feed.scrollTop<64;
   const scrollEnd=()=>{feed.scrollTop=feed.scrollHeight;pinned=true;positionJump();};
   const tabs=[['all','全部'],['group','群聊'],['private','私聊'],['unread','未读']];
@@ -185,14 +186,14 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     seen.innerHTML=svg('read',16)+(r.unread?'标为已读 <b>'+fmt(r.unread)+'</b>':'已读');
     seen.disabled=writing||!r.unread;
     const boundary=$('.ib-post');
-    const paused=pending.has(r.room);
+    const paused=r.held||pending.has(r.room);
     const msg=paused?'发送结果待核对，请先查看 QQ 记录，避免重复发送。':
       unavailable?'连接中断，已暂停手动发送':state.paused?'全局回复已暂停':r.mode==='paused'?'本会话已暂停回复':
       !state.send?'未开放手动发送':!state.ready?'正在等待 QQ 确认连接，暂不能发送':'';
     boundary.hidden=!msg;
     if(msg){
-      const next=paused?'confirm-check':unavailable||!state.ready?'refresh':state.paused?'control':'mode';
-      const action=paused?'已核对':unavailable||!state.ready?'刷新':state.paused?'运行控制':'会话设置';
+      const next=r.held?'receipts':paused?'confirm-check':unavailable||!state.ready?'refresh':state.paused?'control':'mode';
+      const action=r.held?'查看回执':paused?'已核对':unavailable||!state.ready?'刷新':state.paused?'运行控制':'会话设置';
       boundary.innerHTML=svg('info',16)+'<span>'+msg+'</span>'+
         (paused||unavailable||!state.ready||state.paused||r.mode==='paused'?'<button type="button" data-ib="'+next+'">'+action+'</button>':'');
     }
@@ -215,7 +216,7 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     box.hidden=atLatest();
     const tags=[filter.q?'“'+filter.q+'”':'',selectedMember,filter.kind?kinds[filter.kind]:'',filter.day].filter(Boolean);
     box.innerHTML=box.hidden?'':'<button type="button" data-ib="find">'+svg(around?'quote':'search',14)+
-      '<span>'+label(around?'正在查看引用上下文':tags.join(' · '))+'</span></button>'+
+      '<span>'+label(around?'正在查看消息上下文':tags.join(' · '))+'</span></button>'+
       '<button type="button" data-ib="latest">'+svg('close',14)+'返回最新</button>';
   }
 
@@ -343,7 +344,11 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
         [{opacity:.2,transform:'translateY(5px)'},{opacity:1,transform:'none'}],{duration:255,easing:'cubic-bezier(.2,.8,.2,1)'});
     }catch(e){
       if(!selected(r.room)||id!==detailRun)return;
-      if(prepend||refresh||preserve){
+      if(!prepend&&[400,404].includes(e.status)){
+        messages=[];more=false;before=null;unseenTail=false;
+        feed.innerHTML=around?fail('原消息已不可见，请返回最新消息。'):fail('当前消息已不可见，请重新读取。','retry');
+        positionJump();
+      }else if(prepend||refresh||preserve){
         toast(errorText(e)+(prepend?' 若消息已撤回，请重新查找。':''));
         const b=$('[data-ib=older]');
         if(b){b.disabled=false;b.innerHTML=svg('up',15)+'加载更早消息';}
@@ -368,7 +373,7 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
         {duration:310,easing:'cubic-bezier(.15,.8,.2,1)'});
     }
   }
-  function enter(room,{push=false,person=''}={}){
+  function enter(room,{push=false,person='',around:target=null}={}){
     if(!live()||!state?.rooms.some(r=>r.room===room))return;
     if(room===current){focus(feed);return;}
     closeSheet();
@@ -383,7 +388,7 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     $('.ib-blank').hidden=true;
     editor.value=drafts.get(room)||'';
     list();renderHeader();
-    resetSearch(person?{person}:{},person);
+    resetSearch(person?{person}:{},person,Number.isSafeInteger(target)&&target>0?target:null);
     if(entering)swap(true);
     if(push&&mobile.matches)focus($('.ib-back'));
   }
@@ -432,7 +437,7 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     if(!current){
       const direct=init&&initialRoom&&state.rooms.some(r=>r.room===initialRoom);
       if(init&&initialRoom&&!direct)toast('这个会话已不可见。');
-      if(direct)enter(initialRoom,{push:true,person:initialPerson||''});
+      if(direct)enter(initialRoom,{push:true,person:initialPerson||'',around:initialSeq});
       else if(!mobile.matches)enter(state.rooms[0].room);
       init=false;
       return;
@@ -445,7 +450,8 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     const changed=headSeq!==r.seq||headCount!==r.count;
     const active=messages.some(m=>['received','planning','dispatching'].includes(m.decision?.state));
     if(force||changed||active){
-      if(changed&&(r.count<headCount||r.seq<headSeq||r.count===headCount))void readThread('preserve');
+      if(around&&(force||changed||active))void readThread('preserve');
+      else if(changed&&(r.count<headCount||r.seq<headSeq||r.count===headCount))void readThread('preserve');
       else if(force&&!messages.length)void readThread();
       else if(atLatest()&&end)void readThread('refresh');
       else if(changed){unseenTail=true;positionJump();}
@@ -530,9 +536,12 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     if(!m?.decision)return;
     const d=m.decision;
     const selected=get({audio:'日语语音',text:'文字',sticker:'表情包',manual:'手动文字'},d.chosen,'');
-    const reason=d.state==='joined'?'已与相邻发言合并处理':get(reasons,d.reason,'未记录详细原因');
+    const reason=d.state==='joined'?'已与相邻发言合并处理':d.reason==='empty-draft'?'没有可发送的内容，未提交给 QQ。模型没有说明留空的原因。':
+      d.trace?.stopped?'本次处理已停止，不会自动补发。':get(reasons,d.reason,'未记录详细原因');
     showSheet('回复详情','<div class="ib-reason"><strong>'+get(decisions,d.state,'处理记录')+'</strong><p>'+reason+'</p></div>'+
       '<dl>'+field('发言人',m.name||m.sender)+field('发送时间',when(m.at,'Asia/Shanghai',true))+
+      explainTrace(d).map(([k,v])=>field(k,v)).join('')+
+      (!d.trace&&d.reason==='empty-draft'?field('触发方式','没有对应记录'):'')+
       (selected?field('回复形式',selected):'')+'</dl>'+
       (d.state==='held'?'<p class="ib-note">请先核对 QQ 内的实际送达情况。系统不会自动重试。</p>'+
         '<div class="ib-menu"><button type="button" data-ib="receipts">'+svg('info')+'核对本会话投递记录'+svg('chevron',15)+'</button></div>':''));
@@ -550,7 +559,47 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
         '<button type="button" data-ib="set-mode" data-ib-key="'+k+'" aria-pressed="'+(r.mode===k)+'" '+(r.mode===k?'disabled':'')+'>'+
         svg(k==='paused'?'pause':k==='mention'?'person':'mode',21)+'<span><strong>'+badge[k]+'</strong><small>'+descriptions[k]+'</small></span>'+
         (r.mode===k?svg('check',17):'')+'</button>').join('')+'</div>'+
-      '<p class="ib-note">只影响本会话。恢复后从新消息开始，不补发。全局暂停时仍受全局设置限制。</p>');
+      '<p class="ib-note">只影响本会话。恢复后从新消息开始，不补发。全局暂停时仍受全局设置限制。</p>'+
+      '<div class="ib-options"><button type="button" data-ib="preferences">'+svg('mode',21)+'<span><strong>'+
+      (r.type==='group'?'群聊参与率与语音':'本会话语音')+'</strong><small>'+escape(roomSummary(r))+'</small></span>'+svg('chevron',15)+'</button></div>');
+  }
+  function roomSummary(r){
+    const wake=r.wake>=0?r.wake+'%':'跟随全局 '+state.wake+'%';
+    const audio=r.textOnly?'关闭语音':'语音跟随全局'+(state.speech?'':'（已关闭）');
+    return (r.type==='group'?'随机参与 '+wake+' · ':'')+audio;
+  }
+  function preferences(){
+    const r=activeRoom();
+    if(!r||writing||unavailable)return;
+    const {room}=r,revision=state.revision,group=r.type==='group';
+    const id=showSheet('会话表达','<p class="ib-note">'+roomType(r)+' · '+label(displayName(r))+' · '+escape(r.number)+'</p>'+
+      '<form class="ib-filters ib-pref" autocomplete="off">'+(group?
+        '<label>普通群消息随机参与率（%）<input name="wake" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="跟随全局 '+
+        escape(state.wake)+'%" value="'+(r.wake>=0?escape(r.wake):'')+'"></label>'+
+        '<p class="ib-note">留空跟随全局，填 0 关闭随机参与。仅在自动回复模式生效，点名和连续对话仍单独判断。</p>':'')+
+      '<label>日语语音<select name="voice"><option value="inherit">跟随全局'+(state.speech?'':'（当前已关闭）')+'</option>'+
+      '<option value="off"'+(r.textOnly?' selected':'')+'>本会话关闭语音</option></select></label>'+
+      '<p class="ib-note">语音受全局开关、冷却和用量上限约束。关闭语音仍可使用表情。</p>'+
+      '<div class="ib-filter-actions"><button type="button" data-ib="inherit">跟随全局</button>'+
+      '<button type="submit" class="ib-action" disabled>保存设置</button></div></form>');
+    const form=$('.ib-pref'),save=form.querySelector('[type=submit]');
+    const values=()=>({wake:group&&form.elements.wake.value!==''?form.elements.wake.valueAsNumber:-1,
+      textOnly:form.elements.voice.value==='off'});
+    const update=()=>{
+      const data=values();
+      save.disabled=!form.checkValidity()||data.wake===(r.wake??-1)&&data.textOnly===!!r.textOnly;
+    };
+    form.addEventListener('input',update);
+    form.addEventListener('change',update);
+    form.querySelector('[data-ib=inherit]').onclick=()=>{
+      if(group)form.elements.wake.value='';
+      form.elements.voice.value='inherit';update();
+    };
+    form.addEventListener('submit',event=>{
+      event.preventDefault();
+      if(!selected(room)||id!==sheetRun||save.disabled||!form.reportValidity())return;
+      void changeRoom('room.settings',null,{...values(),revision});
+    });
   }
   async function people(action){
     const room=current;
@@ -606,25 +655,29 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     }
   }
 
-  async function changeRoom(op,mode){
+  async function changeRoom(op,mode,data){
     const r=activeRoom();
     if(writing||!r||unavailable||op==='room.mode'&&(!Object.hasOwn(badge,mode)||mode===r.mode))return;
     const {room}=r;
     const revision=state.revision;
     const isMode=op==='room.mode';
+    const prefs=op==='room.settings';
     writing=true;
     closeSheet();renderHeader();
     try{
+      if(prefs&&!await confirm({title:'保存本会话的表达设置？',detail:roomType(r)+' · '+displayName(r)+' · '+r.number+'\n\n'+
+        roomSummary({...r,...data})+'\n仅对之后的新消息生效，尚未提交的自动回复会停止。',action:'确认保存'}))return;
       if(isMode&&!await confirm({title:'切换为「'+badge[mode]+'」',detail:roomType(r)+' · '+displayName(r)+'\n'+
          (r.type==='group'?'群号':'QQ 号')+' '+r.number+'\n\n'+(mode==='paused'?'保留历史，暂停本会话回复。':'只处理之后的新消息，不会补发。'),
          action:'确认切换',danger:mode==='paused'}))return;
       if(!selected(room))return;
-      const result=await api(op,isMode?{room,mode,revision}:{room,seq:r.seq});
+      const result=await api(op,prefs?{room,...data}:isMode?{room,mode,revision}:{room,seq:r.seq});
       if(!live())return;
-      if(isMode){state.revision=result.revision;r.mode=mode;}
+      if(prefs){state.revision=result.revision;r.wake=data.wake;r.textOnly=data.textOnly;}
+      else if(isMode){state.revision=result.revision;r.mode=mode;}
       else r.unread=0;
       list();renderHeader();
-      toast(isMode?'会话回复模式已更新':'已将当前消息标为已读');
+      toast(prefs?'会话表达设置已更新':isMode?'会话回复模式已更新':'已将当前消息标为已读');
     }catch(e){
       if(live())toast(errorText(e));
     }finally{
@@ -715,6 +768,7 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
       case 'anchor':resetSearch({},'',seq);break;
       case 'explain':explain(seq);break;
       case 'mode':modeSheet();break;
+      case 'preferences':preferences();break;
       case 'set-mode':void changeRoom('room.mode',key);break;
       case 'seen':void changeRoom('room.seen');break;
       case 'latest':resetSearch();break;

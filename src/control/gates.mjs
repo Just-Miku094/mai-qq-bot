@@ -18,10 +18,12 @@ export function globalGate(db){
 export function roomGate(db,room){
   check(scope(room),'Invalid conversation');
   const r=note(db,'room:'+room,{mode:'auto',epoch:0});
-  check(['auto','paused','mention'].includes(r.mode)&&number(r.epoch),'Invalid room gate');
-  return r;
+  const {wake=-1,textOnly=false}=r;
+  check(['auto','paused','mention'].includes(r.mode)&&number(r.epoch)&&typeof textOnly==='boolean'&&
+    (wake===-1||scope(room).kind==='group'&&number(wake)&&wake<=100),'Invalid room gate');
+  return {mode:r.mode,epoch:r.epoch,wake,textOnly};
 }
 export function replyGate(db,room){
   const g=globalGate(db),r=roomGate(db,room);
-  return {mode:g.paused?'paused':r.mode,epoch:g.epoch+'/'+r.epoch};
+  return {...r,mode:g.paused?'paused':r.mode,global:g.paused,epoch:g.epoch+'/'+r.epoch};
 }

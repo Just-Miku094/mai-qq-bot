@@ -4,16 +4,30 @@
   const labels={ready:'QQ 在线',degraded:'QQ 在线状态待确认',checking:'正在核对账号',connecting:'正在连接',blocked:'连接受阻',retry:'重新连接中',closed:'已断开',confirming:'正在确认连接'};
   const operations={'profile.save':'保存角色设定','profile.restore':'恢复角色设定','pause':'调整全局回复','settings':'保存表达设置','text.send':'手动发信',
     'note.edit':'修改记忆','note.archive':'归档记忆','note.restore':'恢复记忆','sticker.hide':'停用表情','sticker.show':'启用表情',
-    'room.seen':'标记已读','room.mode':'调整会话回复','life.pause':'调整生活模拟','receipt':'核对投递'};
+    'room.seen':'标记已读','room.mode':'调整会话回复','room.settings':'调整本会话表达','life.pause':'调整生活模拟','receipt':'核对投递'};
   const reasons={received:'已接收',ignored:'未回复',sent:'已发出',held:'待核对',stopped:'已停止',dispatching:'正在发送',planning:'正在拟稿',
     saved:'已记录',joined:'合并处理',failed:'未送达',listen:'旁听',sample:'随机参与',private:'私聊',addressed:'被点名或引用',
-    'follow-up':'连续对话','mention-only':'仅在点名时参与','poke-off':'未开启戳一戳','empty-draft':'没有生成内容',silence:'没有可发内容',
+    'follow-up':'连续对话','mention-only':'仅在点名时参与','poke-off':'未开启戳一戳','empty-draft':'模型返回空稿',silence:'没有可发内容',
     'text-filtered':'文字未通过检查','unseen-photo':'缺少图片依据','repeated-detail':'细节重复','repeated-reply':'回复重复',
     'invalid-draft':'拟稿格式不符','missing-translation':'缺少译文','sticker-unavailable':'表情不可用',stale:'消息已过时',recalled:'已撤回',
     'unverified-photo':'图片未核实',disconnected:'连接已断开',paused:'回复暂停或连接待确认',limited:'触发限流',denied:'服务拒绝',
     verification:'需核验账号',timeout:'响应超时',withdrawn:'消息或权限已变更',interrupted:'服务切换',uncertain:'未获得可靠回执',
     reviewed:'人工核对',history:'只存历史',manual:'手动发信',backlog:'排队过多',context:'上下文不适用',unavailable:'暂时不可用',
     ambiguous:'未收到有效回执',internal:'内部处理失败',invalid:'请求不符合要求',text:'文字',audio:'语音',sticker:'表情',ok:'已保存'};
+  const stopped={global:'全局暂停',room:'本会话暂停',changed:'处理时设置已变更',closing:'服务正在关闭',
+    connection:'原连接已失效',source:'消息或访问权限已变更',quiet:'连接待确认或处于静默时段',
+    onebot:'QQ 接口暂停',gemini:'模型服务暂停',recovery:'连接恢复检查未通过',expired:'超过连接恢复时限'};
+  const intents={request:'识别到语音请求',playful:'识别到撒娇等互动',translation:'识别到翻译请求',avoid:'本轮不宜语音'};
+  const voice={off:'全局语音已关闭','room-text':'本会话已关闭语音',unavailable:'语音接口未启用',paused:'语音服务暂停',
+    hourly:'已达每小时语音上限',serial:'其他合成正在进行或间隔不足',cooldown:'本会话语音冷却中',
+    translation:'用文字解释语音',avoid:'本轮按文字处理',preference:'发言人偏好文字','no-line':'本轮没有日语稿',
+    filtered:'日语稿未通过检查',recent:'近期已使用语音',balance:'本轮优先文字',reservation:'未取得合成额度',
+    failed:'语音合成失败，回退文字',synthesized:'日语语音已合成'};
+  function explainTrace(d){
+    const t=d.trace||{};
+    return [['触发方式',reasons,t.trigger],['停止原因',stopped,t.stopped],['表达判断',intents,t.intent],['语音处理',voice,t.voice]]
+      .filter(([,map,k])=>Object.hasOwn(map,k)).map(([title,map,k])=>[title,map[k]]);
+  }
   function permissions({sessionSummary,manager,icon}){
     return '<section class="section panel"><div class="heading"><h2>此设备</h2><span class="tag teal">'+
       (manager?'已开启远程管理':'仅看统计')+'</span></div><p class="caption" data-session-summary>'+sessionSummary+'</p>'+
@@ -63,7 +77,7 @@
         const response=await fetch('/api/manage',{method:'POST',mode:'same-origin',cache:'no-store',redirect:'error',credentials:'same-origin',
           headers:{'Content-Type':'application/json','X-Stardust-Intent':'console'},body:JSON.stringify({op,params}),signal:ctl.signal});
         if(response.status===401||response.status===403){leave();throw Error('登录需要重新确认。');}
-        if(!response.ok)throw Error(errorText[response.status]||'请求未完成，请核对最新记录。');
+        if(!response.ok)throw Object.assign(Error(errorText[response.status]||'请求未完成，请核对最新记录。'),{status:response.status});
         const data=await response.json();
         if(!current())throw Error('当前页面已关闭。');
         return data;
@@ -123,7 +137,7 @@
     const opts={api,icon,text,toast,when,fmt,openPage,confirm};
     if(!manager){unlock();return finish;}
     if(page==='rooms'){
-      dispose=window.StardustInbox(root,{...opts,room:params.room,person:params.person});
+      dispose=window.StardustInbox(root,{...opts,room:params.room,person:params.person,around:params.around,explainTrace});
       finish.refresh=dispose.refresh;return finish;
     }
     if(page==='memory'||page==='stickers'){
@@ -199,21 +213,34 @@
       const opt=(v,label,selected)=>'<option value="'+text(v)+'"'+(v===selected?' selected':'')+'>'+text(label)+'</option>';
       const toolbar='<div class="dc-filters"><select aria-label="会话" id="dc-room">'+opt('','全部会话',filter)+
         [...choices].map(([room,name])=>opt(room,name+' · '+room.split(':')[1],filter)).join('')+'</select><select id="dc-kind" aria-label="记录类型">'+
-        [['all','全部处理'],['sent','已发出'],['ignored','未回复'],['held','待核对'],['stopped','已停止'],['manual','手动发信'],['log','控制台操作']].map(([v,k])=>opt(v,k,kind)).join('')+'</select></div>';
+        [['all','全部处理'],['sent','已发出'],['ignored','未回复'],['empty','模型空稿'],['voice','语音请求与互动'],
+          ['audio','已发语音'],['held','待核对'],['stopped','已停止'],['manual','手动发信'],['log','控制台操作']].map(([v,k])=>opt(v,k,kind)).join('')+'</select></div>';
       const list=kind==='log'?d.log:d.items;
       const copy=s=>Object.hasOwn(reasons,s)?reasons[s]:'其他';
+      function matches(row){
+        if(filter&&row.room!==filter)return false;
+        if(kind==='all'||kind==='log')return true;
+        if(kind==='empty')return row.reason==='empty-draft';
+        if(kind==='voice')return ['request','playful','translation'].includes(row.trace?.intent);
+        if(kind==='audio')return row.chosen==='audio'&&row.state==='sent';
+        if(kind==='manual')return row.chosen==='manual';
+        return row.state===kind;
+      }
       const content=list.map((row,i)=>{
-        if(filter&&row.room!==filter||!['all','log'].includes(kind)&&(kind==='manual'?row.chosen!=='manual':row.state!==kind))return '';
+        if(!matches(row))return '';
         const name=row.room?(row.name+' · '+row.room.split(':')[1]):'全局';
         const state=kind==='log'?copy(row.status):copy(row.state);
-        const info=kind==='log'?operations[row.op]:[copy(row.reason),row.chosen&&copy(row.chosen)].filter(Boolean).filter((v,i,l)=>l.indexOf(v)===i).join(' · ');
+        const steps=explainTrace(row).map(([,v])=>v);
+        const info=kind==='log'?operations[row.op]:[...new Set([...steps,
+          row.trace?.stopped&&['paused','withdrawn'].includes(row.reason)?'':copy(row.reason),row.chosen&&copy(row.chosen)].filter(Boolean))].join(' · ');
         return '<div class="dc-event"><time>'+text(time(row.at))+'</time><div><strong>'+text(name)+'</strong><small>'+text(info)+'</small></div>'+
           badge(state,kind==='log'||row.state!=='held'&&row.state!=='stopped')+
-          (row.room?btn('chat-'+i,'打开','secondary','rooms'):'')+
+          (row.room?btn('chat-'+i,row.seq?'定位':'会话','secondary','rooms'):'')+
           (row.state==='held'?'<div class="dc-check">'+note('请在 QQ 核实结果。这里只登记核对结论，不会重新发送。')+btn('sent-'+i,'确认已送达','secondary')+
             btn('failed-'+i,'确认未送达','secondary')+'</div>':'')+'</div>';
       }).join('');
-      return pane('回复与操作记录',note('显示最近 120 条消息处理结果，待核对的排在前面。控制台操作保留最近 100 条，记录中不保存正文。')+toolbar+
+      return pane('回复与操作记录',note('查看最近 120 条处理记录中的可见项，待核对的排在前面。点「定位」回到原消息。操作记录保留最近 100 条，不含正文。')+toolbar+
+        (kind==='empty'?note('空稿表示没有可发送的内容，模型没有说明留空的原因。'):kind==='voice'?note('仅列出有表达判断记录的语音请求、互动和翻译。较早的消息可能没有这项记录。'):'')+
         '<div class="dc-list">'+(content||note('没有符合条件的记录。'))+'</div>',btn('reload','刷新','secondary','refresh'));
     }
     let serial=0;
@@ -320,7 +347,7 @@
       }
       const row=(kind==='log'?model.log:model.items)?.[Number(i)];
       if(!row)return;
-      if(op==='chat')return openPage('rooms',{room:row.room});
+      if(op==='chat')return openPage('rooms',{room:row.room,around:row.seq});
       if(op==='sent'||op==='failed'){
         return commit('receipt',{room:row.room,key:row.key,result:op},{title:'登记为'+(op==='sent'?'已送达':'未送达')+'？',
           detail:row.name+' · '+row.room.split(':')[1]+'\n'+when(row.at,'Asia/Shanghai',true)+'\n\n请以真实对话为准。这一操作不补发消息，登记后不能再次核对。',

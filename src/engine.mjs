@@ -1,7 +1,7 @@
 import { atomic, check, compact, id, list, masked, parse, scope } from './foundation.mjs';
 import { property, exclusions, size, writableRuntime } from './storage.mjs';
 import { policy, permitted, decide } from './policy.mjs';
-import { availableVoice, reserveVoice, settleVoice, chooseVoice, stopService, suspended } from './limits.mjs';
+import { availableVoice, reserveVoice, settleVoice, voiceChoice, stopService, suspended } from './limits.mjs';
 import { stickerFor, noteSticker, forgetMedia,collect,saveImage } from './library.mjs';
 import { contextFor, contextCurrent, assessReply, rememberTurn, recordPreference,forgetRequested } from './dialogue/index.mjs';
 import { refreshSearch } from './search.mjs';
@@ -9,6 +9,7 @@ import { canMerge,combine } from './sequence.mjs';
 import { ownerNames } from './dialogue/address.mjs';
 import { editOf } from './dialogue/recall.mjs';
 import { replyGate } from './control/gates.mjs';
+import { recordTrace } from './control/trace.mjs';
 
 const done=(state,reason,kind=null)=>({state,reason,kind});
 const safeFailure=err=>['limited','timeout','invalid','denied','verification','unavailable','ambiguous'].includes(err?.code)?err.code:'unavailable';
@@ -128,11 +129,19 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     stopService(db,service,{code,retryAt:error?.retryAt},clock());
     return code;
   }
-  function allowedNow(e) {
+  function blocker(e) {
     const gate=replyGate(db,e.room);
-    return !closing&&gate.mode!=='paused'&&gate.epoch===e.gateEpoch&&!e.connection?.aborted&&included(db,e)&&permitted(policy(property(db,'policy')),e.room,e.sender)&&
-      !quiet(e)&&!suspended(db,'onebot',clock())&&!suspended(db,'gemini',clock());
+    if(closing)return 'closing';
+    if(gate.mode==='paused')return gate.global?'global':'room';
+    if(gate.epoch!==e.gateEpoch)return 'changed';
+    if(e.connection?.aborted)return 'connection';
+    if(!included(db,e)||!permitted(policy(property(db,'policy')),e.room,e.sender))return 'source';
+    if(quiet(e))return 'quiet';
+    if(suspended(db,'onebot',clock()))return 'onebot';
+    if(suspended(db,'gemini',clock()))return 'gemini';
+    return null;
   }
+  const allowedNow=e=>!blocker(e);
   async function attachments(e,reply,config){
     const photos=e.media.filter(x=>x?.kind==='image').slice(0,4);
     if(!readMedia||!photos.length||(!reply&&(!config.collect||e.direct||photos.length!==1)))return;
@@ -160,16 +169,26 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     }
   }
   async function processOne(e) {
-    const finish=(state,reason,kind)=>change(db,e.key,state,reason,clock(),kind);
+    const tags={};
+    const finish=(state,reason,kind)=>{
+      const result=change(db,e.key,state,reason,clock(),kind);
+      recordTrace(db,e.key,tags);
+      return result;
+    };
+    const stopped=()=>{tags.stopped=blocker(e);return tags.stopped;};
     if(!included(db,e))return finish('ignored','recalled');
     if(!freshAfterRecovery(e))return finish('stopped','stale');
-    if(!allowedNow(e))return finish('stopped','paused');
+    if(stopped())return finish('stopped','paused');
     const config=policy(property(db,'policy')),persona=property(db,'persona');
-    const mentionOnly=!e.direct&&replyGate(db,e.room).mode==='mention'&&!e.mention&&!e.repliesToMe;
+    const gate=replyGate(db,e.room);
+    if(!e.direct&&gate.wake!==-1)config.wake=gate.wake;
+    if(gate.textOnly)config.speech=false;
+    const mentionOnly=!e.direct&&gate.mode==='mention'&&!e.mention&&!e.repliesToMe;
     const plan=mentionOnly?{reply:false,reason:'mention-only'}:decide(config,e,{previous:previousTurn(db,e),random:random?.(e,'wake')});
+    tags.trigger=plan.reason;
     db.prepare('INSERT INTO decisions VALUES(?,?,?,?)').run(e.room,clock(),+plan.reply,plan.reason);
     if(readMedia&&e.media.length)await attachments(e,plan.reply,config);
-    if(!allowedNow(e))return finish('stopped','withdrawn');
+    if(stopped())return finish('stopped','withdrawn');
     if(!plan.reply)return finish('ignored',plan.reason);
     finish('planning',plan.reason);
     let images=[];
@@ -181,16 +200,18 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
         images=[];
       }
     }
-    if(!allowedNow(e))return finish('stopped','withdrawn');
+    if(stopped())return finish('stopped','withdrawn');
     if(recovered.has(e)&&e.media.length){
       // The first photo after idle needs positive proof of its own. A failed
       // image check never falls through to a text-only draft or a later retry.
       if(!freshAfterRecovery(e))return finish('stopped','stale');
       if(images.length!==1)return finish('stopped','unverified-photo');
     }
-    const ctx=contextFor(db,e,{now:clock(),policy:config,persona,ownerAliases:aliases,hasImage:images.length>0,
-      canSpeak:!!ports.speak&&!availableVoice(db,config,e.room,clock())});
+    const now=clock();
+    const blocked=gate.textOnly?'room-text':!config.speech?'off':!ports.speak?'unavailable':availableVoice(db,config,e.room,clock());
+    const ctx=contextFor(db,e,{now,policy:config,persona,ownerAliases:aliases,hasImage:images.length>0,canSpeak:!blocked});
     if(ctx.skip)return finish('ignored','context');
+    tags.intent=ctx.voiceIntent;
     // The spoken line already has a checked Chinese counterpart. Reuse it verbatim.
     let draft={};
     if(ctx.voiceIntent!=='translation'||!parse(ctx.input)?.voice?.chinese) {
@@ -202,16 +223,21 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
         return finish('stopped',block('gemini',error));
       }
     }
-    if(!allowedNow(e)||!contextCurrent(ctx))return finish('stopped','withdrawn');
+    if(stopped()||!contextCurrent(ctx))return finish('stopped','withdrawn');
     const {reply,reason}=assessReply(draft,ctx,{event:e});
     let channel='text',payload={text:reply.text};
-    if(chooseVoice(db,e,ctx,reply,{chance:random?.(e,'voice')}) && reserveVoice(db,config,e.room,clock(),e.key)){
+    const choice=voiceChoice(db,e,ctx,reply,{chance:random?.(e,'voice'),blocked,
+      hasLine:typeof draft?.japanese==='string'&&!!draft.japanese.trim()});
+    if(choice==='try' && reserveVoice(db,config,e.room,clock(),e.key)){
       let audio;
       try {audio=await ports.speak(reply.japanese);} catch(error){block('fish',error);}
       const ok=Buffer.isBuffer(audio)&&audio.length>0;
       settleVoice(db,e.key,ok);
+      tags.voice=ok?'synthesized':'failed';
       if(ok){channel='audio';payload={audio};}
-    }else if(!reply.text&&reply.sticker&&stickerFor(db,reply.sticker,clock())){
+    }else if(reply.text){
+      tags.voice=choice==='try'?availableVoice(db,config,e.room,clock())||'reservation':choice;
+    }else if(reply.sticker&&stickerFor(db,reply.sticker,clock())){
       channel='sticker';payload={sticker:reply.sticker};
     }
     if(channel==='text'&&!reply.text){
@@ -220,10 +246,11 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
       finish('ignored',reason);
       return done('ignored','silence');
     }
-    if(!allowedNow(e)||!contextCurrent(ctx))return finish('stopped','withdrawn');
+    if(stopped()||!contextCurrent(ctx))return finish('stopped','withdrawn');
     const claim=db.prepare("UPDATE ledger SET state='dispatching',chosen=?,updated=? WHERE event=? AND state='planning'")
       .run(channel,clock(),e.key);
     if(claim.changes!==1)return done('held','stale');
+    recordTrace(db,e.key,tags);
     let output;
     try {
       output=await ports.send({room:e.room,...payload,...(e.connection?{connection:e.connection}:{})});
@@ -290,8 +317,12 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     }
   }
   function enqueue(e) {
-    if(pending>=maxQueue||!allowedNow(e))
-      return Promise.resolve(change(db,e.key,'stopped',pending>=maxQueue?'backlog':'paused',clock()));
+    if(pending>=maxQueue)return Promise.resolve(change(db,e.key,'stopped','backlog',clock()));
+    const stopped=blocker(e);
+    if(stopped){
+      recordTrace(db,e.key,{stopped});
+      return Promise.resolve(change(db,e.key,'stopped','paused',clock()));
+    }
     return new Promise(resolve=>{
       if(!queues.has(e.room))queues.set(e.room,[]);
       queues.get(e.room).push({e,resolve,received:performance.now()});
@@ -307,8 +338,12 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     finally{checking.delete(e.room);}
     const now=clock();
     if(!db.prepare("SELECT 1 FROM ledger WHERE event=? AND state='received'").get(e.key))return done('held','stale');
-    if(!connection||connection.aborted||closing||e.at>now||now-e.at>5000||!included(db,e))
+    const stopped=!connection||connection.aborted?'recovery':closing?'closing':e.at>now||now-e.at>5000?'expired':
+      !included(db,e)?'source':null;
+    if(stopped){
+      recordTrace(db,e.key,{stopped});
       return change(db,e.key,'stopped','paused',now);
+    }
     const job={...e,connection};
     recovered.add(job);
     return enqueue(job);

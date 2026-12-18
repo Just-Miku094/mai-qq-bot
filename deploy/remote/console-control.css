@@ -90,6 +90,8 @@ html[data-desk] #page:not([data-current=home]) #deskView{min-width:0}
   .dc-pane .heading h2{font-size:18px}
 }
 @media(max-width:680px){
+  html[data-desk] #head #pageTitle{min-width:0;white-space:normal;text-wrap:balance;overflow-wrap:anywhere;line-height:1.23}
+  html[data-desk] #head :is(#mode,#menu,.tools){flex-shrink:0}
   .dc-livebar,.dc-bottom{display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:16px}
   .dc-live-title{min-width:0}
   .dc-meters{justify-content:space-between;gap:8px;padding:2px 7px}
@@ -112,7 +114,7 @@ html[data-desk] #page:not([data-current=home]) #deskView{min-width:0}
   .dc-auth{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
   .dc-auth input{width:100%}
   .dc-filters{display:grid;grid-template-columns:minmax(0,1fr)}
-  .dc-filters select{max-width:100%;width:100%;font-size:14px}
+  .dc-filters select{max-width:100%;width:100%;font-size:16px}
   .dc-pane .tag{font-size:12px}
 }
 @media(max-width:360px){

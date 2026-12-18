@@ -20,7 +20,7 @@ const modes=new Set(['auto','mention','paused']);
 const readCollections=new Set(['people','notes','versions','stickers','sticker']);
 const editCollections=new Set(['note.edit','note.archive','note.restore','sticker.hide','sticker.show']);
 const homeValue=db=>parse(db.prepare("SELECT value FROM service_notes WHERE key='routine:home'").get()?.value)??property(db,'cabin');
-const actions=['settings','pause','room.mode','room.seen','profile.save','profile.restore','receipt','text.send','life.pause',...editCollections];
+const actions=['settings','pause','room.mode','room.settings','room.seen','profile.save','profile.restore','receipt','text.send','life.pause',...editCollections];
 const unsafe=/(?:-----BEGIN [^-]+KEY|(?:api[_-]?key|password|bearer|access[_-]?token|authorization|private[_-]?key|口令|密码|令牌|密钥)\s*[:=：]\s*\S+|(?:gh[pousr]_|github_pat_|AIza|sk-)[a-zA-Z0-9_-]{12,}|[A-HJ-NP-Z2-9]{5}(?:-[A-HJ-NP-Z2-9]{5}){4})/iu;
 function textValue(v,max){
   requireOk(typeof v==='string'&&v.length<=max&&!/[\p{Cs}\p{Bidi_Control}\u0000-\u0008\u000b-\u001f\u007f]/u.test(v)&&!unsafe.test(v));
@@ -127,12 +127,12 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
     const log=note(db,'audit',[]).filter(e=>actions.includes(e.op)&&(!e.room||rooms.has(e.room)))
       .map(e=>({op:e.op,at:e.at,revision:e.revision,room:e.room,name:name(e.room),status:e.status}));
     const items=[];
-    const query="SELECT event,room,received,updated,state,chosen,reason FROM ledger ORDER BY (state='held') DESC,updated DESC,rowid DESC LIMIT 120";
-    for(const row of db.prepare(query).iterate()){
-      if(!rooms.has(row.room)||masked(row.received,exclusions(db)))continue;
-      const safe=v=>typeof v==='string'&&/^[a-z-]{1,32}$/.test(v)?v:'';
-      items.push({room:row.room,name:name(row.room),at:row.updated,received:row.received,state:safe(row.state),
-        chosen:safe(row.chosen),reason:safe(row.reason),key:row.state==='held'?recordId(row):''});
+    const query="SELECT event,room,received,updated,state,chosen,reason,output FROM ledger ORDER BY (state='held') DESC,updated DESC,rowid DESC LIMIT 120";
+    const periods=exclusions(db);
+    const rows=db.prepare(query).all().filter(row=>rooms.has(row.room)&&!masked(row.received,periods));
+    for(const {row,seq,detail} of inbox.receipts(rows)){
+      items.push({room:row.room,name:name(row.room),at:row.updated,received:row.received,...detail,
+        ...(seq?{seq}:{}),key:row.state==='held'?recordId(row):''});
     }
     return {items,log,at:clock()};
   }
@@ -141,7 +141,15 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
     if(op==='thread')return inbox.thread(params);
     if(op==='members'){fields(params,'room');return {members:inbox.members(params.room)};}
     fields(params);
-    if(op==='rooms')return {...inbox.rooms(),paused:globalGate(db).paused,ready:ready(),send:canSend};
+    if(op==='rooms'){
+      const data=inbox.rooms(),p=policy(property(db,'policy'));
+      const held=new Set(db.prepare("SELECT DISTINCT room FROM ledger WHERE state='held'").all().map(x=>x.room));
+      for(const r of data.rooms){
+        const {wake,textOnly}=roomGate(db,r.room);
+        Object.assign(r,{wake,textOnly,held:held.has(r.room)});
+      }
+      return {...data,paused:globalGate(db).paused,ready:ready(),send:canSend,wake:p.wake,speech:p.speech&&hasSpeech};
+    }
     if(op==='summary')return summary();
     if(op==='events')return events();
     if(op==='profile')return {...card(db),history:profileHistory(db)};
@@ -159,7 +167,14 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
       requireOk(inbox.has(room)&&modes.has(mode)&&(mode!=='mention'||scope(room).kind==='group'));
       const current=roomGate(db,room);
       requireOk(mode!==current.mode,'stale');
-      put(db,'room:'+room,{mode,epoch:current.epoch+1});
+      put(db,'room:'+room,{...current,mode,epoch:current.epoch+1});
+    }else if(op==='room.settings'){
+      fields(params,'room textOnly wake');
+      const {room,wake,textOnly}=params;
+      requireOk(inbox.has(room)&&value(textOnly)&&(wake===-1||scope(room).kind==='group'&&integer(wake,0,100)));
+      const current=roomGate(db,room);
+      requireOk(wake!==current.wake||textOnly!==current.textOnly,'stale');
+      put(db,'room:'+room,{...current,wake,textOnly,epoch:current.epoch+1});
     }else if(op==='pause'){
       fields(params,'paused');
       requireOk(value(params.paused)&&params.paused!==g.paused,'stale');

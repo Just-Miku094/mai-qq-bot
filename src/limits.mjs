@@ -59,12 +59,18 @@ export function settleVoice(db,key,successful){
   // Even a failed request may have consumed the vendor's budget.
   db.prepare("UPDATE voice_calls SET status=? WHERE reservation=? AND status='reserved'").run(successful?'synthesized':'failed',key);
 }
-export function chooseVoice(db,event,context,reply,{chance=roll('voice.'+event.key)}={}) {
-  if(!context.canSpeak||!reply.japanese||!reply.text||['avoid','translation'].includes(context.voiceIntent))return false;
-  if(context.voiceIntent==='request')return true;
+// Use one decision (including just one roll) for both dispatch and the desk.
+export function voiceChoice(db,event,context,reply,{chance=roll('voice.'+event.key),blocked,hasLine=false}={}) {
+  if(['avoid','translation'].includes(context.voiceIntent))return context.voiceIntent;
+  if(!context.canSpeak)return blocked||(context.preference==='text'?'preference':'off');
+  if(!reply.japanese||!reply.text)return hasLine?'filtered':'no-line';
+  if(context.voiceIntent==='request')return 'try';
   const turns=db.prepare('SELECT media FROM entries WHERE room=? AND hidden=0 AND mine=1 ORDER BY happened DESC,seq DESC LIMIT 12').all(event.room);
   const flags=turns.map(row=>list(parse(row.media,[])).some(m=>m?.kind==='audio'));
-  if(flags[0] || flags.filter(Boolean).length>=3)return false;
+  if(flags[0] || flags.filter(Boolean).length>=3)return 'recent';
   const p=context.voiceIntent==='playful'?0.38:context.preference==='voice'?0.23:0.085;
-  return chance<p;
+  return chance<p?'try':'balance';
+}
+export function chooseVoice(db,event,context,reply,options) {
+  return voiceChoice(db,event,context,reply,options)==='try';
 }
