@@ -9,6 +9,7 @@ import { remoteHandler } from './web.mjs';
 import { requestSnapshot, requestReplyState } from './snapshot.mjs';
 import { connectionCheck } from './health.mjs';
 import { deviceStore } from './devices.mjs';
+import { requestControl } from './desk-socket.mjs';
 
 const limits={headersTimeout:6500,requestTimeout:9500,connectionsCheckingInterval:1500,maxHeaderSize:8192};
 function challengeFile(folder,url){
@@ -135,7 +136,10 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     const identity=()=>tlsIdentity(secureRead(chain,65536,false),secureRead(key,8192,true),hostname);
     const directory=process.env.STARDUST_DEVICE_DIRECTORY;
     const devices=directory?deviceStore(directory,verifier,origin):undefined;
+    const desk=process.env.STARDUST_CONTROL_SOCKET;
+    if(desk&&!isAbsolute(desk))throw new Error();
     const handler=remoteHandler({origin,verifier,devices,snapshot:update=>requestSnapshot(socket,update),
+      desk:desk?packet=>requestControl(desk,packet):undefined,
       replyState:()=>requestReplyState(socket),
       connection:process.env.STARDUST_HEALTH_PORT?connectionCheck(process.env.STARDUST_HEALTH_PORT):undefined,
       canPublish:process.env.STARDUST_ALLOW_PUBLISH==='yes'});

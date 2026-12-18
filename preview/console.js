@@ -66,14 +66,27 @@
     migration:['迁移核对','migration','核对 迁移 来源 快照 数据 校验 摘要 归档 排除 撤回 待审核'],
     access:  ['只读说明','shield','权限 只读 预览 连接 外发 Google Gemini 模型 QQ OneBot 密钥 保护 隐私 登录 退出 设备 到期']
   };
-  const pageNames = Object.keys(pages);
+  const desk=document.documentElement.dataset.desk==='true'&&document.documentElement.dataset.remote==='true'&&
+    location.protocol==='https:'&&!Object.hasOwn(window,'STARDUST_SNAPSHOT')&&window.StardustControl;
+  let manager=false,disposeDesk,continuation,deskTimer;
+  if(desk){
+    pages.rooms=['会话管理','rooms','群聊 私聊 查找 成员 记录 消息 联系人 已读 发送 暂停'];
+    pages.voice=['表达与语音','voice','回复概率 唤醒 语音 冷却 设置 戳一戳 Fish Audio'];
+    pages.access=['登录与权限','shield','设备 口令 安全 退出 登录 访问卡 管理'];
+    pages.control=['运行控制','motion','远程控制 暂停 恢复 消息 运行 调整 连接 服务 用量'];
+    pages.events=['回复与操作记录','time','处理 原因 发送 回执 历史 故障 审计 日志'];
+    pages.profile=['角色设定','person','角色卡 人设 说话习惯 编辑 恢复'];
+    pages.stickers=['表情管理','sticker','表情包 已收藏 图片 暂停 恢复'];
+    pages.analysis=['统计分析','data','分布 趋势 快照 汇总 历史 统计'];
+  }
+  const pageNames=desk?['home','rooms','memory','voice','cabin','control','events','profile','stickers','analysis','migration','access']:Object.keys(pages);
   const body = $('#page');
   const modal = $('#dialog');
   const tablet = matchMedia('(max-width: 800px)');
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   const shell = $('#work');
   const tabbar = $('#bottom');
-  const shown = { day:7, period:'all', rooms:'all', order:'messages', offset:0, verify:'all', time:'morning', hidden:[] };
+  const shown = { day:7, period:'all', rooms:'all', order:'messages', offset:0, verify:'all', time:'morning', hidden:[], chart:'rooms' };
   const colors = ['blue','coral','teal','violet','gold'];
   const staticMode = Object.hasOwn(window,'STARDUST_SNAPSHOT');
   const remote=!staticMode&&document.documentElement.dataset.remote==='true'&&location.protocol==='https:';
@@ -86,7 +99,7 @@
   const sum = (rows,k) => total(rows,k);
   const prefs = key => data.preferences[key];
   const regular = () => motion && !reduce.matches;
-  const screen = () => remote?'远程只读':(staticMode?'离线':'只读')+'预览';
+  const screen = () => desk?(manager?'远程管理':'管理待解锁'):remote?'远程只读':(staticMode?'离线':'只读')+'预览';
   const n = val => '<strong>'+fmt(val)+'</strong>';
   const btn = (text,page,clazz='jump') => '<button type="button" class="'+clazz+'" data-page="'+page+'">'+text+icon('arrow',16)+'</button>';
   const dot = color => '<span class="dot '+color+'"></span>';
@@ -119,7 +132,8 @@
     tabbar.innerHTML=pageNames.slice(0,4).map((k,i)=>'<button type="button" data-page="'+k+'">'+icon(pages[k][1])+'<span>'+['总览','会话','记忆','表达'][i]+'</span></button>').join('')+
       '<button type="button" aria-label="更多页面" aria-controls="rail" aria-expanded="false" id="more">'+icon('more')+'<span>更多</span></button>';
     for(const [id,name] of Object.entries({dismissNav:'close',menu:'menu',refresh:'refresh',finder:'search'})) $('#'+id).innerHTML=icon(name);
-    $('#mode').innerHTML=icon('lock',14)+'只读预览';
+    $('#mode').innerHTML=icon('lock',14)+(desk?'远程控制台':'只读预览');
+    if(desk)$('.id-card small').textContent='远程控制台';
     if(remote){
       $('#refresh').title='更新快照';
       $('#refresh').setAttribute('aria-label','更新快照');
@@ -179,8 +193,9 @@
     const issue=outcome?.problem;
     if(remote){
       paintLink();
-      $('#refresh').classList.toggle('attention',!!issue||old);
-      const title=(issue?outcome.title+' · ':'')+'更新快照 · '+age;
+      const live=desk&&desk.live(site);
+      $('#refresh').classList.toggle('attention',!live&&(!!issue||old));
+      const title=live?'刷新当前页面':(issue?outcome.title+' · ':'')+'更新快照 · '+age;
       $('#refresh').title=title;
       $('#refresh').setAttribute('aria-label',title);
     }
@@ -211,13 +226,23 @@
     $('#stamp').title='数据截至 '+at+'（北京时间）';
     $('#stamp').setAttribute('aria-label',$('#stamp').title);
     $('#mode').innerHTML=icon('lock',14)+(data.demo?'示例 · ':'')+screen();
-    $('#mode').setAttribute('aria-label',screen()+'，查看只读说明');
-    $('#mode').title=screen()+'，查看只读说明';
-    $('#foot').innerHTML='<span>'+icon('lock',14)+'<span>'+(data.demo?'示例数据 · ':'')+'只读快照 · '+text(at)+'（北京）</span></span>'+btn('迁移核对','migration','foot-link');
+    $('#mode').title=screen()+(desk?'，查看登录与权限':'，查看只读说明');
+    $('#mode').setAttribute('aria-label',$('#mode').title);
+    $('#foot').innerHTML='<span>'+icon('lock',14)+'<span>'+(data.demo?'示例数据 · ':'')+(desk?'统计':'只读')+'快照 · '+text(at)+'（北京）</span></span>'+btn('迁移核对','migration','foot-link');
   }
   function activePage(){
     $('#pageTitle').textContent=pages[site][0];
     document.title=pages[site][0]+' · 星尘 QQ Bot';
+    if(desk){
+      const live=desk.live(site);
+      $('#stamp').hidden=live;
+      $('#foot').hidden=live;
+      if(live){
+        $('#refresh').title='刷新当前页面';
+        $('#refresh').setAttribute('aria-label','刷新当前页面');
+        $('#refresh').classList.remove('attention');
+      }
+    }
     for(const el of $$('#links [data-page],#bottom [data-page]')){
       if(el.dataset.page===site) el.setAttribute('aria-current','page');
       else el.removeAttribute('aria-current');
@@ -237,6 +262,11 @@
   }
   function navigate(next,restored){
     if(!data || !pageNames.includes(next))return;
+    if(next!==site&&disposeDesk?.dirty?.()&&!window.confirm('还有未保存的修改或未发送的草稿。确定要离开并丢弃吗？')){
+      continuation=null;
+      if(restored!==undefined)try{history.pushState({stardust:site,top:scrollY},'');}catch{}
+      return;
+    }
     window.StardustPour?.cancel();
     if(modal.open)modal.close();
     drawer(false);
@@ -274,6 +304,7 @@
     }
   }
   function block(label,button=false,title='暂时无法打开快照'){
+    disposeDesk?.();disposeDesk=null;
     locked=true;data=null;site='home';
     clearTimeout(clockTimer);
     changes=outcome=null;
@@ -370,6 +401,7 @@
           if(response.status===503)throw new Error('unavailable');
           if(!response.ok)throw new Error('offline');
           if(remote){
+            if(desk)verifyDesk(response);
             const expiry=response.headers.get('X-Stardust-Remembered-Until');
             const until=expiry!==null&&/^\d{1,15}$/.test(expiry)?Number(expiry):undefined;
             if(until!==rememberedUntil){
@@ -416,7 +448,8 @@
       tabbar.hidden=false;
       if(oldAt==null)shown.offset=0;
       const y=window.scrollY;
-      setTop();render();
+      setTop();
+      if(!desk||!disposeDesk||!desk.live(site)||oldAt==null)render();
       if(oldAt!=null)window.scrollTo({top:y,behavior:'instant'});
       if(retry)$('#pageTitle').focus({preventScroll:true});
       if(oldAt!=null){
@@ -647,11 +680,12 @@
       ? c? (c.paused?'小屋已暂停':'活动记录 · '+(Object.hasOwn(labels,c.activity)?labels[c.activity]:'日常活动'))+'<br>'+text(when(c.at,'Asia/Tokyo'))+'（日本时间）':'快照中没有小屋活动数据'
       : summary();
     const toggle=tabs('海景配色',[['morning','晴空'],['evening','暮色'],['night','星夜']].map(([k,t])=>pill(t,k===mood,'data-light="'+k+'"')));
-    const sync=remote?'<button class="primary" type="button" data-refresh-options>'+icon('refresh',17)+'更新快照</button>':'';
+    const sync=desk?'<button class="primary" type="button" data-page="control">'+icon('motion',17)+'运行控制</button>':
+      remote?'<button class="primary" type="button" data-refresh-options>'+icon('refresh',17)+'更新快照</button>':'';
     return '<section class="hero'+(cabin?' cabin-view '+mood:' portal-hero')+'">'+html+'<div class="hero-copy">'+
       '<span class="eyebrow"><span></span>'+(cabin?'ENOSHIMA · JAPAN':
         '<b class="hero-brand">STARDUST / QQ BOT</b><time class="hero-stamp" datetime="'+new Date(data.at).toISOString()+
-        '" title="北京时间">'+(staticMode?'离线快照':'只读快照')+' · '+text(captured().replace(/^\d{4}\./,''))+
+        '" title="北京时间">'+(desk?'统计快照':staticMode?'离线快照':'只读快照')+' · '+text(captured().replace(/^\d{4}\./,''))+
         (remote?' <span data-age></span>':'')+'</time>')+'</span>'+
       '<h2>'+(cabin?'江之岛，神奈川':'QQ Bot 控制台')+star+'</h2><p class="hero-summary">'+sub+'</p>'+(cabin?'':hostLine())+
       (cabin?toggle:'<div class="hero-actions">'+sync+'<button class="'+(remote?'secondary':'primary')+'" type="button" data-page="rooms">'+icon('rooms',17)+'查看会话</button>'+
@@ -729,7 +763,7 @@
     ],{duration:300,delay:i*28,easing:'cubic-bezier(.16,.82,.19,1)',fill:'backwards'}));
   }
   function home(){
-    return scenic()+overview()+split(graph('messages'),distribution(),'focus-grid')+statusRow();
+    return scenic()+(desk?'<div id="deskHome"></div>':'')+overview()+split(graph('messages'),distribution(),'focus-grid')+statusRow();
   }
 
   function roomTable(){
@@ -759,7 +793,7 @@
     return '<span class="large-icon blue">'+icon(r.type==='group'?'people':'person',26)+'</span><h2>'+roomLabel(r)+'</h2>'+
       '<p class="caption">匿名编号按本次快照的可见消息量排列。</p>'+
       detail([['最近一次活动',text(r.lastDay)],['可见消息',fmt(r.messages)],['收到',fmt(received)],['发出',fmt(r.outbound)],['发出占比',pct(r.outbound,r.messages)]])+
-      notice('会话名称、账号和聊天正文不会出现在预览中。');
+      notice(desk?'这里仅展示统计分布。进入「会话管理」可以查看已授权的聊天记录。':'会话名称、账号和聊天正文不会出现在预览中。');
   }
   function rooms(){
     const t=data.totals;
@@ -789,7 +823,7 @@
         ...(data.state.withdrawn?[['已撤回',data.state.withdrawn,'blue']]:[])],'全部条目'),'breakdown'),'even')+
       split(panel(head('人物互动分布','','按人物档案中记录的接触次数分组')+bars([['0 – 1 次',data.peers.single],['2 – 9 次',data.peers.repeat],['10 – 49 次',data.peers.steady],['50 次及以上',data.peers.close]],t.people)),
         panel(head('关系记录')+detail([['人物与会话的关联',fmt(t.edges),'people'],['关系状态',fmt(data.byCategory.relationship_states),'heart'],['历史对话轮次',fmt(data.byCategory.turns),'message'],[data.verification.rebuilt?'已重建的记忆索引':'印象搜索索引',fmt(data.operation?.indexed??data.verification.indexed??data.verification.indexCount),'search']])+
-        notice('已按会话区分记忆。预览只展示汇总数据，无法查看原文或个人资料。')),'even')+
+        notice(desk?'统计按会话区分。解锁后可在「记忆与关系」查看并管理具体条目。':'已按会话区分记忆。预览只展示汇总数据，无法查看原文或个人资料。')),'even')+
       (a?split(panel(head('近期互动变化','','近七天与此前七天相比')+bars([
         ['发言增多',a.up,'teal'],['发言减少',a.down,'blue'],['次数相同',a.steady,'violet'],['样本较少',a.unknown,'gold']
       ],a.up+a.down+a.steady+a.unknown||1)),panel(head('统计口径')+
@@ -810,13 +844,13 @@
       detail([['冷却时间',fmt(prefs('cooldown')/1000)+' 秒','time'],['每小时总上限',fmt(prefs('speechHour'))+' 次','shield'],
         ['单会话每小时',fmt(prefs('speechRoom'))+' 次','rooms'],
         ...(q?[['快照前一小时调用',fmt(q.voiceHour)+' 次','mic'],['限流暂停',q.fishHold?'暂停中':'未记录','shield']]:[])])+
-        notice('这些是快照中的本地记录。供应商余额未知，预览不会调用 Fish Audio。')),'focus-grid')+
+        notice('仅统计本地请求记录，查看这里不会调用 Fish Audio 或查询供应商余额。')),'focus-grid')+
       split(panel(head('表情收藏规则',tag(prefs('collect')?'自动收藏':'手动收藏','blue'))+detail([
         ['最少出现次数',fmt(prefs('minSightings'))+' 次'],['单会话每小时上限',fmt(prefs('collectRoom'))+' 个'],['每小时总上限',fmt(prefs('collectHour'))+' 个'],['每日总上限',fmt(prefs('collectDay'))+' 个']
       ])),panel(head('表情记录')+detail([['可见目录项',fmt(Math.max(0,t.stickers-t.hiddenStickers)),'sticker'],
         ['隐藏目录项',fmt(t.hiddenStickers),'lock'],['观察记录',fmt(data.byCategory.sticker_observations),'data'],
         ['随快照迁入原图',q?fmt(q.stickerFiles)+' 张':'未统计','photo']])+
-        '<p class="caption">收藏目录只保留描述与标签。缺少可信原图时，新版不能发送这些表情，也不会打开旧链接。</p>'),'even');
+        '<p class="caption">'+(desk?'进入「表情管理」可查看并停用已核验的原图。':'收藏目录只保留描述与标签。')+'缺少可信原图时，新版不能发送这些表情，也不会打开旧链接。</p>'),'even');
   }
 
   function cabin(){
@@ -867,7 +901,7 @@
       '<table><thead><tr><th>核对项</th><th>写入前</th><th>写入后</th><th>数量</th></tr></thead><tbody>'+rows+'</tbody></table>'+
       (!table.length?'<p class="empty">'+(shown.verify==='diff'?'没有发现数量差异。':'没有核对结果。')+'</p>':''))+
       split(panel(head('历史归档')+detail([['归档总数',fmt(t.archives)],['其中旧发件箱',fmt(data.byCategory.outbox)],['历史运行事件',fmt(data.byCategory.incidents)],['会话检查点',fmt(data.byCategory.thread_checkpoints)]])),
-        panel(head('迁移范围')+detail([['历史排除区间',fmt(t.exclusions)],['隐藏消息',fmt(t.excluded)],['角色卡',prefs('hasPersona')?'已保留':'未找到']])+btn('了解只读限制','access')),'even');
+        panel(head('迁移范围')+detail([['历史排除区间',fmt(t.exclusions)],['隐藏消息',fmt(t.excluded)],['角色卡',prefs('hasPersona')?'已保留':'未找到']])+btn(desk?'登录与权限':'了解只读限制','access')),'even');
   }
   function sessionSummary(){
     if(rememberedUntil===undefined)return '当前浏览器已登录。';
@@ -875,6 +909,7 @@
       '这次是临时登录，最长 12 小时。';
   }
   function permissions(){
+    if(desk)return desk.permissions({sessionSummary:sessionSummary(),manager,icon});
     const channels=[['QQ 接入','message'],['模型服务','cloud'],['Fish Audio','mic'],['消息发送','arrow']];
     return (remote?panel(head('远程访问',tag('已登录','teal'))+
       '<p class="caption"><span data-session-summary>'+sessionSummary()+'</span><br>使用公共设备时，请在离开前退出登录。</p>'+
@@ -904,12 +939,51 @@
           '<p class="caption">在本机源码目录运行 <code>npm run lab</code> 打开。关闭演练后改动会清空。</p>'+
           notice('此预览没有管理写入接口，演练台也不能读取本页的快照。','teal')),'even'):'');
   }
+  function verifyDesk(response){
+    const granted=response.headers.get('X-Stardust-Access')==='manage';
+    const server=Date.parse(response.headers.get('Date'));
+    const left=Number(response.headers.get('X-Stardust-Until'))-(Number.isFinite(server)?server:Date.now());
+    const started=performance.now();
+    if(manager&&!granted){leave();return;}
+    const changed=granted!==manager;
+    manager=granted;
+    clearTimeout(deskTimer);
+    const arm=()=>{
+      const ms=left-(performance.now()-started);
+      if(ms<=0){leave();return;}
+      deskTimer=setTimeout(arm,Math.min(ms+50,12*3600000));
+    };
+    if(!Number.isFinite(left)||left<=0){leave();return;}
+    arm();
+    if(changed&&data&&!leaving){setTop();render();}
+  }
+  function openDesk(page,params={}){
+    if(!desk||!data||leaving||!pageNames.includes(page))return;
+    continuation={page,params};
+    if(site===page)render();
+    else navigate(page);
+  }
   /* views */
   function render(){
+    disposeDesk?.();disposeDesk=null;
     const views={home,rooms,memory,voice,cabin,migration,access:permissions};
+    if(desk)views.analysis=()=>tabs('统计类别',[['rooms','会话'],['memory','记忆'],['voice','表达']].map(([k,label])=>
+      pill(label,k===shown.chart,'data-analysis="'+k+'"')))+views[shown.chart]();
     activePage();
     body.dataset.current=site;
-    body.innerHTML=views[site]();
+    if(desk&&(desk.live(site)||site==='home'||site==='cabin'||site==='access')){
+      const params=continuation?.page===site?continuation.params:{};
+      continuation=null;
+      body.innerHTML=desk.live(site)?'<div id="deskView"></div>':views[site]();
+      if(site==='cabin')body.insertAdjacentHTML('afterbegin','<div id="deskHome"></div>');
+      const root=$('#deskView')||$('#deskHome')||$('#deskAccess');
+      if(root)disposeDesk=desk.mount(root,site,{text,toast,when,icon,fmt,openPage:openDesk,manager,leave,params,
+        verify:verifyDesk,onState:next=>{
+          linkState={at:Date.now(),link:next.ready?'connected':'unknown',
+            replies:next.paused?'paused':next.ready?'active':next.connection==='degraded'?'degraded':'checking'};
+          paintLink();
+        }});
+    }else body.innerHTML=views[site]();
     updateClock();
   }
   function refreshPart(selector,content,focusSelector){
@@ -919,7 +993,7 @@
     if(focusSelector)$(focusSelector,body)?.focus({preventScroll:true});
   }
   function updateGraph(focusSelector){
-    const view={home:'messages',rooms:'media',voice:'speech'}[site];
+    const view={home:'messages',rooms:'media',voice:'speech'}[site==='analysis'?shown.chart:site];
     if(view)refreshPart('.trend',graph(view),focusSelector);
   }
   function portion(el,index=-1){
@@ -1019,6 +1093,7 @@
   function leave(){
     if(leaving)return;
     leaving=true;
+    disposeDesk?.();disposeDesk=null;clearTimeout(deskTimer);
     cancelRead?.();
     clearTimeout(clockTimer);
     clearTimeout(toastTimer);
@@ -1161,6 +1236,7 @@
     swipe=null;
   });
   document.addEventListener('click',e=>{
+    if(desk&&e.target.closest('#deskHome,#deskView,#deskAccess,.desk-confirm')&&!e.target.closest('[data-exit]'))return;
     const b=e.target.closest('button');
     if(b&&Object.hasOwn(b.dataset,'daily')&&data)return openDay(Number(b.dataset.daily));
     if(b&&Object.hasOwn(b.dataset,'date')&&data)return selectDate(b);
@@ -1177,6 +1253,11 @@
     const d=b.dataset;
     if(b.disabled)return;
     if(remote){
+      if(desk&&b.id==='refresh'&&desk.live(site)){
+        if(disposeDesk?.refresh)return disposeDesk.refresh();
+        if(!disposeDesk?.dirty?.()||window.confirm('刷新会丢弃未保存的修改。确定刷新吗？'))render();
+        return;
+      }
       if(Object.hasOwn(d,'linkCheck'))return load();
       if(b.id==='refresh'||Object.hasOwn(d,'refreshOptions'))return refreshOptions();
       if(Object.hasOwn(d,'sync')||Object.hasOwn(d,'read')){modal.close();return load(Object.hasOwn(d,'sync'));}
@@ -1196,6 +1277,11 @@
     if(b.id==='finder')return search();
     if(Object.hasOwn(d,'close'))return modal.close();
     if(!data)return;
+    if(site==='analysis'&&['rooms','memory','voice'].includes(d.analysis)){
+      shown.chart=d.analysis;shown.hidden=[];render();
+      $('[data-analysis="'+d.analysis+'"]',body)?.focus({preventScroll:true});
+      return;
+    }
     if(d.period)return selectPeriod(b);
     if(d.days&&shown.day!==Number(d.days)){shown.day=Number(d.days);updateGraph('[data-days="'+d.days+'"]');}
     if(d.sample!=null){
@@ -1280,6 +1366,18 @@
     if(new URLSearchParams(location.hash.slice(1)).has('key')){obtainKey();load();}
   });
   if(remote){
+    let confirming=false;
+    async function confirmSession(){
+      if(confirming||document.hidden||leaving||!data)return;
+      confirming=true;
+      try{
+        const res=await fetch('/session',{method:'HEAD',mode:'same-origin',credentials:'same-origin',
+          cache:'no-store',redirect:'error',signal:AbortSignal.timeout(9000)});
+        if([401,403].includes(res.status))leave();
+        else if(desk&&res.status===204&&!leaving)verifyDesk(res);
+      }catch{}finally{confirming=false;}
+    }
+    if(desk)setInterval(()=>{if(manager)void confirmSession();},45000);
     try{
       channel=new BroadcastChannel('stardust-session');
       channel.onmessage=e=>{
@@ -1293,15 +1391,12 @@
     document.addEventListener('close',flushRead,true);
     document.addEventListener('visibilitychange',async()=>{
       if(document.hidden||leaving||!data)return;
+      if(desk&&desk.live(site)){await confirmSession();return;}
       if(!detailOpen()&&!busy)return published();
       // Check the session immediately but wait for the open sheet to close
       // before replacing the data it describes.
       pendingRead=true;
-      try{
-        const res=await fetch('/session',{method:'HEAD',mode:'same-origin',credentials:'same-origin',
-          cache:'no-store',redirect:'error',signal:AbortSignal.timeout(9000)});
-        if([401,403].includes(res.status))leave();
-      }catch{}
+      await confirmSession();
     });
   }
   document.addEventListener('visibilitychange',updateClock);

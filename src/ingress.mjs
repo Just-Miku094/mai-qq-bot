@@ -6,7 +6,7 @@ import {recoveryShape} from './ports/onebot.mjs';
 // Called only by a verified webhook or an authenticated loopback connection.
 // Commit before acknowledging, but do not serialize subsequent messages behind generation.
 export function admitEvent(data,{engine,selfId,clock=Date.now,onFailure=()=>{},onRecall,onFriend},
-  {signedBody,connection,checkRecovery}={}) {
+  {signedBody,connection,checkRecovery,identity=false}={}) {
   const now=clock();
   if(engine.status?.().closing)return 503;
   if(data?.post_type==='request'){
@@ -16,6 +16,11 @@ export function admitEvent(data,{engine,selfId,clock=Date.now,onFailure=()=>{},o
   }
   const event=normalizeEvent(data,{selfId,now});
   if(!event)return 204;
+  if(identity&&event.kind==='message'&&id(data.sender?.user_id)===event.sender){
+    const name=[data.sender?.card,data.sender?.nickname].find(s=>typeof s==='string'&&s.trim());
+    if(name&&name.length<=64&&!/[\p{Cc}\p{Cf}\p{Cs}]|https?:|[<>]|密码|密钥|令牌|口令|验证码|bearer|token|[A-Za-z0-9_=-]{24}/iu.test(name))
+      event.contactName=name.trim();
+  }
   if(signedBody&&event.media.some(m=>m.kind==='image'))event.eventDigest=digest(signedBody);
   if(connection)event.connection=connection;
   const probe=checkRecovery&&event.kind==='message'&&recoveryShape(data.message,selfId)?checkRecovery:undefined;

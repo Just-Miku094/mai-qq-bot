@@ -16,6 +16,10 @@ import {oneBotIdentity} from '../src/ports/index.mjs';
 import {ownerNames} from '../src/dialogue/address.mjs';
 import {suspended} from '../src/limits.mjs';
 import {createEnoshimaWeather} from '../src/life/index.mjs';
+import {globalGate} from '../src/control/gates.mjs';
+import {createDesk} from '../src/control/desk.mjs';
+import {directoryReader} from '../src/control/directory.mjs';
+import {listenControl} from './remote/desk-socket.mjs';
 
 const model='gemini-4-hydrogen';
 const positive=x=>Number.isSafeInteger(x)&&x>0;
@@ -118,11 +122,11 @@ function aggregate(db,rt,now,mode){
     "count(*) FILTER(WHERE state='held') AS held,count(*) FILTER(WHERE state='sent' AND chosen='audio') AS voices FROM ledger").get();
   const stream=rt.connection().state;
   const held=!!suspended(db,'onebot',now)||!!suspended(db,'gemini',now);
-  return {at:now,state:mode??(held?'limited':stream==='ready'?'active':stream==='degraded'?'degraded':
+  return {at:now,state:mode??(globalGate(db).paused?'paused':held?'limited':stream==='ready'?'active':stream==='degraded'?'degraded':
     stream==='blocked'?'blocked':'checking'),...row};
 }
 
-export async function service(operation,folder,{fetchImpl=globalThis.fetch,clock=Date.now,signal}={}){
+export async function service(operation,folder,{fetchImpl=globalThis.fetch,clock=Date.now,signal,control}={}){
   check(['--check','--probe','--agent','--serve'].includes(operation),'Invalid service operation');
   const root=resolve(folder),work=join(root,'work'),file=join(work,'data.sqlite');
   const cfg=settings(root);
@@ -131,11 +135,19 @@ export async function service(operation,folder,{fetchImpl=globalThis.fetch,clock
   const live=operation==='--serve';
   const permit=live?permission(root,cfg,clock()):()=>false;
   if(live)check(signal&&!signal.aborted&&permit(),'Service paused');
-  let db,rt,release,timer,heartbeat,busy,stopping;
+  let db,rt,release,timer,heartbeat,busy,stopping,bridge,approved;
   try{
     if(live)release=exclusive(work);
     db=open(file,{readOnly:!live});
     validateWorkspace(root,cfg,db,clock());
+    if(control){
+      const evidence=read(join(root,'approved.json'));
+      check(evidence?.source===cfg.source&&evidence.at===cfg.prepared&&Array.isArray(evidence.approved)&&
+        evidence.approved.length===evidence.count&&evidence.count<=500&&
+        evidence.approved.every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)),'Invalid approval list');
+      approved=new Set(evidence.approved);
+      check(approved.size===evidence.count,'Duplicate approval');
+    }
     if(operation==='--check')return {verified:true,speech:!!cfg.fish,connected:false};
     check(!suspended(db,'onebot',clock())&&(live||!suspended(db,'gemini',clock())),'Resolve service hold before startup');
     if(operation==='--probe'){
@@ -165,6 +177,13 @@ export async function service(operation,folder,{fetchImpl=globalThis.fetch,clock
     };
     try{
       write('checking');
+      if(control){
+        const dispatch=createDesk(db,{selfId:cfg.account,rt,clock,approved,permit:()=>!quiet(),
+          directory:directoryReader({selfId:cfg.account,onebot:cfg.onebot,fetchImpl}),
+          hasSpeech:!!cfg.fish,canSend:control.send===true});
+        bridge=await listenControl(control.path,control.gid,dispatch);
+        bridge.on('error',stop);
+      }
       heartbeat=setInterval(()=>{
         try{if(quiet())stop();else write();}
         catch{stop();}
@@ -179,7 +198,7 @@ export async function service(operation,folder,{fetchImpl=globalThis.fetch,clock
       clearInterval(timer);clearInterval(heartbeat);
       signal.removeEventListener('abort',stop);
       stop();
-      await Promise.all([stopping,busy]);
+      await Promise.all([stopping,busy,bridge&&new Promise(resolve=>bridge.close(resolve))]);
       write(!permit()||signal.aborted?'paused':'blocked');
     }
     check(signal.aborted||!permit(),'Service stopped unexpectedly');
@@ -194,7 +213,9 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   for(const name of ['SIGINT','SIGTERM'])process.once(name,()=>controller.abort());
   try{
     check(process.argv.length===4,'Invalid command');
-    const result=await service(process.argv[2],process.argv[3],{signal:controller.signal});
+    const path=process.env.STARDUST_CONTROL_SOCKET;
+    const control=path?{path,gid:Number(process.env.STARDUST_CONTROL_GID),send:process.env.STARDUST_MANUAL_TEXT==='yes'}:undefined;
+    const result=await service(process.argv[2],process.argv[3],{signal:controller.signal,control});
     process.stdout.write(JSON.stringify(result)+'\n');
   }catch{
     process.stderr.write('Service unavailable. Check the private workspace, permit and provider status.\n');

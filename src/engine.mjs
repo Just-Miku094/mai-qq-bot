@@ -8,6 +8,7 @@ import { refreshSearch } from './search.mjs';
 import { canMerge,combine } from './sequence.mjs';
 import { ownerNames } from './dialogue/address.mjs';
 import { editOf } from './dialogue/recall.mjs';
+import { replyGate } from './control/gates.mjs';
 
 const done=(state,reason,kind=null)=>({state,reason,kind});
 const safeFailure=err=>['limited','timeout','invalid','denied','verification','unavailable','ambiguous'].includes(err?.code)?err.code:'unavailable';
@@ -15,7 +16,7 @@ function change(db,key,state,reason,now,kind=null,output=null){
   db.prepare('UPDATE ledger SET state=?,reason=?,chosen=?,output=?,updated=? WHERE event=?').run(state,reason,kind,output,now,key);
   return done(state,reason,kind);
 }
-function save(db,e) {
+export function saveEntry(db,e) {
   const room=scope(e.room);
   db.prepare('INSERT OR IGNORE INTO rooms VALUES(?,?)').run(e.room,room.kind);
   const seq=size(db,'SELECT coalesce(max(seq),0)+1 FROM entries WHERE room=?',e.room);
@@ -68,15 +69,26 @@ function history(db,event,p,now,selfId,ownerAliases) {
   if(duplicate)return done('ignored','duplicate');
   const e={...event,direct:s.kind==='private',body:compact(event.body,8192),media:list(event.media),
     repliesToMe:!!event.replyTo && !!db.prepare("SELECT 1 FROM entries WHERE room=? AND upstream=? AND hidden=0 AND mine=1").get(event.room,event.replyTo)};
-  e.seq=save(db,e);
+  const gate=replyGate(db,e.room);
+  e.gateEpoch=gate.epoch;
+  e.seq=saveEntry(db,e);
   db.prepare("INSERT INTO ledger VALUES(?,?,?,'received','saved',NULL,NULL,?)").run(key,e.room,now,now);
   db.prepare("INSERT INTO people VALUES(?,'',?,?,1,NULL,NULL,0,'{}') ON CONFLICT(person) DO UPDATE SET "+
     "seen=max(coalesce(seen,0),excluded.seen),contacts=coalesce(contacts,0)+1").run(e.sender,e.at,e.at);
   db.prepare('INSERT INTO memberships VALUES(?,?,1,?) ON CONFLICT(room,person) DO UPDATE SET '+
     'visits=coalesce(visits,0)+1,seen=max(coalesce(seen,0),excluded.seen)').run(e.room,e.sender,e.at);
+  if(e.contactName&&!e.connection?.aborted&&e.sender!==p.owner){
+    const known=db.prepare('SELECT alias,seen FROM names WHERE room=? AND person=? ORDER BY seen DESC LIMIT 1').get(e.room,e.sender);
+    if(known?.alias!==e.contactName&&(!known?.seen||known.seen<=e.at)&&
+      !db.prepare("SELECT 1 FROM people WHERE person=? AND CASE WHEN json_valid(profile) THEN json_extract(profile,'$.deleted') ELSE 1 END").get(e.sender)){
+      const prior=db.prepare('UPDATE names SET seen=? WHERE room=? AND person=? AND alias=?').run(e.at,e.room,e.sender,e.contactName);
+      if(!prior.changes&&size(db,'SELECT count(*) FROM names WHERE room=? AND person=?',e.room,e.sender)<32)
+        db.prepare('INSERT INTO names VALUES(?,?,?,?)').run(e.room,e.sender,e.contactName,e.at);
+    }
+  }
   // Degraded traffic is evidence only. Even a syntactically valid command
   // cannot update preferences or remove a memory on an invalid stream.
-  if(!e.connection?.aborted){
+  if(!e.connection?.aborted&&gate.mode!=='paused'){
     recordPreference(db,e);
     if(forgetRequested(db,e,{now,policy:p,ownerAliases}))refreshSearch(db);
   }
@@ -97,12 +109,10 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     typeof ports.send==='function'&&id(selfId),'Explicit local storage, transport and identity required');
   writableRuntime(db,id(selfId));
   check(Number.isInteger(capacity)&&capacity>0&&capacity<=16&&Number.isInteger(maxQueue)&&maxQueue>0,'Invalid concurrency limits');
-  const config=policy(property(db,'policy'));
+  const initial=policy(property(db,'policy'));
   const aliases=ownerNames(ownerAliases);
-  const delay=mergeMs??(config.merge?750:0);
-  check(Number.isInteger(delay)&&delay>=0&&delay<=2500,'Invalid merge window');
-  const persona=property(db,'persona');
-  check(persona?.role&&config.owner,'No private persona or owner binding');
+  check(mergeMs==null||Number.isInteger(mergeMs)&&mergeMs>=0&&mergeMs<=2500,'Invalid merge window');
+  check(property(db,'persona')?.role&&initial.owner,'No private persona or owner binding');
   const queues=new Map();
   const busy=new Set();
   const delays=new Map();
@@ -119,10 +129,11 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     return code;
   }
   function allowedNow(e) {
-    return !closing&&!e.connection?.aborted&&included(db,e)&&permitted(policy(property(db,'policy')),e.room,e.sender)&&
+    const gate=replyGate(db,e.room);
+    return !closing&&gate.mode!=='paused'&&gate.epoch===e.gateEpoch&&!e.connection?.aborted&&included(db,e)&&permitted(policy(property(db,'policy')),e.room,e.sender)&&
       !quiet(e)&&!suspended(db,'onebot',clock())&&!suspended(db,'gemini',clock());
   }
-  async function attachments(e,reply){
+  async function attachments(e,reply,config){
     const photos=e.media.filter(x=>x?.kind==='image').slice(0,4);
     if(!readMedia||!photos.length||(!reply&&(!config.collect||e.direct||photos.length!==1)))return;
     const seen=new Set();
@@ -153,9 +164,11 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     if(!included(db,e))return finish('ignored','recalled');
     if(!freshAfterRecovery(e))return finish('stopped','stale');
     if(!allowedNow(e))return finish('stopped','paused');
-    const plan=decide(config,e,{previous:previousTurn(db,e),random:random?.(e,'wake')});
+    const config=policy(property(db,'policy')),persona=property(db,'persona');
+    const mentionOnly=!e.direct&&replyGate(db,e.room).mode==='mention'&&!e.mention&&!e.repliesToMe;
+    const plan=mentionOnly?{reply:false,reason:'mention-only'}:decide(config,e,{previous:previousTurn(db,e),random:random?.(e,'wake')});
     db.prepare('INSERT INTO decisions VALUES(?,?,?,?)').run(e.room,clock(),+plan.reply,plan.reason);
-    if(readMedia&&e.media.length)await attachments(e,plan.reply);
+    if(readMedia&&e.media.length)await attachments(e,plan.reply,config);
     if(!allowedNow(e))return finish('stopped','withdrawn');
     if(!plan.reply)return finish('ignored',plan.reason);
     finish('planning',plan.reason);
@@ -225,7 +238,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
       const media=channel==='audio'?[{kind:'audio',japanese:reply.japanese}]:
         channel==='sticker'?[{kind:'image',key:reply.sticker}]:[];
       if(!retracted(db,{room:e.room,upstream:output.id})){
-        save(db,{room:e.room,upstream:output.id,at,sender:String(selfId),mine:true,kind:'message',
+        saveEntry(db,{room:e.room,upstream:output.id,at,sender:String(selfId),mine:true,kind:'message',
           body:channel==='sticker'?'':reply.text,media,replyTo:e.upstream});
       }
       if(channel==='sticker')noteSticker(db,reply.sticker,at);
@@ -240,6 +253,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
       if(busy.size>=capacity)return;
       if(!tasks.length||busy.has(room))continue;
       const first=tasks[0];
+      const delay=mergeMs??(policy(property(db,'policy')).merge?750:0);
       if(delay&&!closing&&!recovered.has(first.e)&&canMerge(first.e)){
         const remaining=delay-(performance.now()-first.received);
         if(remaining>1){
@@ -250,7 +264,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
       const batch=[tasks.shift()];
       if(delay&&!closing&&!recovered.has(first.e)&&canMerge(first.e)&&included(db,first.e)){
         while(tasks.length&&batch.length<5&&tasks[0].received-first.received<=delay&&
-          !recovered.has(tasks[0].e)&&canMerge(tasks[0].e,batch.at(-1).e)&&included(db,tasks[0].e))batch.push(tasks.shift());
+          tasks[0].e.gateEpoch===first.e.gateEpoch&&!recovered.has(tasks[0].e)&&canMerge(tasks[0].e,batch.at(-1).e)&&included(db,tasks[0].e))batch.push(tasks.shift());
       }
       const job=batch.at(-1);
       const event=batch.length>1?combine(batch.map(j=>j.e)):job.e;
@@ -304,9 +318,10 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     if(closing||!event)return Promise.resolve(done('ignored','closed'));
     if(event.kind!=='recall'&&id(event.sender)===id(selfId))return Promise.resolve(done('ignored','self'));
     if(event.kind!=='recall'&&!permitted(policy(property(db,'policy')),event.room,event.sender))return Promise.resolve(done('ignored','access'));
-    const incoming=atomic(db,()=>history(db,event,config,clock(),selfId,aliases));
+    const incoming=atomic(db,()=>history(db,event,policy(property(db,'policy')),clock(),selfId,aliases));
     if(!incoming.event)return Promise.resolve(incoming);
     const e=incoming.event;
+    if(replyGate(db,e.room).mode==='paused')return enqueue(e);
     if(checkRecovery&&e.connection?.aborted&&recoveryCandidate(e)&&!checking.has(e.room)&&
       checking.size<8&&pending+checking.size<maxQueue&&
       !suspended(db,'onebot',clock())&&!suspended(db,'gemini',clock())){

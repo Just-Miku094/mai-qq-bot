@@ -34,14 +34,14 @@ export function accessControl(verifier,clock=Date.now,devices){
   let sessions=new Map();
   const now=clock();
   const saved=devices?.read()??[];
-  for(const [id,until] of saved){
-    if(until>now&&until<=now+remember)sessions.set(id,{until,stay:true});
+  for(const [id,until,grant] of saved){
+    if(until>now&&until<=now+remember)sessions.set(id,{until,stay:true,manage:grant===1});
   }
   if(sessions.size!==saved.length)devices.write(remembered(sessions));
   const failed=new Map();
   let batch=[],active=0,generation=0;
   function remembered(map){
-    return Array.from(map,([id,s])=>s.stay?[id,s.until]:null).filter(Boolean);
+    return Array.from(map,([id,s])=>s.stay?[id,s.until,...(s.manage?[1]:[])]:null).filter(Boolean);
   }
   // No await between constructing and committing the new state. Don't issue a
   // cookie or acknowledge revocation before the private store accepts it.
@@ -61,7 +61,9 @@ export function accessControl(verifier,clock=Date.now,devices){
     if(s&&s.until>clock())return s;
   }
   return {
-    async login(address,input,stay,prior){
+    async login(address,input,stay,prior,mode='view'){
+      const original=current(prior);
+      if(mode==='unlock'&&!original)return {status:401};
       const now=clock();
       prune(now);
       const record=failed.get(address)??{until:now+5*minute,count:0};
@@ -79,18 +81,24 @@ export function accessControl(verifier,clock=Date.now,devices){
       try{
         if(!timingSafeEqual(expected,await derive(code,salt,32)))return {status:401};
       }finally{active--;}
-      if(started!==generation)return {status:401};
+      if(started!==generation||mode==='unlock'&&current(prior)!==original)return {status:401};
       failed.delete(address);
       const at=clock();
       const next=new Map([...sessions].filter(([,s])=>s.until>at));
       next.delete(cookieId(prior));
       if(next.size>=maxSessions)next.delete(next.keys().next().value);
       const token=randomBytes(32).toString('hex');
-      next.set(sessionId(token),{until:at+(stay?remember:ttl),stay});
+      if(mode==='unlock')stay=original.stay;
+      const until=mode==='unlock'?original.until:at+(stay?remember:ttl);
+      next.set(sessionId(token),{until,stay,manage:mode==='unlock'||mode==='manage'});
       commit(next);
-      return {status:204,cookie:sessionCookie(token,stay?remember/1000:null)};
+      return {status:204,cookie:sessionCookie(token,stay?Math.ceil((until-at)/1000):null)};
     },
     check(cookies){return !!current(cookies);},
+    manager(cookies){
+      return current(cookies)?.manage?sessionId('desk.'+cookieId(cookies)):null;
+    },
+    deadline(cookies){return current(cookies)?.until??0;},
     rememberedUntil(cookies){
       const s=current(cookies);
       return s?.stay?s.until:0;

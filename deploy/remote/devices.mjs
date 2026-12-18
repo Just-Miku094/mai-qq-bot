@@ -7,7 +7,7 @@ import { maxSessions } from './access.mjs';
 
 function valid(rows){
   return Array.isArray(rows)&&rows.length<=maxSessions&&rows.every(r=>
-    Array.isArray(r)&&r.length===2&&typeof r[0]==='string'&&/^[a-f0-9]{64}$/.test(r[0])&&
+    Array.isArray(r)&&(r.length===2||r.length===3&&r[2]===1)&&typeof r[0]==='string'&&/^[a-f0-9]{64}$/.test(r[0])&&
     Number.isSafeInteger(r[1])&&r[1]>0)&&new Set(rows.map(r=>r[0])).size===rows.length;
 }
 

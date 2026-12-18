@@ -513,3 +513,114 @@ test('private bridge enforces its own update limit and rejects unreadable data',
   report={...report,raw:'not allowed'};
   await assert.rejects(read(false));
 });
+
+test('previous remembered logins require individual unlock, rotate credentials and retain their exact expiry',async t=>{
+  const dir=createTemp(t);
+  const {code,verifier}=credentials;
+  let now=Date.now();
+  const store=deviceStore(dir,verifier,origin);
+  const old=accessControl(verifier,()=>now,store);
+  const phone=(await old.login('phone',code,true)).cookie.split(';')[0];
+  const computer=(await old.login('pc',code,true)).cookie.split(';')[0];
+  const deadline=old.rememberedUntil(phone);
+  now+=300000;
+  const records=[];
+  const restart=()=>serve(t,remoteHandler({origin,verifier,clock:()=>now,devices:store,desk:async v=>{
+    records.push(v);return {ok:true};
+  }}));
+  const web=await restart();
+  const request=(web,cookie,path,body)=>web(path,{method:'POST',body,headers:{...intent,cookie}});
+  const view=(server,cookie)=>request(server,cookie,'/api/manage',{op:'rooms',params:{}});
+  assert.equal((await web('/session',{headers:{cookie:phone}})).headers['x-stardust-access'],'view');
+  assert.equal((await view(web,phone)).status,403);
+  assert.equal((await view(web,computer)).status,403);
+  assert.equal((await request(web,phone,'/unlock',{code:'NOT-A-CODE'})).status,401);
+  assert.equal((await request(web,phone,'/unlock',{code,stay:true})).status,400);
+  assert.equal((await view(web,phone)).status,403);
+  const ok=await request(web,phone,'/unlock',{code});
+  assert.equal(ok.status,204);
+  assert.match(ok.headers['set-cookie'][0],/Max-Age=15551700/);
+  const fresh=ok.headers['set-cookie'][0].split(';')[0];
+  assert.notEqual(fresh,phone);
+  assert.equal((await view(web,phone)).status,401);
+  assert.equal((await view(web,fresh)).status,200);
+  assert.equal((await view(web,computer)).status,403);
+  const again=await restart();
+  assert.equal((await view(again,computer)).status,403);
+  assert.equal((await view(again,fresh)).status,200);
+  assert.equal(records[0].actor,records[1].actor);
+  assert.match(records[0].actor,/^[0-9a-f]{64}$/);
+  assert(!JSON.stringify(records).includes(fresh.slice(-50)));
+  assert.equal(+(await again('/session',{headers:{cookie:fresh}})).headers['x-stardust-until'],deadline);
+  now=deadline;
+  assert.equal((await view(again,fresh)).status,401);
+  assert.equal((await request(again,computer,'/unlock',{code})).status,401);
+});
+test('new console sign-in grants one device, old snapshot service stays isolated and input cannot inject a role',async t=>{
+  const received=[];
+  const handler=remoteHandler({origin,verifier:credentials.verifier,desk:async packet=>{
+    received.push(packet);
+    if(packet.op==='settings')throw Object.assign(new Error('internal reason'),{code:'stale'});
+    return {name:'虚构可见内容'};
+  }});
+  const web=await serve(t,handler);
+  const unprotected=await web('/');
+  assert.match(unprotected.text,/远程管理/);
+  assert(!unprotected.text.includes('inbox.js'));
+  for(const path of ['/console-control.js','/inbox.js','/collections.css'])assert.equal((await web(path)).status,404);
+  const request=(cookie,body,headers=intent,path='/api/manage')=>web(path,{body,method:'POST',headers:{...headers,cookie}});
+  const view={op:'summary',params:{}};
+  assert.equal((await request('',view)).status,401);
+  const result=await login(web);
+  const cookie=result.headers['set-cookie'][0].split(';')[0];
+  assert.equal((await web('/session',{headers:{cookie}})).headers['x-stardust-access'],'manage');
+  const shell=await web('/',{headers:{cookie}});
+  assert.match(shell.text,/data-desk="true"/);
+  for(const file of ['console-control','collections','inbox']){
+    assert(shell.text.includes('/'+file+'.js'));
+    assert.equal((await web('/'+file+'.css',{headers:{cookie}})).status,200);
+  }
+  assert.equal((await web('/api/manage',{headers:{cookie}})).status,405);
+  assert.equal((await request(cookie,view,{})).status,403);
+  assert.equal((await request(cookie,view,{...intent,origin:'https://other.invalid'})).status,403);
+  assert.equal((await request(cookie,view,{...intent,'sec-fetch-site':'cross-site'})).status,403);
+  for(const body of [{...view,actor:'other'},{...view,params:{room:{}}},{op:'send',params:{}},{op:'sql',params:{}}])
+    assert.equal((await request(cookie,body)).status,400);
+  assert.equal(received.length,0);
+  const allowed=await request(cookie,view);
+  assert.equal(allowed.status,200);
+  assert.equal(allowed.headers['cache-control'],'private, no-store');
+  assert.equal(allowed.headers.etag,undefined);
+  assert.equal(allowed.headers['content-encoding'],undefined);
+  assert.deepEqual(JSON.parse(allowed.text),{name:'虚构可见内容'});
+  const stale=await request(cookie,{op:'settings',params:{revision:1}});
+  assert.equal(stale.status,409);assert.equal(stale.text,'');
+  const off=await serve(t,remoteHandler({origin,verifier:credentials.verifier}));
+  const offCookie=(await login(off)).headers['set-cookie'][0].split(';')[0];
+  assert.equal((await off('/inbox.js',{headers:{cookie:offCookie}})).status,404);
+  assert.equal((await off('/api/manage',{headers:{...intent,cookie:offCookie},method:'POST',body:view})).status,400);
+});
+test('revoked devices cannot receive in-flight management content or keep access with a prior cookie',async t=>{
+  let release,notify;
+  const called=new Promise(resolve=>{notify=resolve;});
+  const web=await serve(t,remoteHandler({origin,verifier:credentials.verifier,desk:async()=>{
+    await new Promise(resolve=>{release=resolve;notify();});
+    return {sample:'must not leave'};
+  }}));
+  const cookie=(await login(web)).headers['set-cookie'][0].split(';')[0];
+  const req=web('/api/manage',{method:'POST',body:{op:'profile',params:{}},headers:{...intent,cookie}});
+  await called;
+  assert.equal((await web('/logout-all',{method:'POST',headers:{...intent,cookie}})).status,204);
+  release();
+  const answer=await req;assert.equal(answer.status,401);assert.equal(answer.text,'');
+});
+test('revocation racing an unlock cannot reissue access, even with the correct code',async()=>{
+  const {code,verifier}=credentials;
+  const manager=accessControl(verifier);
+  const prior=(await manager.login('old',code,true)).cookie;
+  const race=manager.login('old',code,false,prior,'unlock');
+  manager.logout(prior);
+  assert.equal((await race).status,401);
+  assert.equal(manager.check(prior),false);
+  assert.equal(manager.manager(prior),null);
+});

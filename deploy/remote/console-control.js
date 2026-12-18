@@ -1,0 +1,349 @@
+'use strict';
+(()=>{
+  const live=page=>['rooms','memory','voice','control','profile','events','stickers'].includes(page);
+  const labels={ready:'QQ 在线',degraded:'QQ 在线状态待确认',checking:'正在核对账号',connecting:'正在连接',blocked:'连接受阻',retry:'重新连接中',closed:'已断开',confirming:'正在确认连接'};
+  const operations={'profile.save':'保存角色设定','profile.restore':'恢复角色设定','pause':'调整全局回复','settings':'保存表达设置','text.send':'手动发信',
+    'note.edit':'修改记忆','note.archive':'归档记忆','note.restore':'恢复记忆','sticker.hide':'停用表情','sticker.show':'启用表情',
+    'room.seen':'标记已读','room.mode':'调整会话回复','life.pause':'调整生活模拟','receipt':'核对投递'};
+  const reasons={received:'已接收',ignored:'未回复',sent:'已发出',held:'待核对',stopped:'已停止',dispatching:'正在发送',planning:'正在拟稿',
+    saved:'已记录',joined:'合并处理',failed:'未送达',listen:'旁听',sample:'随机参与',private:'私聊',addressed:'被点名或引用',
+    'follow-up':'连续对话','mention-only':'仅在点名时参与','poke-off':'未开启戳一戳','empty-draft':'没有生成内容',silence:'没有可发内容',
+    'text-filtered':'文字未通过检查','unseen-photo':'缺少图片依据','repeated-detail':'细节重复','repeated-reply':'回复重复',
+    'invalid-draft':'拟稿格式不符','missing-translation':'缺少译文','sticker-unavailable':'表情不可用',stale:'消息已过时',recalled:'已撤回',
+    'unverified-photo':'图片未核实',disconnected:'连接已断开',paused:'回复暂停或连接待确认',limited:'触发限流',denied:'服务拒绝',
+    verification:'需核验账号',timeout:'响应超时',withdrawn:'消息或权限已变更',interrupted:'服务切换',uncertain:'未获得可靠回执',
+    reviewed:'人工核对',history:'只存历史',manual:'手动发信',backlog:'排队过多',context:'上下文不适用',unavailable:'暂时不可用',
+    ambiguous:'未收到有效回执',internal:'内部处理失败',invalid:'请求不符合要求',text:'文字',audio:'语音',sticker:'表情',ok:'已保存'};
+  function permissions({sessionSummary,manager,icon}){
+    return '<section class="section panel"><div class="heading"><h2>此设备</h2><span class="tag teal">'+
+      (manager?'已开启远程管理':'仅看统计')+'</span></div><p class="caption" data-session-summary>'+sessionSummary+'</p>'+
+      '<div class="session-actions"><button class="secondary" data-refresh-options>'+icon('refresh',16)+'更新统计快照</button>'+
+      '<button type="button" data-exit class="secondary">'+icon('logout',16)+'退出登录</button></div></section>'+
+      '<div id="deskAccess"></div><section class="panel section"><div class="heading"><h2>管理权限</h2></div>'+
+      '<ul class="bounds"><li><h3>每台设备单独确认</h3><p>管理权限跟随本次登录，到期或退出后失效。遗失手机时，请在另一台设备的退出窗口勾选「退出所有设备」。</p></li>'+
+      '<li><h3>会话与统计</h3><p>会话管理直接读取当前允许查看的消息。总览趋势来自最近更新的统计快照，可能和会话列表不同。撤回、屏蔽和排除的记录不会重新显示。</p></li>'+
+      '<li><h3>暂停与发信</h3><p>暂停期间保留来信，恢复后只处理新消息。手动发信会展示收件人和完整文字，确认后才提交。没有明确回执的消息需要人工核对。</p></li></ul></section>';
+  }
+  const errorText={400:'数据格式或范围有误，请核对输入。',403:'当前设备尚未解锁管理。',404:'这条记录已不可用。',409:'其他操作已经更新了数据。请刷新当前页后再核对。',410:'本次确认已过期，请重新核对。',423:'正在处理其他请求，请稍后再试。',429:'操作较频繁，请稍后再试。',502:'投递结果不确定，请先核对聊天记录。',503:'接收端暂时无法处理，请查看运行状态。'};
+  function mount(root,page,h){
+    const {text,toast,when,fmt,icon,openPage,manager,leave,params,verify,onState}=h;
+    const one=s=>root.querySelector(s);
+    const lifetime=new AbortController(),signal=lifetime.signal;
+    const current=()=>root.isConnected&&!signal.aborted;
+    let dispose,box,timer,revision,model,busy=false;
+    const finish=()=>{
+      lifetime.abort();clearTimeout(timer);
+      if(box?.open)box.close();
+      box?.remove();dispose?.();root.replaceChildren();
+    };
+    finish.dirty=()=>dispose?.dirty?.()||Array.from(root.querySelectorAll('.dc-editor input,.dc-editor textarea,.cl-editor textarea'))
+      .some(el=>el.type==='checkbox'?el.checked!==el.defaultChecked:el.value!==el.defaultValue);
+    listenForExit();
+    function listenForExit(){
+      window.addEventListener('beforeunload',e=>{
+        if(!finish.dirty())return;
+        e.preventDefault();e.returnValue=true;
+      },{signal});
+    }
+    const listen=(object,event,callback)=>object.addEventListener(event,callback,{signal});
+    const go=(target,name,shape='secondary',symbol='arrow')=>'<button type="button" class="'+shape+'" data-d-go="'+target+'">'+icon(symbol,16)+text(name)+'</button>';
+    const btn=(id,name,shape='primary',symbol='')=>'<button type="button" data-d-do="'+id+'" class="'+shape+'">'+(symbol?icon(symbol,17):'')+text(name)+'</button>';
+    const pane=(name,content,tools='',css='')=>'<section class="panel section dc-pane '+css+'"><div class="heading"><h2>'+text(name)+'</h2>'+tools+'</div>'+content+'</section>';
+    const note=s=>'<p class="caption dc-note">'+text(s)+'</p>';
+    const badge=(s,ok=true)=>'<span class="tag '+(ok?'teal':'gold')+'">'+text(s)+'</span>';
+    const item=(key,v)=>'<div class="dc-line"><span>'+text(key)+'</span><strong>'+text(v)+'</strong></div>';
+    const time=t=>when(t,'Asia/Shanghai',true).slice(5);
+    async function api(op,params={}){
+      if(!current()||!manager)throw Error('当前页面已关闭。');
+      const ctl=new AbortController();
+      const abort=()=>ctl.abort();
+      signal.addEventListener('abort',abort,{once:true});
+      const timeout=setTimeout(abort,op==='text.send'?31000:22000);
+      try{
+        const response=await fetch('/api/manage',{method:'POST',mode:'same-origin',cache:'no-store',redirect:'error',credentials:'same-origin',
+          headers:{'Content-Type':'application/json','X-Stardust-Intent':'console'},body:JSON.stringify({op,params}),signal:ctl.signal});
+        if(response.status===401||response.status===403){leave();throw Error('登录需要重新确认。');}
+        if(!response.ok)throw Error(errorText[response.status]||'请求未完成，请核对最新记录。');
+        const data=await response.json();
+        if(!current())throw Error('当前页面已关闭。');
+        return data;
+      }catch(e){
+        if(e.name==='AbortError'||e instanceof TypeError||e instanceof SyntaxError)
+          throw Error('未收到主机确认。请先刷新核对，请勿重复提交。');
+        throw e;
+      }finally{clearTimeout(timeout);signal.removeEventListener('abort',abort);}
+    }
+    function confirm({title,detail,action,danger}){
+      if(!current()||box?.open)return Promise.resolve(false);
+      return new Promise(resolve=>{
+        const dialog=document.createElement('dialog');
+        box=dialog;
+        dialog.className='desk-confirm';
+        dialog.setAttribute('aria-label',title);
+        dialog.innerHTML='<span class="dc-symbol '+(danger?'dc-warn':'')+'">'+icon(danger?'shield':'check',23)+'</span><h2>'+text(title)+'</h2>'+
+          '<p class="dc-detail" tabindex="0">'+text(detail)+'</p><div class="dc-actions">'+btn('cancel','取消','secondary')+
+          btn('apply',action,danger?'primary dc-red':'primary')+'</div>';
+        document.body.append(dialog);
+        dialog.querySelector('[data-d-do=cancel]').onclick=()=>dialog.close();
+        dialog.querySelector('[data-d-do=apply]').onclick=()=>dialog.close('confirmed');
+        dialog.addEventListener('close',()=>{
+          dialog.remove();if(box===dialog)box=null;
+          resolve(current()&&dialog.returnValue==='confirmed');
+        },{once:true});
+        dialog.showModal();
+        dialog.querySelector('button').focus({preventScroll:true});
+      });
+    }
+    function unlock(){
+      root.innerHTML='<section class="panel section dc-unlock"><div class="dc-symbol">'+icon('lock',23)+'</div><div><h2>解锁这台设备的远程管理</h2>'+
+        note('你的统计登录仍然有效。用原访问卡口令确认一次，就能在本次登录到期前查看聊天和管理机器人。')+
+        '<form class="dc-auth"><label for="dcPass">访问口令</label><input id="dcPass" type="password" autocomplete="current-password" placeholder="输入原来的控制台口令" maxlength="60" required>'+
+        '<button type="submit" class="primary">解锁管理</button></form><p class="dc-error" role="status"></p></div></section>';
+      const pass=one('#dcPass'),enter=one('form button'),hint=one('[role=status]');
+      listen(one('form'),'submit',async e=>{
+        e.preventDefault();
+        if(enter.disabled)return;
+        enter.disabled=true;hint.textContent='正在确认…';
+        try{
+          const res=await fetch('/unlock',{method:'POST',credentials:'same-origin',mode:'same-origin',redirect:'error',cache:'no-store',
+            headers:{'Content-Type':'application/json','X-Stardust-Intent':'console'},body:JSON.stringify({code:pass.value.trim()}),
+            signal:AbortSignal.timeout(12000)});
+          if(res.status===204){
+            if(!current())return;
+            const check=await fetch('/session',{method:'HEAD',cache:'no-store',mode:'same-origin',redirect:'error',signal:AbortSignal.timeout(8000)});
+            if(check.status===204&&check.headers.get('X-Stardust-Access')==='manage'){verify(check);return;}
+            leave();return;
+          }
+          hint.textContent=res.status===429?'尝试次数较多，请稍后再试。':'口令不正确或登录已到期。请检查访问卡。';
+        }catch{hint.textContent='连接暂时不可用，请稍后再试。';}
+        finally{pass.value='';enter.disabled=false;}
+      });
+    }
+    const warn=e=>{if(current())toast(e.message);};
+    const opts={api,icon,text,toast,when,fmt,openPage,confirm};
+    if(!manager){unlock();return finish;}
+    if(page==='rooms'){
+      dispose=window.StardustInbox(root,{...opts,room:params.room,person:params.person});
+      finish.refresh=dispose.refresh;return finish;
+    }
+    if(page==='memory'||page==='stickers'){
+      dispose=window.StardustCollections(root,opts,page,params);return finish;
+    }
+    if(page==='access'){
+      root.innerHTML=pane('管理已解锁',note('这台设备可以浏览会话、管理记忆与表情，并调整回复。请避免在共享设备展示聊天内容。'),go('control','运行控制'));
+    }
+    const statuses=d=>d.paused?'已暂停自动回复':d.usage.daily.onebot.hold?'QQ 暂受限':d.usage.daily.gemini.hold?'模型暂受限':labels[d.connection]||'等待连接';
+    const pause=d=>btn('pause',d.paused?'恢复回复':'暂停回复',d.paused?'primary':'secondary',d.paused?'arrow':'motion');
+    function strip(d){
+      const ok=d.ready&&!d.paused&&!d.usage.daily.gemini.hold;
+      return '<section class="panel dc-livebar"><div class="dc-live-title"><span class="dc-beacon '+(ok?'':'pending')+'"></span>'+
+        '<div><strong>'+text(statuses(d))+'</strong><small>实时状态 · '+text(time(d.at))+'</small></div></div>'+
+        '<div class="dc-meters">'+[['已收',d.counts.received],['发出',d.counts.sent],['待核对',d.counts.held]].map(([k,v])=>'<div><b>'+fmt(v)+'</b><span>'+k+'</span></div>').join('')+
+        '</div><div class="dc-actions">'+pause(d)+go('events','查看记录','secondary','time')+'</div></section>';
+    }
+    function homeControls(d){
+      const life=d.home;
+      if(!life)return note('尚未收到生活状态。');
+      const weather={fresh:'已更新',stale:'沿用上次天气',unknown:'等待更新',unavailable:'暂时不可用'};
+      return pane('生活模拟',item('当前状态',life.paused?'已暂停':'运行中')+item('天气',weather[life.weather]||'等待更新')+
+        item('最近记录',time(life.at))+note('暂停后保留当前生活进度，不影响 QQ 收发。生活页面下方的统计取自快照。'),
+        btn('life',life.paused?'继续模拟':'暂停模拟','secondary','cabin'));
+    }
+    function controls(d){
+      const provider=(name,service)=>{
+        const x=d.usage.daily[service];
+        const total=x.metered?'，合计 '+fmt(x.total)+' 个 token':'';
+        return '<div class="dc-service"><div><strong>'+name+'</strong><small>完成 '+fmt(x.completed)+' 次，失败 '+fmt(x.failed)+' 次'+total+'</small></div>'+
+          badge(x.hold?(x.hold.untilMs?'受限至 '+time(x.hold.untilMs):'需人工核验'):'无暂停记录',!x.hold)+'</div>';
+      };
+      return strip(d)+'<div class="dc-columns">'+pane('回复与连接',
+        item('机器人',d.name)+item('QQ 心跳',d.heartbeat?time(d.heartbeat):'等待心跳')+
+        item('正在处理',d.queue.active+' 条')+item('队列中',d.queue.waiting+' 条')+
+        item('人工发出',d.counts.manual+' 条')+item('发出语音',d.counts.voice+' 条')+
+        note('收发数从新版接手时累计。暂停后只记录来信，恢复后不补发。已经交给 QQ 的消息无法拦回。'),go('rooms','按会话管理'))+
+        pane('今天的服务调用',provider('Gemini','gemini')+provider('Fish Audio','fish')+provider('QQ 发送','onebot')+
+          note('北京时间自然日。只统计实际调用，供应商没有返回的剩余额度不做估算。')+
+          item('近一小时语音请求',d.usage.voice.attempts+' / '+d.usage.voice.ceiling),badge(d.usage.day))+'</div>'+
+        '<div class="dc-columns">'+homeControls(d)+pane('常用管理','<div class="dc-launch">'+
+          [['voice','表达与语音','mic'],['profile','角色设定','person'],['memory','记忆与关系','memory'],['stickers','表情管理','sticker']].map(x=>go(x[0],x[1],'secondary',x[2])).join('')+'</div>')+'</div>';
+    }
+    const settingFields=[['wake','普通群聊参与概率',0,100,'％'],['carry','对话延续时间',0,3600,'秒'],['cooldown','同一会话的语音冷却',90,3600,'秒'],
+      ['speechHour','每小时语音总上限',1,80,'次'],['speechRoom','单个会话每小时上限',1,24,'次']];
+    const toggles=[['speech','启用日语语音','文字优先，有合适语境才发语音。'],['merge','合并连续短消息','在短时间内连发的内容可合并回复。'],['poke','回应戳一戳','关闭后仍会接收普通消息。']];
+    function settings(d){
+      const x=d.settings;
+      const field=([key,label,lo,hi,unit])=>'<label class="dc-line"><span>'+label+'</span><div class="dc-number"><input type="number" name="'+key+'" min="'+lo+'" max="'+hi+'" required inputmode="numeric" value="'+x[key]+'"><span>'+unit+'</span></div></label>';
+      const toggle=([key,label,hint])=>'<label class="dc-line"><span><b>'+label+'</b><small>'+hint+'</small></span>'+
+        '<input type="checkbox" role="switch" name="'+key+'" '+(x[key]?'checked ':'')+(key==='speech'&&!d.hasSpeech?'disabled':'')+'></label>';
+      return '<form class="dc-editor" id="dc-settings"><div class="dc-columns">'+pane('聊天习惯',settingFields.slice(0,2).map(field).join('')+toggles.slice(1).map(toggle).join('')+
+        note('被点名、收到私聊和连续交谈时会单独判断。各会话的暂停和仅点名规则优先。'),go('rooms','会话管理'))+
+        pane('日语语音',toggle(toggles[0])+settingFields.slice(2).map(field).join('')+note('最多每小时 80 次，每会话 24 次，冷却至少 90 秒。失败请求也会占用额度。'),badge('Fish Audio'))+'</div>'+
+        '<div class="panel dc-bottom"><span>近一小时已请求 <b>'+fmt(d.usage.voice.attempts)+'</b> 次语音</span><div class="dc-actions">'+btn('reset','还原未保存的更改','secondary')+
+        '<button class="primary" type="submit">保存设置</button></div></div><p role="status" class="dc-error"></p></form>';
+    }
+    function profile(d){
+      const input=(key,title,max,rows)=>'<label class="dc-card"><span><strong>'+title+'</strong><small data-length="'+key+'">'+d[key].length+' / '+max+'</small></span>'+
+        '<textarea name="'+key+'" rows="'+rows+'" maxlength="'+max+'" spellcheck="false" autocomplete="off" '+(key==='role'?'required':'')+'>'+text(d[key])+'</textarea></label>';
+      return '<form class="dc-editor" id="dc-profile">'+pane('当前角色卡',input('role','角色设定',6000,11)+input('rules','说话习惯',4200,7)+
+        '<div class="dc-bottom"><span>修改后从新消息开始生效。请勿填写口令和密钥。</span><div class="dc-actions">'+btn('reset','撤销未保存的更改','secondary')+
+        '<button type="submit" class="primary">保存角色卡</button></div></div><p role="status" class="dc-error"></p>',
+        badge(d.updated?time(d.updated):'当前版本'))+'</form>'+
+        pane('最近的版本',d.history.map((p,i)=>'<details class="dc-old"><summary>'+text(p.updated?when(p.updated):'原始版本')+'</summary>'+
+          '<p>'+text(p.role)+'\n\n'+text(p.rules)+'</p>'+btn('restore-'+i,'恢复此版本','secondary')+'</details>').join('')||
+          note('第一次保存时会自动保留修改前的版本。最多保留六份，可随时查看和恢复。'));
+    }
+    let filter=params.room||'',kind=params.held?'held':'all';
+    function events(d){
+      const choices=new Map([...d.items,...d.log].filter(x=>x.room).map(x=>[x.room,x.name]));
+      if(filter&&!choices.has(filter))choices.set(filter,'当前会话');
+      const opt=(v,label,selected)=>'<option value="'+text(v)+'"'+(v===selected?' selected':'')+'>'+text(label)+'</option>';
+      const toolbar='<div class="dc-filters"><select aria-label="会话" id="dc-room">'+opt('','全部会话',filter)+
+        [...choices].map(([room,name])=>opt(room,name+' · '+room.split(':')[1],filter)).join('')+'</select><select id="dc-kind" aria-label="记录类型">'+
+        [['all','全部处理'],['sent','已发出'],['ignored','未回复'],['held','待核对'],['stopped','已停止'],['manual','手动发信'],['log','控制台操作']].map(([v,k])=>opt(v,k,kind)).join('')+'</select></div>';
+      const list=kind==='log'?d.log:d.items;
+      const copy=s=>Object.hasOwn(reasons,s)?reasons[s]:'其他';
+      const content=list.map((row,i)=>{
+        if(filter&&row.room!==filter||!['all','log'].includes(kind)&&(kind==='manual'?row.chosen!=='manual':row.state!==kind))return '';
+        const name=row.room?(row.name+' · '+row.room.split(':')[1]):'全局';
+        const state=kind==='log'?copy(row.status):copy(row.state);
+        const info=kind==='log'?operations[row.op]:[copy(row.reason),row.chosen&&copy(row.chosen)].filter(Boolean).filter((v,i,l)=>l.indexOf(v)===i).join(' · ');
+        return '<div class="dc-event"><time>'+text(time(row.at))+'</time><div><strong>'+text(name)+'</strong><small>'+text(info)+'</small></div>'+
+          badge(state,kind==='log'||row.state!=='held'&&row.state!=='stopped')+
+          (row.room?btn('chat-'+i,'打开','secondary','rooms'):'')+
+          (row.state==='held'?'<div class="dc-check">'+note('请在 QQ 核实结果。这里只登记核对结论，不会重新发送。')+btn('sent-'+i,'确认已送达','secondary')+
+            btn('failed-'+i,'确认未送达','secondary')+'</div>':'')+'</div>';
+      }).join('');
+      return pane('回复与操作记录',note('显示最近 120 条消息处理结果，待核对的排在前面。控制台操作保留最近 100 条，记录中不保存正文。')+toolbar+
+        '<div class="dc-list">'+(content||note('没有符合条件的记录。'))+'</div>',btn('reload','刷新','secondary','refresh'));
+    }
+    let serial=0;
+    async function redraw(){
+      if(!current()||page==='access')return;
+      const n=++serial;
+      const op=page==='events'||page==='profile'?page:'summary';
+      try{
+        const d=await api(op);
+        if(!current()||n!==serial)return;
+        revision=d.revision;model=d;
+        if(op==='summary')onState(d);
+        const view={home:strip,cabin:homeControls,events,profile,control:controls,voice:settings}[page];
+        const html=view(d);
+        if(page==='home'&&one('.dc-livebar')&&!root.contains(document.activeElement)&&one('.dc-livebar').outerHTML===html)return;
+        root.innerHTML=html;
+        const form=one('form');
+        if(form){
+          if(page==='profile')for(const key of ['role','rules']){
+            const control=form.elements.namedItem(key);
+            control.defaultValue=control.value=d[key];
+          }
+          listen(form,'submit',save);
+          const count=()=>{for(const target of root.querySelectorAll('[data-length]')){
+            const el=form.elements[target.dataset.length];
+            target.textContent=el.value.length+' / '+el.maxLength;
+          }};
+          listen(form,'input',count);
+          listen(form,'reset',()=>queueMicrotask(count));
+        }
+      }catch(e){
+        if(current()&&n===serial)root.innerHTML=pane('暂时无法读取',note(e.message),btn('reload','重试','secondary','refresh'));
+      }finally{
+        if(n===serial&&current()&&(page==='home'||page==='control')){
+          clearTimeout(timer);
+          const refresh=()=>{
+            if(!current())return;
+            if(!document.hidden&&!busy&&!document.querySelector('dialog[open]')&&!root.contains(document.activeElement))void redraw();
+            else timer=setTimeout(refresh,12000);
+          };
+          timer=setTimeout(refresh,20000);
+        }
+      }
+    }
+    async function commit(op,values,statement,success){
+      if(busy||!current())return;
+      busy=true;
+      const version=revision;
+      try{
+        if(!await confirm(statement)||!current())return;
+        root.setAttribute('aria-busy','true');
+        await api(op,{...values,revision:version});
+        if(current()){toast(success||'已保存');await redraw();}
+      }catch(e){
+        const msg=one('.dc-error');
+        if(msg)msg.textContent=e.message;
+        warn(e);
+      }finally{busy=false;root.removeAttribute('aria-busy');}
+    }
+    function save(event){
+      event.preventDefault();
+      const editor=event.target.elements;
+      const error=one('.dc-error');
+      error.textContent='';
+      if(page==='profile'){
+        const role=editor.namedItem('role').value.trim(),rules=editor.namedItem('rules').value.trim();
+        if(!role){error.textContent='请保留角色设定。';return;}
+        if(role===model.role&&rules===model.rules){toast('角色卡没有变化。');return;}
+        return commit('profile.save',{role,rules},{title:'保存角色卡？',detail:'将替换当前设定，并保留旧版本。正在拟稿的回复可能会取消。',action:'确认保存'},'角色卡已更新');
+      }
+      const changes=[],values={};
+      for(const [key,label,, ,unit] of settingFields){
+        const v=editor[key].valueAsNumber;
+        values[key]=v;
+        if(v!==model.settings[key])changes.push(label+'  '+model.settings[key]+' → '+v+' '+unit);
+      }
+      for(const [key,label] of toggles){
+        values[key]=editor[key].checked;
+        if(values[key]!==model.settings[key])changes.push(label+'  '+(values[key]?'开启':'关闭'));
+      }
+      if(values.speechRoom>values.speechHour){error.textContent='单个会话的上限不能超过每小时总上限。';return;}
+      if(!changes.length){toast('设置没有变化。');return;}
+      return commit('settings',values,{title:'保存下面的调整？',detail:changes.join('\n')+'\n\n从新消息开始生效。正在拟稿的回复可能会取消。',action:'确认保存'},'表达设置已生效');
+    }
+    function act(key){
+      if(key==='reload'&&!busy)return redraw();
+      if(key==='reset')return one('form').reset();
+      if(!model||busy)return;
+      if(key==='pause'){
+        const paused=!model.paused;
+        return commit('pause',{paused},{title:paused?'暂停所有会话的回复？':'恢复所有会话的回复？',
+          detail:paused?'继续接收消息。未提交的自动回复将被取消，无法撤回已交给 QQ 的消息。':'只响应恢复后的新消息。单独暂停的会话保持暂停，之前积压的消息不会补发。',
+          action:paused?'确认暂停':'确认恢复',danger:paused},paused?'已暂停回复':'已恢复回复');
+      }
+      if(key==='life'){
+        const paused=!model.home.paused;
+        return commit('life.pause',{paused},{title:paused?'暂停生活模拟？':'继续生活模拟？',
+          detail:'仅改变生活模拟进度，聊天和语音设置保持不变。',action:paused?'确认暂停':'继续模拟'});
+      }
+      const [op,i]=key.split('-');
+      if(op==='restore'){
+        const entry=model.history[i];
+        return commit('profile.restore',{key:entry.key},{title:'恢复这份角色卡？',detail:entry.role+'\n\n'+entry.rules,action:'确认恢复'});
+      }
+      const row=(kind==='log'?model.log:model.items)?.[Number(i)];
+      if(!row)return;
+      if(op==='chat')return openPage('rooms',{room:row.room});
+      if(op==='sent'||op==='failed'){
+        return commit('receipt',{room:row.room,key:row.key,result:op},{title:'登记为'+(op==='sent'?'已送达':'未送达')+'？',
+          detail:row.name+' · '+row.room.split(':')[1]+'\n'+when(row.at,'Asia/Shanghai',true)+'\n\n请以真实对话为准。这一操作不补发消息，登记后不能再次核对。',
+          action:'确认登记',danger:true});
+      }
+    }
+    listen(root,'click',e=>{
+      const b=e.target.closest('button');
+      if(!b||b.disabled||!current())return;
+      if(b.dataset.dGo)openPage(b.dataset.dGo);
+      else if(b.dataset.dDo)act(b.dataset.dDo);
+    });
+    listen(root,'change',e=>{
+      if(!['dc-room','dc-kind'].includes(e.target.id)||!model)return;
+      const el=e.target.id;
+      filter=one('#dc-room').value;kind=one('#dc-kind').value;
+      root.innerHTML=events(model);one('#'+el).focus({preventScroll:true});
+    });
+    if(page!=='access'){
+      root.innerHTML='<div class="panel section dc-loading" role="status">正在读取主机…</div>';
+      void redraw();
+    }
+    return finish;
+  }
+  window.StardustControl=Object.freeze({live,permissions,mount});
+})();

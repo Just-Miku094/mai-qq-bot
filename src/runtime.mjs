@@ -99,7 +99,7 @@ export function createRuntime({db,selfId,secret,eventSocket,services,assistant,f
     onRecall:mediaBridge?ref=>mediaBridge.recall(ref):undefined});
   const startup=recover(db,clock());
   inUse.add(db);
-  let dispatching=false,stopping=null;
+  let dispatching=false,stopping=null,manual=false;
   const whileOpen=fn=>(actor,request={})=>{
     check(!engine.status().closing,'Runtime closing');
     return fn(db,{...request,actor,now:clock()});
@@ -152,12 +152,31 @@ export function createRuntime({db,selfId,secret,eventSocket,services,assistant,f
     stream?.close();
     stopping=(async()=>{
       if(inbound?.listening)await new Promise(resolve=>inbound.close(resolve));
-      while(engine.status().active||engine.status().waiting||dispatching)await new Promise(resolve=>setTimeout(resolve,15));
+      while(engine.status().active||engine.status().waiting||dispatching||manual)await new Promise(resolve=>setTimeout(resolve,15));
       inUse.delete(db);
     })();
     return stopping;
   }
   return Object.freeze({
+    async sendConfirmed({room,text,authorize}){
+      const ok=()=>stream?.ready()&&!engine.status().closing&&!dispatching&&!quiet({kind:'delivery',room})&&
+        !suspended(db,'onebot',clock())&&authorize();
+      if(typeof authorize!=='function'||manual||!ok())return null;
+      const connection=stream.signal();
+      manual=true;
+      try{
+        // A failed identity check cannot have delivered a message. Keep
+        // uncertain receipts reserved for an actual delivery attempt.
+        let status;
+        try{status=await oneBotIdentity(onebot,fetchImpl,selfId)(connection);}
+        catch(e){
+          if(['verification','denied','limited'].includes(e?.code))throw e;
+          return null;
+        }
+        if(status?.online!==true||status.good!==true||connection?.aborted||!ok())return null;
+        return await ports.send({room,text,connection});
+      }finally{manual=false;}
+    },
     startup,reminder,tick,close,social,cancel:ref=>cancelReminder(db,ref),status:engine.status,
     usage:room=>usageOverview(db,{room,now:clock()}),
     outreach:(room,optedIn=false)=>outreachStatus(db,{room,now:clock(),optedIn,

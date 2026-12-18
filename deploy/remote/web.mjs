@@ -2,32 +2,48 @@ import { accessControl } from './access.mjs';
 import { previewFiles } from '../../preview/catalog.mjs';
 import { securityHeaders, staticFile, encodingFor } from '../../preview/http.mjs';
 import { decodeReport } from '../../preview/shape.mjs';
+import { validAction, writes, requestBytes, responseBytes } from './desk-socket.mjs';
 
 const json='application/json; charset=utf-8';
 const loginFiles={'login.html':'text/html; charset=utf-8','login.js':'text/javascript; charset=utf-8','login.css':'text/css; charset=utf-8'};
 const publicPaths=new Set(['/login.js','/login.css']);
 const isDocument=path=>path==='/'||path==='/index.html';
 
-function assets(canPublish){
+function assets(canPublish,manage){
   const files=new Map();
+  const styles=['console-control','inbox','collections'];
+  const modules=styles.map(name=>'<link rel="stylesheet" href="/'+name+'.css">').join('')+
+    styles.map(name=>'<script src="/'+name+'.js" defer></script>').join('');
+  if(manage)for(const name of styles){
+    for(const suffix of ['css','js']){
+      const file=name+'.'+suffix;
+      files.set('/'+file,staticFile(new URL(file,import.meta.url),suffix==='css'?loginFiles['login.css']:loginFiles['login.js']));
+    }
+  }
   for(const [name,type] of Object.entries(previewFiles)){
     files.set('/'+name,staticFile(name,type,raw=>{
       if(name!=='index.html')return raw;
-      const html=raw.toString('utf8').replace('<html lang="zh-CN">','<html lang="zh-CN" data-remote="true" data-publish="'+canPublish+'">');
+      const html=raw.toString('utf8').replace('<html lang="zh-CN">','<html lang="zh-CN" data-remote="true" data-publish="'+canPublish+'"'+(manage?' data-desk="true"':'')+'>')
+        .replace('<script src="./console.js"',(manage?modules:'')+'<script src="./console.js"');
       if(!html.includes('data-remote="true"'))throw new Error('Missing remote layout');
       return Buffer.from(html);
     }));
   }
+  const login=(raw,resume=false)=>{
+    const flags=(resume?' data-resume="true"':'')+(manage?' data-desk="true"':'');
+    let html=raw.toString('utf8').replace('<html lang="zh-CN">','<html lang="zh-CN"'+flags+'>');
+    if(manage)html=html.replace('只读预览','远程管理').replace('输入访问卡上的口令，查看匿名统计。','用访问卡口令管理会话和回复设置。请在自己的设备上登录。');
+    return Buffer.from(html);
+  };
   for(const [name,type] of Object.entries(loginFiles))
-    files.set('/'+name,staticFile(new URL(name,import.meta.url),type));
-  files.set('resume',staticFile(new URL('login.html',import.meta.url),loginFiles['login.html'],
-    raw=>Buffer.from(raw.toString('utf8').replace('<html lang="zh-CN">','<html lang="zh-CN" data-resume="true">'))));
+    files.set('/'+name,staticFile(new URL(name,import.meta.url),type,name==='login.html'?login:undefined));
+  files.set('resume',staticFile(new URL('login.html',import.meta.url),loginFiles['login.html'],raw=>login(raw,true)));
   return files;
 }
 
-async function input(req){
+async function input(req,limit=256){
   const length=Number(req.headers['content-length']);
-  if(!Number.isSafeInteger(length)||length<2||length>256||req.headers['content-type']!=='application/json')
+  if(!Number.isSafeInteger(length)||length<2||length>limit||req.headers['content-type']!=='application/json')
     throw new Error('Invalid request');
   let body=Buffer.alloc(0);
   for await(const chunk of req){
@@ -36,15 +52,25 @@ async function input(req){
   }
   if(body.length!==length)throw new Error('Short body');
   const payload=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(body));
-  if(!payload||Object.keys(payload).sort().join(',')!=='code,stay')throw new Error('Invalid keys');
+  if(!payload||typeof payload!=='object'||Array.isArray(payload))throw new Error('Invalid input');
   return payload;
 }
 
-export function remoteHandler({origin,verifier,devices,snapshot,clock=Date.now,canPublish=false,connection,replyState}){
+export function remoteHandler({origin,verifier,devices,snapshot,clock=Date.now,canPublish=false,connection,replyState,desk}){
   const url=new URL(origin);
   if(url.protocol!=='https:'||url.origin!==origin)throw new Error('An exact HTTPS origin is required');
   const auth=accessControl(verifier,clock,devices);
-  const files=assets(canPublish===true);
+  const enabled=typeof desk==='function';
+  const files=assets(canPublish===true,enabled);
+  let deskActive=0;
+  const windows=new Map();
+  function rate(actor,write){
+    const now=clock();
+    for(const [k,w] of windows)if(w.until<=now)windows.delete(k);
+    if(!windows.has(actor))windows.set(actor,{until:now+60000,views:0,edits:0});
+    const w=windows.get(actor);
+    return deskActive>=8||(write?++w.edits>30:++w.views>140);
+  }
   let pending,latest,opensAt=0;
   // All devices share the same publisher. A read can show its remaining
   // wait without starting or extending it. The bridge guards restarts.
@@ -78,11 +104,15 @@ export function remoteHandler({origin,verifier,devices,snapshot,clock=Date.now,c
       const post=method==='POST';
       if(!post&&!['GET','HEAD'].includes(method))return send(405);
       if(post&&(h.origin!==origin||h['x-stardust-intent']!=='console'))return send(403);
-      if((!post||path!=='/session')&&Number(h['content-length']||0)!==0)return send(400);
-      if(post&&path==='/session'){
+      const unlock=enabled&&path==='/unlock',manage=enabled&&path==='/api/manage';
+      if((!post||path!=='/session'&&!unlock&&!manage)&&Number(h['content-length']||0)!==0)return send(400);
+      if(post&&(path==='/session'||unlock)){
+        if(unlock&&!auth.check(h.cookie))return send(401);
         let params;
         try{params=await input(req);}catch{return send(400);}
-        const result=await auth.login(req.socket.remoteAddress,params.code,params.stay,h.cookie);
+        if(Object.keys(params).sort().join(',')!==(unlock?'code':'code,stay'))return send(400);
+        const result=await auth.login(req.socket.remoteAddress,params.code,unlock?false:params.stay,h.cookie,
+          unlock?'unlock':enabled?'manage':'view');
         return send(result.status,undefined,undefined,result.cookie?{'Set-Cookie':result.cookie}:
           result.seconds?{'Retry-After':result.seconds}:{});
       }
@@ -93,7 +123,31 @@ export function remoteHandler({origin,verifier,devices,snapshot,clock=Date.now,c
         return send(204,undefined,undefined,{'Set-Cookie':cookie});
       }
       const active=auth.check(h.cookie);
-      if(path==='/session'&&!post)return send(active?204:401);
+      if(path==='/session'&&!post)return send(active?204:401,undefined,undefined,enabled&&active?
+        {'X-Stardust-Access':auth.manager(h.cookie)?'manage':'view','X-Stardust-Until':auth.deadline(h.cookie)}:{});
+      if(manage){
+        if(!post)return send(405);
+        if(!active)return send(401);
+        const actor=auth.manager(h.cookie);
+        if(!actor)return send(403);
+        let packet;
+        try{packet=await input(req,requestBytes);}catch{return send(400);}
+        if(!validAction(packet))return send(400);
+        if(actor!==auth.manager(h.cookie))return send(401);
+        if(rate(actor,writes.includes(packet.op)))return send(429);
+        deskActive++;
+        res.setTimeout(29000);
+        try{
+          const value=await desk({...packet,actor});
+          if(auth.manager(h.cookie)!==actor)return send(401);
+          const payload=Buffer.from(JSON.stringify(value));
+          if(payload.length>responseBytes(packet.op))return send(503);
+          return send(200,payload,json);
+        }catch(e){
+          const status={stale:409,invalid:400,busy:423,offline:503,limited:429,expired:410,uncertain:502,missing:404};
+          return send(Object.hasOwn(status,e?.code)?status[e.code]:503);
+        }finally{deskActive--;}
+      }
       const update=path==='/api/snapshot';
       if(path==='/api/overview'||update){
         if(post!==update)return send(405);
@@ -133,6 +187,10 @@ export function remoteHandler({origin,verifier,devices,snapshot,clock=Date.now,c
           }
           extra['X-Stardust-Link']=['connected','disconnected'].includes(state)?state:'unknown';
           if(!auth.check(h.cookie))return send(401);
+        }
+        if(enabled){
+          extra['X-Stardust-Access']=auth.manager(h.cookie)?'manage':'view';
+          extra['X-Stardust-Until']=auth.deadline(h.cookie);
         }
         extra['X-Stardust-Remembered-Until']=auth.rememberedUntil(h.cookie);
         if(canPublish===true)extra['X-Stardust-Wait']=remaining();

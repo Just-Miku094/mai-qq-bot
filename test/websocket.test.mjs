@@ -8,6 +8,7 @@ import { MAX_WEBHOOK_BYTES,createPorts } from '../src/ports/index.mjs';
 import { eventFrames,controlFrame } from '../src/ports/ws-frames.mjs';
 import { forwardEvents } from '../src/ports/ws-events.mjs';
 import { createRuntime,bindAccount } from '../src/runtime.mjs';
+import { createDesk } from '../src/control/desk.mjs';
 import { open,setProperty,size } from '../src/storage.mjs';
 import { policy } from '../src/policy.mjs';
 import { canMerge } from '../src/sequence.mjs';
@@ -297,7 +298,7 @@ async function demo(t,options={}){
     }
     assert.ok(url===baseUrl+'/send_group_msg'||url===baseUrl+'/send_private_msg');
     calls.send++;
-    if(options.send)return options.send();
+    if(options.send)return options.send(request,url);
     return response({status:'ok',retcode:0,data:{message_id:700+calls.send}});
   };
   const args={db,selfId:account,fetchImpl,clock:()=>time,enableReminders:true,enableSocial:!!options.social,receivePictures:!!options.pictures,
@@ -311,6 +312,58 @@ async function demo(t,options={}){
   t.after(async()=>{await runtime.close();db.close();});
   return {args,server,db,runtime,calls,advance:delta=>{time+=delta;}};
 }
+
+test('operator delivery checks the live account again and uses a single plain text segment',async t=>{
+  const packets=[];
+  let available=true;
+  const {args,runtime,calls,db}=await demo(t,{
+    login:()=>{if(!available)throw new Error('offline');return response(login());},
+    send:(request,url)=>{
+      packets.push({path:new URL(url).pathname,body:JSON.parse(request.body)});
+      return response({status:'ok',retcode:0,data:{message_id:190}});
+    }
+  });
+  await runtime.connect();
+  db.exec("INSERT INTO rooms VALUES('group:11','group')");
+  db.prepare("INSERT INTO entries VALUES('group:11',1,'11',?,'101',0,'message','在吗','[]',NULL,0,0)").run(start-1);
+  const action=createDesk(db,{selfId:account,rt:runtime,clock:args.clock,canSend:true});
+  const call=(op,params={})=>action({actor:'a'.repeat(64),op,params});
+  const preview=()=>call('text.preview',{room:'group:11',text:'下午好'});
+  const ticket=await preview();
+  assert.equal(calls.send,0);
+  assert.equal((await call('text.send',{ticket:ticket.ticket})).state,'sent');
+  assert.deepEqual(packets,[{path:'/send_group_msg',body:{group_id:11,message:[{type:'text',data:{text:'下午好'}}]}}]);
+  assert.equal((await call('thread',{room:'group:11'})).messages.at(-1).decision.chosen,'manual');
+  assert.equal(calls.login,2);
+  const second=await demo(t);
+  assert.equal(await second.runtime.sendConfirmed({room:'group:11',text:'未连接',authorize:()=>true}),null);
+  available=false;
+  assert.equal(await runtime.sendConfirmed({room:'group:11',text:'无法复核',authorize:()=>true}),null);
+  assert.equal(calls.send,1);
+  assert.equal(calls.generation,0);
+});
+
+test('operator confirmation becomes invalid if a pause and resume happen during identity verification',async t=>{
+  let unblock,reads=0;
+  const {args,runtime,calls,db}=await demo(t,{login:async()=>{
+    if(++reads>1)await new Promise(r=>{unblock=r;});
+    return response(login());
+  }});
+  await runtime.connect();
+  db.exec("INSERT INTO rooms VALUES('private:101','private')");
+  db.prepare("INSERT INTO entries VALUES('private:101',1,'13',?,'101',0,'message','在吗','[]',NULL,0,0)").run(start-1);
+  const action=createDesk(db,{selfId:account,rt:runtime,clock:args.clock,canSend:true});
+  const call=(op,params={})=>action({actor:'b'.repeat(64),op,params});
+  const {ticket}=await call('text.preview',{room:'private:101',text:'下午好'});
+  const sending=call('text.send',{ticket});
+  await eventually(()=>!!unblock);
+  await call('pause',{paused:true,revision:0});
+  await call('pause',{paused:false,revision:1});
+  unblock();
+  assert.equal((await sending).state,'stopped');
+  assert.equal(calls.send,0);
+  assert.equal((await call('summary')).counts.held,0);
+});
 
 test('a personal agent has one task at a time, no key fallback and no send after disconnect',async t=>{
   let waiting,signal,task;

@@ -209,7 +209,7 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
       if(!ready() && data.post_type==='request')return;
       try{
         const result=admitEvent(data,{engine,selfId:me,clock,onFriend,onFailure:failed},
-          {connection:controller?.signal??cancelled,checkRecovery:healthGap?checkRecovery:undefined});
+          {connection:controller?.signal??cancelled,checkRecovery:healthGap?checkRecovery:undefined,identity:true});
         if(result===204&&ready()&&sameTime(data.time,clock()))history?.observe();
         void Promise.resolve(result).then(code=>{if(code!==204)failed();},failed);
       }catch{failed();return false;}

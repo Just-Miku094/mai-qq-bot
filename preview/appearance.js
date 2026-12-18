@@ -325,7 +325,7 @@
   stillOS.addEventListener('change',()=>{window.StardustPour?.cancel();queueMicrotask(controls);});
   // Reuse the existing preference switch in each console.
   new MutationObserver(controls).observe(motionButton,{attributes:true,attributeFilter:['aria-checked','disabled']});
-  const short={home:'总览',rooms:'会话',memory:'记忆',voice:'表达',cabin:'生活',migration:'迁移',access:'说明',
+  const short={home:'总览',rooms:'会话',memory:'记忆',voice:'表达',cabin:'生活',migration:'迁移',access:root.dataset.desk==='true'?'权限':'说明',
     settings:'设置',notes:'记忆',inbox:'待办',stickers:'表情',usage:'用量',audit:'记录'};
   function labelLinks(){
     for(const b of get('links').querySelectorAll('button[data-page]')){
