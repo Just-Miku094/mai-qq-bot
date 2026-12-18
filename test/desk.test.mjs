@@ -426,6 +426,74 @@ test('contact lookup uses only local identity and two read routes, filtering nam
 });
 const rosterQuery=(patch={})=>({room,q:'',kind:'all',page:1,...patch});
 const directoryOf=roster=>Object.assign(async()=>({groups:new Map(),friends:new Map()}),{roster});
+test('connection summaries expose a bounded list of observations without peer data or transport errors',async t=>{
+  const w=fixture(t),now=w.clock(),mark=now-6000;
+  w.rt.connection=()=>({state:'degraded',reason:'private-failure',heartbeat:now-3000,
+    link:{code:'unstable',since:now-3000,lastGood:mark,changes:[{code:'unstable',at:now-3000,who:'private-name'},
+      {code:'ready',at:mark},{code:'private-failure',at:now},{code:'offline',at:now+1},null]}});
+  const before=size(w.db,'SELECT total_changes()');
+  const s=await w.call('summary');
+  assert.deepEqual(s.link.changes,[{code:'unstable',at:now-3000},{code:'ready',at:mark}]);
+  assert.equal(s.link.lastGood,mark);assert.equal(s.ready,false);
+  for(const v of [s,await w.call('rooms'),await w.call('voice.status',{room}),await w.call('room.status',{room})]){
+    assert.equal(v.link.code,'unstable');
+    assert.doesNotMatch(JSON.stringify(v),/private-name|private-failure/);
+    if(v!==s)assert(!('changes' in v.link));
+  }
+  w.rt.connection=()=>({state:'degraded',link:{code:'ready'}});
+  const unknown=await w.call('room.status',{room});
+  assert.equal(unknown.link.code,'degraded');assert.equal(unknown.ready,false);
+  w.rt.connection=()=>({state:'private-failure',heartbeat:'untrusted'});
+  assert.equal((await w.call('summary')).connection,'idle');
+  assert.equal((await w.call('summary')).heartbeat,0);
+  assert.equal(size(w.db,'SELECT total_changes()'),before);
+  assert.deepEqual(w.sent,[]);assert.deepEqual(w.generated,[]);
+});
+test('room status never loads a roster, never extends its lifetime and respects holds, reconnects and scope',async t=>{
+  let hits=0,signal=new AbortController();
+  const w=fixture(t,{directory:directoryOf(async()=>{hits++;return [{person:'104',role:'admin'}];})});
+  w.rt.connectionSignal=()=>signal.signal;
+  const read=(r=room)=>w.call('room.status',{room:r});
+  assert(validAction({op:'room.status',params:{room}}));
+  for(const r of ['group:12','private:109','group:011',null])await assert.rejects(read(r));
+  await assert.rejects(w.call('room.status',{room,snapshot:1}));
+  assert(!('roster' in await read(peer)));
+  assert.equal((await read()).roster,'available');
+  assert.equal((await w.call('members',{room})).status.snapshot,0);
+  assert.equal(hits,0);
+  const first=await w.call('roster',rosterQuery());
+  assert.equal((await read()).snapshot,first.at);
+  signal.abort();
+  assert.equal((await read()).roster,'waiting');assert.equal((await read()).snapshot,0);
+  signal=new AbortController();
+  assert.equal((await read()).snapshot,0);
+  const next=await w.call('roster',rosterQuery());
+  w.advance(179999);assert.equal((await read()).snapshot,next.at);
+  w.advance(1);assert.equal((await read()).snapshot,0);
+  w.db.prepare("INSERT INTO holds VALUES('onebot','limited',?,?)").run(w.clock(),w.clock()+3000);
+  assert.equal((await read()).roster,'waiting');assert.equal((await read()).link.hold,true);
+  assert.equal((await read()).ready,false);
+  w.advance(3000);assert.equal((await read()).roster,'available');
+  w.offline();assert.equal((await w.call('members',{room})).status.roster,'waiting');
+  setProperty(w.db,'policy',{...property(w.db,'policy'),groupDeny:['11']});
+  await assert.rejects(read());assert.equal(hits,2);
+  w.lock();await assert.rejects(read(peer),{code:'offline'});
+});
+test('room status represents pending reads and failed lookup cooldown without exposing or retrying the lookup',async t=>{
+  let release,hits=0;
+  const w=fixture(t,{directory:directoryOf(()=>{hits++;return new Promise((_,reject)=>{release=reject;});})});
+  const read=()=>w.call('room.status',{room});
+  const work=w.call('roster',rosterQuery());
+  assert.equal((await read()).roster,'reading');
+  release(new Error('private-error'));await assert.rejects(work,{code:'offline'});
+  const after=await read();
+  assert.equal(after.roster,'cooldown');assert.equal(after.retryAt,w.clock()+60000);
+  assert.doesNotMatch(JSON.stringify(after),/private-error|group:11/);
+  w.advance(59999);assert.equal((await read()).roster,'cooldown');
+  w.advance(1);assert.equal((await read()).roster,'available');assert.equal(hits,1);
+  const isolated=fixture(t);
+  assert.equal((await isolated.call('room.status',{room})).roster,'unsupported');
+});
 const accountRow={group_id:11,user_id:102,nickname:'测试助手',role:'member'};
 const commonRow={group_id:11,user_id:103,card:'小舟',nickname:'水草',role:'admin'};
 function protocol(rows,{swap=false,good=true}={}){

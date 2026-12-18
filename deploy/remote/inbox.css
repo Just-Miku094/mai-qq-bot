@@ -269,6 +269,11 @@
 .desk-inbox .ib-roster button>span:nth-child(3){text-align:right;font-size:12.5px;color:var(--blue)}
 .desk-inbox .ib-roster-tabs{margin:0 0 14px}
 .desk-inbox .ib-roster-tabs button{min-height:39px;opacity:1}
+.desk-inbox .ib-roster-tabs button:disabled:not([aria-pressed=true]){cursor:default;opacity:.62}
+.desk-inbox .ib-member-state:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin:0 0 13px;padding:11px 14px;border-radius:16px;border:1px solid var(--stroke);background:color-mix(in srgb,var(--base) 8%,var(--pane))}
+.desk-inbox .ib-member-state>span{flex:1 1 180px;font-size:13px;line-height:1.7;color:var(--sub);text-wrap:pretty}
+.desk-inbox .ib-member-state strong{display:block;color:var(--ink)}
+.desk-inbox .ib-member-state button{display:inline-flex;align-items:center;gap:5px;min-height:38px;font-size:13px;font-weight:620;color:var(--blue);padding:0 3px}
 .desk-inbox .ib-roster button{white-space:normal;text-align:left}
 .desk-inbox .ib-roster button:disabled{cursor:default;opacity:1}
 .desk-inbox .ib-roster button>span:nth-child(2){overflow-wrap:anywhere}

@@ -40,13 +40,24 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
   let timer,live,controller,initial,verification,closed=false;
   let cancelRecovery=null;
   const ready=()=>state==='ready'&&!!controller&&!controller.signal.aborted;
-  const status=()=>({state,reason,attempts,heartbeat});
-  function transition(next,why=null){
+  // Session-only observations. Never treat an earlier heartbeat as permission
+  // to send, and never retain transport payloads or an account identifier.
+  const changes=[];
+  let code='idle',since=0,lastGood=0;
+  const status=()=>({state,reason,attempts,heartbeat,link:{code,since,lastGood,changes:changes.map(x=>({...x}))}});
+  function transition(next,why=null,observed=next){
     if(next!=='ready'){
       controller?.abort();
       controller=null;
     }else if(!controller)controller=new AbortController();
     state=next;reason=why;
+    const at=clock();
+    if(observed!==code){
+      code=observed;since=at;
+      changes.unshift({code,at});
+      if(changes.length>6)changes.pop();
+    }
+    if(next==='ready')lastGood=at;
   }
   function settle(error){
     if(!initial)return;
@@ -163,7 +174,7 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
           if(initialHealth.online && initialHealth.good!==false)transition('ready');
           else {
             healthGap=initialIdle;
-            transition('degraded','status');
+            transition('degraded','status',initialHealth.online?'unstable':'offline');
           }
         }else if(data.meta_event_type==='heartbeat'){
           if(!Number.isSafeInteger(data.interval)||data.interval<100||data.interval>600_000||
@@ -175,7 +186,7 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
             if(!data.status.online||data.status.good===false){
               cancelRecovery();
               if(!data.status.online)wasReady=initialIdle=false;
-              transition('degraded','heartbeat');
+              transition('degraded','heartbeat',!data.status.online||code==='offline'?'offline':'unstable');
               try{history?.observe(false,false);}catch{lost('storage');return false;}
             }
             return;
@@ -186,7 +197,7 @@ export function forwardEvents({config,verifyIdentity,engine,selfId,clock=Date.no
           // Some bridges start with online=true, good=false after a quiet
           // interval. Only a new identity + healthy status may lift this gate.
           healthGap=(wasReady||initialIdle)&&data.status.online&&data.status.good===false;
-          if(!data.status.online || data.status.good===false)transition('degraded','heartbeat');
+          if(!data.status.online || data.status.good===false)transition('degraded','heartbeat',data.status.online?'unstable':'offline');
           else transition('ready');
         }else return;
         if(ready())wasReady=true;

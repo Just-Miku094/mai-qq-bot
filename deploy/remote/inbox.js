@@ -2,7 +2,7 @@
 
 // Conversation content stays in memory. History only records the page and navigation depth.
 window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPage,confirm,room:initialRoom,person:initialPerson,
-  around:initialSeq,explainTrace=()=>[],voicePanel}){
+  around:initialSeq,explainTrace=()=>[],voicePanel,linkTitle=()=> '等待 QQ 确认连接'}){
   const $=s=>root.querySelector(s);
   const $$=s=>Array.from(root.querySelectorAll(s));
   const envelope=new AbortController();
@@ -89,7 +89,7 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
   const drafts=new Map(),pending=new Map();
   let filter={},around=null,messages=[],before=null,more=false,headSeq=0,headCount=0,unseenTail=false;
   let detailRun=0,sheetRun=0,roomsTask,reading=false,writing=false,init=true,unavailable=false;
-  let lastList='',selectedMember='',timer,pinned=true,refreshed=0,disposeRoster;
+  let lastList='',selectedMember='',timer,pinned=true,refreshed=0,disposeRoster,watchMembers;
   const activeRoom=()=>state?.rooms.find(r=>r.room===current);
   const selected=room=>live()&&current===room;
   const filtered=()=>Object.keys(filter).length>0;
@@ -157,7 +157,7 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     announce.classList.toggle('ib-off',unavailable);
     const ok=state?.ready&&!state?.paused&&!unavailable;
     announce.innerHTML='<i class="'+(ok?'ib-on':'')+'"></i>'+
-      (unavailable?'连接中断，稍后重新读取':state?.paused?'全局已暂停回复':state?.ready?'接收正常':'等待连接确认')+
+      escape(unavailable?'主机连接中断':state?.paused?'全局已暂停回复':state?.ready?'接收正常':linkTitle(state?.link))+
       (state?'<span>更新于 '+time(state.at)+'</span>':'');
   }
   function renderHeader(){
@@ -188,13 +188,13 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     const boundary=$('.ib-post');
     const paused=r.held||pending.has(r.room);
     const msg=paused?'发送结果待核对，请先查看 QQ 记录，避免重复发送。':
-      unavailable?'连接中断，已暂停手动发送':state.paused?'全局回复已暂停':r.mode==='paused'?'本会话已暂停回复':
-      !state.send?'未开放手动发送':!state.ready?'正在等待 QQ 确认连接，暂不能发送':'';
+      unavailable?'未连上主机，暂不能发送':state.paused?'全局回复已暂停':r.mode==='paused'?'本会话已暂停回复':
+      !state.send?'未开放手动发送':!state.ready?linkTitle(state.link)+'，暂不能发送':'';
     boundary.hidden=!msg;
     if(msg){
       const next=r.held?'receipts':paused?'confirm-check':unavailable||!state.ready?'refresh':state.paused?'control':'mode';
       const action=r.held?'查看回执':paused?'已核对':unavailable||!state.ready?'刷新':state.paused?'运行控制':'会话设置';
-      boundary.innerHTML=svg('info',16)+'<span>'+msg+'</span>'+
+      boundary.innerHTML=svg('info',16)+'<span>'+escape(msg)+'</span>'+
         (paused||unavailable||!state.ready||state.paused||r.mode==='paused'?'<button type="button" data-ib="'+next+'">'+action+'</button>':'');
     }
     composer.hidden=!gateOpen(r);
@@ -363,6 +363,7 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
   }
   function closeSheet(){
     ++sheetRun;
+    watchMembers=null;
     disposeRoster?.();disposeRoster=null;
     if(sheet.open)sheet.close();
     sheet.replaceChildren();
@@ -493,12 +494,14 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     if(!live()||document.hidden)return;
     timer=setTimeout(async()=>{
       if(available()&&!writing&&!reading)await readRooms();
+      else if(!document.hidden&&sheet.open&&watchMembers&&!root.closest('[inert]'))await watchMembers();
       schedule();
     },20000);
   }
   function visible(){
     clearTimeout(timer);
     if(available()&&!writing&&!reading&&Date.now()-refreshed>=12000)void readRooms();
+    else if(!document.hidden&&sheet.open&&watchMembers&&!root.closest('[inert]'))void watchMembers();
     schedule();
   }
 
@@ -625,6 +628,60 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
   const rosterTabs=active=>'<div class="ib-tabs ib-roster-tabs" role="group" aria-label="群成员范围">'+
     [['members','历史发言人'],['roster','当前成员']].map(([key,title])=>'<button type="button" data-ib="'+key+
       '" aria-pressed="'+(key===active)+'" '+(key===active?'disabled':'')+'>'+title+'</button>').join('')+'</div>';
+  // The device may have returned from sleep or lost its network since the
+  // conversation was opened. Only a local status read can lift this notice.
+  function memberNotice(info){
+    const box=$('.ib-member-state'),tab=$('.ib-roster-tabs [data-ib=roster]');
+    if(!box||!tab)return;
+    const ok=info?.ready&&info.roster==='available';
+    tab.disabled=!ok;
+    const title=!info?'未能读取主机状态':!info.ready?linkTitle(info.link):
+      info.roster==='waiting'?'等待新连接':
+      info.roster==='cooldown'?'暂时无法核对名册':info.roster==='reading'?'名册正在读取':
+      info.roster==='unsupported'?'此连接未提供名册':'等待核对当前成员';
+    const detail=info?.roster==='cooldown'&&info.retryAt>info.at?
+      '北京时间 '+time(info.retryAt)+':'+digits(date(info.retryAt).getUTCSeconds())+' 后可重试。历史记录仍可查。':
+      info?.roster==='unsupported'?'当前仅提供历史发言人。':
+      '可继续查看历史发言人。恢复后请点「当前成员」。';
+    box.hidden=!!ok;
+    const html=ok?'':'<span><strong>'+escape(title)+'</strong>'+escape(detail)+'</span>'+
+      '<button type="button" data-ib="member-status">'+svg('refresh',16)+'刷新状态</button>';
+    const key=title+detail+ok;
+    if(box.dataset.notice!==key){
+      const active=box.contains(document.activeElement);
+      box.dataset.notice=key;box.innerHTML=html;
+      if(active)focus(ok?tab:box.querySelector('button'));
+    }
+  }
+  function updateMemberLink(info){
+    if(!state||!info)return;
+    // The status projection doesn't grant send permission. Re-read all
+    // conversation gates after recovery before showing a composer again.
+    if(!info.ready){
+      state={...state,ready:false,link:info.link};
+      syncLabel();renderHeader();
+    }else if(!state.ready||unavailable)void readRooms();
+  }
+  function watchRoom(room,id,apply){
+    let pending;
+    const active=()=>selected(room)&&sheetRun===id&&sheet.open&&!document.hidden;
+    watchMembers=()=>{
+      if(pending||!active())return pending;
+      const button=$('[data-ib=member-status]');
+      if(button)button.disabled=true;
+      pending=api('room.status',{room}).then(info=>{
+        if(!active())return;
+        updateMemberLink(info);
+        apply(info);
+      },error=>{
+        if(!active())return;
+        if([400,401,403,404].includes(error.status)){leaveThread();void readRooms();return;}
+        unavailable=true;syncLabel();renderHeader();
+        apply(null);
+      }).finally(()=>{pending=null;if(button)button.disabled=false;});
+      return pending;
+    };
+  }
   const ranks={owner:'群主',admin:'管理员',member:'群成员',unknown:'未提供'};
   function memberRow(p){
     const role=get({owner:'群主',admin:'管理员'},p.role,'');
@@ -665,9 +722,15 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     }
     function expire(reason='名册已过期，请重新读取。'){
       if(!current())return;
-      clear();resume=null;snapshot=0;until=0;input.value='';
+      clear();watchMembers=null;resume=null;snapshot=0;until=0;input.value='';
       area.innerHTML=fail(reason,'roster');
     }
+    watchRoom(room,id,info=>{
+      if(!current()||resume)return;
+      if(!info)return expire('未连上主机，已隐藏名册。请重新读取。');
+      if(!info.ready||info.roster==='cooldown'||info.roster==='unsupported')return void people('members');
+      if(snapshot&&info.snapshot!==snapshot)return expire('名册已更新或过期，请重新读取。');
+    });
     function conceal(){
       if(!current()||resume)return;
       resume={person:origin?.dataset.ibId,top:origin?priorTop:scroll.scrollTop,q:input.value};
@@ -745,7 +808,14 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
       }catch(e){
         if(!current()||run!==n)return;
         if(e.status===410)return expire();
-        expire(e.status===503?'暂时无法核对当前成员，请稍后重试。仍可查看历史发言人。':errorText(e));
+        if(e.status===503){
+          clear();area.innerHTML=loading('正在核对名册状态');
+          const retry=run;
+          await watchMembers?.();
+          if(!current()||run!==retry)return;
+          return expire('暂时无法核对当前成员，请稍后重试。仍可查看历史发言人。');
+        }
+        expire(errorText(e));
       }
     }
     const search=()=>{
@@ -776,18 +846,24 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     const listView=action==='members';
     const title=listView?r.type==='group'?'群成员':'私聊联系人':'查找聊天记录';
     const id=showSheet(title,loading('正在读取发言人'));
-    let entries=[],problem='';
+    let entries=[],problem='',status;
     try{
       const data=await api('members',{room});
       entries=Array.isArray(data)?data:data.members;
+      status=data.status;
     }catch(e){problem=errorText(e);}
     if(!selected(room)||id!==sheetRun||!sheet.open)return;
     const container=$('.ib-scroller');
     if(listView){
       const tabs=r.type==='group'?rosterTabs('members'):'';
-      if(problem){container.innerHTML=tabs+fail(problem,'members');return;}
-      container.innerHTML=tabs+searchField('who','搜索昵称或号码')+
+      if(problem){container.innerHTML=fail(problem,'members');return;}
+      container.innerHTML=tabs+(tabs?'<div class="ib-member-state" role="status" hidden></div>':'')+searchField('who','搜索昵称或号码')+
         '<p class="ib-note">'+(tabs?'历史发言人可能已离群。':'')+'点选后查看该联系人的可见消息。</p><div class="ib-roster"></div>';
+      if(tabs){
+        updateMemberLink(status);
+        memberNotice(status);
+        watchRoom(room,id,memberNotice);
+      }
       const field=$('.ib-who');
       function show(){
         const q=field.value.trim().toLocaleLowerCase();
@@ -930,6 +1006,7 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
       case 'back':back();break;
       case 'dismiss':closeSheet();break;
       case 'members':case 'find':void people(action);break;
+      case 'member-status':void watchMembers?.();break;
       case 'roster':currentRoster();break;
       case 'details':details();break;
       case 'info':messageInfo(seq);break;
@@ -965,7 +1042,7 @@ window.StardustInbox = function inbox(root,{api,icon,text,toast,when,fmt,openPag
     }
   },{signal});
   quick.addEventListener('input',()=>list(true),{signal});
-  sheet.addEventListener('close',()=>{if(!sheet.open){++sheetRun;disposeRoster?.();disposeRoster=null;sheet.replaceChildren();}},{signal});
+  sheet.addEventListener('close',()=>{if(!sheet.open){++sheetRun;watchMembers=null;disposeRoster?.();disposeRoster=null;sheet.replaceChildren();}},{signal});
   editor.addEventListener('input',()=>{
     const wasAtEnd=nearEnd();
     if(current){if(editor.value)drafts.set(current,editor.value);else drafts.delete(current);}

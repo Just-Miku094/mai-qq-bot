@@ -15,6 +15,17 @@ const requireOk=(v,code='invalid')=>{if(!v)fail(code);};
 const fields=(o,list='')=>requireOk(o&&Object.keys(o).sort().join(' ')===list);
 const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 const value=x=>typeof x==='boolean';
+const links=new Set(['idle','checking','connecting','confirming','ready','degraded','offline','unstable','retry','blocked','closed','listening']);
+function describeLink(status,now,hold,history=false){
+  const state=links.has(status.state)?status.state:'idle';
+  const link=status.link;
+  const code=state==='degraded'&&['offline','unstable'].includes(link?.code)?link.code:state;
+  const stamp=t=>integer(t,1,now)?t:0;
+  const result={code,hold,heartbeat:stamp(status.heartbeat),since:stamp(link?.since),lastGood:stamp(link?.lastGood)};
+  if(history)result.changes=(Array.isArray(link?.changes)?link.changes:[]).slice(0,6)
+    .filter(item=>links.has(item?.code)&&stamp(item.at)).map(({code,at})=>({code,at}));
+  return result;
+}
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const modes=new Set(['auto','mention','paused']);
 const readCollections=new Set(['people','notes','versions','stickers','sticker']);
@@ -111,6 +122,25 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
   // message, permission or memory for a newly seen member.
   const rosters=new Map();
   let loading=0;
+  // This check uses live permission and an existing cache only. It never
+  // creates a roster, prolongs a snapshot or invokes a protocol endpoint.
+  function roomStatus(room){
+    requireOk(inbox.has(room));
+    const at=clock(),link=describeLink(rt.connection(),at,!!suspended(db,'onebot',at));
+    const connection=rt.connectionSignal?.();
+    const result={at,link,ready:link.code==='ready'&&!link.hold&&!connection?.aborted};
+    if(scope(room)?.kind!=='group')return result;
+    const slot=rosters.get(room);
+    let roster='available',retryAt=0,snapshot=0;
+    if(!result.ready)roster='waiting';
+    else if(typeof directory?.roster!=='function')roster='unsupported';
+    else if(slot&&slot.connection===connection&&at>=slot.start&&at<slot.until){
+      if(slot.pending)roster='reading';
+      else if(slot.rows)snapshot=slot.at;
+      else{roster='cooldown';retryAt=slot.until;}
+    }
+    return {...result,roster,retryAt,snapshot};
+  }
   async function roster(params){
     const cached=Object.hasOwn(params,'snapshot');
     fields(params,cached?'kind page q room snapshot':'kind page q room');
@@ -164,7 +194,8 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
       "count(*) FILTER(WHERE chosen='audio' AND state='sent') voice FROM ledger").get();
     const usage=usageOverview(db,{now:at});
     const home=homeValue(db);
-    return {at,ready:ready(),paused:globalGate(db).paused,connection:state.state,heartbeat:state.heartbeat??0,
+    const link=describeLink(state,at,!!suspended(db,'onebot',at),true);
+    return {at,ready:ready(),paused:globalGate(db).paused,connection:links.has(state.state)?state.state:'idle',heartbeat:link.heartbeat,link,
       queue:{active:stats.active,waiting:stats.waiting},name:p.name,counts,settings:editable(p),hasSpeech,
       usage,home:home?{paused:home.paused===true,activity:home.activity,at:home.at,
         energy:home.energy,mood:home.mood,weather:home.weather?.status??'unknown'}:null};
@@ -188,7 +219,12 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
   function read(op,params){
     if(readCollections.has(op))return collections.read(op,params);
     if(op==='thread')return inbox.thread(params);
-    if(op==='members'){fields(params,'room');return {members:inbox.members(params.room)};}
+    if(op==='members'||op==='room.status'){
+      fields(params,'room');
+      const status=roomStatus(params.room);
+      if(op==='room.status')return status;
+      return {members:inbox.members(params.room),status};
+    }
     if(op==='voice.status'){
       fields(params,'room');
       const {room}=params;
@@ -198,7 +234,7 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
       const reason=gate.global?'global':gate.mode==='paused'?'room':gate.textOnly?'room-text':
         !p.speech?'off':!hasSpeech?'unavailable':!ready()?'connection':
         suspended(db,'gemini',at)?'gemini':window.restriction;
-      return {at,window,reason,cooldown:p.cooldown};
+      return {at,window,reason,cooldown:p.cooldown,link:describeLink(rt.connection(),at,!!suspended(db,'onebot',at))};
     }
     fields(params);
     if(op==='rooms'){
@@ -208,7 +244,8 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
         const {wake,textOnly}=roomGate(db,r.room);
         Object.assign(r,{wake,textOnly,held:held.has(r.room)});
       }
-      return {...data,paused:globalGate(db).paused,ready:ready(),send:canSend,wake:p.wake,speech:p.speech&&hasSpeech};
+      return {...data,paused:globalGate(db).paused,ready:ready(),send:canSend,wake:p.wake,speech:p.speech&&hasSpeech,
+        link:describeLink(rt.connection(),data.at,!!suspended(db,'onebot',data.at))};
     }
     if(op==='summary')return summary();
     if(op==='events')return events();

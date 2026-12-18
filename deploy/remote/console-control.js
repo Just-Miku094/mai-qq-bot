@@ -1,7 +1,9 @@
 'use strict';
 (()=>{
   const live=page=>['rooms','memory','voice','control','profile','events','stickers'].includes(page);
-  const labels={ready:'QQ 在线',degraded:'QQ 在线状态待确认',checking:'正在核对账号',connecting:'正在连接',blocked:'连接受阻',retry:'重新连接中',closed:'已断开',confirming:'正在确认连接'};
+  const labels={ready:'QQ 在线',degraded:'QQ 状态待确认',unstable:'QQ 在线，健康待确认',offline:'QQ 已离线',checking:'正在核对账号',
+    connecting:'正在连接',blocked:'连接受阻',retry:'重新连接中',closed:'连接已断开',confirming:'正在确认连接',idle:'等待连接',listening:'等待事件'};
+  const linkTitle=link=>link?.hold?'QQ 服务受限':Object.hasOwn(labels,link?.code)?labels[link.code]:'等待确认 QQ 连接';
   const operations={'profile.save':'保存角色设定','profile.restore':'恢复角色设定','pause':'调整全局回复','settings':'保存表达设置','text.send':'手动发信',
     'note.edit':'修改记忆','note.archive':'归档记忆','note.restore':'恢复记忆','sticker.hide':'停用表情','sticker.show':'启用表情',
     'room.seen':'标记已读','room.mode':'调整会话回复','room.settings':'调整本会话表达','life.pause':'调整生活模拟','receipt':'核对投递'};
@@ -136,7 +138,7 @@
     const warn=e=>{if(current())toast(e.message);};
     function voicePanel(data,scope=''){
       const w=data.window,reason=data.reason;
-      const descriptions={global:'全局回复已暂停',room:'本会话回复已暂停',connection:'等待 QQ 恢复连接',
+      const descriptions={global:'全局回复已暂停',room:'本会话回复已暂停',connection:linkTitle(data.link),
         gemini:'模型服务暂停',hourly:w.roomFull&&w.globalFull?'本会话和全局均已达上限':w.roomFull?'本会话已达上限':'全局已达上限',
         paused:w.until?'语音服务暂时受限':'语音服务需要人工核验',serial:'正在合成或等待请求间隔'};
       const label=reason?(descriptions[reason]||voice[reason]||'暂不可用'):'可按语境使用';
@@ -149,7 +151,7 @@
         '<p>'+text(wait)+'统计至 '+text(time(data.at))+'。'+(scope&&w.unknown?'含 '+fmt(w.unknown)+' 次来源不明的历史用量。':'')+
         '计入预留和失败次数，显示本机限制。不会自动补发。</p></div>';
     }
-    const opts={api,icon,text,toast,when,fmt,openPage,confirm,voicePanel};
+    const opts={api,icon,text,toast,when,fmt,openPage,confirm,voicePanel,linkTitle};
     if(!manager){unlock();return finish;}
     if(page==='rooms'){
       dispose=window.StardustInbox(root,{...opts,room:params.room,person:params.person,around:params.around,explainTrace});
@@ -161,7 +163,28 @@
     if(page==='access'){
       root.innerHTML=pane('管理已解锁',note('这台设备可以浏览会话、管理记忆与表情，并调整回复。请避免在共享设备展示聊天内容。'),go('control','运行控制'));
     }
-    const statuses=d=>d.paused?'已暂停自动回复':d.usage.daily.onebot.hold?'QQ 暂受限':d.usage.daily.gemini.hold?'模型暂受限':labels[d.connection]||'等待连接';
+    const statuses=d=>d.paused?'已暂停回复':d.usage.daily.onebot.hold?'QQ 服务受限':
+      d.ready&&d.usage.daily.gemini.hold?'模型暂受限':linkTitle(d.link||{code:d.connection});
+    function connectionCard(d){
+      const link=d.link||{code:d.connection};
+      const stamp=ms=>ms?time(ms):'暂无记录';
+      const history=(link.changes||[]).slice(0,4);
+      const detail=link.hold?'请查看下方的服务记录。解除限制前不能发信或查询当前成员。':
+        !d.ready?'仍可查看聊天记录和历史发言人。当前成员和发信暂不可用，恢复后不补发。':
+        d.paused?'全局回复已暂停。可查看历史和当前成员，恢复前不会发送消息。':
+        d.usage.daily.gemini.hold?'模型服务暂停，新的自动回复会受影响。':
+          '可查看群成员。收发仍按全局和各会话设置执行。';
+      const title=d.paused||link.hold||d.ready&&d.usage.daily.gemini.hold?
+        linkTitle({...link,hold:false}):d.ready?'连接详情':'当前影响';
+      return '<section class="panel dc-link" aria-label="QQ 连接状态"><div class="dc-link-main">'+
+        '<div class="dc-link-head"><h2>'+text(title)+'</h2>'+btn('reload','刷新状态','secondary','refresh')+'</div>'+
+        '<p>'+text(detail)+'</p><div class="dc-link-time"><span>最近心跳 <b>'+text(stamp(d.heartbeat))+'</b></span>'+
+        '<span>上次正常 <b>'+text(stamp(link.lastGood))+'</b></span></div></div>'+
+        '<div class="dc-link-history"><h3>最近连接变化</h3>'+
+        (history.length?'<ol>'+history.map(entry=>'<li class="'+(entry.code==='ready'?'is-ready':'')+'"><span>'+text(linkTitle(entry))+
+          '</span><time>'+text(time(entry.at))+'</time></li>').join('')+'</ol>':'<small>接收端还没有记录到变化</small>')+
+        '<small>仅本次启动以来 · 北京时间</small></div></section>';
+    }
     const pause=d=>btn('pause',d.paused?'恢复回复':'暂停回复',d.paused?'primary':'secondary',d.paused?'arrow':'motion');
     function strip(d){
       const ok=d.ready&&!d.paused&&!d.usage.daily.gemini.hold;
@@ -185,8 +208,8 @@
         return '<div class="dc-service"><div><strong>'+name+'</strong><small>完成 '+fmt(x.completed)+' 次，失败 '+fmt(x.failed)+' 次'+total+'</small></div>'+
           badge(x.hold?(x.hold.untilMs?'受限至 '+time(x.hold.untilMs):'需人工核验'):'无暂停记录',!x.hold)+'</div>';
       };
-      return strip(d)+'<div class="dc-columns">'+pane('回复与连接',
-        item('机器人',d.name)+item('QQ 心跳',d.heartbeat?time(d.heartbeat):'等待心跳')+
+      return strip(d)+connectionCard(d)+'<div class="dc-columns">'+pane('回复与队列',
+        item('机器人',d.name)+item('全局回复',d.paused?'已暂停':'已开启')+
         item('正在处理',d.queue.active+' 条')+item('队列中',d.queue.waiting+' 条')+
         item('人工发出',d.counts.manual+' 条')+item('发出语音',d.counts.voice+' 条')+
         note('收发数从新版接手时累计。暂停后只记录来信，恢复后不补发。已经交给 QQ 的消息无法拦回。'),go('rooms','按会话管理'))+
@@ -209,7 +232,7 @@
         pane('日语语音',toggle(toggles[0])+settingFields.slice(2).map(field).join('')+note('每小时全局最多 80 次，单个会话最多 24 次，冷却至少 90 秒。'),badge('Fish Audio'))+'</div>'+
         '<div class="panel dc-bottom"><span>保存后从新消息开始生效</span><div class="dc-actions">'+btn('reset','还原未保存的更改','secondary')+
         '<button class="primary" type="submit">保存设置</button></div></div><p role="status" class="dc-error"></p></form>'+
-        pane('语音使用情况',voicePanel({at:d.at,window:d.usage.voice,
+        pane('语音使用情况',voicePanel({at:d.at,window:d.usage.voice,link:d.link,
           reason:d.paused?'global':!x.speech?'off':!d.hasSpeech?'unavailable':!d.ready?'connection':d.usage.daily.gemini.hold?'gemini':d.usage.voice.restriction})+
           note('只统计已生效的设置。单个会话还受独立开关和冷却限制。可在会话回复模式中查看。'),
           btn('speech-log','语音记录','secondary','time'));

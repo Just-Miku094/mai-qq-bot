@@ -227,6 +227,41 @@ test('no implicit trust before lifecycle, wrong-account handshake and foreign ev
   assert.equal(stream.status().reason,'identity');
   assert.equal(accepted.length,0);
 });
+test('only accepted changes appear in the bounded connection history, with no stale permission',async t=>{
+  let stamp=start;
+  const server=await peer(t);
+  const {stream}=makeStream(t,server,{clock:()=>stamp,verifyIdentity:async()=>({online:true,good:false})});
+  await stream.start();
+  const link=()=>stream.status().link;
+  assert.equal(link().code,'unstable');assert.equal(link().lastGood,0);
+  const send=async(offset,good,online,code)=>{
+    stamp=start+offset*1000;
+    server.write({...beat(good,online),time:stamp/1000});
+    await eventually(()=>link().code===code&&stream.status().heartbeat===stamp);
+    assert.equal(stream.ready(),code==='ready');
+  };
+  await send(1,true,true,'ready');
+  const old=stream.signal();
+  await send(2,true,true,'ready');
+  assert.equal(link().since,start+1000);assert.equal(link().lastGood,start+2000);
+  await send(3,false,true,'unstable');
+  assert.ok(old.aborted);assert.equal(stream.signal(),undefined);
+  await send(4,false,false,'offline');
+  server.write({...beat(true,true),time:start/1000+4},{...beat(false,true),time:start/1000+4});
+  await send(5,false,false,'offline');
+  assert.equal(link().since,start+4000);
+  assert.equal(link().lastGood,start+2000);
+  await send(6,true,true,'ready');
+  await send(7,false,true,'unstable');
+  await send(8,true,true,'ready');
+  assert.notEqual(stream.signal(),old);
+  const list=link().changes;
+  assert.deepEqual(list.map(x=>x.code),['ready','unstable','ready','offline','unstable','ready']);
+  assert(list.every(x=>Object.keys(x).sort().join(' ')==='at code'));
+  list[0].code='blocked';list.length=0;
+  assert.equal(link().changes[0].code,'ready');assert.equal(link().changes.length,6);
+  stream.close();assert.equal(link().code,'closed');assert.equal(stream.ready(),false);
+});
 test('an unhealthy heartbeat withdraws the session, preserves recalls and never reactivates queued work',async t=>{
   const server=await peer(t,{head:[beat(false)],extra:'X-Self-ID: 102\r\n'});
   const {stream,accepted}=makeStream(t,server);

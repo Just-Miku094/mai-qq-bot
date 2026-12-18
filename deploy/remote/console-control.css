@@ -35,6 +35,27 @@ html[data-desk] #page:not([data-current=home]) #deskView{min-width:0}
 .dc-pane small,.dc-livebar small{display:block;margin-top:3px}
 .dc-livebar .dc-beacon{width:12px;height:12px;border-radius:50%;background:#179d79;box-shadow:0 0 0 6px #1eab7d19,inset 0 1px 2px #fff7;margin:5px;flex:none}
 .dc-livebar .dc-beacon.pending{background:#cb8633;box-shadow:0 0 0 6px #e39b441f;min-height:0;padding:0}
+.dc-link{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(235px,1fr);gap:clamp(14px,2.4vw,32px);padding:clamp(15px,2.25vw,29px);align-items:center}
+.dc-link-head,.dc-link-time,.dc-link-history li{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.dc-link-head{justify-content:space-between}
+.dc-link h2,.dc-link h3{font-weight:650;line-height:1.5;font-size:17px;margin:0}
+.dc-link-head button{min-height:40px}
+.dc-link-main p{color:var(--sub);font-size:14px;line-height:1.75;margin:9px 0 14px;text-wrap:pretty}
+.dc-link-time{gap:6px 18px}
+.dc-link-time span,.dc-link-history small,.dc-link-history time{color:var(--muted);font-size:12px;line-height:1.7}
+.dc-link-time b{font-weight:560;color:var(--sub);white-space:nowrap}
+.dc-link-history{border-inline-start:1px solid var(--stroke);padding-inline-start:clamp(14px,2.4vw,32px)}
+.dc-link h3{font-size:14px}
+.dc-link-history small{display:block}
+.dc-link-history ol{padding:0;margin:7px 0;list-style:none}
+.dc-link-history li{font-size:13px;line-height:1.55;color:var(--sub);padding:4px 0;gap:2px 8px}
+.dc-link-history li:before{content:"";height:7px;width:7px;border-radius:50%;background:#cc8837}
+.dc-link-history .is-ready:before{background:#179d79}
+.dc-link-history time{margin-inline-start:auto;font-variant-numeric:tabular-nums}
+@media(max-width:900px){
+  .dc-link{grid-template-columns:minmax(0,1fr)}
+  .dc-link-history{padding:14px 0 0;border-inline-start:0;border-top:1px solid var(--stroke)}
+}
 .dc-pane .dc-note,.dc-unlock .dc-note{line-height:1.8;color:var(--muted);font-size:13px;margin:12px 0 2px}
 .dc-line,.dc-service{padding:14px 0;justify-content:space-between;line-height:1.6;min-height:52px}
 .dc-line:not(:last-child),.dc-service:not(:last-child){border-bottom:1px solid var(--stroke)}

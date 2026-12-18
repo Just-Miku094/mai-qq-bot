@@ -654,13 +654,13 @@
     const qq=link==='connected'?'QQ 已连接':link==='disconnected'?'QQ 未连接':'QQ 状态未知';
     const states={'legacy-paused':qq+' · 回复已暂停','legacy-open':qq+' · 旧版已启用',
       paused:'新版已暂停',checking:'新版正在连接',active:'QQ 已连接 · 新版运行中',
-      degraded:'QQ 状态不稳 · 暂停回复',limited:'服务受限 · 暂停回复',blocked:'新版连接受阻',stale:'新版状态待核实'};
+      degraded:'QQ 状态不稳 · 暂停回复',unstable:'QQ 在线 · 健康待确认',offline:'QQ 已离线',limited:'服务受限 · 暂停回复',blocked:'新版连接受阻',stale:'新版状态待核实'};
     const label=stale?'连接待检查':Object.hasOwn(states,replies)?states[replies]:qq;
     const stamp=when(at).slice(pulse.freshness(at,Date.now()).current?-5:5);
     const caption=label+' · '+stamp;
     if(el.dataset.label===caption)return;
     el.dataset.label=caption;
-    el.classList.toggle('uncertain',stale||link!=='connected'||replies==='legacy-paused');
+    el.classList.toggle('uncertain',stale||link!=='connected'||['legacy-paused','limited','paused'].includes(replies));
     el.innerHTML='<i aria-hidden="true"></i>'+text(caption)+icon('refresh',13);
     el.title='北京时间 '+when(at)+' 检查 OneBot 连接。点此重新检查并读取已有快照';
     el.setAttribute('aria-label',label+'，'+el.title);
@@ -979,8 +979,11 @@
       const root=$('#deskView')||$('#deskHome')||$('#deskAccess');
       if(root)disposeDesk=desk.mount(root,site,{text,toast,when,icon,fmt,openPage:openDesk,manager,leave,params,
         verify:verifyDesk,onState:next=>{
-          linkState={at:Date.now(),link:next.ready?'connected':'unknown',
-            replies:next.paused?'paused':next.ready?'active':next.connection==='degraded'?'degraded':'checking'};
+          const signal=next.link?.code;
+          linkState={at:Date.now(),link:next.ready?'connected':signal==='offline'?'disconnected':'unknown',
+            replies:next.paused?'paused':next.link?.hold?'limited':
+              next.ready?(next.usage?.daily?.gemini?.hold?'limited':'active'):
+              ['unstable','offline','blocked','degraded'].includes(signal)?signal:next.connection==='degraded'?'degraded':'checking'};
           paintLink();
         }});
     }else body.innerHTML=views[site]();
