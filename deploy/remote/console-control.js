@@ -181,10 +181,11 @@
       const title=d.paused||link.hold||d.ready&&d.usage.daily.gemini.hold?
         linkTitle({...link,hold:false}):d.ready?'连接详情':'当前影响';
       return '<section class="panel dc-link" aria-label="QQ 连接状态"><div class="dc-link-main">'+
-        '<div class="dc-link-head"><h2>'+text(title)+'</h2>'+btn('reload','刷新状态','secondary','refresh')+'</div>'+
+        window.StardustLetter.trail()+
+        '<div class="dc-link-head"><h2>'+window.StardustLetter.symbol('route')+text(title)+'</h2>'+btn('reload','刷新状态','secondary','refresh')+'</div>'+
         '<p>'+text(detail)+'</p><div class="dc-link-time"><span>最近心跳 <b>'+text(stamp(d.heartbeat))+'</b></span>'+
         '<span>上次正常 <b>'+text(stamp(link.lastGood))+'</b></span></div></div>'+
-        '<div class="dc-link-history"><h3>最近连接变化</h3>'+
+        '<div class="dc-link-history"><h3>'+window.StardustLetter.symbol('stamp')+'最近连接变化</h3>'+
         (history.length?'<ol>'+history.map(entry=>'<li class="'+(entry.code==='ready'?'is-ready':'')+'"><span>'+text(linkTitle(entry))+
           '</span><time>'+text(time(entry.at))+'</time></li>').join('')+'</ol>':'<small>接收端还没有记录到变化</small>')+
         '<small>仅本次启动以来 · 北京时间</small></div></section>';

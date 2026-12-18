@@ -566,8 +566,10 @@ test('new console sign-in grants one device, old snapshot service stays isolated
   const web=await serve(t,handler);
   const unprotected=await web('/');
   assert.match(unprotected.text,/远程管理/);
+  assert.match(unprotected.text,/<div class="mail" aria-hidden="true">/);
+  assert.doesNotMatch(unprotected.text,/letter\.(?:js|css)/);
   assert(!unprotected.text.includes('inbox.js'));
-  for(const path of ['/console-control.js','/inbox.js','/collections.css'])assert.equal((await web(path)).status,404);
+  for(const path of ['/letter.css','/letter.js','/console-control.js','/inbox.js','/collections.css'])assert.equal((await web(path)).status,404);
   const request=(cookie,body,headers=intent,path='/api/manage')=>web(path,{body,method:'POST',headers:{...headers,cookie}});
   const view={op:'summary',params:{}};
   assert.equal((await request('',view)).status,401);
@@ -576,6 +578,10 @@ test('new console sign-in grants one device, old snapshot service stays isolated
   assert.equal((await web('/session',{headers:{cookie}})).headers['x-stardust-access'],'manage');
   const shell=await web('/',{headers:{cookie}});
   assert.match(shell.text,/data-desk="true"/);
+  for(const asset of ['letter.css','letter.js']){
+    assert(shell.text.includes('./'+asset));
+    assert.equal((await web('/'+asset,{headers:{cookie}})).status,200);
+  }
   for(const file of ['console-control','collections','inbox']){
     assert(shell.text.includes('/'+file+'.js'));
     assert.equal((await web('/'+file+'.css',{headers:{cookie}})).status,200);

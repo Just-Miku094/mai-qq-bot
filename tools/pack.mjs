@@ -20,8 +20,8 @@ export function renderOffline(bytes) {
   const page=asset('index.html')
     .replace('<meta charset="utf-8">',m=>m+'\n  <meta http-equiv="Content-Security-Policy" content="'+csp+'">')
     .replace('<link rel="stylesheet" href="./theme.css">',()=>'<style>'+css+'</style>')
-    .replace(/<link rel="stylesheet" href="\.\/(?:glass|palette)\.css">/g,'')
-    .replace(/<script src="\.\/(console|scene|pour|appearance|pulse)\.js" defer><\/script>/g,'')
+    .replace(/<link rel="stylesheet" href="\.\/(?:glass|palette|letter)\.css">/g,'')
+    .replace(/<script src="\.\/(console|scene|pour|letter|appearance|pulse)\.js" defer><\/script>/g,'')
     .replace('</body>',()=>'<script>'+js+'</script>\n</body>');
   if(!page.includes(csp)||!page.includes(js)||!page.includes(css)||/<script[^>]*\bsrc=|<link[^>]*\brel="stylesheet"|url\(["']?\.\/art\//i.test(page))
     throw new Error('Unexpected preview template');

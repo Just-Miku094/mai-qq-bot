@@ -116,7 +116,7 @@ async function launch(t){
 }
 test('lab grants local assets only and no access to runtime, original data or preview routes',async t=>{
   const {send,key,auth}=await launch(t);
-  for(const path of ['/','/desk.css','/theme.css','/scene.js','/desk.js','/index.html','/glass.css','/palette.css','/appearance.js','/pour.js']){
+  for(const path of ['/','/desk.css','/theme.css','/scene.js','/desk.js','/index.html','/glass.css','/palette.css','/letter.css','/letter.js','/appearance.js','/pour.js']){
     const res=await send('GET',path);
     assert.equal(res.code,200);assert.ok(res.text.length>500);
     assert.equal(res.headers['x-frame-options'],'DENY');

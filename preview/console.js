@@ -113,7 +113,7 @@
     const start=page?'<button type="button" data-page="'+page+'"':'<div';
     const display=typeof value==='string'?value:fmt(value);
     return start+' class="stat panel '+color+'"><span class="stat-top"><span class="flair">'+icon(key,18)+'</span>'+label+
-      (page?icon('up',16):'')+'</span><strong style="--digits:'+display.length+'">'+text(display)+'</strong><span class="stat-caption">'+detail+'</span>'+
+      (page?window.StardustLetter.icon('arrow',16):'')+'</span><strong style="--digits:'+display.length+'">'+text(display)+'</strong><span class="stat-caption">'+detail+'</span>'+
       (chart||'')+(page?'</button>':'</div>');
   }).join('')+'</div>';
   const split = (a,b,style='') => '<div class="split '+style+'">'+a+b+'</div>';
@@ -126,12 +126,15 @@
   }).join('')+'</div>';
 
   function buildNav(){
-    const link = key=>'<button type="button" data-page="'+key+'">'+icon(pages[key][1])+'<span>'+pages[key][0]+'</span></button>';
+    const symbol=key=>window.StardustLetter.icon(key)||icon(pages[key][1]);
+    const link = key=>'<button type="button" data-page="'+key+'">'+symbol(key)+'<span>'+pages[key][0]+'</span></button>';
     $('#links').innerHTML='<div class="group-label">工作台</div>'+pageNames.slice(0,5).map(link).join('')+
       '<div class="group-label">管理</div>'+pageNames.slice(5).map(link).join('');
-    tabbar.innerHTML=pageNames.slice(0,4).map((k,i)=>'<button type="button" data-page="'+k+'">'+icon(pages[k][1])+'<span>'+['总览','会话','记忆','表达'][i]+'</span></button>').join('')+
+    tabbar.innerHTML=pageNames.slice(0,4).map((k,i)=>'<button type="button" data-page="'+k+'">'+symbol(k)+'<span>'+['总览','会话','记忆','表达'][i]+'</span></button>').join('')+
       '<button type="button" aria-label="更多页面" aria-controls="rail" aria-expanded="false" id="more">'+icon('more')+'<span>更多</span></button>';
-    for(const [id,name] of Object.entries({dismissNav:'close',menu:'menu',refresh:'refresh',finder:'search'})) $('#'+id).innerHTML=icon(name);
+    for(const [id,name] of Object.entries({dismissNav:'close',menu:'menu',refresh:'refresh',finder:'search'})){
+      $('#'+id).innerHTML=window.StardustLetter.icon(name)||icon(name);
+    }
     $('#mode').innerHTML=icon('lock',14)+(desk?'远程控制台':'只读预览');
     if(desk)$('.id-card small').textContent='远程控制台';
     if(remote){
@@ -238,7 +241,13 @@
     $('#foot').innerHTML='<span>'+icon('lock',14)+'<span>'+(data.demo?'示例数据 · ':'')+(desk?'统计':'只读')+'快照 · '+text(at)+'（北京）</span></span>'+btn('迁移核对','migration','foot-link');
   }
   function activePage(){
-    $('#pageTitle').textContent=pages[site][0];
+    const title=$('#pageTitle');
+    title.textContent=pages[site][0];
+    if(site==='events'){
+      const tail=title.firstChild.splitText(3);
+      const phrase=document.createElement('span');
+      phrase.className='title-phrase';phrase.textContent=tail.data;tail.replaceWith(phrase);
+    }
     document.title=pages[site][0]+' · 星尘 QQ Bot';
     if(desk){
       const live=desk.live(site);
@@ -302,7 +311,7 @@
       show();
       if(regular()&&direction&&body.animate){
         for(const anim of body.getAnimations())anim.cancel();
-        const topLevel=[...body.children].filter(el=>el.getBoundingClientRect().top<innerHeight);
+        const topLevel=[...body.children].filter(el=>el.getClientRects().length&&el.getBoundingClientRect().top<innerHeight);
         topLevel.forEach((item,i)=>item.animate([
           {opacity:.42,transform:'translate('+direction*(11+i*2)+'px, 6px) scale(.992)'},
           {opacity:1,transform:'none'}],
@@ -687,17 +696,17 @@
       ? c? (c.paused?'小屋已暂停':'活动记录 · '+(Object.hasOwn(labels,c.activity)?labels[c.activity]:'日常活动'))+'<br>'+text(when(c.at,'Asia/Tokyo'))+'（日本时间）':'快照中没有小屋活动数据'
       : summary();
     const toggle=tabs('海景配色',[['morning','晴空'],['evening','暮色'],['night','星夜']].map(([k,t])=>pill(t,k===mood,'data-light="'+k+'"')));
-    const sync=desk?'<button class="primary" type="button" data-page="control">'+icon('motion',17)+'运行控制</button>':
-      remote?'<button class="primary" type="button" data-refresh-options>'+icon('refresh',17)+'更新快照</button>':'';
+    const sync=desk?'<button class="primary" type="button" data-page="control">'+window.StardustLetter.icon('control',17)+'运行控制</button>':
+      remote?'<button class="primary" type="button" data-refresh-options>'+window.StardustLetter.icon('refresh',17)+'更新快照</button>':'';
     return '<section class="hero'+(cabin?' cabin-view '+mood:' portal-hero')+'">'+html+'<div class="hero-copy">'+
       '<span class="eyebrow"><span></span>'+(cabin?'ENOSHIMA · JAPAN':
         '<b class="hero-brand">STARDUST / QQ BOT</b><time class="hero-stamp" datetime="'+new Date(data.at).toISOString()+
         '" title="北京时间">'+(desk?'统计快照':staticMode?'离线快照':'只读快照')+' · '+text(captured().replace(/^\d{4}\./,''))+
         (remote?' <span data-age></span>':'')+'</time>')+'</span>'+
       '<h2>'+(cabin?'江之岛，神奈川':'QQ Bot 控制台')+star+'</h2><p class="hero-summary">'+sub+'</p>'+(cabin?'':hostLine())+
-      (cabin?toggle:'<div class="hero-actions">'+sync+'<button class="'+(remote?'secondary':'primary')+'" type="button" data-page="rooms">'+icon('rooms',17)+'查看会话</button>'+
-        '<button class="secondary" type="button" data-page="memory">'+icon('memory',17)+'记忆与关系</button>'+
-        '<button class="secondary optional-hero" type="button" data-page="voice">'+icon('mic',17)+'表达与语音</button></div>')+'</div>'+
+      (cabin?toggle:'<div class="hero-actions">'+sync+'<button class="'+(remote?'secondary':'primary')+'" type="button" data-page="rooms">'+window.StardustLetter.icon('post',17)+'查看会话</button>'+
+        '<button class="secondary" type="button" data-page="memory">'+window.StardustLetter.icon('memory',17)+'记忆与关系</button>'+
+        '<button class="secondary optional-hero" type="button" data-page="voice">'+window.StardustLetter.icon('voice',17)+'表达与语音</button></div>')+'</div>'+
       (cabin?'<span class="place">海景插画 · 非实时天气</span>':'<div class="cover-art" aria-hidden="true"></div>')+'</section>';
   }
   function countChecks(){
@@ -868,7 +877,7 @@
       const date=when(stamp,zone);
       return '<div class="local-clock"><span>'+place+'</span><strong>'+text(date.slice(-5))+'</strong><time datetime="'+new Date(stamp).toISOString()+'">'+text(date.slice(0,10))+'</time></div>';
     };
-    const location=panel('<div class="location-title"><span class="large-icon blue">'+icon('pin',24)+'</span>'+
+    const location=panel('<div class="location-title"><span class="large-icon blue">'+window.StardustLetter.icon('journey',24)+'</span>'+
       '<div><p>日本 · 神奈川县</p><h2>江之岛</h2></div></div>'+
       '<div class="local-clocks">'+clock('Asia/Tokyo','日本时间')+clock('Asia/Shanghai','北京时间')+'</div>'+
       '<div class="location-detail">'+icon('time',17)+(c?'活动记录 · '+(Object.hasOwn(labels,c.activity)?labels[c.activity]:'日常活动'):'快照时间 · 暂无活动记录')+'</div>','location-pane');
@@ -994,6 +1003,7 @@
           paintLink();
         }});
     }else body.innerHTML=views[site]();
+    window.StardustLetter.decorate();
     updateClock();
   }
   function refreshPart(selector,content,focusSelector){

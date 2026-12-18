@@ -99,3 +99,78 @@ label{font-size:14px;font-weight:600}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .still *{animation:none!important;transition:none!important}
 @media(forced-colors:active){main{background:Canvas;backdrop-filter:none}#enter{border:1px solid ButtonText}}
+
+/* The sign-in illustration is local. It never requests authenticated assets. */
+.mail{display:none}
+:root[data-skin=letter]{
+  --ink:#162e43;--quiet:#425c73;--sky:#e8f6ff;--glass:white;--edge:#c4d8e4;
+  --field:#f6fafe;--line:#93b0c6;--main:#0965b4;--tail:#085599;--tint:#56b6e7;
+  --focus:#07599e;--top:#1065bc;--bottom:#59d7ed;--dot:#4598cc26;--cover:#f9fdfd
+}
+:root[data-skin=letter][data-theme=dark]{
+  --ink:#f1f8ff;--quiet:#bdd1df;--sky:#101f36;--glass:#192f48;--edge:#39546d;
+  --field:#10243b;--line:#617f9d;--focus:#8ad8ff;--top:#12336b;--bottom:#3572bd;--dot:#61afd126;--cover:#1c3350
+}
+:root[data-skin=letter] body{
+  background:radial-gradient(var(--dot) 1px,transparent 1.3px) 0 0/16px 16px,
+    linear-gradient(127deg,var(--sky) 61%,var(--cover) 61% 75%,var(--sky) 75%);
+}
+:root[data-skin=letter] body:before{display:none}
+:root[data-skin=letter] main{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(375px,1.03fr);padding:0;
+  max-width:none;width:min(898px,100%);box-shadow:0 4px 0 #084d8911,0 21px 63px -28px #13355059;
+  border-radius:16px;background:var(--glass);border:1px solid var(--edge);overflow:hidden;
+  backdrop-filter:none;-webkit-backdrop-filter:none
+}
+:root[data-skin=letter] .mail{
+  display:grid;place-items:center;position:relative;isolation:isolate;overflow:hidden;
+  background:linear-gradient(157deg,var(--top) 10%,var(--bottom))
+}
+:root[data-skin=letter] .mail::before{
+  content:"";position:absolute;inset:0;z-index:-1;
+  background:radial-gradient(#ffffff5c 1px,transparent 1.3px) 0 0/7px 7px;
+  mask-image:linear-gradient(132deg,black,transparent 36% 70%,black)
+}
+:root[data-skin=letter] .mail::after{
+  content:"";position:absolute;inset:0;z-index:-1;
+  background:radial-gradient(ellipse 63% 43% at 19% 130%,#fff9 99%,transparent 100%),
+    radial-gradient(ellipse 78% 47% at 75% 130%,#fff9 99%,transparent 100%),
+    radial-gradient(ellipse 38% 27% at 116% 95%,#fffa 99%,transparent 100%)
+}
+:root[data-skin=letter] .mail svg{width:100%;max-height:510px;overflow:visible}
+:root[data-skin=letter] .access{
+  min-width:0;padding:clamp(28px,4vw,46px);position:relative;
+  background:repeating-linear-gradient(115deg,#168bdb 0 14px,transparent 14px 22px,#ff9033 22px 36px,transparent 36px 44px) left top/100% 6px no-repeat
+}
+:root[data-skin=letter] .brand{letter-spacing:.08em}
+:root[data-skin=letter] .brand svg{border:0;border-radius:8px;background:transparent;box-shadow:none;color:var(--focus);padding:3px}
+:root[data-skin=letter] .badge,:root[data-skin=letter] .input,:root[data-skin=letter] #enter{border-radius:8px}
+:root[data-skin=letter] #enter{background:var(--main);box-shadow:0 3px 0 #103f761f}
+:root[data-skin=letter] #enter:hover{background:var(--tail)}
+:root[data-skin=letter] h1{letter-spacing:.01em}
+@media (max-width:750px){
+  :root[data-skin=letter] main{width:min(435px,100%);grid-template-columns:minmax(0,1fr)}
+  :root[data-skin=letter] .mail{height:clamp(108px,23svh,200px)}
+  :root[data-skin=letter] .mail svg{width:auto;height:122%;position:absolute}
+  :root[data-skin=letter] .access{padding:23px clamp(21px,6vw,34px) 21px}
+  :root[data-skin=letter] .badge{top:30px;right:clamp(21px,6vw,34px)}
+  :root[data-skin=letter] h1{margin-top:17px}
+}
+@media (max-width:350px){
+  :root[data-skin=letter] .access{padding-inline:15px}
+  :root[data-skin=letter] .badge{right:15px;font-size:11px;padding:5px 8px}
+}
+@media (max-height:590px){
+  :root[data-skin=letter] .access{padding-block:17px}
+  :root[data-skin=letter] .badge{top:25px}
+  :root[data-skin=letter] .mail svg{max-height:330px}
+}
+@media (max-height:590px) and (max-width:750px){:root[data-skin=letter] .mail{display:none}}
+@media (prefers-reduced-motion:no-preference){
+  :root[data-skin=letter]:not(.still) .slip{animation:unfold .62s var(--ease) backwards}
+  @keyframes unfold{from{translate:0 37px;opacity:.2}}
+}
+@media (forced-colors:active){
+  :root[data-skin=letter] .mail{display:none}
+  :root[data-skin=letter] main{grid-template-columns:1fr;max-width:440px;border:1px solid CanvasText}
+}

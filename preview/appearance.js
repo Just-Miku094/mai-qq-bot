@@ -11,7 +11,7 @@
   const opaqueOS=media('(prefers-reduced-transparency: reduce)');
   const mobile=media('(max-width: 800px)');
   const narrow=media('(max-width: 1000px)');
-  const defaults={mode:'system',accent:'auto',art:'gemini',sound:false,solid:root.dataset.remote==='true'?false:null,wide:false,illustrations:false,frost:46};
+  const defaults={skin:'letter',mode:'system',accent:'auto',art:'gemini',sound:false,solid:root.dataset.remote==='true'?false:null,wide:false,illustrations:false,frost:46};
   const themes={
     gemini:'星辉紫',kimi:'月光银',claude:'琥珀橙',qwen:'青花蓝',
     glm:'墨玉灰',grok:'酒红金',minimax:'珊瑚粉',none:'海风蓝'
@@ -28,6 +28,7 @@
     none:['M1 14Q9 7 20 14T41 14V19Q31 26 20 19T1 19Z','M1 25Q9 18 20 25T41 25V30Q31 37 20 30T1 30Z']
   };
   const captions={
+    skin:{letter:'酸橙来信',glass:'经典玻璃'},
     mode:{light:'浅色',system:'跟随系统',dark:'深色'},
     accent:{auto:'自动',breeze:'海蓝',iris:'鸢尾',tide:'松石',rose:'蔷薇'},
     art:{gemini:'Gemini',kimi:'Kimi',claude:'Claude',qwen:'Qwen',glm:'GLM',grok:'Grok',minimax:'MiniMax',none:'海风'}
@@ -51,6 +52,7 @@
   const glyph=(key,px=19)=>'<svg class="i" viewBox="0 0 24 24" fill="none" aria-hidden="true" width="'+px+
     '" height="'+px+'" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[key]+'"/></svg>';
   let p={...defaults};
+  const letter=()=>p.skin==='letter';
   function read(){
     try{
       const saved=JSON.parse(localStorage.getItem(tag));
@@ -73,12 +75,13 @@
     if(get('frostLevel'))get('frostLevel').textContent=p.frost+'%';
   }
   const prefs=()=>{
-    root.dataset.accent=p.accent;
-    root.dataset.palette=p.accent==='auto'?p.art:p.accent;
+    root.dataset.skin=p.skin;
+    root.dataset.accent=letter()?'auto':p.accent;
+    root.dataset.palette=letter()?'letter':p.accent==='auto'?p.art:p.accent;
     root.dataset.art=p.art;
-    root.dataset.illustrations=String(p.illustrations);
+    root.dataset.illustrations=String(!letter()&&p.illustrations);
     frost();
-    root.dataset.solid=String(p.solid??opaqueOS.matches);
+    root.dataset.solid=String(letter()||(p.solid??opaqueOS.matches));
     root.dataset.rail=p.wide?'wide':'compact';
   };
   read();prefs();
@@ -91,7 +94,7 @@
   };
   const tools=document.querySelector('#head .tools');
   const switcher=createButton('themeToggle','theme-toggle','切换深浅色','<span class="theme-knob"></span>'+glyph('light',17)+glyph('dark',17));
-  const styleButton=createButton('design','icon-btn design-btn','外观与交互',glyph('brushes'));
+  const styleButton=createButton('design','icon-btn design-btn','外观与交互',window.StardustLetter.icon('brushes',20));
   const fold=createButton('foldRail','rail-fold','展开侧栏',glyph('wide')+'<span>收起侧栏</span>');
   const strip=document.querySelector('.rail-foot');
   const brand=document.querySelector('.brand');
@@ -111,7 +114,7 @@
   const option=(key,icon,title,desc)=>'<button type="button" class="look-line" role="switch" data-pref="'+key+'">'+
     glyph(icon,18)+'<span>'+title+'<small>'+desc+'</small></span><span class="switch" aria-hidden="true"></span></button>';
   panel.innerHTML='<header><h2 id="look-title">外观与交互</h2><span class="theme-sample"><i aria-hidden="true"></i><span id="paletteName" role="status"></span></span><button type="button" class="icon-btn" id="designClose" aria-label="关闭外观设置">'+glyph('close')+'</button></header>'+
-    '<div class="look-scroll">'+section('mode','明暗模式')+section('art','主题')+
+    '<div class="look-scroll">'+section('skin','界面风格')+section('mode','明暗模式')+section('art','主题')+
     '<label class="frost-control" for="frost"><span>磨砂强度 <output id="frostLevel" for="frost"></output></span>'+
     '<input type="range" id="frost" min="0" max="100" step="1"><span><small>通透</small><small>柔雾</small></span></label>'+
     section('accent','强调色')+'<p class="look-explain" id="paletteHint"></p>'+
@@ -138,6 +141,7 @@
     frost();write();
   });
   function art(){
+    if(letter())return;
     const target=document.querySelector('.portal-hero .cover-art');
     if(!target||target.dataset.decoration===p.art)return;
     target.dataset.decoration=p.art;
@@ -157,16 +161,20 @@
   function controls(){
     const isDark=root.dataset.theme==='dark';
     const auto=p.accent==='auto';
-    const label=auto?themes[p.art]:captions.accent[p.accent];
+    const label=letter()?(isDark?'星夜蓝':'晴空蓝'):auto?themes[p.art]:captions.accent[p.accent];
     if(get('paletteName').textContent!==label)get('paletteName').textContent=label;
     const caption=get('coverLabel');
-    const colorName=(auto?'':'固定 · ')+label;
-    if(caption.firstElementChild?.textContent!==captions.art[p.art]||caption.lastElementChild?.textContent!==colorName){
+    const colorName=(auto||letter()?'':'固定 · ')+label;
+    const name=letter()?captions.skin.letter:captions.art[p.art];
+    if(caption.firstElementChild?.textContent!==name||caption.lastElementChild?.textContent!==colorName){
       const title=document.createElement('strong'),hint=document.createElement('small');
-      title.textContent=captions.art[p.art];hint.textContent=colorName;
+      title.textContent=name;hint.textContent=colorName;
       caption.replaceChildren(title,hint);
     }
-    get('paletteHint').textContent=auto?'强调色跟随主题。外观不会改变机器人或模型。':'已固定强调色。选择「自动」可恢复主题配色。';
+    get('paletteHint').textContent=letter()?'晴空、邮票与旅行地图随页面切换。玻璃风格的配色和插画设置将保留。':
+      auto?'强调色跟随主题。外观不会改变机器人或模型。':'已固定强调色。选择「自动」可恢复主题配色。';
+    for(const e of panel.querySelectorAll('.look-art,.look-accent,.frost-control,.art-credit,[data-pref=illustrations],[data-pref=solid],[data-pref=sound]'))e.hidden=letter();
+    for(const e of panel.querySelectorAll('[data-slide]'))e.hidden=letter();
     get('frost').value=String(p.frost);
     get('frost').disabled=root.dataset.solid==='true';
     if(get('frost').disabled)get('frostLevel').textContent='已降低透明度';
@@ -187,7 +195,8 @@
       const k=b.dataset.pref;
       b.setAttribute('aria-checked',String(k==='motion'?motion():k==='solid'?root.dataset.solid==='true':p[k]));
       b.disabled=k==='motion'?stillOS.matches:k==='sound'?!motion():false;
-      if(k==='motion')b.querySelector('small').textContent=stillOS.matches?'跟随系统减弱动态效果':'液体换肤、切页和状态反馈';
+      if(k==='motion')b.querySelector('small').textContent=stillOS.matches?'跟随系统减弱动态效果':
+        letter()?'信件展开、页面切换和轻触反馈':'液体换肤、切页和状态反馈';
       if(k==='solid')b.querySelector('small').textContent=p.solid==null&&opaqueOS.matches?'已跟随系统，关闭可单独启用玻璃效果':p.solid===false?'已在此设备上启用玻璃效果':'增强卡片与背景的对比';
       if(k==='sound')b.querySelector('small').textContent=motion()?'使用本机合成音效，不消耗语音额度':'开启动效后可用';
     }
@@ -200,14 +209,15 @@
     if(meta)meta.content=getComputedStyle(root).backgroundColor;
     if(changed){
       const scene=document.querySelector('.portal-hero .panorama');
-      if(scene&&p.illustrations)scene.innerHTML=window.drawStardustCoast('daylight');
+      if(scene&&!letter()&&p.illustrations)scene.innerHTML=window.drawStardustCoast('daylight');
     }
     controls();
   };
   let railTimer;
   function apply(){
     window.StardustPour?.cancel();
-    const changedCover=root.dataset.illustrations!==String(p.illustrations);
+    const changedCover=root.dataset.illustrations!==String(!letter()&&p.illustrations);
+    const changedSkin=root.dataset.skin!==p.skin;
     if(motion()&&!narrow.matches&&root.dataset.rail!==(p.wide?'wide':'compact')){
       clearTimeout(railTimer);
       root.classList.add('rail-changing');
@@ -218,15 +228,21 @@
       for(const el of document.querySelectorAll('.hero .panorama')){
         const time=el.closest('.cabin-view')?
           ['morning','evening','night'].find(key=>el.parentElement.classList.contains(key)):'daylight';
-        el.innerHTML=p.illustrations?window.drawStardustCoast(time):'';
+        el.innerHTML=!letter()&&p.illustrations?window.drawStardustCoast(time):'';
       }
     }
+    if(changedSkin)sync();
   }
   function pour(){
     window.StardustPour?.cancel();
     const next=root.dataset.theme!=='dark';
     p.mode=next?'dark':'light';write();
     const commit=()=>setTheme(next);
+    if(letter()){
+      commit();
+      if(motion())window.StardustLetter.turn(switcher);
+      return;
+    }
     if(!window.StardustPour||!motion())return commit();
     const version=++switchId;
     try{
@@ -248,7 +264,7 @@
     panel.classList.toggle('peek',on);
     panel.setAttribute('aria-labelledby',on?'coverLabel':'look-title');
     if(!on)content.scrollTop=panelOffset;
-    (on?panel.querySelector('[data-slide="1"]'):get('lookPreview')).focus({preventScroll:true});
+    (on?letter()?get('lookDay'):panel.querySelector('[data-slide="1"]'):get('lookPreview')).focus({preventScroll:true});
     if(motion()&&panel.animate){
       panel.getAnimations().forEach(a=>a.cancel());
       panel.animate([{opacity:.4,transform:'translateY(10px) scale(.98)'},{opacity:1,transform:'none'}],
@@ -272,7 +288,7 @@
       if(!['ArrowLeft','ArrowRight','Escape'].includes(ev.key))return;
       ev.preventDefault();ev.stopPropagation();
       if(ev.key==='Escape')peek(false);
-      else slide(ev.key==='ArrowLeft'?-1:1);
+      else if(!letter())slide(ev.key==='ArrowLeft'?-1:1);
       return;
     }
     const b=ev.target.closest('button[data-look]');
@@ -335,7 +351,10 @@
       b.dataset.short=short[b.dataset.page]||label.slice(0,2);
     }
     const find=get('finder');
-    if(find&&!find.querySelector('kbd'))find.insertAdjacentHTML('beforeend','<span>搜索页面</span><kbd>Ctrl K</kbd>');
+    if(find&&!find.querySelector('kbd')){
+      find.insertAdjacentHTML('beforeend','<span></span><kbd>Ctrl K</kbd>');
+      find.querySelector('span').textContent=find.getAttribute('aria-label')||'搜索页面';
+    }
   }
   function highlight(container){
     const el=container.querySelector('[aria-current="page"]')||container.querySelector('.active');
@@ -348,7 +367,7 @@
       lens=document.createElement('span');lens.className='nav-lens';lens.setAttribute('aria-hidden','true');
       container.prepend(lens);
     }
-    // A single glass pill slides across the actual hit targets.
+    // The indicator tracks the current control even when the rail changes width.
     const before=lens.hidden||!lens.style.width;
     const {offsetLeft:x,offsetTop:y,offsetWidth:w,offsetHeight:h}=el;
     if(before)lens.style.transition='none';
@@ -360,7 +379,7 @@
   const sync=()=>{
     if(frame)return;
     frame=requestAnimationFrame(()=>{
-      frame=0;labelLinks();art();
+      frame=0;labelLinks();art();window.StardustLetter.decorate();
       highlight(get('links'));highlight(get('bottom'));
     });
   };
