@@ -577,6 +577,48 @@ test('the appearance upgrade preserves validated presentation settings even with
   assert.equal(load({solid:false,frost:0},{remote:false,reduce:true}).dataset.solid,'false');
   for(const frost of [0,100])assert.equal(load({frost}).styles['--frost-position'],frost+'%');
 });
+test('a late close cannot reset a reopened appearance preview or steal focus from the next view',()=>{
+  const script=readFileSync(new URL('../preview/appearance.js',import.meta.url),'utf8');
+  const start=script.indexOf('  let panelOffset='),end=script.indexOf('  darkOS.addEventListener',start);
+  assert.ok(start>=0&&end>start);
+  const events={},classes=new Set(),content={scrollTop:0},body={};
+  let dialog=null,label;
+  const document={body,activeElement:body,querySelector:()=>dialog};
+  const focusable=()=>({focus(){document.activeElement=this;}});
+  const styleButton={...focusable(),addEventListener:(key,handler)=>{events[key]=handler;}};
+  const next=focusable(),back=focusable();
+  const panel={
+    open:false,
+    classList:{remove:key=>classes.delete(key),toggle:(key,on)=>on?classes.add(key):classes.delete(key)},
+    setAttribute:(key,value)=>{if(key==='aria-labelledby')label=value;},
+    querySelector:selector=>selector==='.look-scroll'?content:next,
+    showModal(){this.open=true;dialog=this;},
+    addEventListener:(key,handler)=>{events['panel-'+key]=handler;}
+  };
+  const button={addEventListener(){}};
+  const peek=runInNewContext(script.slice(start,end)+'\npeek;',{
+    document,panel,window:{},styleButton,fold:button,switcher:button,pour(){},controls(){},
+    get:key=>key==='lookPreview'?back:null
+  },{timeout:1000});
+  const close=()=>{panel.open=false;dialog=null;document.activeElement=body;};
+  events.click();
+  content.scrollTop=147;
+  peek(true);content.scrollTop=0;peek(false);
+  assert.equal(content.scrollTop,147);
+  assert.equal(document.activeElement,back);
+  peek(true);close();events.click();
+  assert.equal(label,'look-title');assert.equal(content.scrollTop,0);
+  assert.equal(classes.has('peek'),false);
+  peek(true);events['panel-close']();
+  assert.equal(label,'coverLabel');assert.ok(classes.has('peek'));
+  assert.equal(document.activeElement,next);
+  close();back.focus();events['panel-close']();
+  assert.equal(document.activeElement,back);
+  document.activeElement=body;dialog=button;events['panel-close']();
+  assert.equal(document.activeElement,body);
+  dialog=null;events['panel-close']();
+  assert.equal(document.activeElement,styleButton);
+});
 test('both front ends share all palette assets and do not load undeclared covers',()=>{
   const load=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
   const css=cssFiles.map(file=>load('preview/'+file)).join('\n');

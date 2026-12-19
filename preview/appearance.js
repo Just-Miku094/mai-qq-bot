@@ -258,19 +258,15 @@
     panel.setAttribute('aria-labelledby',on?'coverLabel':'look-title');
     if(!on)content.scrollTop=panelOffset;
     (on?panel.querySelector('[data-slide="1"]'):get('lookPreview')).focus({preventScroll:true});
-    if(motion()&&panel.animate){
-      panel.getAnimations().forEach(a=>a.cancel());
-      panel.animate([{opacity:.4,transform:'translateY(10px) scale(.98)'},{opacity:1,transform:'none'}],
-        {duration:225,easing:'cubic-bezier(.2,.82,.2,1)'});
-    }
   }
   function open(){
     if(panel.open||document.querySelector('dialog[open]'))return;
     window.StardustPour?.cancel();
+    // Keep the outgoing preview in place until the next open. A queued
+    // close event may arrive after another dialog has already taken focus.
+    panel.classList.remove('peek');
+    panel.setAttribute('aria-labelledby','look-title');
     controls();panel.showModal();panel.querySelector('.look-scroll').scrollTop=0;
-    if(motion()&&panel.animate)panel.animate(
-      [{opacity:0,transform:mobile.matches?'translateY(65px)':'translateY(10px) scale(.976)'},{opacity:1,transform:'none'}],
-      {duration:280,easing:'cubic-bezier(.2,.82,.2,1)'});
   }
   switcher.addEventListener('click',pour);
   styleButton.addEventListener('click',open);
@@ -328,9 +324,8 @@
     apply();
   });
   panel.addEventListener('close',()=>{
-    panel.classList.remove('peek');
-    panel.setAttribute('aria-labelledby','look-title');
-    styleButton.focus({preventScroll:true});
+    if(!panel.open&&document.activeElement===document.body&&!document.querySelector('dialog[open]'))
+      styleButton.focus({preventScroll:true});
   });
   darkOS.addEventListener('change',()=>{if(p.mode==='system'){window.StardustPour?.cancel();setTheme(dark());}});
   opaqueOS.addEventListener('change',()=>{prefs();controls();});

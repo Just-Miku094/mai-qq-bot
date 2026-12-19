@@ -241,12 +241,37 @@ body:has(#appearanceDialog.peek[open]) #bottom{visibility:hidden}
 }
 .look-accent .look-group{grid-template-columns:repeat(5,minmax(0,1fr))}
 .look-accent button{font-size:12px;gap:5px}
-.look-accent button[data-value=auto] .dot-swatch{background:conic-gradient(#7047cf,#c93978,#cf6f2c,#138a79,#4160bb,#7047cf)}
+/* Keep the colour wheel distinct without rasterizing a conic gradient on first open. */
+.look-accent button[data-value=auto] .dot-swatch{
+  background:#5444ac;border:4px solid;border-color:#8456df #c34477 #168878 #4667cb;box-shadow:none;
+}
 #appearanceDialog .look-explain{margin:9px 0 0;font-size:12px;line-height:1.5}
 #appearanceDialog .look-options{margin-top:13px}
 #appearanceDialog .look-line{min-height:52px}
 @media(prefers-reduced-motion:no-preference){
-  :root:not(.still) #appearanceDialog{transition:background-color .24s var(--ease),border-color .24s var(--ease),color .18s}
+  /* Native close restores focus immediately. Browsers with discrete transitions
+     can finish the visual exit without keeping a modal or a JS timer alive. */
+  :root:not(.still) #appearanceDialog{
+    --look-offset:translateY(10px) scale(.982);
+    transition:background-color .24s var(--ease),border-color .24s var(--ease),color .18s;
+  }
+  :root:not(.still) #appearanceDialog[open]{animation:look-enter .26s var(--ease)}
+  :root:not(.still) #appearanceDialog[open].peek{animation:look-preview .21s var(--ease)}
+  @keyframes look-enter{from{opacity:.4;transform:var(--look-offset)}}
+  @keyframes look-preview{from{opacity:.48;transform:translateY(10px) scale(.985)}}
+  @media(max-width:800px){
+    :root:not(.still) #appearanceDialog{--look-offset:translateY(32px)}
+  }
+  @supports (transition-behavior:allow-discrete) and (overlay:auto){
+    :root:not(.still) #appearanceDialog:not([open]){
+      pointer-events:none;interactivity:inert;opacity:0;transform:var(--look-offset);
+      transition:opacity .14s ease-in,transform .16s var(--ease),display .16s allow-discrete,overlay .16s allow-discrete;
+    }
+    :root:not(.still) #appearanceDialog:not([open])::backdrop{
+      pointer-events:none;opacity:0;
+      transition:opacity .14s ease-in,display .14s allow-discrete,overlay .14s allow-discrete;
+    }
+  }
   :root:not(.still) #appearanceDialog .theme-sample,
   :root:not(.still) #appearanceDialog button:not(.primary){
     transition:background-color .2s var(--ease),color .16s,border-color .22s,box-shadow .2s,transform .2s var(--spring);
@@ -394,7 +419,14 @@ body:has(#appearanceDialog.peek[open]) #bottom{visibility:hidden}
 :root[data-solid=false]:not(.still) :is(button.stat,.portal-hero .primary,.theme-toggle,#head .icon-btn,.dc-overview .secondary)[data-shine]::after{
   opacity:.8;transition-duration:.09s;
 }
-:root[data-solid=false] #appearanceDialog{background:var(--overlay)}
+/* Blur the page only once. An opaque base under the highlight keeps text
+   legible when a browser skips backdrop blur. The preview bar stays clear. */
+@media(forced-colors:none){
+  :root[data-solid=false] #appearanceDialog:not(.peek){
+    background-color:var(--paper);-webkit-backdrop-filter:none;backdrop-filter:none;
+    box-shadow:inset 0 1px 0 var(--glint),0 16px 42px -10px color-mix(in srgb,var(--shade) 23%,transparent);
+  }
+}
 :root[data-solid=false] :is(.dc-overview,.highlights,.periods,.nav-lens,#rail,#bottom,.panel:not(.stat),dialog){--refraction:blur(0)}
 @supports not ((mask-composite:exclude) or (-webkit-mask-composite:xor)){
   :root[data-solid=false] :is(.dc-overview,.nav-lens,#bottom,#rail)::after{display:none}
@@ -460,14 +492,11 @@ body:has(#appearanceDialog.peek[open]) #bottom{visibility:hidden}
   .frost-track::before,.frost-track::after{
     content:"";position:absolute;z-index:-1;inset-inline:0;border-radius:10px;height:10px;pointer-events:none;
   }
-  .frost-track::before{
-    background:linear-gradient(90deg,var(--core),var(--reflection) 60%,var(--base));
-    opacity:.24;box-shadow:inset 0 1px 3px var(--shade);
-  }
-  .frost-track::after{background:linear-gradient(90deg,var(--core),var(--tail));width:var(--frost-position)}
+  .frost-track::before{background:var(--tint-strong)}
+  .frost-track::after{background:var(--core);width:var(--frost-position)}
   #frost::-webkit-slider-thumb{
     appearance:none;-webkit-appearance:none;width:24px;height:24px;border-radius:50%;border:3px solid var(--paper);
-    background:linear-gradient(135deg,var(--base),var(--core));box-shadow:0 1px 6px #0c123e48,0 0 0 1px var(--stroke);
+    background:var(--core);box-shadow:0 1px 6px #0c123e48,0 0 0 1px var(--stroke);
     transition:transform .19s var(--spring);
   }
   #frost:active::-webkit-slider-thumb{transform:scale(1.13)}
