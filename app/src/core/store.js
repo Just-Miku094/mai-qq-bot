@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { openDatabase } from './sqlite.js';
+import { ensurePictureNotes } from './picture-notes.js';
+import { mergeMedia } from './store-media.js';
 import { DATA_DIR } from './config.js';
 import { safeSlice } from './util.js';
 import {
@@ -172,6 +174,7 @@ export class ChatStore {
     ensureColumn(this.db, 'messages', 'mentions_self', 'INTEGER NOT NULL DEFAULT 0');
     ensureColumn(this.db, 'messages', 'target_user_id', "TEXT NOT NULL DEFAULT ''");
     ensureColumn(this.db, 'messages', 'event_kind', "TEXT NOT NULL DEFAULT 'message'");
+    ensurePictureNotes(this.db);
     // 延迟富化（Issue #85）：入站先落占位、后台展开/解析后再放行。
     // release_state 记住放行时该回 pending 还是 acked（静默段/补历史只存档，不触发唤醒）。
     // deferred_at 用于长跑进程的兜底清扫：富化任务异常/停机竞态留下的行，不能被永久藏起来。
@@ -274,6 +277,8 @@ export class ChatStore {
     if (mid !== null) {
       const existing = this.db.prepare('SELECT * FROM messages WHERE chat_key=? AND mid=?').get(chatKey, mid);
       if (existing) {
+        // 晚到的回显、发图回执或游戏标记都不能覆盖撤回占位。
+        if (existing.event_kind === 'recalled') return { ...entry(existing), duplicate: true };
         let row = existing;
         let marked = false;
         // 首次落库与"后来才知道它是引擎私聊"可能竞速（发送端先写、回显后到，或反之）：
@@ -299,27 +304,14 @@ export class ChatStore {
         }
         // 发送回执与 message_sent 回显竞速时，谁先落库谁说了算；后来的 media
         // （比如自发图片的 stickerId）合并进去，别因为 duplicate 丢掉看图兜底（Issue #99）。
-        const added = Array.isArray(m.media) ? m.media.filter(Boolean) : [];
-        if (added.length) {
-          const current = entry(row);
-          const mediaKey = (item) => (item?.stickerId
-            ? `s:${item.stickerId}`
-            : (item?.url || item?.file ? `u:${item.url || item.file}` : ''));
-          const seen = new Set((current.media || []).map(mediaKey));
-          const merged = [...(current.media || [])];
-          for (const item of added) {
-            const key = mediaKey(item);
-            if (!key || seen.has(key)) continue;
-            seen.add(key);
-            merged.push(item);
-          }
-          if (merged.length > (current.media || []).length) {
-            this.db.prepare('UPDATE messages SET media=? WHERE chat_key=? AND mid=?')
-              .run(JSON.stringify(merged), chatKey, mid);
-            row = { ...row, media: JSON.stringify(merged) };
-          }
+        const current = entry(row);
+        const merged = mergeMedia(current.media, m.media);
+        if (merged !== current.media) {
+          this.db.prepare('UPDATE messages SET media=? WHERE chat_key=? AND mid=?')
+            .run(JSON.stringify(merged), chatKey, mid);
+          current.media = merged;
         }
-        return { ...entry(row), duplicate: true, ...(marked ? { marked: true } : {}) };
+        return { ...current, duplicate: true, ...(marked ? { marked: true } : {}) };
       }
     }
     this.db.prepare('INSERT OR IGNORE INTO chats(chat_key) VALUES (?)').run(chatKey);
@@ -1510,17 +1502,12 @@ export class ChatStore {
 
   updateByMid(chatKey, mid, { text, appendMedia = [] } = {}) {
     const m = this.findByMid(chatKey, mid);
-    if (!m) return false;
-    const media = [...m.media];
-    const seen = new Set(media.map((v) => v.url));
-    for (const v of appendMedia) {
-      if (v?.url && !seen.has(v.url)) { media.push(v); seen.add(v.url); }
-    }
+    if (!m || m.eventKind === 'recalled') return false;
+    const media = mergeMedia(m.media, appendMedia);
     // 查找用的是归一化后的 mid，更新也必须用同一个值，
     // 否则传 "#123" 时会"找到条目、更新 0 行、却返回 true"。
-    this.db.prepare('UPDATE messages SET text=?,media=? WHERE chat_key=? AND mid=?')
-      .run(text == null ? m.text : String(text), JSON.stringify(media), chatKey, normalizeMid(mid));
-    return true;
+    return this.db.prepare("UPDATE messages SET text=?,media=? WHERE chat_key=? AND mid=? AND event_kind!='recalled'")
+      .run(text == null ? m.text : String(text), JSON.stringify(media), chatKey, normalizeMid(mid)).changes > 0;
   }
 
   activeMembers(chatKey, limit = 10) {

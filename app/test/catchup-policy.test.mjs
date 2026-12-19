@@ -40,6 +40,9 @@ test('isFreshForReply：正好等于窗口算新（边界），窗口 0 一律�
   assert.equal(isFreshForReply(now - windowMs - 1, now, windowMs), false);
   assert.equal(isFreshForReply(now, now, windowMs), true);
   assert.equal(isFreshForReply(now - 1, now, 0), false);
+  assert.equal(isFreshForReply(now, now, 0), false);
+  assert.equal(isFreshForReply(now + 1000, now, 0), false);
+  assert.equal(isFreshForReply(now + 1000, now, windowMs), true);
 });
 
 test('日志行：有只补记录的条数时两个数都写出来；0 条返回空串', () => {

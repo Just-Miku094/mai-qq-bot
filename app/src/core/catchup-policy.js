@@ -19,7 +19,7 @@ export function catchupReplyWindowMs(cfg) {
 
 /** 这条补回来的消息还算不算"新消息"（要回复）。窗口为 0 时一律不算。 */
 export function isFreshForReply(messageTsMs, nowMs, windowMs) {
-  return nowMs - messageTsMs <= windowMs;
+  return windowMs > 0 && nowMs - messageTsMs <= windowMs;
 }
 
 /**

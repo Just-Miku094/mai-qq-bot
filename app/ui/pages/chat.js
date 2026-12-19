@@ -1208,11 +1208,19 @@ function chatMessagesNewestFirst() {
 
 /** 单行消息 HTML（全量渲染与滚动追加共用同一个模板，保证两处长得一样）。 */
 function chatMsgRowHtml(m) {
+  const note = !m.self && m.eventKind === 'message' ? m.pictureNote : null;
+  const labels = Array.isArray(note?.labels) ? note.labels : [];
+  const observation = note ? `<details class="chat-picture-note">
+    <summary>看图笔记${note.topic ? ' · ' + esc(note.topic) : ''}</summary>
+    <small>模型当时的观察，可能有误</small>
+    ${note.detail ? `<p>${esc(note.detail)}</p>` : ''}
+    ${labels.length ? `<ul>${labels.map(label => `<li>${esc(label)}</li>`).join('')}</ul>` : ''}
+  </details>` : '';
   return `
     <tr class="${m.read ? '' : 'unread'}${m.eventKind === 'recalled' ? ' chat-msg-recalled' : ''}">
       <td class="t">${fmtTime(m.ts)}</td>
       <td class="w ${m.self ? 'self' : ''}">${m.self ? '我' : esc(m.senderName)}</td>
-      <td class="text">${esc(m.text)}${m.read ? '' : ' <span class="unread-pill">未读</span>'}</td>
+      <td class="text">${esc(m.text)}${m.read ? '' : ' <span class="unread-pill">未读</span>'}${observation}</td>
     </tr>`;
 }
 

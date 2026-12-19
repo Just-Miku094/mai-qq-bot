@@ -2,8 +2,9 @@
 // （从 console/app.js 拆出，2026-10-31 结构整治 M3）。
 // `/api/runtime` 也放这里：它与"观察/暂停"是同一个运行时开关，和 chats 紧挨着注册。
 // 注意路由注册顺序：本模块整体替换原 app.js 中同一位置的连续块，顺序与快照一致。
-import { conversationConfigForChat } from '../../core/config.js';
-import { assertCanSend } from '../../core/access.js';
+import { conversationConfigForChat, DATA_DIR, getConfig } from '../../core/config.js';
+import { assertCanSend, chatAllowed } from '../../core/access.js';
+import { getPictureNotes } from '../../core/picture-notes.js';
 import { textWithQuote } from '../../core/util.js';
 
 export function registerChatRoutes(router, deps = {}) {
@@ -113,12 +114,16 @@ export function registerChatRoutes(router, deps = {}) {
     if (hasMore) {
       if (afterId) rows.pop(); else rows.shift();
     }
+    const cfg = getConfig();
+    const notes = chatAllowed(chatKey, cfg)
+      ? getPictureNotes(store.db, chatKey, rows, cfg, DATA_DIR) : new Map();
     const messages = rows.map((m) => ({
       id: m.id, mid: m.mid, ts: m.ts, senderId: m.senderId, senderName: m.senderName,
       // 与提示词同一套渲染：正文缺引用块时补上（回复 + 合并转发卡片那类记录）
       text: textWithQuote(m), self: m.self, read: m.read, reply: m.reply,
       eventKind: m.eventKind || 'message',
-      media: m.media || []
+      media: m.media || [],
+      ...(notes.has(m.id) ? { pictureNote: notes.get(m.id) } : {})
     }));
     const meta = store.getChatMeta?.(chatKey) || {};
     return json(res, 200, {

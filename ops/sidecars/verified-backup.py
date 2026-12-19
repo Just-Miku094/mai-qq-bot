@@ -13,6 +13,8 @@ import tarfile
 import tempfile
 import time
 
+from life_backup import capture_life_state, verify_life_member
+
 ROOT = Path('/mnt/data/qq-agent')
 BACKUPS = ROOT / 'backups'
 BACKUPS.mkdir(parents=True, exist_ok=True)
@@ -103,6 +105,8 @@ with tempfile.TemporaryDirectory(prefix='qq-backup-stage-', dir=str(BACKUPS)) as
             shutil.copy2(p, dst)
             record(dst, 'life-sim/' + str(rel))
 
+    life_digest = capture_life_state(ROOT, OUT, record)
+
     # 4. Systemd user units snapshot
     systemd_dir = Path.home() / '.config/systemd/user'
     if systemd_dir.exists():
@@ -142,6 +146,7 @@ with tempfile.TemporaryDirectory(prefix='qq-backup-stage-', dir=str(BACKUPS)) as
         os.chmod(archive_tmp, 0o600)
         with tarfile.open(archive_tmp, 'r:gz') as tf:
             names = tf.getnames()
+            verify_life_member(tf, STAMP, life_digest)
             assert f'{STAMP}/manifest.json' in names and f'{STAMP}/data/config.json' in names
         os.replace(archive_tmp, archive_final)
         os.chmod(archive_final, 0o600)

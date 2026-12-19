@@ -40,6 +40,39 @@ test('pending 消息撤回后标已读并清空正文/媒体/引用', (t) => {
   assert.equal(store.peekUnread('group:1', 10).length, 0, '撤回后不能再被领取');
 });
 
+test('撤回后收到带媒体的重复回显或迟到的转发解析，内容仍保持清空', (t) => {
+  const store = fixture(t);
+  const row = append(store);
+  markRecalled(store, 'group:1', row.mid);
+  const dup = append(store, { eventKind: 'game-secret' });
+  assert.equal(dup.duplicate, true);
+  assert.deepEqual(dup.media, []);
+  assert.equal(dup.eventKind, 'recalled');
+  assert.equal(store.updateByMid('group:1', '#1', {
+    text: '迟来的正文', appendMedia: [{ kind: 'image', url: 'https://example.test/b.png' }]
+  }), false);
+  const saved = store.findByMid('group:1', 1);
+  assert.equal(saved.text, '[消息已撤回]');
+  assert.deepEqual(saved.media, []);
+  assert.equal(saved.read, true);
+  assert.equal(store.unreadCount('group:1'), 0);
+});
+
+test('回显与转发补充媒体时，同一视频的音轨和画面都保留一次', (t) => {
+  const store = fixture(t);
+  const url = 'https://example.test/clip.mp4';
+  const video = { kind: 'video', url };
+  const audio = { kind: 'audio', url };
+  append(store, { media: [] });
+  const duplicate = append(store, { media: [audio, video, audio, video] });
+  assert.deepEqual(duplicate.media, [audio, video]);
+  store.updateByMid('group:1', 1, { appendMedia: [video, audio] });
+  assert.deepEqual(store.findByMid('group:1', 1).media, [audio, video]);
+  append(store, { mid: 2, media: [audio] });
+  store.updateByMid('group:1', 2, { appendMedia: [audio, video, video] });
+  assert.deepEqual(store.findByMid('group:1', 2).media, [audio, video]);
+});
+
 test('acked 消息撤回只改存档，不动已读状态与其他消息', (t) => {
   const store = fixture(t);
   const row = append(store);
