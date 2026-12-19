@@ -577,6 +577,14 @@ test('the appearance upgrade preserves validated presentation settings even with
   assert.equal(load({solid:false,frost:0},{remote:false,reduce:true}).dataset.solid,'false');
   for(const frost of [0,100])assert.equal(load({frost}).styles['--frost-position'],frost+'%');
 });
+test('the closing appearance dialog retains its column layout after losing the open attribute',()=>{
+  const css=readFileSync(new URL('../preview/glass.css',import.meta.url),'utf8');
+  const body=css.match(/(?:^|\n)#appearanceDialog\s*\{([^}]+)\}/)?.[1]??'';
+  assert.match(body,/flex-direction:\s*column\b/);
+  assert.match(body,/align-items:\s*stretch\b/);
+  assert.doesNotMatch(body,/display:\s*flex\b/);
+  assert.match(css,/#appearanceDialog\[open\]\s*\{[^}]*display:\s*flex\b/);
+});
 test('a late close cannot reset a reopened appearance preview or steal focus from the next view',()=>{
   const script=readFileSync(new URL('../preview/appearance.js',import.meta.url),'utf8');
   const start=script.indexOf('  let panelOffset='),end=script.indexOf('  darkOS.addEventListener',start);

@@ -309,8 +309,10 @@ dialog>.close{background:var(--soft);color:var(--sub)}
 #appearanceDialog{
   width:min(438px,calc(100% - 26px));margin:auto;max-height:min(820px,91dvh);
   padding:0;overflow:hidden;overscroll-behavior:contain;border-radius:28px;
+  /* A discrete display transition keeps the box visible after [open] is removed. */
+  flex-direction:column;align-items:stretch;
 }
-#appearanceDialog[open]{display:flex;flex-direction:column;align-items:stretch}
+#appearanceDialog[open]{display:flex}
 #appearanceDialog>header,#appearanceDialog>footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex:none;padding:16px 22px}
 #appearanceDialog>header{padding-bottom:9px}
 #appearanceDialog>header h2{font-size:21px;color:var(--ink);line-height:1.4;letter-spacing:0}
