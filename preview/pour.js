@@ -5,7 +5,7 @@
 (() => {
   const html=document.documentElement;
   const reduce=matchMedia('(prefers-reduced-motion: reduce)');
-  const duration=1500, impact=.245;
+  const impact=.245;
   const clipRule=':root.sd-pouring::view-transition-new(root)';
   const css=`
     :root.sd-pouring { view-transition-name: root !important }
@@ -206,7 +206,7 @@
 
   // Optional local feedback. One softly filtered noise buffer and a few short
   // resonances, scheduled on the same clock as the first visible frame.
-  function streamAudio(enabled,dark){
+  function streamAudio(enabled,dark,duration){
     if(!enabled||!navigator.userActivation?.isActive||!window.AudioContext)return null;
     let ctx;
     try{
@@ -261,6 +261,7 @@
       commit();return;
     }
     const box=button.getBoundingClientRect();
+    const duration=html.clientWidth<=680?960:1160;
     const size={w:html.clientWidth,h:innerHeight,x:box.left+box.width/2,y:box.bottom-2,spout:box.width*.23};
     if(!box.width||!box.height||size.x<0||size.x>size.w||size.y<0||size.h-size.y<32){
       commit();return;
@@ -296,7 +297,7 @@
         const style=[...sheet.sheet.cssRules].find(rule=>rule.selectorText===clipRule)?.style;
         if(!style)return finish();
         html.classList.add('sd-pouring');
-        audio=streamAudio(sound,dark);
+        audio=streamAudio(sound,dark,duration);
         const opts={signal:controller.signal,passive:true};
         for(const type of ['resize','pagehide','scroll','orientationchange'])window.addEventListener(type,finish,opts);
         document.addEventListener('visibilitychange',finish,opts);

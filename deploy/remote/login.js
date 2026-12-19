@@ -3,21 +3,23 @@
   const root=document.documentElement;
   const $=q=>document.querySelector(q);
   const preferred=matchMedia('(prefers-color-scheme: dark)').matches;
-  let art='gemini',dark=preferred,skin='letter';
+  let art='gemini',dark=preferred;
   try{
     if(location.hash)history.replaceState(null,'',location.pathname);
     const saved=JSON.parse(localStorage.getItem('stardust-appearance-v1'));
-    if(saved?.skin==='glass')skin='glass';
     if(['gemini','kimi','claude','qwen','glm','grok','minimax','none'].includes(saved?.art))art=saved.art;
     if(['light','dark'].includes(saved?.mode))dark=saved.mode==='dark';
     if(saved?.solid===true)root.classList.add('solid');
-    if(Number.isInteger(saved?.frost)&&saved.frost>=0&&saved.frost<=100)root.style.setProperty('--fill',(30+saved.frost*.5)+'%');
+    if(Number.isInteger(saved?.frost)&&saved.frost>=0&&saved.frost<=100){
+      const strength=saved.frost/100;
+      root.style.setProperty('--fill',(18+62*strength**1.37).toFixed(2)+'%');
+      root.style.setProperty('--blur',(2.5+29.5*strength**1.66).toFixed(2)+'px');
+    }
     if(localStorage.getItem('stardust-motion')==='off')root.classList.add('still');
   }catch{}
   root.dataset.theme=dark?'dark':'light';
-  root.dataset.skin=skin;
   root.dataset.art=art;
-  $('meta[name=theme-color]').content=skin==='letter'?(dark?'#101f36':'#e8f6ff'):(dark?'#151931':'#e9e5ff');
+  $('meta[name=theme-color]').content=dark?'#151931':'#e9e5ff';
   const field=$('#code'),show=$('#reveal'),button=$('#enter'),hint=$('#feedback');
   try{
     if(sessionStorage.getItem('stardust-exit-incomplete')==='1'){
@@ -57,7 +59,9 @@
     const timer=setTimeout(()=>control.abort(),12_000);
     let accepted=false;
     try{
-      const res=await fetch('/session',{method:'POST',credentials:'same-origin',mode:'same-origin',
+      // A document-wide no-referrer policy can serialize a same-site POST
+      // Origin as null. Send the origin alone on this same-origin fetch.
+      const res=await fetch('/session',{method:'POST',credentials:'same-origin',mode:'same-origin',referrerPolicy:'origin',
         redirect:'error',cache:'no-store',signal:control.signal,
         headers:{'Content-Type':'application/json','X-Stardust-Intent':'console'},
         body:JSON.stringify({code:field.value.trim(),stay:$('#stay').checked})});

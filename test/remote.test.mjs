@@ -296,12 +296,13 @@ test('private aggregate is only readable through an exact, authenticated HTTPS o
   assert.doesNotMatch(sign.text,/console\.js|overview|\/art\//);
   assert(!sign.text.includes(credentials.code));
   assert.match(sign.headers['cache-control'],/no-store/);
+  assert.equal(sign.headers['referrer-policy'],'no-referrer');
   assert.match(sign.headers['content-security-policy'],/frame-ancestors 'none'/);
   assert.equal((await web('/api/overview')).status,401);
   for(const path of ['/api/overview?session=1','/overview.json','/preview.key','/app.mjs','/console.js','/session?extra','/api/lab','/art/gemini.png'])
     assert.equal((await web(path)).status,404,path);
   const body={code:credentials.code,stay:true};
-  for(const headers of [{origin},{...intent,origin:'https://second.invalid'},{...intent,host:'other.invalid'},
+  for(const headers of [{origin},{...intent,origin:'null'},{...intent,origin:'https://second.invalid'},{...intent,host:'other.invalid'},
       {...intent,forwarded:'opaque'},{...intent,'sec-fetch-site':'cross-site'}])
     assert.equal((await web('/session',{headers,method:'POST',body})).status,403);
   assert.equal((await web('/session',{method:'POST',headers:intent,body:{...body,extra:true}})).status,400);
@@ -566,10 +567,8 @@ test('new console sign-in grants one device, old snapshot service stays isolated
   const web=await serve(t,handler);
   const unprotected=await web('/');
   assert.match(unprotected.text,/远程管理/);
-  assert.match(unprotected.text,/<div class="mail" aria-hidden="true">/);
-  assert.doesNotMatch(unprotected.text,/letter\.(?:js|css)/);
   assert(!unprotected.text.includes('inbox.js'));
-  for(const path of ['/letter.css','/letter.js','/console-control.js','/inbox.js','/collections.css'])assert.equal((await web(path)).status,404);
+  for(const path of ['/console-control.js','/inbox.js','/collections.css'])assert.equal((await web(path)).status,404);
   const request=(cookie,body,headers=intent,path='/api/manage')=>web(path,{body,method:'POST',headers:{...headers,cookie}});
   const view={op:'summary',params:{}};
   assert.equal((await request('',view)).status,401);
@@ -578,16 +577,13 @@ test('new console sign-in grants one device, old snapshot service stays isolated
   assert.equal((await web('/session',{headers:{cookie}})).headers['x-stardust-access'],'manage');
   const shell=await web('/',{headers:{cookie}});
   assert.match(shell.text,/data-desk="true"/);
-  for(const asset of ['letter.css','letter.js']){
-    assert(shell.text.includes('./'+asset));
-    assert.equal((await web('/'+asset,{headers:{cookie}})).status,200);
-  }
   for(const file of ['console-control','collections','inbox']){
     assert(shell.text.includes('/'+file+'.js'));
     assert.equal((await web('/'+file+'.css',{headers:{cookie}})).status,200);
   }
   assert.equal((await web('/api/manage',{headers:{cookie}})).status,405);
   assert.equal((await request(cookie,view,{})).status,403);
+  assert.equal((await request(cookie,view,{...intent,origin:'null'})).status,403);
   assert.equal((await request(cookie,view,{...intent,origin:'https://other.invalid'})).status,403);
   assert.equal((await request(cookie,view,{...intent,'sec-fetch-site':'cross-site'})).status,403);
   for(const body of [{...view,actor:'other'},{...view,params:{room:{}}},{op:'send',params:{}},{op:'sql',params:{}}])

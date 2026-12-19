@@ -25,7 +25,7 @@
     audit:['操作记录','history','记录']
   };
   const names = Object.keys(views);
-  let state, current='home', busy=false, animate=true, navId=0, token='', timer, draft=null, opener=null;
+  let state, current='home', busy=false, animate=true, token='', timer, draft=null, opener=null;
   let confirmAction=null, cancelAction=null, editState=null, needsRefresh=false, uncertain=null;
 
   const icons = {
@@ -156,49 +156,32 @@
     if(!state||!Object.hasOwn(views,dest)||busy||needsRefresh)return;
     window.StardustPour?.cancel();
     drawer(false);
-    const request=++navId;
     if(dest===current){
       if(mobile.matches)$('#pageTitle').focus({preventScroll:true});
       return window.scrollTo({top:0,behavior:'instant'});
     }
     if(dirtySettings())return discard(()=>goTo(dest,focusId,filter));
     const dir=Math.sign(names.indexOf(dest)-names.indexOf(current));
-    const change=()=>{
-      // The old screen is still interactive while the browser prepares the
-      // snapshot. Never replace an edit or a dialog started in that interval.
-      if(!state||request!==navId||busy||needsRefresh||dirtySettings()||$('dialog[open]'))return;
-      toast('');
-      current=dest;
-      if(filter){
-        filters[dest]=filter;
-        filters.room='';
-        if(Object.hasOwn(filters,dest+'Query'))filters[dest+'Query']='';
-      }
-      render();
-      window.scrollTo({top:0,behavior:'instant'});
-      const focus=focusId&&$$('[data-entry]',page).find(x=>x.dataset.entry===focusId);
-      if(focus){
-        focus.focus({preventScroll:true});focus.scrollIntoView({block:'center'});
-        focus.classList.add('flash');
-      }else $('#pageTitle').focus({preventScroll:true});
-    };
-    if(dir&&motion()&&!mobile.matches&&document.startViewTransition){
-      document.documentElement.style.setProperty('--shift',17*dir+'px');
-      // Rapid navigation may skip an older visual transition. Its ready
-      // promise rejects even when the newest page has rendered correctly.
-      let transition;
-      try{transition=document.startViewTransition(change);}
-      catch{return change();}
-      transition.ready.catch(error=>{
-        if(!['AbortError','InvalidStateError'].includes(error.name))throw error;
-      });
-    }else{
-      change();
-      if(dir&&motion()&&page.animate){
-        for(const a of page.getAnimations())a.cancel();
-        page.animate([{opacity:.25,transform:'translate('+dir*12+'px, 3px)'},{opacity:1,transform:'none'}],
-          {duration:280,easing:'cubic-bezier(.19,.73,.24,1)'});
-      }
+    if($('dialog[open]'))return;
+    toast('');
+    current=dest;
+    if(filter){
+      filters[dest]=filter;
+      filters.room='';
+      if(Object.hasOwn(filters,dest+'Query'))filters[dest+'Query']='';
+    }
+    render();
+    window.scrollTo({top:0,behavior:'instant'});
+    const focus=focusId&&$$('[data-entry]',page).find(x=>x.dataset.entry===focusId);
+    if(focus){
+      focus.focus({preventScroll:true});focus.scrollIntoView({block:'center'});
+      focus.classList.add('flash');
+    }else $('#pageTitle').focus({preventScroll:true});
+    if(dir&&motion()&&page.animate){
+      for(const a of page.getAnimations())if(a.id==='lab-route')a.cancel();
+      const transformOrigin=dir>0?'100% 0':'0 0';
+      page.animate([{opacity:.58,transformOrigin,transform:'translateY(5px) scale(.992)'},{opacity:1,transformOrigin,transform:'none'}],
+        {id:'lab-route',duration:265,easing:'cubic-bezier(.19,.8,.2,1)'});
     }
   }
   function render(){
@@ -271,7 +254,7 @@
     }
   }
   function block(msg,retry){
-    state=null;draft=null;uncertain=null;needsRefresh=false;page.inert=false;navId++;
+    state=null;draft=null;uncertain=null;needsRefresh=false;page.inert=false;
     drawer(false);
     closeModal();
     warning('');toast('');
@@ -310,7 +293,6 @@
   }
   async function sync(command,success=''){
     if(busy)return;
-    ++navId;
     const refreshing=!!state;
     setBusy(true);
     try{
@@ -356,7 +338,6 @@
     confirmAction=cancelAction=editState=null;
   }
   function openModal(title,content,actions,name='info',color='blue'){
-    ++navId;
     toast('');
     const opened=modal.open;
     if(!opened){
@@ -721,7 +702,6 @@
     }
     if(b.disabled)return;
     const d=b.dataset;
-    if(!d.page)++navId;
     if(b.id==='refresh'||Object.hasOwn(d,'reload')){
       if(dirtySettings())return discard(()=>sync());
       return sync();
@@ -764,7 +744,6 @@
     if(busy||!state)return;
     const el=event.target;
     if(!page.contains(el)&&!modal.contains(el))return;
-    ++navId;
     if(el.id==='query'){
       filters[current+'Query']=el.value;
       repaintList();
@@ -782,7 +761,7 @@
     }
   });
   document.addEventListener('change',event=>{
-    if(event.target.id==='room'&&page.contains(event.target)){++navId;filters.room=event.target.value;repaintList();}
+    if(event.target.id==='room'&&page.contains(event.target)){filters.room=event.target.value;repaintList();}
   });
   document.addEventListener('submit',event=>{
     if(event.target.id!=='prefs')return;

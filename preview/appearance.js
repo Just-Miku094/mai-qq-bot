@@ -11,7 +11,7 @@
   const opaqueOS=media('(prefers-reduced-transparency: reduce)');
   const mobile=media('(max-width: 800px)');
   const narrow=media('(max-width: 1000px)');
-  const defaults={skin:'letter',mode:'system',accent:'auto',art:'gemini',sound:false,solid:root.dataset.remote==='true'?false:null,wide:false,illustrations:false,frost:46};
+  const defaults={mode:'system',accent:'auto',art:'gemini',sound:false,solid:root.dataset.remote==='true'?false:null,wide:false,illustrations:false,frost:22};
   const themes={
     gemini:'星辉紫',kimi:'月光银',claude:'琥珀橙',qwen:'青花蓝',
     glm:'墨玉灰',grok:'酒红金',minimax:'珊瑚粉',none:'海风蓝'
@@ -28,7 +28,6 @@
     none:['M1 14Q9 7 20 14T41 14V19Q31 26 20 19T1 19Z','M1 25Q9 18 20 25T41 25V30Q31 37 20 30T1 30Z']
   };
   const captions={
-    skin:{letter:'酸橙来信',glass:'经典玻璃'},
     mode:{light:'浅色',system:'跟随系统',dark:'深色'},
     accent:{auto:'自动',breeze:'海蓝',iris:'鸢尾',tide:'松石',rose:'蔷薇'},
     art:{gemini:'Gemini',kimi:'Kimi',claude:'Claude',qwen:'Qwen',glm:'GLM',grok:'Grok',minimax:'MiniMax',none:'海风'}
@@ -52,7 +51,6 @@
   const glyph=(key,px=19)=>'<svg class="i" viewBox="0 0 24 24" fill="none" aria-hidden="true" width="'+px+
     '" height="'+px+'" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[key]+'"/></svg>';
   let p={...defaults};
-  const letter=()=>p.skin==='letter';
   function read(){
     try{
       const saved=JSON.parse(localStorage.getItem(tag));
@@ -63,28 +61,33 @@
       }
       // Earlier builds wrote "breeze" even when only the light switch was used.
       if(saved?.edition!==2&&p.accent==='breeze')p.accent='auto';
+      return saved!=null&&Object.hasOwn(saved,'skin');
     }catch{}
   }
   const write=()=>{try{localStorage.setItem(tag,JSON.stringify({...p,edition:2}));}catch{}};
   const dark=()=>p.mode==='dark'||p.mode==='system'&&darkOS.matches;
   const motion=()=>!stillOS.matches&&!root.classList.contains('still');
   function frost(){
-    root.style.setProperty('--frost-fill',(30+p.frost*.5)+'%');
-    root.style.setProperty('--frost-radius',(12+p.frost*.25)+'px');
+    const strength=p.frost/100;
+    root.style.setProperty('--frost-fill',(12+66*strength**1.37).toFixed(2)+'%');
+    root.style.setProperty('--frost-radius',(2.5+29.5*strength**1.66).toFixed(2)+'px');
     root.style.setProperty('--frost-position',p.frost+'%');
-    if(get('frostLevel'))get('frostLevel').textContent=p.frost+'%';
+    if(get('frostLevel')){
+      get('frostLevel').textContent=p.frost+'%';
+      get('frost').setAttribute('aria-valuetext',p.frost+'% 磨砂');
+    }
   }
   const prefs=()=>{
-    root.dataset.skin=p.skin;
-    root.dataset.accent=letter()?'auto':p.accent;
-    root.dataset.palette=letter()?'letter':p.accent==='auto'?p.art:p.accent;
+    root.dataset.accent=p.accent;
+    root.dataset.palette=p.accent==='auto'?p.art:p.accent;
     root.dataset.art=p.art;
-    root.dataset.illustrations=String(!letter()&&p.illustrations);
+    root.dataset.illustrations=String(p.illustrations);
     frost();
-    root.dataset.solid=String(letter()||(p.solid??opaqueOS.matches));
+    root.dataset.solid=String(p.solid??opaqueOS.matches);
     root.dataset.rail=p.wide?'wide':'compact';
   };
-  read();prefs();
+  if(read())write();
+  prefs();
   root.dataset.theme=dark()?'dark':'light';
   const createButton=(id,cls,label,inner)=>{
     const b=document.createElement('button');
@@ -94,7 +97,7 @@
   };
   const tools=document.querySelector('#head .tools');
   const switcher=createButton('themeToggle','theme-toggle','切换深浅色','<span class="theme-knob"></span>'+glyph('light',17)+glyph('dark',17));
-  const styleButton=createButton('design','icon-btn design-btn','外观与交互',window.StardustLetter.icon('brushes',20));
+  const styleButton=createButton('design','icon-btn design-btn','外观与交互',glyph('brushes'));
   const fold=createButton('foldRail','rail-fold','展开侧栏',glyph('wide')+'<span>收起侧栏</span>');
   const strip=document.querySelector('.rail-foot');
   const brand=document.querySelector('.brand');
@@ -114,19 +117,21 @@
   const option=(key,icon,title,desc)=>'<button type="button" class="look-line" role="switch" data-pref="'+key+'">'+
     glyph(icon,18)+'<span>'+title+'<small>'+desc+'</small></span><span class="switch" aria-hidden="true"></span></button>';
   panel.innerHTML='<header><h2 id="look-title">外观与交互</h2><span class="theme-sample"><i aria-hidden="true"></i><span id="paletteName" role="status"></span></span><button type="button" class="icon-btn" id="designClose" aria-label="关闭外观设置">'+glyph('close')+'</button></header>'+
-    '<div class="look-scroll">'+section('skin','界面风格')+section('mode','明暗模式')+section('art','主题')+
-    '<label class="frost-control" for="frost"><span>磨砂强度 <output id="frostLevel" for="frost"></output></span>'+
-    '<input type="range" id="frost" min="0" max="100" step="1"><span><small>通透</small><small>柔雾</small></span></label>'+
-    section('accent','强调色')+'<p class="look-explain" id="paletteHint"></p>'+
+    '<div class="look-scroll"><div class="look-colors">'+section('mode','明暗模式')+section('art','主题')+
+    section('accent','强调色')+'<p class="look-explain" id="paletteHint"></p></div><div class="look-effects">'+
+    '<div class="frost-setting"><div class="frost-control"><label for="frost">磨砂强度</label>'+
+    '<output id="frostLevel" for="frost"></output><button type="button" id="frostReset" title="恢复默认磨砂强度（'+defaults.frost+'%）" aria-label="恢复默认磨砂强度，'+defaults.frost+'%">'+glyph('reset',15)+'</button>'+
+    '<div class="frost-track"><input type="range" id="frost" min="0" max="100" step="1"></div>'+
+    '<span><small>清透玻璃</small><small>柔雾磨砂</small></span></div>'+
+    option('solid','glass','降低透明度','增强卡片与背景的对比')+'</div>'+
     '<div class="look-options">'+option('motion','motion','界面动效','液体换肤、切页和状态反馈')+
       option('sound','music','换肤水声','使用本机合成音效，不消耗语音额度')+
-      option('solid','glass','降低透明度','增强卡片与背景的对比')+
-      option('illustrations','view','显示旧版插画','在总览和生活模拟中显示原有封面')+
+      option('illustrations','view','显示封面插画','在总览和生活模拟中显示插画')+
       option('wide','wide','展开侧栏','宽屏显示完整页面名称')+'</div>'+
     '<details class="art-credit"><summary>插画署名与许可</summary>'+
       '<p>海岸由本项目绘制。Gemini、Kimi、Claude、Qwen、GLM、Grok 娘原作为 ZipZipPipe（胖次狐）。MiniMax 娘科幻导播形态原作为 @甶丶（Pixiv 72492206）。设定图由 lmy414 补全，选用已裁切、去背及压缩版本。</p>'+
       '<p>github.com/lmy414/ai-chan-sheets<br>补全和相应裁切版本按 CC BY-NC-SA 4.0 提供，保留署名，限非商业用途，衍生素材相同方式共享。原角色权利归原作者。</p>'+
-      '<p>creativecommons.org/licenses/by-nc-sa/4.0/</p></details></div>'+
+      '<p>creativecommons.org/licenses/by-nc-sa/4.0/</p></details></div></div>'+
     '<footer><button type="button" id="lookReset">'+glyph('reset',15)+'恢复默认</button>'+
     '<button type="button" id="lookPreview">'+glyph('view',17)+'预览效果</button>'+
     '<button type="button" class="primary" id="lookDone">完成</button></footer>'+
@@ -141,7 +146,6 @@
     frost();write();
   });
   function art(){
-    if(letter())return;
     const target=document.querySelector('.portal-hero .cover-art');
     if(!target||target.dataset.decoration===p.art)return;
     target.dataset.decoration=p.art;
@@ -161,23 +165,20 @@
   function controls(){
     const isDark=root.dataset.theme==='dark';
     const auto=p.accent==='auto';
-    const label=letter()?(isDark?'星夜蓝':'晴空蓝'):auto?themes[p.art]:captions.accent[p.accent];
+    const label=auto?themes[p.art]:captions.accent[p.accent];
     if(get('paletteName').textContent!==label)get('paletteName').textContent=label;
     const caption=get('coverLabel');
-    const colorName=(auto||letter()?'':'固定 · ')+label;
-    const name=letter()?captions.skin.letter:captions.art[p.art];
-    if(caption.firstElementChild?.textContent!==name||caption.lastElementChild?.textContent!==colorName){
+    const colorName=(auto?'':'固定 · ')+label;
+    if(caption.firstElementChild?.textContent!==captions.art[p.art]||caption.lastElementChild?.textContent!==colorName){
       const title=document.createElement('strong'),hint=document.createElement('small');
-      title.textContent=name;hint.textContent=colorName;
+      title.textContent=captions.art[p.art];hint.textContent=colorName;
       caption.replaceChildren(title,hint);
     }
-    get('paletteHint').textContent=letter()?'晴空、邮票与旅行地图随页面切换。玻璃风格的配色和插画设置将保留。':
-      auto?'强调色跟随主题。外观不会改变机器人或模型。':'已固定强调色。选择「自动」可恢复主题配色。';
-    for(const e of panel.querySelectorAll('.look-art,.look-accent,.frost-control,.art-credit,[data-pref=illustrations],[data-pref=solid],[data-pref=sound]'))e.hidden=letter();
-    for(const e of panel.querySelectorAll('[data-slide]'))e.hidden=letter();
+    get('paletteHint').textContent=auto?'强调色跟随主题。外观不会改变机器人或模型。':'已固定强调色。选择「自动」可恢复主题配色。';
     get('frost').value=String(p.frost);
     get('frost').disabled=root.dataset.solid==='true';
-    if(get('frost').disabled)get('frostLevel').textContent='已降低透明度';
+    get('frostReset').hidden=get('frost').disabled;
+    if(get('frost').disabled)get('frostLevel').textContent='已暂停';
     else get('frostLevel').textContent=p.frost+'%';
     const switchName=isDark?'切换到浅色':'切换到深色';
     const day=get('lookDay');
@@ -195,9 +196,8 @@
       const k=b.dataset.pref;
       b.setAttribute('aria-checked',String(k==='motion'?motion():k==='solid'?root.dataset.solid==='true':p[k]));
       b.disabled=k==='motion'?stillOS.matches:k==='sound'?!motion():false;
-      if(k==='motion')b.querySelector('small').textContent=stillOS.matches?'跟随系统减弱动态效果':
-        letter()?'信件展开、页面切换和轻触反馈':'液体换肤、切页和状态反馈';
-      if(k==='solid')b.querySelector('small').textContent=p.solid==null&&opaqueOS.matches?'已跟随系统，关闭可单独启用玻璃效果':p.solid===false?'已在此设备上启用玻璃效果':'增强卡片与背景的对比';
+      if(k==='motion')b.querySelector('small').textContent=stillOS.matches?'跟随系统减弱动态效果':'液体换肤、切页和状态反馈';
+      if(k==='solid')b.querySelector('small').textContent=p.solid==null&&opaqueOS.matches?'跟随系统，关闭可恢复磨砂':p.solid?'关闭后恢复上次的磨砂强度':'开启后使用不透明背景';
       if(k==='sound')b.querySelector('small').textContent=motion()?'使用本机合成音效，不消耗语音额度':'开启动效后可用';
     }
   }
@@ -209,15 +209,14 @@
     if(meta)meta.content=getComputedStyle(root).backgroundColor;
     if(changed){
       const scene=document.querySelector('.portal-hero .panorama');
-      if(scene&&!letter()&&p.illustrations)scene.innerHTML=window.drawStardustCoast('daylight');
+      if(scene&&p.illustrations)scene.innerHTML=window.drawStardustCoast('daylight');
     }
     controls();
   };
   let railTimer;
   function apply(){
     window.StardustPour?.cancel();
-    const changedCover=root.dataset.illustrations!==String(!letter()&&p.illustrations);
-    const changedSkin=root.dataset.skin!==p.skin;
+    const changedCover=root.dataset.illustrations!==String(p.illustrations);
     if(motion()&&!narrow.matches&&root.dataset.rail!==(p.wide?'wide':'compact')){
       clearTimeout(railTimer);
       root.classList.add('rail-changing');
@@ -228,21 +227,15 @@
       for(const el of document.querySelectorAll('.hero .panorama')){
         const time=el.closest('.cabin-view')?
           ['morning','evening','night'].find(key=>el.parentElement.classList.contains(key)):'daylight';
-        el.innerHTML=!letter()&&p.illustrations?window.drawStardustCoast(time):'';
+        el.innerHTML=p.illustrations?window.drawStardustCoast(time):'';
       }
     }
-    if(changedSkin)sync();
   }
   function pour(){
     window.StardustPour?.cancel();
     const next=root.dataset.theme!=='dark';
     p.mode=next?'dark':'light';write();
     const commit=()=>setTheme(next);
-    if(letter()){
-      commit();
-      if(motion())window.StardustLetter.turn(switcher);
-      return;
-    }
     if(!window.StardustPour||!motion())return commit();
     const version=++switchId;
     try{
@@ -264,7 +257,7 @@
     panel.classList.toggle('peek',on);
     panel.setAttribute('aria-labelledby',on?'coverLabel':'look-title');
     if(!on)content.scrollTop=panelOffset;
-    (on?letter()?get('lookDay'):panel.querySelector('[data-slide="1"]'):get('lookPreview')).focus({preventScroll:true});
+    (on?panel.querySelector('[data-slide="1"]'):get('lookPreview')).focus({preventScroll:true});
     if(motion()&&panel.animate){
       panel.getAnimations().forEach(a=>a.cancel());
       panel.animate([{opacity:.4,transform:'translateY(10px) scale(.98)'},{opacity:1,transform:'none'}],
@@ -288,7 +281,7 @@
       if(!['ArrowLeft','ArrowRight','Escape'].includes(ev.key))return;
       ev.preventDefault();ev.stopPropagation();
       if(ev.key==='Escape')peek(false);
-      else if(!letter())slide(ev.key==='ArrowLeft'?-1:1);
+      else slide(ev.key==='ArrowLeft'?-1:1);
       return;
     }
     const b=ev.target.closest('button[data-look]');
@@ -316,6 +309,9 @@
     if(target.id==='lookPreview'||target.id==='lookBack')return peek(target.id==='lookPreview');
     if(target.dataset.slide)return slide(target.dataset.slide==='1'?1:-1);
     if(target.id==='lookDay'){p.mode=dark()?'light':'dark';return apply();}
+    if(target.id==='frostReset'){
+      p.frost=defaults.frost;frost();controls();write();return;
+    }
     if(target.id==='lookReset'){
       p={...defaults};if(!motion()&&!stillOS.matches)motionButton.click();
     }else if(target.dataset.look){
@@ -351,10 +347,7 @@
       b.dataset.short=short[b.dataset.page]||label.slice(0,2);
     }
     const find=get('finder');
-    if(find&&!find.querySelector('kbd')){
-      find.insertAdjacentHTML('beforeend','<span></span><kbd>Ctrl K</kbd>');
-      find.querySelector('span').textContent=find.getAttribute('aria-label')||'搜索页面';
-    }
+    if(find&&!find.querySelector('kbd'))find.insertAdjacentHTML('beforeend','<span>搜索页面</span><kbd>Ctrl K</kbd>');
   }
   function highlight(container){
     const el=container.querySelector('[aria-current="page"]')||container.querySelector('.active');
@@ -367,20 +360,144 @@
       lens=document.createElement('span');lens.className='nav-lens';lens.setAttribute('aria-hidden','true');
       container.prepend(lens);
     }
-    // The indicator tracks the current control even when the rail changes width.
+    // A single glass pill slides across the actual hit targets.
     const before=lens.hidden||!lens.style.width;
     const {offsetLeft:x,offsetTop:y,offsetWidth:w,offsetHeight:h}=el;
+    if(!before&&lens.dataset.route!==(el.dataset.page||'more')&&motion()&&lens.animate&&root.dataset.solid!=='true'){
+      const stretch=container.id==='bottom'?'1.19 .91':'.92 1.15';
+      for(const a of lens.getAnimations())if(a.id==='liquid-lens')a.cancel();
+      lens.animate([{scale:'1'},{scale:stretch,offset:.32},{scale:'1.01 .99',offset:.7},{scale:'1'}],
+        {id:'liquid-lens',duration:390,easing:'cubic-bezier(.24,.68,.35,1)'});
+    }
+    lens.dataset.route=el.dataset.page||'more';
     if(before)lens.style.transition='none';
     lens.hidden=false;lens.style.width=w+'px';lens.style.height=h+'px';
     lens.style.transform='translate3d('+x+'px,'+y+'px,0)';
     if(before)requestAnimationFrame(()=>lens.style.removeProperty('transition'));
   }
+  // Only the backdrop is refracted. The map contains a rounded rectangle's
+  // inward normals and never reads a pixel of page content or an attachment.
+  function glassEdges(){
+    const colors=media('(forced-colors: active)');
+    if(!window.ResizeObserver||!CSS.supports('backdrop-filter','url("#glass")'))return ()=>{};
+    const ns='http://www.w3.org/2000/svg';
+    const make=(tag,attrs)=>{
+      const el=document.createElementNS(ns,tag);
+      for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);
+      return el;
+    };
+    const svg=make('svg',{width:1,height:1,'aria-hidden':true,focusable:false});
+    svg.style.cssText='position:fixed;left:0;top:0;overflow:hidden;pointer-events:none';
+    const defs=make('defs',{});svg.append(defs);
+    const canvas=document.createElement('canvas');
+    let ctx;
+    try{ctx=canvas.getContext('2d',{alpha:false});}catch{return ()=>{};}
+    if(!ctx)return ()=>{};
+    function map(width,height,radius){
+      const density=Math.min(.75,560/width,360/height);
+      const w=canvas.width=Math.ceil(width*density),h=canvas.height=Math.ceil(height*density);
+      const pixels=ctx.createImageData(w,h),out=pixels.data;
+      const r=Math.min(radius,width/2,height/2),rim=Math.min(21,r*.94);
+      for(let j=0,k=0;j<h;j++){
+        const y=(j+.5)*height/h-height/2,dy=Math.max(0,Math.abs(y)-height/2+r);
+        for(let i=0;i<w;i++,k+=4){
+          const x=(i+.5)*width/w-width/2,dx=Math.max(0,Math.abs(x)-width/2+r);
+          const d=Math.sqrt(dx*dx+dy*dy);
+          const t=Math.min(1,Math.max(0,(r-d)/rim));
+          // Smooth falloff to the flat centre, strongest just inside the rim.
+          const bend=d>0&&t<1?Math.sin(Math.sqrt(t)*Math.PI)*(1-t)**1.8*170/d:0;
+          out[k]=127.5-bend*dx*Math.sign(x);
+          out[k+1]=127.5-bend*dy*Math.sign(y);
+          out[k+3]=255;
+        }
+      }
+      ctx.putImageData(pixels,0,0);
+      return canvas.toDataURL('image/png');
+    }
+    const slots=new Map();
+    const resize=new ResizeObserver(()=>schedule());
+    let pending=0,unavailable=false;
+    function schedule(){if(!pending&&!unavailable)pending=requestAnimationFrame(refresh);}
+    function release(id,s){
+      resize.unobserve(s.el);
+      s.host.style.removeProperty('--refraction');
+      s.filter.remove();
+      slots.delete(id);
+    }
+    function refresh(){
+      pending=0;
+      const enabled=root.dataset.solid==='false'&&!colors.matches&&!document.hidden&&p.frost<72;
+      const plans=enabled?[
+        ['dock',mobile.matches?get('bottom'):null],
+        ['rail',mobile.matches?null:get('rail')],
+        ['overview',p.illustrations?null:document.querySelector('.dc-overview')],
+        ['stat',document.querySelector('.highlights .stat')]
+      ]:[];
+      for(const [id,s] of slots){
+        if(plans.some(([key,target])=>key===id&&s.el===target))continue;
+        release(id,s);
+      }
+      for(const [id,el] of plans){
+        if(!el)continue;
+        const w=el.offsetWidth,h=el.offsetHeight;
+        let s=slots.get(id);
+        if(!w||!h||w>2000||h>1650||w*h>550000){
+          if(s)release(id,s);
+          continue;
+        }
+        const radius=parseFloat(getComputedStyle(el).borderTopLeftRadius);
+        if(!Number.isFinite(radius)||radius<8)continue;
+        const key=[w,h,radius].join(':');
+        if(!s){
+          const name='stardust-rim-'+id;
+          const filter=make('filter',{id:name,x:0,y:0,filterUnits:'userSpaceOnUse',primitiveUnits:'userSpaceOnUse','color-interpolation-filters':'sRGB'});
+          const image=make('feImage',{x:0,y:0,preserveAspectRatio:'none',result:'normal'});
+          const bend=make('feDisplacementMap',{in:'SourceGraphic',in2:'normal',xChannelSelector:'R',yChannelSelector:'G'});
+          filter.append(image,bend);defs.append(filter);
+          if(!svg.isConnected)document.body.append(svg);
+          s={filter,image,bend,el,name,host:id==='stat'?el.closest('.highlights'):el};slots.set(id,s);resize.observe(el);
+        }
+        if(s.key!==key){
+          // A percentage primitive region can resolve to the SVG viewport,
+          // shifting the entire backdrop. Pin it to this element in CSS px.
+          for(const node of [s.image,s.filter]){
+            node.setAttribute('width',w);
+            node.setAttribute('height',h);
+          }
+          try{
+            const uri=map(w,h,radius);
+            if(!uri.startsWith('data:image/png;'))throw Error('No image');
+            s.image.setAttribute('href',uri);
+          }catch{
+            // Browsers that block canvas export still have the CSS surface.
+            unavailable=true;
+            for(const [slot,entry] of slots)release(slot,entry);
+            resize.disconnect();svg.remove();canvas.width=canvas.height=1;
+            return;
+          }
+          s.key=key;
+        }
+        const scale=(id==='overview'?36:26)*Math.min(1,(72-p.frost)/36);
+        if(s.scale!==scale){s.bend.setAttribute('scale',scale);s.scale=scale;}
+        s.host.style.setProperty('--refraction','url("#'+s.name+'")');
+      }
+      if(!enabled){svg.remove();canvas.width=canvas.height=1;}
+    }
+    colors.addEventListener('change',schedule);
+    document.addEventListener('visibilitychange',schedule);
+    opaqueOS.addEventListener('change',schedule);
+    get('frost').addEventListener('input',schedule);
+    panel.addEventListener('click',schedule);
+    return schedule;
+  }
+  const updateEdges=glassEdges();
   let frame=0;
   const sync=()=>{
     if(frame)return;
     frame=requestAnimationFrame(()=>{
-      frame=0;labelLinks();art();window.StardustLetter.decorate();
+      frame=0;labelLinks();art();
       highlight(get('links'));highlight(get('bottom'));
+      updateEdges();
     });
   };
   const navWatcher=new MutationObserver(sync);
@@ -392,22 +509,33 @@
   narrow.addEventListener('change',sync);
   mobile.addEventListener('change',sync);
   window.addEventListener('resize',sync,{passive:true});
-  // Optical highlight tracks a fine pointer on glass controls only.
-  let queued=0,point;
+  // Pointer feedback stays local to controls. No captures or scroll blockers.
+  let queued=0,point,lit;
   const fine=media('(hover:hover) and (pointer:fine)');
-  document.addEventListener('pointermove',event=>{
-    if(!motion()||!fine.matches||event.pointerType==='touch'||root.dataset.solid==='true')return;
-    const button=event.target.closest?.('button.stat,.hero .primary,.theme-toggle');
-    if(!button)return;
+  function clearShine(){
+    if(queued)cancelAnimationFrame(queued);
+    queued=0;point=null;
+    lit?.removeAttribute('data-shine');lit=null;
+  }
+  function shine(event){
+    if(!motion()||root.dataset.solid==='true'||event.isPrimary===false)return clearShine();
+    const button=event.target.closest?.('button.stat,.hero .primary,.theme-toggle,#head .icon-btn,.dc-overview .secondary');
+    if(!button||button.disabled)return clearShine();
+    if(lit!==button){clearShine();lit=button;button.setAttribute('data-shine','');}
     point={button,x:event.clientX,y:event.clientY};
     if(!queued)queued=requestAnimationFrame(()=>{
       queued=0;
-      if(!point.button.isConnected)return;
+      if(!point?.button.isConnected)return clearShine();
       const r=point.button.getBoundingClientRect();
       point.button.style.setProperty('--shine-x',Math.round(point.x-r.left)+'px');
       point.button.style.setProperty('--shine-y',Math.round(point.y-r.top)+'px');
     });
+  }
+  document.addEventListener('pointermove',event=>{
+    if(event.pointerType!=='touch'&&fine.matches)shine(event);
   },{passive:true});
+  document.addEventListener('pointerdown',shine,{passive:true});
+  for(const type of ['pointerup','pointercancel','pointerleave','visibilitychange'])document.addEventListener(type,clearShine,{passive:true});
   const watchTop=()=>root.classList.toggle('scrolled',scrollY>8);
   document.addEventListener('scroll',watchTop,{passive:true});
   window.addEventListener('pageshow',()=>{watchTop();sync();});

@@ -512,4 +512,30 @@ dialog>.close{background:var(--soft);color:var(--sub)}
   .portal-hero p{font-size:11.5px}
   #dialog:has(.finder-title){padding-inline:14px}
 }
+.title-phrase{display:inline-block;white-space:nowrap}
+@media(max-width:680px){
+  #head .icon-btn,#head #finder,#head .menu.icon-btn{width:42px;height:42px;flex-shrink:0}
+  #head .menu.icon-btn{margin-left:-8px}
+  #head .theme-toggle{width:78px;height:42px}
+  #head .tools{gap:6px}
+}
+@media(max-width:550px){
+  #head .theme-toggle{width:42px;height:42px;color:var(--sub);background:var(--pane);box-shadow:var(--shadow)}
+  #head .theme-toggle .theme-knob,#head .theme-toggle[aria-pressed=false] svg:first-of-type,#head .theme-toggle[aria-pressed=true] svg:last-of-type{display:none}
+  #head .theme-toggle .i{width:18px;height:18px}
+  #head .tools{gap:5px}
+}
+@media(max-width:404px){
+  #head #mode{display:none}
+  #head #pageTitle{font-size:17px}
+}
+@media(max-width:360px){
+  #head .icon-btn,#head #finder,#head .menu.icon-btn,#head .theme-toggle{width:40px;height:40px}
+  #head .tools{gap:3px}
+  #head #pageTitle{font-size:16px}
+}
+@media(max-width:319px){
+  #head .icon-btn,#head #finder,#head .menu.icon-btn,#head .theme-toggle{width:35px;height:38px}
+  #head .tools{gap:2px}
+}
 @media print{#head .tools,#rail,#bottom,.cover-art{display:none}#work{width:100%;margin:0}body::before,body::after{display:none}.panel{backdrop-filter:none}}

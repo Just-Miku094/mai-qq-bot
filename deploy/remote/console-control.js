@@ -49,7 +49,7 @@
       signal.addEventListener('abort',abort,{once:true});
       const timeout=setTimeout(abort,op==='text.send'||op==='roster'?31000:22000);
       try{
-        const response=await fetch('/api/manage',{method:'POST',mode:'same-origin',cache:'no-store',redirect:'error',credentials:'same-origin',
+        const response=await fetch('/api/manage',{method:'POST',mode:'same-origin',referrerPolicy:'origin',cache:'no-store',redirect:'error',credentials:'same-origin',
           headers:{'Content-Type':'application/json','X-Stardust-Intent':'console'},body:JSON.stringify({op,params}),signal:ctl.signal});
         if(response.status===401||response.status===403){leave();throw Error('登录需要重新确认。');}
         if(!response.ok)throw Object.assign(Error(errorText[response.status]||'请求未完成，请核对最新记录。'),{status:response.status});
@@ -64,7 +64,7 @@
     };
   }
   function mount(root,page,h){
-    const {text,toast,when,fmt,icon,openPage,manager,leave,params,verify,onState}=h;
+    const {text,toast,when,fmt,icon,openPage,manager,leave,params,verify,onState,readSnapshot}=h;
     const one=s=>root.querySelector(s);
     const lifetime=new AbortController(),signal=lifetime.signal;
     const current=()=>root.isConnected&&!signal.aborted;
@@ -124,7 +124,7 @@
         if(enter.disabled)return;
         enter.disabled=true;hint.textContent='正在确认…';
         try{
-          const res=await fetch('/unlock',{method:'POST',credentials:'same-origin',mode:'same-origin',redirect:'error',cache:'no-store',
+          const res=await fetch('/unlock',{method:'POST',credentials:'same-origin',mode:'same-origin',referrerPolicy:'origin',redirect:'error',cache:'no-store',
             headers:{'Content-Type':'application/json','X-Stardust-Intent':'console'},body:JSON.stringify({code:pass.value.trim()}),
             signal:AbortSignal.timeout(12000)});
           if(res.status===204){
@@ -181,21 +181,43 @@
       const title=d.paused||link.hold||d.ready&&d.usage.daily.gemini.hold?
         linkTitle({...link,hold:false}):d.ready?'连接详情':'当前影响';
       return '<section class="panel dc-link" aria-label="QQ 连接状态"><div class="dc-link-main">'+
-        window.StardustLetter.trail()+
-        '<div class="dc-link-head"><h2>'+window.StardustLetter.symbol('route')+text(title)+'</h2>'+btn('reload','刷新状态','secondary','refresh')+'</div>'+
+        '<div class="dc-link-head"><h2>'+text(title)+'</h2>'+btn('reload','刷新状态','secondary','refresh')+'</div>'+
         '<p>'+text(detail)+'</p><div class="dc-link-time"><span>最近心跳 <b>'+text(stamp(d.heartbeat))+'</b></span>'+
         '<span>上次正常 <b>'+text(stamp(link.lastGood))+'</b></span></div></div>'+
-        '<div class="dc-link-history"><h3>'+window.StardustLetter.symbol('stamp')+'最近连接变化</h3>'+
+        '<div class="dc-link-history"><h3>最近连接变化</h3>'+
         (history.length?'<ol>'+history.map(entry=>'<li class="'+(entry.code==='ready'?'is-ready':'')+'"><span>'+text(linkTitle(entry))+
           '</span><time>'+text(time(entry.at))+'</time></li>').join('')+'</ol>':'<small>接收端还没有记录到变化</small>')+
         '<small>仅本次启动以来 · 北京时间</small></div></section>';
     }
     const pause=d=>btn('pause',d.paused?'恢复回复':'暂停回复',d.paused?'primary':'secondary',d.paused?'arrow':'motion');
+    const meters=[['已收','received'],['发出','sent'],['待核对','held']];
+    const warning=d=>!d.ready||d.paused||d.link?.hold||d.usage.daily.onebot.hold||d.usage.daily.gemini.hold;
+    const checkName=d=>statuses(d)+'，'+time(d.at)+'，检查连接并读取已有快照';
+    function updateStrip(d){
+      // Keep focus on the check button during background updates. The pause
+      // button is replaced only when a different action is available.
+      const title=one('[data-d-do=check]');
+      title.setAttribute('aria-label',checkName(d));
+      one('.dc-beacon').classList.toggle('pending',!!warning(d));
+      one('.dc-live-title strong').textContent=statuses(d);
+      one('.dc-live-title small').textContent='实时 · '+time(d.at);
+      for(const [,key] of meters){
+        const el=one('[data-count='+key+']');
+        el.textContent=fmt(d.counts[key]);
+        el.toggleAttribute('data-long',d.counts[key]>=1000);
+      }
+      if(model.paused!==d.paused)one('[data-d-do=pause]').outerHTML=pause(d);
+    }
     function strip(d){
-      const ok=d.ready&&!d.paused&&!d.usage.daily.gemini.hold;
-      return '<section class="panel dc-livebar"><div class="dc-live-title"><span class="dc-beacon '+(ok?'':'pending')+'"></span>'+
-        '<div><strong>'+text(statuses(d))+'</strong><small>实时状态 · '+text(time(d.at))+'</small></div></div>'+
-        '<div class="dc-meters">'+[['已收',d.counts.received],['发出',d.counts.sent],['待核对',d.counts.held]].map(([k,v])=>'<div><b>'+fmt(v)+'</b><span>'+k+'</span></div>').join('')+
+      const ok=!warning(d);
+      const stamp=text(time(d.at));
+      const state='<span class="dc-beacon '+(ok?'':'pending')+'" aria-hidden="true"></span><span><strong>'+text(statuses(d))+
+        '</strong><small>实时 · '+stamp+'</small></span>';
+      const title=page==='home'?'<button type="button" class="dc-live-title" data-d-do="check" aria-label="'+text(checkName(d))+'" title="检查连接并读取已有快照">'+
+        state+icon('refresh',15)+'</button>':'<div class="dc-live-title">'+state+'</div>';
+      return '<section class="panel dc-livebar" aria-label="运行状态">'+title+
+        '<div class="dc-meters"><span class="dc-since">接管后累计</span>'+meters.map(([label,key])=>
+          '<div><b data-count="'+key+'"'+(d.counts[key]>=1000?' data-long':'')+'>'+fmt(d.counts[key])+'</b><span>'+label+'</span></div>').join('')+
         '</div><div class="dc-actions">'+pause(d)+go('events','查看记录','secondary','time')+'</div></section>';
     }
     function homeControls(d){
@@ -314,12 +336,24 @@
       try{
         const d=await api(op);
         if(!current()||n!==serial)return;
-        revision=d.revision;model=d;
         if(op==='summary')onState(d);
+        const patch=page==='home'&&one('[data-d-do=check]');
+        if(patch)updateStrip(d);
+        revision=d.revision;model=d;
+        if(patch)return;
         const view={home:strip,cabin:homeControls,events,profile,control:controls,voice:settings}[page];
         const html=view(d);
-        if(page==='home'&&one('.dc-livebar')&&!root.contains(document.activeElement)&&one('.dc-livebar').outerHTML===html)return;
+        const first=!!one('.dc-loading');
+        const retry=page==='home'&&root.contains(document.activeElement)&&document.activeElement.dataset.dDo==='reload';
         root.innerHTML=html;
+        if(retry||(first&&page==='home'&&root===document.activeElement))one('[data-d-do=check]')?.focus({preventScroll:true});
+        if(first&&!document.documentElement.classList.contains('still')&&!root.getAnimations?.().some(a=>a.id==='console-route')){
+          root.classList.add('dc-ready');
+          const clear=()=>root.classList.remove('dc-ready');
+          const arrival=root.getAnimations?.().find(a=>a.animationName==='dc-arrive');
+          if(arrival)arrival.finished.then(clear,clear);
+          else clear();
+        }
         const form=one('form');
         if(form){
           if(page==='profile')for(const key of ['role','rules']){
@@ -335,13 +369,19 @@
           listen(form,'reset',()=>queueMicrotask(count));
         }
       }catch(e){
-        if(current()&&n===serial)root.innerHTML=pane('暂时无法读取',note(e.message),btn('reload','重试','secondary','refresh'));
+        if(current()&&n===serial){
+          const focused=root.contains(document.activeElement);
+          root.innerHTML=pane('暂时无法读取',note(e.message),btn('reload','重试','secondary','refresh'));
+          if(focused)one('[data-d-do=reload]')?.focus({preventScroll:true});
+        }
       }finally{
         if(n===serial&&current()&&(page==='home'||page==='control')){
           clearTimeout(timer);
           const refresh=()=>{
             if(!current())return;
-            if(!document.hidden&&!busy&&!document.querySelector('dialog[open]')&&!root.contains(document.activeElement))void redraw();
+            const active=document.activeElement;
+            const editing=root.contains(active)&&active!==one('[data-d-do=check]');
+            if(!document.hidden&&!busy&&!document.querySelector('dialog[open]')&&!editing)void redraw();
             else timer=setTimeout(refresh,12000);
           };
           timer=setTimeout(refresh,20000);
@@ -390,6 +430,15 @@
     }
     function act(key){
       if(key==='reload'&&!busy)return redraw();
+      if(key==='check'&&page==='home'&&!busy){
+        busy=true;
+        const trigger=one('[data-d-do=check]');
+        trigger.setAttribute('aria-busy','true');
+        return readSnapshot().then(()=>{if(current())return redraw();}).finally(()=>{
+          busy=false;
+          trigger.removeAttribute('aria-busy');
+        });
+      }
       if(key==='reset')return one('form').reset();
       if(!model||busy)return;
       if(key==='speech-log')return openPage('events',{speech:true});

@@ -113,7 +113,7 @@
     const start=page?'<button type="button" data-page="'+page+'"':'<div';
     const display=typeof value==='string'?value:fmt(value);
     return start+' class="stat panel '+color+'"><span class="stat-top"><span class="flair">'+icon(key,18)+'</span>'+label+
-      (page?window.StardustLetter.icon('arrow',16):'')+'</span><strong style="--digits:'+display.length+'">'+text(display)+'</strong><span class="stat-caption">'+detail+'</span>'+
+      (page?icon('up',16):'')+'</span><strong style="--digits:'+display.length+'">'+text(display)+'</strong><span class="stat-caption">'+detail+'</span>'+
       (chart||'')+(page?'</button>':'</div>');
   }).join('')+'</div>';
   const split = (a,b,style='') => '<div class="split '+style+'">'+a+b+'</div>';
@@ -126,15 +126,12 @@
   }).join('')+'</div>';
 
   function buildNav(){
-    const symbol=key=>window.StardustLetter.icon(key)||icon(pages[key][1]);
-    const link = key=>'<button type="button" data-page="'+key+'">'+symbol(key)+'<span>'+pages[key][0]+'</span></button>';
+    const link = key=>'<button type="button" data-page="'+key+'">'+icon(pages[key][1])+'<span>'+pages[key][0]+'</span></button>';
     $('#links').innerHTML='<div class="group-label">工作台</div>'+pageNames.slice(0,5).map(link).join('')+
       '<div class="group-label">管理</div>'+pageNames.slice(5).map(link).join('');
-    tabbar.innerHTML=pageNames.slice(0,4).map((k,i)=>'<button type="button" data-page="'+k+'">'+symbol(k)+'<span>'+['总览','会话','记忆','表达'][i]+'</span></button>').join('')+
+    tabbar.innerHTML=pageNames.slice(0,4).map((k,i)=>'<button type="button" data-page="'+k+'">'+icon(pages[k][1])+'<span>'+['总览','会话','记忆','表达'][i]+'</span></button>').join('')+
       '<button type="button" aria-label="更多页面" aria-controls="rail" aria-expanded="false" id="more">'+icon('more')+'<span>更多</span></button>';
-    for(const [id,name] of Object.entries({dismissNav:'close',menu:'menu',refresh:'refresh',finder:'search'})){
-      $('#'+id).innerHTML=window.StardustLetter.icon(name)||icon(name);
-    }
+    for(const [id,name] of Object.entries({dismissNav:'close',menu:'menu',refresh:'refresh',finder:'search'})) $('#'+id).innerHTML=icon(name);
     $('#mode').innerHTML=icon('lock',14)+(desk?'远程控制台':'只读预览');
     if(desk)$('.id-card small').textContent='远程控制台';
     if(remote){
@@ -154,6 +151,7 @@
 
   function updateMotion(){
     const on=regular();
+    if(!on)stopRouteMotion();
     document.documentElement.classList.toggle('still',!on);
     const toggle=$('#motion');
     toggle.innerHTML=icon('motion',18)+(reduce.matches?'动效已减弱':'界面动效')+'<span class="switch" aria-hidden="true"></span>';
@@ -244,9 +242,13 @@
     const title=$('#pageTitle');
     title.textContent=pages[site][0];
     if(site==='events'){
-      const tail=title.firstChild.splitText(3);
-      const phrase=document.createElement('span');
-      phrase.className='title-phrase';phrase.textContent=tail.data;tail.replaceWith(phrase);
+      const label=title.textContent;
+      title.replaceChildren(...[label.slice(0,3),label.slice(3)].map(part=>{
+        const phrase=document.createElement('span');
+        phrase.className='title-phrase';
+        phrase.textContent=part;
+        return phrase;
+      }));
     }
     document.title=pages[site][0]+' · 星尘 QQ Bot';
     if(desk){
@@ -265,7 +267,11 @@
     }
     $('#more').classList.toggle('active',pageNames.indexOf(site)>=4);
   }
-  let routeId=0;
+  const routeAnimations=new Set();
+  function stopRouteMotion(){
+    for(const animation of routeAnimations)animation.cancel();
+    routeAnimations.clear();
+  }
   function historyPage(){
     const candidate=history.state?.stardust;
     return pageNames.includes(candidate)?candidate:'home';
@@ -286,38 +292,34 @@
     window.StardustPour?.cancel();
     if(modal.open)modal.close();
     drawer(false);
-    const id=++routeId;
+    stopRouteMotion();
     const direction=Math.sign(pageNames.indexOf(next)-pageNames.indexOf(site));
-    const show=()=>{
-      if(id!==routeId||!data)return;
-      if(direction&&restored===undefined)rememberPage(next);
-      if(direction){
-        site=next;
-        shown.hidden=[];
-        render();
-      }
-      window.scrollTo({top:Number.isFinite(restored)?Math.max(0,restored):0,behavior:'instant'});
-      $('#pageTitle').focus({preventScroll:true});
-    };
-    if(regular()&&direction&&document.startViewTransition&&!tablet.matches){
-      document.documentElement.style.setProperty('--shift',direction*17+'px');
-      // The browser may skip a visual transition when the next click wins.
-      // Only the current route can render, whether or not its animation ran.
-      const transition=document.startViewTransition(show);
-      transition.ready.catch(error=>{
-        if(!['AbortError','InvalidStateError'].includes(error.name))throw error;
-      });
-    } else {
-      show();
-      if(regular()&&direction&&body.animate){
-        for(const anim of body.getAnimations())anim.cancel();
-        const topLevel=[...body.children].filter(el=>el.getClientRects().length&&el.getBoundingClientRect().top<innerHeight);
-        topLevel.forEach((item,i)=>item.animate([
-          {opacity:.42,transform:'translate('+direction*(11+i*2)+'px, 6px) scale(.992)'},
-          {opacity:1,transform:'none'}],
-          {duration:310,delay:Math.min(i,3)*26,fill:'backwards',easing:'cubic-bezier(.19,.8,.2,1)'}));
-      }
+    if(direction&&restored===undefined)rememberPage(next);
+    if(direction){
+      site=next;
+      shown.hidden=[];
+      render();
     }
+    window.scrollTo({top:Number.isFinite(restored)?Math.max(0,restored):0,behavior:'instant'});
+    $('#pageTitle').focus({preventScroll:true});
+    // Animate the visible content in place. Capturing a full page for every
+    // route would flatten its backdrop and include the previous chat.
+    if(!regular()||!direction||!body.animate)return;
+    const topLevel=[...body.children].filter(el=>{
+      const box=el.getBoundingClientRect();
+      return box.height>0&&box.bottom>0&&box.top<innerHeight;
+    });
+    // Scale inward from the edge we came from. Translating a full-width
+    // view horizontally can extend its scrollable bounds during entry.
+    topLevel.forEach((item,i)=>{
+      const transformOrigin=direction>0?'100% 0':'0 0';
+      const animation=item.animate([
+        {opacity:.58,transformOrigin,transform:'translateY(5px) scale(.992)'},
+        {opacity:1,transformOrigin,transform:'none'}],
+        {id:'console-route',duration:255,delay:Math.min(i,3)*18,fill:'backwards',easing:'cubic-bezier(.19,.8,.2,1)'});
+      routeAnimations.add(animation);
+      animation.oncancel=animation.onfinish=()=>routeAnimations.delete(animation);
+    });
   }
   function block(label,button=false,title='暂时无法打开快照'){
     disposeDesk?.();disposeDesk=null;
@@ -406,7 +408,7 @@
         },1400);
         const timer=setTimeout(()=>{timedOut=true;controller.abort();},update?140000:11000);
         try{
-          const response=await fetch(update?'/api/snapshot':'/api/overview',{method:update?'POST':'GET',
+          const response=await fetch(update?'/api/snapshot':'/api/overview',{method:update?'POST':'GET',referrerPolicy:update?'origin':'no-referrer',
             headers:update?{'X-Stardust-Intent':'console'}:access?{'x-stardust-preview':access}:{},cache:'no-store',
             credentials:remote?'same-origin':'omit',mode:'same-origin',redirect:'error',signal:controller.signal});
           if(response.status===401||response.status===403)throw new Error('denied');
@@ -465,7 +467,11 @@
       if(oldAt==null)shown.offset=0;
       const y=window.scrollY;
       setTop();
-      if(!desk||!disposeDesk||!desk.live(site)||oldAt==null)render();
+      if(!desk||!disposeDesk||!desk.live(site)||oldAt==null){
+        const checking=site==='home'&&document.activeElement?.dataset.dDo==='check';
+        render();
+        if(checking)$('#deskHome')?.focus({preventScroll:true});
+      }
       if(oldAt!=null)window.scrollTo({top:y,behavior:'instant'});
       if(retry)$('#pageTitle').focus({preventScroll:true});
       if(oldAt!=null){
@@ -683,8 +689,9 @@
   }
   function hostLine(){
     const held=data.totals.ackRequired+(data.operation?.held||0);
-    if(!remote&&!held)return '';
-    return '<div class="host-line">'+(remote?'<button type="button" data-link-check hidden></button>':'')+
+    const standalone=remote&&!(desk&&manager);
+    if(!standalone&&!held)return '';
+    return '<div class="host-line">'+(standalone?'<button type="button" data-link-check hidden></button>':'')+
       (held?'<button class="held-count" type="button" data-page="migration">'+icon('info',14)+fmt(held)+' 条发送待核对'+icon('chevron',13)+'</button>':'')+'</div>';
   }
   function scenic(cabin=false){
@@ -696,17 +703,17 @@
       ? c? (c.paused?'小屋已暂停':'活动记录 · '+(Object.hasOwn(labels,c.activity)?labels[c.activity]:'日常活动'))+'<br>'+text(when(c.at,'Asia/Tokyo'))+'（日本时间）':'快照中没有小屋活动数据'
       : summary();
     const toggle=tabs('海景配色',[['morning','晴空'],['evening','暮色'],['night','星夜']].map(([k,t])=>pill(t,k===mood,'data-light="'+k+'"')));
-    const sync=desk?'<button class="primary" type="button" data-page="control">'+window.StardustLetter.icon('control',17)+'运行控制</button>':
-      remote?'<button class="primary" type="button" data-refresh-options>'+window.StardustLetter.icon('refresh',17)+'更新快照</button>':'';
+    const sync=desk?'<button class="primary" type="button" data-page="control">'+icon('motion',17)+'运行控制</button>':
+      remote?'<button class="primary" type="button" data-refresh-options>'+icon('refresh',17)+'更新快照</button>':'';
     return '<section class="hero'+(cabin?' cabin-view '+mood:' portal-hero')+'">'+html+'<div class="hero-copy">'+
       '<span class="eyebrow"><span></span>'+(cabin?'ENOSHIMA · JAPAN':
         '<b class="hero-brand">STARDUST / QQ BOT</b><time class="hero-stamp" datetime="'+new Date(data.at).toISOString()+
         '" title="北京时间">'+(desk?'统计快照':staticMode?'离线快照':'只读快照')+' · '+text(captured().replace(/^\d{4}\./,''))+
         (remote?' <span data-age></span>':'')+'</time>')+'</span>'+
       '<h2>'+(cabin?'江之岛，神奈川':'QQ Bot 控制台')+star+'</h2><p class="hero-summary">'+sub+'</p>'+(cabin?'':hostLine())+
-      (cabin?toggle:'<div class="hero-actions">'+sync+'<button class="'+(remote?'secondary':'primary')+'" type="button" data-page="rooms">'+window.StardustLetter.icon('post',17)+'查看会话</button>'+
-        '<button class="secondary" type="button" data-page="memory">'+window.StardustLetter.icon('memory',17)+'记忆与关系</button>'+
-        '<button class="secondary optional-hero" type="button" data-page="voice">'+window.StardustLetter.icon('voice',17)+'表达与语音</button></div>')+'</div>'+
+      (cabin?toggle:'<div class="hero-actions">'+sync+'<button class="'+(remote?'secondary':'primary')+'" type="button" data-page="rooms">'+icon('rooms',17)+'查看会话</button>'+
+        '<button class="secondary" type="button" data-page="memory">'+icon('memory',17)+'记忆与关系</button>'+
+        '<button class="secondary optional-hero" type="button" data-page="voice">'+icon('mic',17)+'表达与语音</button></div>')+'</div>'+
       (cabin?'<span class="place">海景插画 · 非实时天气</span>':'<div class="cover-art" aria-hidden="true"></div>')+'</section>';
   }
   function countChecks(){
@@ -779,7 +786,9 @@
     ],{duration:300,delay:i*28,easing:'cubic-bezier(.16,.82,.19,1)',fill:'backwards'}));
   }
   function home(){
-    return scenic()+(desk?'<div id="deskHome"></div>':'')+overview()+split(graph('messages'),distribution(),'focus-grid')+statusRow();
+    const header=scenic()+(desk?'<div id="deskHome" tabindex="-1"></div>':'');
+    const top=desk&&manager?'<div class="dc-overview">'+header+'</div>':header;
+    return top+overview()+split(graph('messages'),distribution(),'focus-grid')+statusRow();
   }
 
   function roomTable(){
@@ -877,7 +886,7 @@
       const date=when(stamp,zone);
       return '<div class="local-clock"><span>'+place+'</span><strong>'+text(date.slice(-5))+'</strong><time datetime="'+new Date(stamp).toISOString()+'">'+text(date.slice(0,10))+'</time></div>';
     };
-    const location=panel('<div class="location-title"><span class="large-icon blue">'+window.StardustLetter.icon('journey',24)+'</span>'+
+    const location=panel('<div class="location-title"><span class="large-icon blue">'+icon('pin',24)+'</span>'+
       '<div><p>日本 · 神奈川县</p><h2>江之岛</h2></div></div>'+
       '<div class="local-clocks">'+clock('Asia/Tokyo','日本时间')+clock('Asia/Shanghai','北京时间')+'</div>'+
       '<div class="location-detail">'+icon('time',17)+(c?'活动记录 · '+(Object.hasOwn(labels,c.activity)?labels[c.activity]:'日常活动'):'快照时间 · 暂无活动记录')+'</div>','location-pane');
@@ -994,7 +1003,7 @@
       if(site==='cabin')body.insertAdjacentHTML('afterbegin','<div id="deskHome"></div>');
       const root=$('#deskView')||$('#deskHome')||$('#deskAccess');
       if(root)disposeDesk=desk.mount(root,site,{text,toast,when,icon,fmt,openPage:openDesk,manager,leave,params,
-        verify:verifyDesk,onState:next=>{
+        verify:verifyDesk,readSnapshot:()=>load(),onState:next=>{
           const signal=next.link?.code;
           linkState={at:Date.now(),link:next.ready?'connected':signal==='offline'?'disconnected':'unknown',
             replies:next.paused?'paused':next.link?.hold?'limited':
@@ -1003,7 +1012,6 @@
           paintLink();
         }});
     }else body.innerHTML=views[site]();
-    window.StardustLetter.decorate();
     updateClock();
   }
   function refreshPart(selector,content,focusSelector){
@@ -1119,7 +1127,7 @@
     clearTimeout(toastTimer);
     changes=outcome=null;
     $('#toast').replaceChildren();
-    ++routeId;
+    stopRouteMotion();
     data=null;
     document.documentElement.classList.add('covered');
     body.replaceChildren();
@@ -1148,7 +1156,7 @@
     scope.disabled=true;
     button.disabled=true;
     try{
-      const result=await fetch(all?'/logout-all':'/logout',{method:'POST',mode:'same-origin',cache:'no-store',redirect:'error',
+      const result=await fetch(all?'/logout-all':'/logout',{method:'POST',mode:'same-origin',referrerPolicy:'origin',cache:'no-store',redirect:'error',
         credentials:'same-origin',headers:{'X-Stardust-Intent':'console'},signal:AbortSignal.timeout(9000)});
       if(all&&result.status===401){
         try{sessionStorage.setItem('stardust-exit-incomplete','1');}catch{}

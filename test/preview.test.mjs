@@ -73,7 +73,7 @@ test('only exact GET / HEAD assets and authorized same-origin snapshot are reada
   const get=await running(t,f);
   const auth={'x-stardust-preview':ticket(f.key)};
   assert.equal((await get('/api/overview',{'x-stardust-preview':f.key})).status,401);
-  for(const path of ['/','/index.html','/theme.css','/scene.js','/console.js','/glass.css','/palette.css','/letter.css','/letter.js','/appearance.js','/pour.js']){
+  for(const path of ['/','/index.html','/theme.css','/scene.js','/console.js','/glass.css','/palette.css','/appearance.js','/pour.js']){
     const res=await get(path);
     assert.equal(res.status,200);
     assert.doesNotMatch(res.text,new RegExp(f.key));
@@ -543,13 +543,47 @@ test('each illustrated cover is served in its original byte form and participate
   assert.match(page,/ZipZipPipe/);
   assert.match(page,/CC BY-NC-SA 4\.0/);
 });
+test('the appearance upgrade preserves validated presentation settings even without writable storage',()=>{
+  const script=readFileSync(new URL('../preview/appearance.js',import.meta.url),'utf8');
+  const boot=script.slice(0,script.indexOf('  const createButton='))+'})();';
+  const load=(prefs,{remote=true,readOnly=false,reduce=false}={})=>{
+    const dataset=remote?{remote:'true'}:{},styles={},writes=[];
+    const document={documentElement:{dataset,style:{setProperty:(name,value)=>{styles[name]=value;}}},getElementById:()=>null};
+    const localStorage={
+      getItem:()=>JSON.stringify(prefs),
+      setItem:(key,value)=>{if(readOnly)throw new Error('unavailable');writes.push([key,JSON.parse(value)]);}
+    };
+    runInNewContext(boot,{document,localStorage,matchMedia:key=>({matches:reduce&&key.includes('transparency')})},{timeout:1000});
+    return {dataset,styles,writes};
+  };
+  const before={mode:'dark',art:'kimi',accent:'tide',wide:true,solid:true,illustrations:true,sound:true,frost:83,edition:2};
+  const old={...before,skin:'retired',unknown:'ignore'};
+  const {dataset,styles,writes}=load(old);
+  assert.deepEqual(writes,[['stardust-appearance-v1',before]]);
+  assert.deepEqual(load(before).writes,[]);
+  assert.deepEqual(load(old,{readOnly:true}).dataset,dataset);
+  assert.equal(dataset.palette,'tide');
+  assert.equal(dataset.theme,'dark');
+  assert.equal(dataset.solid,'true');
+  assert.equal(styles['--frost-position'],'83%');
+  const invalid=load({art:'constructor',accent:'unknown',mode:'unknown',frost:101,illustrations:1});
+  assert.equal(invalid.dataset.palette,'gemini');
+  assert.equal(invalid.dataset.illustrations,'false');
+  assert.equal(invalid.dataset.solid,'false');
+  assert.equal(invalid.styles['--frost-position'],'22%');
+  assert.ok(parseFloat(invalid.styles['--frost-radius'])<6);
+  assert.ok(parseFloat(invalid.styles['--frost-fill'])<25);
+  assert.equal(load(null,{remote:false,reduce:true}).dataset.solid,'true');
+  assert.equal(load({solid:false,frost:0},{remote:false,reduce:true}).dataset.solid,'false');
+  for(const frost of [0,100])assert.equal(load({frost}).styles['--frost-position'],frost+'%');
+});
 test('both front ends share all palette assets and do not load undeclared covers',()=>{
   const load=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
   const css=cssFiles.map(file=>load('preview/'+file)).join('\n');
   for(const file of ['preview/index.html','lab/index.html']){
     const sheets=[...load(file).matchAll(/<link rel="stylesheet" href="\.\/([^"]+)"/g)].map(m=>m[1]);
     assert.deepEqual(sheets.filter(n=>n!=='desk.css'),cssFiles);
-    assert.equal(sheets.at(-1),'letter.css');
+    assert.equal(sheets.at(-1),'palette.css');
   }
   const art=[...css.matchAll(/url\(["']?\.\/(art\/[a-z]+\.png)/g)].map(m=>m[1]);
   assert.deepEqual(art.sort(),[...portraits].sort());
@@ -560,40 +594,6 @@ test('both front ends share all palette assets and do not load undeclared covers
     assert.ok(css.includes('[data-value='+key+'] .thumb'));
     assert.ok(load('preview/art/ATTRIBUTION.md').includes(file.slice(4)));
   }
-});
-test('summer letter illustrations are isolated, decorative, local and safe to mount repeatedly',()=>{
-  const source=readFileSync(new URL('../preview/letter.js',import.meta.url),'utf8');
-  const elements=()=>({
-    parts:[],querySelector(key){return this.parts.find(m=>m.includes('class="'+key.slice(1)+'"'));},
-    insertAdjacentHTML(position,html){assert.equal(position,'afterbegin');this.parts.push(html);}
-  });
-  const home=elements(),title=elements(),station=elements(),body=elements();
-  const select=home.querySelector.bind(home);
-  home.querySelector=key=>key.endsWith(' h2')?title:select(key);
-  const page={dataset:{current:'home'},querySelector:key=>({
-    '.portal-hero':home,'.location-pane':station
-  })[key]};
-  const dataset={skin:'glass'};
-  const document={documentElement:{dataset},getElementById:id=>id==='page'?page:null,body,querySelector:key=>body.querySelector(key)};
-  const window={};
-  runInNewContext(source,{window,document},{timeout:1500});
-  const art=window.StardustLetter;
-  assert(Object.isFrozen(art));
-  art.decorate();
-  assert.deepEqual(home.parts,[]);
-  dataset.skin='letter';
-  art.decorate();art.decorate();
-  assert.deepEqual(body.parts,[]);
-  page.dataset.current='control';
-  art.decorate();art.decorate();
-  for(const el of [home,title,station,body])assert.equal(el.parts.length,1);
-  for(const invalid of ['__proto__','constructor','<input>',null])assert.equal(art.icon(invalid),'');
-  for(const px of [NaN,0,-1,1.5,80,'20" onload="'])assert.equal(art.icon('rooms',px),'');
-  const content=[...home.parts,...title.parts,...station.parts,...body.parts,art.trail(),art.symbol('route')].join('');
-  assert.equal((content.match(/<svg\b/g)||[]).length,7);
-  for(const tag of content.match(/<svg\b[^>]+>/g))assert.match(tag,/aria-hidden="true"/);
-  assert.doesNotMatch(content,/\b(?:href|src|on\w+|tabindex)\s*=|<\/?(?:image|foreignObject|text|script|a)\b|https?:/i);
-  assert.doesNotMatch(source,/\b(?:fetch|localStorage|sessionStorage|WebSocket|XMLHttpRequest)\b/);
 });
 test('cover colors change independently of the time selected on the coast page',()=>{
   const code=readFileSync(new URL('../preview/scene.js',import.meta.url),'utf8');
@@ -614,7 +614,7 @@ test('the appearance controller runs after its rendering helpers in both preview
   const get=await running(t,f);
   const html=(await get('/')).text;
   const external=[...html.matchAll(/<script src="\.\/([^"]+)" defer><\/script>/g)].map(m=>m[1]);
-  assert.deepEqual(external,['scene.js','pour.js','letter.js','appearance.js','pulse.js','console.js']);
+  assert.deepEqual(external,['scene.js','pour.js','appearance.js','pulse.js','console.js']);
   const offline=renderOffline(readFileSync(f.reportFile));
   let prev=0;
   for(const file of external){

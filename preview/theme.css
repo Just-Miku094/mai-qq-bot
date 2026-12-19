@@ -91,17 +91,7 @@ time{color:var(--sub);font-size:13px;margin-right:6px;display:flex;align-items:c
 .icon-btn{width:39px;height:39px;border-radius:50%;background:#ffffffd9;border:1px solid var(--stroke);box-shadow:var(--shadow);color:var(--sub);flex:none}
 .spin .i{animation:spin 1.05s linear infinite}
 #page{width:100%;display:grid;gap:var(--space);grid-template-columns:minmax(0,1fr);align-content:start}
-@media(min-width:801px) and (prefers-reduced-motion:no-preference){
-  :root{view-transition-name:none}
-  :root:not(.still) #page{view-transition-name:panel}
-  ::view-transition{pointer-events:none}
-  ::view-transition-group(panel){animation:none}
-  ::view-transition-old(panel),::view-transition-new(panel){height:auto;mix-blend-mode:normal}
-  ::view-transition-old(panel){animation:leave-panel .16s ease-in both}
-  ::view-transition-new(panel){animation:enter-panel .32s var(--ease) both}
-}
-@keyframes leave-panel{to{opacity:0;transform:translateX(calc(var(--shift) * -.6))}}
-@keyframes enter-panel{from{opacity:0;transform:translateX(var(--shift))}}
+/* Water transitions opt in only while the appearance switch is active. */
 .panel{border-radius:var(--rad);background:var(--paper);border:1px solid var(--stroke);box-shadow:var(--shadow);min-width:0}
 .section{padding:clamp(20px,1.7vw,29px);min-width:0}
 .heading{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;min-height:32px}
