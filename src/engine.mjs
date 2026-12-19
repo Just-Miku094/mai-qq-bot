@@ -10,6 +10,8 @@ import { ownerNames } from './dialogue/address.mjs';
 import { editOf } from './dialogue/recall.mjs';
 import { replyGate } from './control/gates.mjs';
 import { recordTrace } from './control/trace.mjs';
+import { visualLayout } from './ports/current-image.mjs';
+import { visualShape,MAX_VISUALS } from './ports/onebot.mjs';
 
 const done=(state,reason,kind=null)=>({state,reason,kind});
 const safeFailure=err=>['limited','timeout','invalid','denied','verification','unavailable','ambiguous'].includes(err?.code)?err.code:'unavailable';
@@ -118,10 +120,13 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
   const busy=new Set();
   const delays=new Map();
   const checking=new Set(),recovered=new WeakSet();
-  function freshAfterRecovery(e){
+  function freshAfterRecovery(e,reading=false){
     if(!recovered.has(e))return true;
     const age=clock()-e.at;
-    return age>=0&&age<=5000;
+    // Start only while the recovery check is fresh. A verified video or
+    // album can then take longer to transfer than an ordinary still.
+    const complex=reading&&(e.media.length>1||e.media.some(m=>m.kind==='video'||!m.still));
+    return age>=0&&age<=(complex?25000:5000);
   }
   let pending=0,closing=false;
   function block(service,error) {
@@ -192,8 +197,8 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     if(!plan.reply)return finish('ignored',plan.reason);
     finish('planning',plan.reason);
     let images=[];
-    if(e.media.some(m=>m.kind==='image')&&ports.images){
-      try { images=await ports.images(e,()=>allowedNow(e)&&freshAfterRecovery(e)); }
+    if(e.media.some(m=>m.kind==='image'||m.kind==='video')&&ports.images){
+      try { images=await ports.images(e,()=>allowedNow(e)&&freshAfterRecovery(e,true),status=>{tags.visual=status;}); }
       catch(error){
         if(error?.service==='onebot'&&['verification','denied','limited'].includes(error.code))
           return finish('stopped',block('onebot',error));
@@ -202,15 +207,16 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     }
     if(stopped())return finish('stopped','withdrawn');
     if(recovered.has(e)&&e.media.length){
-      // The first photo after idle needs positive proof of its own. A failed
-      // image check never falls through to a text-only draft or a later retry.
-      if(!freshAfterRecovery(e))return finish('stopped','stale');
-      if(images.length!==1)return finish('stopped','unverified-photo');
+      // After idle every attachment needs positive proof. Never fall through
+      // to a text-only draft or a later retry after an incomplete check.
+      if(!freshAfterRecovery(e,true))return finish('stopped','stale');
+      if(images.length!==e.media.length)return finish('stopped','unverified-photo');
     }
     const now=clock();
     const blocked=gate.textOnly?'room-text':!config.speech?'off':!ports.speak?'unavailable':availableVoice(db,config,e.room,clock());
     let expression;
-    const ctx=contextFor(db,e,{now,policy:config,persona,ownerAliases:aliases,hasImage:images.length>0,canSpeak:!blocked,
+    const ctx=contextFor(db,e,{now,policy:config,persona,ownerAliases:aliases,hasImage:images.length>0,
+      views:visualLayout(images),canSpeak:!blocked,
       selectVoice:mode=>{
         expression=voicePlan(db,e,mode,{chance:random?.(e,'voice'),blocked});
         return expression==='try';
@@ -372,13 +378,12 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
   function recoveryCandidate(e){
     if(e.kind!=='message'||!(e.direct||e.mention||e.repliesToMe)||e.body.length>500)return false;
     if(e.media.length){
-      const photo=e.media[0];
-      if(recoverPictures!==true||typeof ports.images!=='function'||e.replyTo||e.media.length!==1||
-        photo?.kind!=='image'||photo.still!==true||photo.summary!=='[图片]'||
+      if(recoverPictures!==true||typeof ports.images!=='function'||e.replyTo||!e[visualShape]||e.media.length>MAX_VISUALS||
+        e.media.some(m=>!['image','video'].includes(m.kind))||
         !Number.isSafeInteger(Number(e.upstream))||String(Number(e.upstream))!==e.upstream)return false;
     }
     const text=e.body.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
-    return (text.length>0||e.media.length===1)&&!editOf(e.body)&&
+    return (text.length>0||e.media.length>0)&&!editOf(e.body)&&
       !/^[/.!#]|记住|忘掉|忘记|删除|撤回|设置|提醒|取消|指令|密码|密钥|验证码|令牌|以后|今后/u.test(text);
   }
   function close(){

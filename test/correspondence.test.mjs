@@ -165,3 +165,26 @@ test('time limits, concurrent use and cancellation close the private channel',as
   await assert.rejects(client.draft(request),error('timeout'));
   assert.ok(streams.every(s=>s.destroyed));
 });
+
+test('a video board and second picture remain separate and never authorize tool execution or a single observation',async()=>{
+  const {client,messages}=make({pictures:true});
+  const result=await evaluateScene('album',{generate:client.draft});
+  assert.equal(result.sample.text,answer.text);
+  const prompt=messages.at(-1).params.prompt;
+  assert.deepEqual(prompt.map(p=>p.type),['text','image','image']);
+  assert.doesNotMatch(prompt[0].text,/第四个字段/);
+  assert.notEqual(prompt[1].data,prompt[2].data);
+  assert.deepEqual(messages[1].params.mcpServers,[]);
+  const views=[{slot:1,kind:'video',frames:6,columns:3,ms:3000},{slot:2,kind:'image',frames:1,columns:1,ms:0}];
+  const album=(changed,photos=1,media=['video','image'])=>{
+    const data=JSON.parse(input);
+    data.images={attached:true,videos:1,photos,views:changed};
+    data.current.media=media;
+    return {...request,input:JSON.stringify(data),images:[{bytes:png(),mimeType:'image/png'},{bytes:png(),mimeType:'image/png'}]};
+  };
+  for(const req of [album(views,0),album(views,1,['image','video']),album(views.slice(1)),album(views.slice().reverse()),
+    album([views[0],{...views[1],slot:1}]),album([{...views[0],frames:12},views[1]]),
+    album([{...views[0],url:'x'},views[1]]),album(undefined)]){
+    await assert.rejects(async()=>client.draft(req),error('invalid'));
+  }
+});

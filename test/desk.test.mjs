@@ -338,7 +338,7 @@ test('no Japanese line, rejected line, mix and failed synthesis have separate ex
 });
 test('diagnostics are bounded, validated on both sides and optional on write failure',async t=>{
   const w=fixture(t);
-  for(let i=0;i<516;i++)recordTrace(w.db,'evt-'+i,{trigger:'sample',voice:'invented',stopped:['room'],draft:'never'});
+  for(let i=0;i<516;i++)recordTrace(w.db,'evt-'+i,{trigger:'sample',voice:'invented',visual:'internal',stopped:['room'],draft:'never'});
   assert.equal(size(w.db,"SELECT count(*) FROM service_notes WHERE key GLOB 'trace:*'"),512);
   assert(!readTrace(w.db,'evt-3'));
   assert.deepEqual(readTrace(w.db,'evt-4'),{trigger:'sample'});
@@ -346,6 +346,8 @@ test('diagnostics are bounded, validated on both sides and optional on write fai
   assert.match(saved.key,/^trace:[a-f0-9]{64}$/);assert.equal(saved.value,'{"trigger":"sample"}');
   w.db.prepare("UPDATE service_notes SET value=? WHERE key GLOB 'trace:*'").run('{"trigger":"secret","intent":"request","voice":"toString","prompt":"secret"}');
   assert.deepEqual(readTrace(w.db,'evt-4'),{intent:'request'});
+  recordTrace(w.db,'evt-4',{visual:'partial',url:'never'});
+  assert.deepEqual(readTrace(w.db,'evt-4'),{visual:'partial'});
   w.db.exec("CREATE TRIGGER trace_block BEFORE INSERT ON service_notes WHEN NEW.key GLOB 'trace:*' BEGIN SELECT RAISE(ABORT,'full'); END");
   assert.equal((await w.receive(20)).state,'sent');assert.equal(w.sent.length,1);
   assert.equal((await w.call('events')).items[0].trace,undefined);

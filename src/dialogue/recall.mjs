@@ -104,7 +104,7 @@ export function recentFor(db,v,event) {
     // Unthreaded explanations are handled by the bounded photo lookup.
     if(repeated!==undefined)continue;
     if(quotedImage&&(!same||!addressed||addressed.seq!==quotedImage&&addressed.seq!==quotation?.seq))continue;
-    if(!same&&!v.direct&&(ambient.size>=5||v.media.some(m=>m?.kind==='image')))continue;
+    if(!same&&!v.direct&&(ambient.size>=5||v.media.some(m=>m?.kind==='image'||m?.kind==='video')))continue;
     if(!same&&!v.direct)ambient.add(r.seq);
     if(prior.length<14&&r.seq!==quotation?.seq)prior.push(summarize(r));
   }

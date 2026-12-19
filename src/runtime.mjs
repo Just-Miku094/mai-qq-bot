@@ -39,7 +39,7 @@ export function bindAccount(db,{selfId,now=Date.now()}) {
 
 const inUse=new WeakSet();
 export function createRuntime({db,selfId,secret,eventSocket,services,assistant,fetchImpl,readMedia,mediaBridge,clock=Date.now,quiet=()=>false,
-  random,capacity=1,maxQueue,ownerAliases,enableReminders=false,enableSocial=false,receivePictures=false}={}){
+  random,capacity=1,maxQueue,ownerAliases,enableReminders=false,enableSocial=false,receivePictures=false,convertMedia}={}){
   check(!inUse.has(db),'This connection already has an engine');
   const bound=parse(db.prepare("SELECT value FROM service_notes WHERE key='runtime:account'").get()?.value);
   check(bound?.account===id(selfId)&&id(selfId),'Separate account binding required');
@@ -47,6 +47,7 @@ export function createRuntime({db,selfId,secret,eventSocket,services,assistant,f
   check(typeof enableSocial==='boolean'&&typeof enableReminders==='boolean','Explicit feature switches required');
   const socketMode=eventSocket!==undefined;
   check(typeof receivePictures==='boolean'&&(!receivePictures||socketMode),'Current pictures require the local protocol');
+  check(convertMedia===undefined||receivePictures&&typeof convertMedia==='function','Invalid visual converter');
   if(socketMode)check(secret===undefined && !mediaBridge && !readMedia && eventSocket?.token,
     'Choose one inbound transport. Signed media requires HTTP.');
   check(readMedia===undefined||typeof readMedia==='function','Invalid media reader');
@@ -71,7 +72,7 @@ export function createRuntime({db,selfId,secret,eventSocket,services,assistant,f
   });
   const fish=services.fish;
   const ports=measurePorts(db,{...plain,
-    ...(receivePictures?{images:currentImage({onebot,selfId,fetchImpl,clock})}:{}),
+    ...(receivePictures?{images:currentImage({onebot,selfId,fetchImpl,clock,convert:convertMedia})}:{}),
     ...(delegated?{generate:undefined,draft:(task,signal)=>assistant.draft(task,signal)}:{}),
     speak:fish?.key&&fish.model&&fish.referenceId?plain.speak:undefined},clock);
   const aliases=ownerNames(ownerAliases);

@@ -30,6 +30,23 @@ export function scaleModel(alternate=false){
   }
   box(349,143,76,16,0xffffff);
   box(379,143,17,82,0xffffff);
+  return encode(w,h,pixels);
+}
+
+// Six synthetic frames with a single color change. The answer is in the
+// pixels alone, separate from the lettering in the companion still.
+export function sequence(){
+  const w=768,h=288,stride=w*3+1,pixels=Buffer.alloc(stride*h);
+  for(let row=0;row<h;row++){
+    for(let col=0;col<w;col++){
+      const x=col%256,y=row%144;
+      if(x<2||x>=254||y<2||y>=142)continue;
+      pixels.writeUIntBE(row<144?0xed2020:0x1848ef,row*stride+1+col*3,3);
+    }
+  }
+  return encode(w,h,pixels);
+}
+function encode(w,h,pixels){
   const chunk=(name,data)=>{
     const track=Buffer.alloc(data.length+12);
     track.writeUInt32BE(data.length);track.write(name,4);data.copy(track,8);

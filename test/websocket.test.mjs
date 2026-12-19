@@ -313,10 +313,10 @@ async function demo(t,options={}){
       calls.generation++;
       return options.generate?options.generate():decision();
     }
-    if(options.bytes&&url===photoLink){
+    if(options.bytes&&[photoLink,photoLink.replace('1407','1406'),clipLink].includes(url)){
       assert.equal(request.credentials,'omit');
       assert.equal(request.headers.authorization,undefined);
-      return options.bytes();
+      return options.bytes(url);
     }
     assert.equal(request.headers.authorization,'Bearer '+apiSecret);
     assert.equal(request.redirect,'error');
@@ -337,6 +337,7 @@ async function demo(t,options={}){
     return response({status:'ok',retcode:0,data:{message_id:700+calls.send}});
   };
   const args={db,selfId:account,fetchImpl,clock:()=>time,enableReminders:true,enableSocial:!!options.social,receivePictures:!!options.pictures,
+    convertMedia:options.convertMedia,
     services:{onebot:{token:apiSecret,baseUrl},gemini:{model:'gemini-example',key:'demo'}},
     eventSocket:{url:server.url,token:wsSecret}};
   if(options.assistant){
@@ -676,6 +677,7 @@ async function quietInterval(t,options={}){
 
 const photoBytes=png();
 const photoLink='https://multimedia.nt.qq.com.cn/download?appid=1407&fileid='+'a'.repeat(56)+'&rkey='+'b'.repeat(77)+'&spec=0';
+const clipLink='https://multimedia.nt.qq.com.cn/download?appid=1415&format=origin&orgfmt=t264&spec=0&rkey='+'c'.repeat(120);
 const still={type:'image',data:{file:createHash('md5').update(photoBytes).digest('hex')+'.png',summary:'[图片]',
   sub_type:0,url:'https://example.invalid/never-use'}};
 const atBot={type:'at',data:{qq:'102'}};
@@ -683,7 +685,10 @@ const caption=(text='这个模型上写着什么字母？')=>({type:'text',data:
 function photoProof(message){
   const data=structuredClone(message);
   data.sender={user_id:message.user_id};
-  for(const item of data.message)if(item.type==='image')item.data.url=photoLink;
+  for(const item of data.message){
+    if(item.type==='image')item.data.url=data.message_type==='private'?photoLink.replace('1407','1406'):photoLink;
+    if(item.type==='video')item.data.url=clipLink;
+  }
   return response({status:'ok',retcode:0,data});
 }
 
@@ -1115,4 +1120,38 @@ test('watchdog cancels stalled fragments, missing heartbeats and unanswered ping
   assert.equal(c.status().reason,'unresponsive');
   assert.ok(signals.every(s=>s.aborted));
   c.close();
+});
+
+test('an addressed MP4 and photo survive idle verification as two views with no album observation',async t=>{
+  const bytes=Buffer.from('000000186674797069736f6d0000020069736f6d69736f32','hex');
+  const movie={type:'video',data:{file:createHash('md5').update(bytes).digest('hex')+'.mp4'}};
+  const board=Buffer.from('ffd8ffc0000b080001000101011100ffda0008010100003f0000ffd9','hex');
+  let pic,received,decoded=0;
+  const {db,server,runtime,fresh,calls,advance}=await quietInterval(t,{
+    pictures:true,proof:()=>photoProof(pic),
+    bytes:url=>new Response(url===clipLink?bytes:photoBytes),
+    convertMedia:async(buffer,signal)=>{
+      assert.equal(signal.aborted,false);
+      assert.deepEqual(buffer,bytes);
+      decoded++;
+      advance(6300);
+      return {bytes:board,frames:9,columns:3,ms:36900};
+    },
+    assistant:{model:'gemini-4-hydrogen',draft:async task=>{
+      received=task;
+      return {text:'它先亮了一下，然后就转过去了。',japanese:'',sticker:'',observation:{topic:'测试',labels:['RV'],detail:'车身'}};
+    }}
+  });
+  pic=fresh(81,{message:[atBot,caption('小车动了吗？'),movie,still]});
+  server.write(pic,pic);
+  await eventually(()=>!runtime.status().active&&size(db,'SELECT count(*) FROM ledger')===1);
+  assert.equal(decoded,1);
+  assert.deepEqual(received.images.map(p=>p.bytes),[board,photoBytes]);
+  const data=JSON.parse(received.input);
+  assert.deepEqual(data.current.media,['video','image']);
+  assert.deepEqual(data.images.views.map(v=>v.slot),[1,2]);
+  assert.match(received.system,/没收到声音/);
+  assert.equal(calls.send,1);
+  assert.equal(size(db,'SELECT count(*) FROM visuals'),0);
+  assert.equal(size(db,"SELECT count(*) FROM service_notes WHERE key GLOB 'trace:*' AND json_extract(value,'$.visual')='album'"),1);
 });

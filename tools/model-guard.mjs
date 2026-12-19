@@ -7,8 +7,7 @@ import { dirname,isAbsolute,join,relative,resolve,sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { check,day,parse } from '../src/foundation.mjs';
 import { createPorts,PortError } from '../src/ports/index.mjs';
-import { checkScenarios,evaluateScene,scenes } from './dialogue-check.mjs';
-import { scaleModel } from '../fixtures/scale-model.mjs';
+import { checkScenarios,evaluateScene,scenes,sceneImages } from './dialogue-check.mjs';
 import { ownerNames } from '../src/dialogue/address.mjs';
 
 const source=dirname(dirname(fileURLToPath(import.meta.url)));
@@ -152,11 +151,11 @@ export async function assess(folder,name,{clock=Date.now,fetchImpl,assistant}={}
         options.method==='POST'&&options.credentials==='omit'&&options.redirect==='error'&&
         exact(options.headers,'content-type x-goog-api-key')&&options.headers['x-goog-api-key']===service.key);
       const body=parse(options.body);
-      const visual=['panel','livery'].includes(name),parts=body.contents?.[0]?.parts;
+      const images=sceneImages(name),parts=body.contents?.[0]?.parts;
       requireCheck(exact(body,'contents generationConfig systemInstruction')&&body.contents.length===1&&
-        body.contents[0].role==='user'&&parts.length===(visual?2:1)&&exact(parts.at(-1),'text')&&
-        (!visual||exact(parts[0],'inlineData')&&exact(parts[0].inlineData,'data mimeType')&&
-          parts[0].inlineData.mimeType==='image/png'&&parts[0].inlineData.data===scaleModel(name==='livery').bytes.toString('base64'))&&
+        body.contents[0].role==='user'&&parts.length===images.length+1&&exact(parts.at(-1),'text')&&
+        images.every(({bytes,mimeType},i)=>exact(parts[i],'inlineData')&&exact(parts[i].inlineData,'data mimeType')&&
+          parts[i].inlineData.mimeType===mimeType&&parts[i].inlineData.data===bytes.toString('base64'))&&
         body.systemInstruction.parts.length===1&&exact(body.systemInstruction.parts[0],'text')&&
         body.generationConfig.responseMimeType==='application/json'&&!options.body.includes(service.key));
       durable(dir,'assessment.json',state);
@@ -170,8 +169,10 @@ export async function assess(folder,name,{clock=Date.now,fetchImpl,assistant}={}
     try{
       result=await evaluateScene(name,{persona,ownerAliases,generate:async request=>{
         if(assistant){
-          requireCheck(!requests&&(['panel','livery'].includes(name)?exact(request,'images input system')&&request.images.length===1&&
-            request.images[0].mimeType==='image/png'&&scaleModel(name==='livery').bytes.equals(request.images[0].bytes):exact(request,'input system')));
+          const images=sceneImages(name);
+          requireCheck(!requests&&(images.length?exact(request,'images input system')&&request.images.length===images.length&&
+            images.every(({bytes,mimeType},i)=>exact(request.images[i],'bytes mimeType')&&
+              request.images[i].mimeType===mimeType&&bytes.equals(request.images[i].bytes)):exact(request,'input system')));
           durable(dir,'assessment.json',state);
           requests++;
           return assistant.draft(request);

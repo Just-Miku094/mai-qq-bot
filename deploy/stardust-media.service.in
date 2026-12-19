@@ -1,0 +1,45 @@
+[Unit]
+Description=Stardust private visual decoder
+
+[Service]
+Type=exec
+DynamicUser=yes
+StandardInput=socket
+StandardOutput=null
+StandardError=null
+ExecStart=@NODE@ --no-addons --disable-proto=throw --disallow-code-generation-from-strings --max-old-space-size=96 @CODE@/deploy/media-frames.mjs
+WorkingDirectory=/
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=none
+IPAddressDeny=any
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectProc=invisible
+LockPersonality=yes
+UMask=0077
+LimitCORE=0
+LimitNOFILE=64
+TasksMax=36
+MemoryMax=512M
+MemorySwapMax=0
+CPUQuota=125%
+RuntimeMaxSec=20s
+TimeoutStopSec=1s
+KillMode=control-group
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,noexec,size=72M,mode=1777
+InaccessiblePaths=-/mnt -/media -/run/docker.sock -/run/dbus -/run/systemd/private -/run/user -/srv -/var/lib -/var/backups -/var/log -/etc/stardust-remote -/etc/stardust-tls
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @privileged @raw-io @reboot @swap @debug
+SystemCallErrorNumber=EPERM

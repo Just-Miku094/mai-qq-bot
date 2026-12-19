@@ -2,8 +2,12 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { compact, digest, fingerprint, id, scope } from '../foundation.mjs';
 
 export const MAX_WEBHOOK_BYTES = 1024 * 1024;
+// A symbol survives an internal event copy but is never serialized to the
+// archive. A stored message or a CQ literal cannot grant fresh media access.
+export const visualShape=Symbol('live visual envelope');
+export const MAX_VISUALS=4;
 const MAX_PARTS = 256;
-const MAX_MEDIA = 16;
+export const MAX_MEDIA = 16;
 const MAX_TEXT = 8192;
 const MAX_AGE = 120_000;
 const scalar = v => typeof v === 'string' || typeof v === 'number';
@@ -80,15 +84,15 @@ export function recoveryShape(raw,selfId) {
   const parts=typeof raw==='string'?splitCq(raw):raw;
   const me=id(selfId);
   if(!me||!Array.isArray(parts)||!parts.length||parts.length>MAX_PARTS)return false;
-  let photo=false;
+  const photos=new Set();
   for(const part of parts){
     const data=part?.data;
     if(!record(data))return false;
     if(part.type==='text'&&typeof data.text==='string')continue;
     if(part.type==='at'&&account(data.qq)===me)continue;
     if(part.type==='reply'&&messageId(data.id))continue;
-    if(photo||part.type!=='image'||!Array.isArray(raw)||data.sub_type!==0||!ordinaryImage(data))return false;
-    photo=true;
+    if(!Array.isArray(raw)||!visualPart(part)||photos.size===MAX_VISUALS||photos.has(data.file))return false;
+    photos.add(data.file);
   }
   return true;
 }
@@ -105,6 +109,38 @@ export function ordinaryImage(data) {
     data.summary==='[图片]'&&!data.isSticker&&!data.fromFile&&!data.flash&&
     (data.type===undefined||data.type==='normal')&&data.file_id===undefined&&data.fileId===undefined&&
     data.md5===undefined&&data.subType===undefined;
+}
+
+// Never treat an emoji as an ordinary photo for history matching. QQ labels
+// both animated GIFs and static JPEG reactions as animation, even with .jpg.
+export function visualPart({type,data}={}){
+  if(!record(data)||typeof data.file!=='string'||data.flash||data.isSticker||data.fromFile||
+    data.type!==undefined&&data.type!=='normal'||data.file_id!==undefined||data.fileId!==undefined||
+    data.md5!==undefined||data.subType!==undefined)return null;
+  if(type==='video'){
+    return /^[a-f0-9]{32}\.mp4$/i.test(data.file)&&(data.sub_type===undefined||data.sub_type===0)&&
+      (data.summary===undefined||data.summary==='[视频]')?'video':null;
+  }
+  if(type!=='image'||!/^[a-f0-9]{32}\.(?:jpe?g|png|webp|gif)$/i.test(data.file))return null;
+  if(data.sub_type===0&&data.summary==='[图片]')return 'image';
+  return data.sub_type===1&&data.summary==='[动画表情]'?'reaction':null;
+}
+
+function visualEnvelope(parts){
+  let count=0;
+  const proof=[];
+  for(const part of parts){
+    const {type,data}=part;
+    if(type==='text')proof.push(['text',data.text]);
+    else if(type==='at'&&account(data.qq))proof.push(['at',account(data.qq)]);
+    else if(type==='reply'&&messageId(data.id))proof.push(['reply',messageId(data.id)]);
+    else{
+      const kind=visualPart(part);
+      if(!kind||++count>MAX_MEDIA)return null;
+      proof.push([kind,data.file]);
+    }
+  }
+  return count?fingerprint(proof):null;
 }
 
 function attachment(type, data, seed, slot) {
@@ -148,6 +184,10 @@ function contents(raw, event, me) {
     }
   }
   event.body = compact(chunks.join(''),MAX_TEXT);
+  if(Array.isArray(raw)&&event.media.length){
+    const proof=visualEnvelope(parts);
+    if(proof)event[visualShape]=proof;
+  }
   // Do not promote CQ strings, embedded messages, mixed segments or
   // multiple pictures whose other parts were discarded during parsing.
   if(Array.isArray(raw)&&event.media.length===1&&event.media[0].kind==='image'&&

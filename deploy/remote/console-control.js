@@ -25,9 +25,13 @@
     translation:'用文字解释语音',avoid:'本轮按文字处理',preference:'发言人偏好文字','no-line':'本轮没有日语稿',
     filtered:'日语稿未通过检查',recent:'近期已使用语音',balance:'本轮优先文字',reservation:'未取得语音预留',
     failed:'语音合成失败，回退文字',synthesized:'日语语音已合成'};
+  const visual={image:'已读取图片',reaction:'已读取表情图片',gif:'已提取动图画面',album:'已按顺序读取多份附件',
+    video:'已提取视频画面，不含声音',partial:'仅部分附件可见',shape:'消息组合或附件类型暂不支持',
+    expired:'附件已超时或撤回',proof:'未通过原消息复核',address:'附件来源未通过检查',download:'未能下载附件',
+    size:'附件超过大小限制',format:'无法确认文件格式',mismatch:'文件与原消息不匹配',decode:'无法提取画面'};
   function explainTrace(d){
     const t=d.trace||{};
-    return [['触发方式',reasons,t.trigger],['停止原因',stopped,t.stopped],['表达判断',intents,t.intent],['语音处理',voice,t.voice]]
+    return [['触发方式',reasons,t.trigger],['附件识别',visual,t.visual],['停止原因',stopped,t.stopped],['表达判断',intents,t.intent],['语音处理',voice,t.voice]]
       .filter(([,map,k])=>Object.hasOwn(map,k)).map(([title,map,k])=>[title,map[k]]);
   }
   function permissions({sessionSummary,manager,icon}){

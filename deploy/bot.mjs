@@ -11,6 +11,7 @@ import {open,property,verifyStorage,writableRuntime} from '../src/storage.mjs';
 import {checkSearch} from '../src/search.mjs';
 import {createRuntime} from '../src/runtime.mjs';
 import {correspondence} from '../src/ports/correspondence.mjs';
+import {frameSource} from '../src/ports/frame-source.mjs';
 import {credential} from '../src/ports/transport.mjs';
 import {oneBotIdentity} from '../src/ports/index.mjs';
 import {ownerNames} from '../src/dialogue/address.mjs';
@@ -159,7 +160,8 @@ export async function service(operation,folder,{fetchImpl=globalThis.fetch,clock
     const quiet=()=>signal.aborted||!permit()||!!stopping;
     check(!quiet(),'Service paused');
     rt=createRuntime({db,selfId:cfg.account,ownerAliases:cfg.ownerAliases,eventSocket:cfg.eventSocket,
-      services:{onebot:cfg.onebot,fish:cfg.fish??undefined},assistant,fetchImpl,clock,quiet,capacity:1,maxQueue:16,receivePictures:cfg.pictures===true});
+      services:{onebot:cfg.onebot,fish:cfg.fish??undefined},assistant,fetchImpl,clock,quiet,capacity:1,maxQueue:16,
+      receivePictures:cfg.pictures,convertMedia:cfg.pictures?frameSource('/run/stardust-media/frames.sock'):undefined});
     let done;
     const stopped=new Promise(resolve=>{done=resolve;});
     const stop=()=>{

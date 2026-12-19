@@ -41,7 +41,7 @@ test('argument errors and implicit runs cannot issue a model request',async()=>{
 test('the Linux preflight makes no calls and labels the one local translation explicitly',linux,async t=>{
   const {dir,key,write,run,calls}=folder(t,true);
   const result=await command(['--check'],fail);
-  assert.equal(result.scenarios.length,14);
+  assert.equal(result.scenarios.length,15);
   assert.equal(result.requests,0);
   assert.equal(result.blocked,'not-configured');
   assert.equal(result.scenarios.filter(x=>x.source==='local-translation').length,1);
@@ -229,4 +229,26 @@ test('case-specific signals support operator review and never assert a naturalne
   }
   assert.equal(calls.length,6);
   assert.equal(scenes.includes('translation'),true);
+});
+
+test('the synthetic album contains no answer in the text and is sampled once per day',linux,async t=>{
+  const {run,dir,write,clock,advance}=folder(t);
+  const reply={text:'先红后蓝，小车上写着 LT。',japanese:'',sticker:''};
+  const out=await run('album',(_,req)=>{
+    const p=JSON.parse(req.body).contents[0].parts;
+    assert.equal(p.length,3);
+    assert.notEqual(p[0].inlineData.data,p[1].inlineData.data);
+    assert.doesNotMatch(p[2].text,/红|蓝|\bLT\b/);
+    return response(reply);
+  });
+  assert.equal(out.mode,'sampled');
+  assert.deepEqual(out.flags,[]);
+  advance(70000);
+  write('provider.json',{agent:'correspondence',model});
+  const assistant={model,draft:fail};
+  assert.equal((await assess(dir,'album',{assistant,clock})).blocked,'already-sampled');
+  advance(86400000);
+  const second=await assess(dir,'album',{assistant:{model,draft:r=>{assert.equal(r.images.length,2);return reply;}},clock});
+  assert.equal(second.mode,'sampled');
+  assert.deepEqual(second.flags,[]);
 });
