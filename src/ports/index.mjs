@@ -1,5 +1,6 @@
 import { id, list, parse, scope } from '../foundation.mjs';
 import { messageId } from './onebot.mjs';
+import {faceCatalog} from './faces.mjs';
 import { credential, requireValue, PortError, transport } from './transport.mjs';
 import { audioBytes, localImages, outboundSegment, picture, MAX_AUDIO, MAX_PICTURES } from './media.mjs';
 
@@ -39,6 +40,16 @@ function bridge(url) {
   const port=Number(url.replace(/\/$/,'').split(':').pop());
   requireValue(port<=65535,'onebot');
   return url.replace(/\/$/,'');
+}
+
+// Read at most once per receiver lifetime after the connection is healthy.
+// The fixed empty request never carries a message, sender or user-selected ID.
+export async function systemFaces(onebot,fetchImpl,signal){
+  const base=bridge(onebot?.baseUrl);
+  const authorization='Bearer '+credential(onebot.token,'onebot');
+  const result=await transport(fetchImpl)('onebot',base+'/fetch_sys_faces',{authorization},{},
+    {signal,timeout:2400,maxBytes:512*1024});
+  return result.status==='ok'&&result.retcode===0?faceCatalog(result.data):new Map();
 }
 
 // Read-only identity check before opening a forward event stream. No send API here.

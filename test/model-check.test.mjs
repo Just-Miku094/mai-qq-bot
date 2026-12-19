@@ -41,7 +41,7 @@ test('argument errors and implicit runs cannot issue a model request',async()=>{
 test('the Linux preflight makes no calls and labels the one local translation explicitly',linux,async t=>{
   const {dir,key,write,run,calls}=folder(t,true);
   const result=await command(['--check'],fail);
-  assert.equal(result.scenarios.length,15);
+  assert.equal(result.scenarios.length,16);
   assert.equal(result.requests,0);
   assert.equal(result.blocked,'not-configured');
   assert.equal(result.scenarios.filter(x=>x.source==='local-translation').length,1);

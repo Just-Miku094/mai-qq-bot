@@ -5,6 +5,7 @@ export const MAX_WEBHOOK_BYTES = 1024 * 1024;
 // A symbol survives an internal event copy but is never serialized to the
 // archive. A stored message or a CQ literal cannot grant fresh media access.
 export const visualShape=Symbol('live visual envelope');
+export const captionShape=Symbol('live plain caption');
 export const MAX_VISUALS=4;
 const MAX_PARTS = 256;
 export const MAX_MEDIA = 16;
@@ -126,13 +127,14 @@ export function visualPart({type,data}={}){
   return data.sub_type===1&&data.summary==='[动画表情]'?'reaction':null;
 }
 
-function visualEnvelope(parts){
+function visualEnvelope(parts,me){
   let count=0;
   const proof=[];
   for(const part of parts){
     const {type,data}=part;
     if(type==='text')proof.push(['text',data.text]);
-    else if(type==='at'&&account(data.qq))proof.push(['at',account(data.qq)]);
+    else if(type==='at'&&account(data.qq)===me)proof.push(['at',me]);
+    else if(type==='face'&&/^(?:0|[1-9]\d{0,4})$/.test(messageId(data.id)))proof.push(['face',messageId(data.id)]);
     else if(type==='reply'&&messageId(data.id))proof.push(['reply',messageId(data.id)]);
     else{
       const kind=visualPart(part);
@@ -185,9 +187,11 @@ function contents(raw, event, me) {
   }
   event.body = compact(chunks.join(''),MAX_TEXT);
   if(Array.isArray(raw)&&event.media.length){
-    const proof=visualEnvelope(parts);
+    const proof=visualEnvelope(parts,me);
     if(proof)event[visualShape]=proof;
   }
+  if(Array.isArray(raw)&&event.body&&!event.media.length&&parts.every(({type,data})=>
+    type==='text'||type==='at'&&account(data.qq)===me||type==='reply'&&messageId(data.id)))event[captionShape]=true;
   // Do not promote CQ strings, embedded messages, mixed segments or
   // multiple pictures whose other parts were discarded during parsing.
   if(Array.isArray(raw)&&event.media.length===1&&event.media[0].kind==='image'&&

@@ -391,3 +391,22 @@ test('an absent, cleared or malformed name must not double as an access code or 
   assert.deepEqual(seqs(view),[1,2,3]);
   assert.deepEqual(seqs(box.thread({room,q:'BCDE2'})),[]);
 });
+
+test('QQ labels are searchable only where the corresponding face is visible, without any database mutation',async t=>{
+  const {db,add}=workspace(t);
+  const face={kind:'face',face:'7'};
+  const box=createInbox(db,{selfId:me,clock:()=>at,faceName:id=>id==='7'?'捂脸':'https://example.invalid'});
+  add(1,{body:'',media:[face]});
+  add(2,{body:'',media:[{...face,face:'1'}],reply:'1'});
+  add(3,{body:'',media:[face]});
+  db.prepare('INSERT INTO retractions VALUES(?,?,?)').run(room,'3',at);
+  add(4,{body:'',media:[face],room:other,legacy:true});
+  const changes=db.prepare('SELECT total_changes() n').get().n;
+  const result=box.thread({room});
+  assert.deepEqual(result.messages.map(m=>m.media[0].summary),['[捂脸]','[表情]']);
+  assert.equal(result.messages[1].reply.text,'[捂脸]');
+  assert.deepEqual((await box.search({q:'捂脸'})).items.map(m=>m.seq),[4,1]);
+  assert.deepEqual(seqs(box.thread({room,q:'捂脸'})),[1]);
+  assert.equal((await box.search({q:'example'})).items.length,0);
+  assert.equal(db.prepare('SELECT total_changes() n').get().n,changes);
+});

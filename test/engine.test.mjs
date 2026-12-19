@@ -515,3 +515,31 @@ test('proactive voice is a minority, playful invitations differ from neutral tex
   assert.equal(choose('playful',0),false);
   assert.equal(choose('request',0.99),true);
 });
+
+test('a current caption cannot revive an attachment after edits, reconnects, pauses or time exclusion',async t=>{
+  for(const why of ['edited','reconnect','pause','exclusion','retired','recall','forged','clock','age']){
+    const w=demo(t,{images:()=>assert.fail('unexpected read')},{recoverPictures:true});
+    let downloads=0;
+    w.ports.images=async()=>{downloads++;return [];};
+    const c=new AbortController();
+    const event=(n,message)=>({...normalizeEvent({self_id:102,user_id:101,post_type:'message',group_id:11,message_type:'group',
+      message_id:n,time:w.clock()/1000,message},{selfId:'102',now:w.clock()}),connection:c.signal});
+    const pic=event(1,[{type:'image',data:{sub_type:0,summary:'[图片]',file:'a'.repeat(32)+'.jpg'}}]);
+    const question=()=>event(2,[{type:'at',data:{qq:102}},{type:'reply',data:{id:1}},{type:'text',data:{text:'看看这张图？'}}]);
+    assert.equal((await w.engine.accept(why==='forged'?{...JSON.parse(JSON.stringify(pic)),connection:c.signal}:pic)).reason,'listen');
+    w.tick(1000);
+    if(why==='edited')w.db.exec("UPDATE entries SET body='修改过的说明' WHERE seq=1");
+    if(why==='pause')w.db.exec("INSERT INTO service_notes VALUES('desk:global','{\"paused\":false,\"epoch\":2}')");
+    if(why==='reconnect')c.abort();
+    if(why==='retired')w.db.exec('UPDATE entries SET legacy=1 WHERE seq=1');
+    if(why==='exclusion')w.db.prepare('INSERT INTO exclusions VALUES(?,?)').run(start-1000,start);
+    if(why==='recall')await w.recall(1);
+    if(why==='age')w.tick(30000);
+    if(why==='clock')w.tick(-2000);
+    const q=question();
+    if(c.signal.aborted)q.connection=new AbortController().signal;
+    await w.engine.accept(q);
+    assert.equal(downloads,0,why);
+    w.engine.close();
+  }
+});

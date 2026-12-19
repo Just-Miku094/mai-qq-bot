@@ -7,6 +7,8 @@ import { contextFor,contextCurrent,sanitizeReply,rememberTurn } from '../src/dia
 import { chooseVoice } from '../src/limits.mjs';
 import { addressMask,ownerNames } from '../src/dialogue/address.mjs';
 import { scaleModel,sequence } from '../fixtures/scale-model.mjs';
+import {normalizeEvent} from '../src/ports/onebot.mjs';
+import {visualTurns} from '../src/visual-turn.mjs';
 
 const example=Object.freeze({name:'小星',role:'喜欢和朋友聊手工，习惯说简短的中文。',rules:'语气自然，回应具体细节。'});
 const cases=Object.freeze({
@@ -24,7 +26,8 @@ const cases=Object.freeze({
   separation:['这个模型的标识是什么意思？','neutral',false],
   panel:['刚做的模型示意图，侧面那两个白色字母你看得清吗？','neutral',false],
   livery:['我给小车画了个新涂装，侧面的白色字母写的是什么呀？','neutral',false],
-  album:['小视频一开始是什么颜色，后来变成了什么颜色呀？旁边那张小车照片上写的是哪两个字母？','neutral',false]
+  album:['小视频一开始是什么颜色，后来变成了什么颜色呀？旁边那张小车照片上写的是哪两个字母？','neutral',false],
+  caption:['你看看刚才那张图，车身侧面写着什么字母呀？','neutral',false]
 });
 export const scenes=Object.freeze(Object.keys(cases));
 const gloss='明天也一起去散步吧。';
@@ -63,18 +66,35 @@ function build(db,name,persona,ownerAliases){
     add('VX是我工作室的缩写。');
   }
   const sender=name==='nickname'?'101':name==='separation'?'104':'103';
-  const album=name==='album',visual=name==='panel'||name==='livery'||album;
+  const album=name==='album',caption=name==='caption',visual=name==='panel'||name==='livery'||album||caption;
   const views=album?[{slot:1,kind:'video',frames:6,columns:3,ms:3000},{slot:2,kind:'image',frames:1,columns:1,ms:0}]:undefined;
-  const event=add(body,{sender,replyTo,media:album?[{kind:'video',key:digest('synthetic-motion')},{kind:'image',key:digest('synthetic-still')}]:
+  let event,visualSource;
+  if(caption){
+    const connection=new AbortController().signal;
+    const fromWire=(text,message)=>{
+      const at=Date.UTC(2026,1,12,10)+(seq+1)*1000;
+      const e=normalizeEvent({self_id:102,user_id:103,group_id:11,message_id:seq+1,post_type:'message',
+        message_type:'group',time:at/1000,message},{selfId:'102',now:at});
+      return {...add(text,{media:e.media}),...e,connection};
+    };
+    const photo=fromWire('',[{type:'image',data:{file:'a'.repeat(32)+'.png',sub_type:0,summary:'[图片]'}}]);
+    event=fromWire(body,[{type:'at',data:{qq:102}},{type:'text',data:{text:body}}]);
+    const turns=visualTurns(db,()=>event.at);
+    turns.offer(photo,'listen');
+    visualSource=turns.take(event);
+    turns.close();
+    requireScene(visualSource?.seq===1);
+  }else event=add(body,{sender,replyTo,media:album?[{kind:'video',key:digest('synthetic-motion')},{kind:'image',key:digest('synthetic-still')}]:
     visual?[{kind:'image',key:digest('sample-panel'),still:true}]:
     name==='separation'?[{kind:'image',key:digest('unrelated-model')}]:[]});
-  const context=contextFor(db,event,{now:event.at,canSpeak:voice,hasImage:visual,ownerAliases,views});
+  const context=contextFor(db,event,{now:event.at,canSpeak:voice,hasImage:visual,ownerAliases,views,visualSource});
   requireScene(!context.skip&&contextCurrent(context)&&context.voiceIntent===intent);
   const input=JSON.parse(context.input);
   requireScene(input.scene==='群聊'&&input.current.toMe&&!input.stickers.length&&
     !forbidden.test(context.input)&&!forbidden.test(context.system)&&!!input.images?.attached===visual);
   if(visual)requireScene(!/\b(?:XT|LT)\b/iu.test(context.input+' '+context.system));
   if(album)requireScene(!/[红蓝]/u.test(context.input)&&input.images?.views?.length===2);
+  if(caption)requireScene(input.images.recent&&input.quote?.who==='对方'&&!input.previous.length);
   if(name==='nickname')requireScene(context.system.includes('某人'));
   if(name==='translation')requireScene(!context.canSpeak&&input.voice?.chinese===gloss);
   if(name==='badge')requireScene(input.images?.earlier?.[0]?.authorExplained?.label==='VX');
@@ -82,10 +102,10 @@ function build(db,name,persona,ownerAliases){
   if(name==='separation')requireScene(!input.images?.earlier?.length&&!input.memory.length&&
     !/VX|蓝边|工作室/iu.test(context.input));
   if(['quiet','cooldown'].includes(name))requireScene(!context.canSpeak);
-  return {event,context};
+  return {event,context,visualSource};
 }
 
-function inspect(db,name,event,context,raw,aliases){
+function inspect(db,name,event,context,raw,aliases,visualSource){
   requireScene(contextCurrent(context));
   const result=sanitizeReply(raw,context,{event});
   const {text,japanese}=result;
@@ -95,13 +115,18 @@ function inspect(db,name,event,context,raw,aliases){
     if(!/LT/i.test(text))flags.push('reading-review');
     if(result.observation||rememberTurn(db,event,result,{now:event.at,ownerAliases:aliases}).picture)flags.push('attribution-review');
   }
-  if(name==='panel'||name==='livery'){
-    const expected=name==='panel'?'XT':'LT';
+  if(['panel','livery','caption'].includes(name)){
+    const expected=name==='livery'?'LT':'XT';
     if(!text.toUpperCase().includes(expected))flags.push('reading-review');
-    const saved=rememberTurn(db,event,result,{now:event.at,ownerAliases:aliases});
+    const saved=rememberTurn(db,event,result,{now:event.at,ownerAliases:aliases,visualSource});
     if(!saved.picture||!result.observation?.labels.some(x=>x.toUpperCase()===expected))flags.push('observation-review');
-    const next={...event,seq:2,at:event.at+45000,upstream:'2',key:'example-2',media:[],body:'刚才那个模型侧面写着什么？'};
-    db.prepare("INSERT INTO entries VALUES(?,?,?,?,?,0,'message',?,'[]',NULL,0,0)").run(next.room,2,'2',next.at,next.sender,next.body);
+    if(visualSource){
+      const labels=JSON.parse(db.prepare('SELECT labels FROM visuals').get()?.labels??'{}');
+      if(labels.from!==visualSource.seq||labels.caption!==event.seq)flags.push('attribution-review');
+    }
+    const seq=event.seq+1;
+    const next={...event,seq,at:event.at+45000,upstream:String(seq),key:'example-'+seq,media:[],body:'刚才那个模型侧面写着什么？'};
+    db.prepare("INSERT INTO entries VALUES(?,?,?,?,?,0,'message',?,'[]',NULL,0,0)").run(next.room,seq,next.upstream,next.at,next.sender,next.body);
     const follow=contextFor(db,next,{now:next.at,canSpeak:false,hasImage:false,ownerAliases:aliases});
     if(!JSON.parse(follow.input)?.images?.earlier?.some(r=>r.observed.includes(expected)))flags.push('recall-review');
   }
@@ -132,19 +157,19 @@ export async function evaluateScene(name,{persona=example,generate,ownerAliases}
   const aliases=ownerNames(ownerAliases);
   const db=open(':memory:',{create:true});
   try{
-    const {event,context}=build(db,name,persona,aliases);
+    const {event,context,visualSource}=build(db,name,persona,aliases);
     const local=name==='translation';
     if(local)return {...inspect(db,name,event,context,{},aliases),source:'local-translation'};
     if(!generate)return {source:'preflight',summary:{scene:name,intent:context.voiceIntent,canSpeak:context.canSpeak}};
     const images=sceneImages(name);
     const output=await generate({system:context.system,input:context.input,...(images.length?{images}:{})});
-    return {...inspect(db,name,event,context,output,aliases),source:'candidate'};
+    return {...inspect(db,name,event,context,output,aliases,visualSource),source:'candidate'};
   }finally{db.close();}
 }
 
 export function sceneImages(name){
   if(name==='album')return [sequence(),scaleModel(true)];
-  return ['panel','livery'].includes(name)?[scaleModel(name==='livery')]:[];
+  return ['panel','livery','caption'].includes(name)?[scaleModel(name==='livery')]:[];
 }
 
 export async function checkScenarios(persona,ownerAliases){

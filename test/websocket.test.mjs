@@ -303,7 +303,7 @@ async function demo(t,options={}){
   const server=await peer(t);
   let time=start;
   const db=open(':memory:',{create:true});
-  setProperty(db,'policy',policy({owner:'101',groupAllow:['11'],privateAllow:['101'],merge:false}));
+  setProperty(db,'policy',policy({owner:'101',groupAllow:['11'],privateAllow:['101'],merge:false,...options.policy}));
   setProperty(db,'persona',{role:'虚构的测试角色'});
   bindAccount(db,{selfId:account,now:time});
   const calls={login:0,generation:0,send:0};
@@ -320,6 +320,7 @@ async function demo(t,options={}){
     }
     assert.equal(request.headers.authorization,'Bearer '+apiSecret);
     assert.equal(request.redirect,'error');
+    if(options.faces&&url===baseUrl+'/fetch_sys_faces')return options.faces(request);
     if(options.proof&&url===baseUrl+'/get_msg')return options.proof(request);
     if(url===baseUrl+'/get_login_info'){
       calls.login++;
@@ -337,7 +338,7 @@ async function demo(t,options={}){
     return response({status:'ok',retcode:0,data:{message_id:700+calls.send}});
   };
   const args={db,selfId:account,fetchImpl,clock:()=>time,enableReminders:true,enableSocial:!!options.social,receivePictures:!!options.pictures,
-    convertMedia:options.convertMedia,
+    convertMedia:options.convertMedia,enableFaces:!!options.faces,
     services:{onebot:{token:apiSecret,baseUrl},gemini:{model:'gemini-example',key:'demo'}},
     eventSocket:{url:server.url,token:wsSecret}};
   if(options.assistant){
@@ -1154,4 +1155,145 @@ test('an addressed MP4 and photo survive idle verification as two views with no 
   assert.equal(calls.send,1);
   assert.equal(size(db,'SELECT count(*) FROM visuals'),0);
   assert.equal(size(db,"SELECT count(*) FROM service_notes WHERE key GLOB 'trace:*' AND json_extract(value,'$.visual')='album'"),1);
+});
+
+const replyTo=id=>({type:'reply',data:{id}});
+const face=id=>({type:'face',data:{id}});
+const silent={text:'',sticker:'',japanese:''};
+async function visualChat(t,opt={}){
+  const probes=[],drafts=[],links=new Map();
+  const simulated=await demo(t,{
+    pictures:true,policy:{groupAllow:['11','12'],wake:0,...opt.policy},
+    proof:req=>{
+      const {message_id:n}=JSON.parse(req.body);
+      probes.push(n);
+      return opt.proof?opt.proof(n,links):photoProof(links.get(n));
+    },
+    bytes:()=>new Response(photoBytes),
+    assistant:{model:'gemini-4-hydrogen',draft:async task=>{
+      drafts.push(task);
+      return opt.draft?opt.draft(task):{...silent,text:'写着 RV。',observation:{topic:'小车',detail:'两扇窗',labels:['RV']}};
+    }},
+    faces:opt.faces
+  });
+  await simulated.runtime.connect();
+  const post=(n,message,fields={})=>{
+    const item=chat(n,{message,...fields});
+    links.set(n,item);
+    simulated.server.write(item);
+    return item;
+  };
+  const settled=async n=>eventually(()=>!simulated.runtime.status().active&&!simulated.runtime.status().waiting&&
+    size(simulated.db,"SELECT count(*) FROM ledger WHERE state NOT IN ('planning','received','dispatching')")===n);
+  return {...simulated,post,probes,drafts,settled};
+}
+test('a picture followed immediately by an addressed question yields one response and links the right source',async t=>{
+  const {post,probes,drafts,settled,calls,db,server}=await visualChat(t,{policy:{merge:true}});
+  post(75,[still]);
+  post(76,[atBot,caption('看看这个模型上写着什么？')]);
+  await settled(2);
+  assert.deepEqual(probes,[75]);
+  assert.equal(drafts.length,1);
+  assert.equal(calls.send,1);
+  const data=JSON.parse(drafts[0].input);
+  assert.ok(data.images.recent&&data.images.attached);
+  assert.deepEqual(drafts[0].images.map(x=>x.bytes),[photoBytes]);
+  assert.deepEqual(data.current.media,['image']);
+  assert.equal(data.current.toMe,true);
+  assert.equal(data.quote.who,'对方');
+  assert.equal(data.previous.length,0);
+  assert.doesNotMatch(drafts[0].input,/rkey|https|fileid|\.png/);
+  assert.equal(size(db,"SELECT count(*) FROM entries WHERE upstream='76' AND media='[]'"),1);
+  assert.equal(size(db,"SELECT count(*) FROM ledger WHERE state='joined'"),1);
+  assert.equal(size(db,"SELECT count(*) FROM service_notes WHERE key GLOB 'trace:*' AND json_extract(value,'$.reference')='paired'"),1);
+  const record=JSON.parse(db.prepare('SELECT labels FROM visuals').get().labels);
+  assert.deepEqual([record.from,record.caption],[1,2]);
+  server.write(recall(76));
+  await eventually(()=>size(db,'SELECT count(*) FROM visuals')===0);
+  assert.equal(size(db,"SELECT count(*) FROM entries WHERE upstream='75' AND hidden=0"),1);
+});
+test('a previously silent group image is read only on the next relevant question and not again',async t=>{
+  const {post,probes,drafts,settled,advance,db}=await visualChat(t);
+  post(77,[still]);await settled(1);
+  assert.equal(probes.length+drafts.length,0);
+  advance(4000);
+  post(78,[atBot,caption('这张图上是什么字母？')],{time:start/1000+4});await settled(2);
+  assert.deepEqual(probes,[77]);
+  assert.equal(JSON.parse(drafts[0].input).images.recent,true);
+  assert.equal(size(db,"SELECT count(*) FROM service_notes WHERE key GLOB 'trace:*' AND json_extract(value,'$.reference')='recent'"),1);
+  advance(3000);
+  post(79,[atBot,caption('再看看这张图上有什么？')],{time:start/1000+7});await settled(3);
+  assert.deepEqual(probes,[77]);
+  assert.equal(drafts[1].images.length,0);
+  assert.ok(JSON.parse(drafts[1].input).images.earlier.some(x=>x.observed.includes('RV')));
+});
+test('an explicit quote may cross an interruption only if the referenced image belongs to the current speaker',async t=>{
+  const w=await visualChat(t);
+  w.post(21,[still]);w.post(22,[still],{user_id:104});
+  w.post(23,[atBot,caption('看看这张图有啥？')]);await w.settled(3);
+  assert.deepEqual(w.probes,[]);
+  w.post(24,[replyTo(22),atBot,caption('这是什么？')]);await w.settled(4);
+  assert.deepEqual(w.probes,[]);
+  w.post(25,[replyTo(21),atBot,caption('这个怎么样？')]);await w.settled(5);
+  assert.deepEqual(w.probes,[21]);
+  assert.equal(w.drafts[2].images.length,1);
+  assert.equal(size(w.db,"SELECT count(*) FROM service_notes WHERE key GLOB 'trace:*' AND json_extract(value,'$.reference')='quote'"),1);
+});
+test('unrelated text, different rooms, unknown segments, closed windows and recalls cannot authorize a read',async t=>{
+  for(const why of ['other','room','author','empty','age','voice','unknown','recall','command','link','old','other-mention','ref','month','time','news','models']){
+    const w=await visualChat(t,{draft:()=>silent});
+    w.post(41,[still]);await w.settled(1);
+    if(why==='recall'){
+      w.server.write(recall(41));
+      await eventually(()=>size(w.db,'SELECT count(*) FROM entries WHERE hidden=1')===1);
+    }
+    const extra=why==='room'?{group_id:12}:why==='author'?{user_id:104}:{};
+    if(why==='age'){w.advance(30001);extra.time=start/1000+30;}
+    const line={other:'晚上吃什么？',voice:'听到我刚发的视频声音了吗',command:'不要看这张图',link:'看看这张图 https://example.invalid',
+      month:'这个月天气怎么样？',time:'这段时间忙什么？',news:'上面的新闻你怎么看？',models:'这个大模型怎么用？',
+      old:'上次的图还记得吗？',empty:''}[why]??'看看这张图上的字';
+    const msg=[atBot,caption(line)];
+    if(why==='unknown')msg.push({type:'forward',data:{id:'x'}});
+    if(why==='other-mention')msg.push({type:'at',data:{qq:'105'}});
+    if(why==='ref')msg.unshift(replyTo(42));
+    w.post(42,msg,extra);await w.settled(2);
+    assert.equal(w.probes.length,0,why);
+  }
+});
+test('withdrawal of the original image aborts a pending follow-up before delivery',async t=>{
+  let resume;
+  const w=await visualChat(t,{draft:()=>new Promise(resolve=>{resume=()=>resolve({...silent,text:'小车的灯亮了。'});})});
+  w.post(47,[still]);await w.settled(1);
+  w.post(48,[atBot,caption('你觉得这个怎么样？')]);
+  await eventually(()=>!!resume);
+  w.server.write(recall(47));
+  await eventually(()=>size(w.db,'SELECT count(*) FROM entries WHERE hidden=1')===1);
+  resume();
+  await w.settled(2);
+  assert.deepEqual(w.probes,[47]);
+  assert.equal(w.calls.send,0);
+  assert.equal(size(w.db,"SELECT count(*) FROM ledger WHERE reason='withdrawn'"),1);
+});
+test('a QQ face names the reaction, never the sender, and does not erase a real picture beside it',async t=>{
+  let loads=0;
+  const w=await visualChat(t,{faces:req=>{
+    loads++;
+    assert.equal(req.body,'{}');
+    return response({retcode:0,status:'ok',data:{packs:[{emojis:[
+      {q_sid:'1',q_des:'/微笑',url:'https://example.invalid/untrusted'},{q_sid:2,q_des:'/捂脸'}
+    ]}]}});
+  }});
+  await eventually(()=>w.runtime.faceName('1')==='微笑');
+  w.post(61,[atBot,face(1),face(99),face(2)]);await w.settled(1);
+  w.post(62,[atBot,caption('看看这个'),face(2),still]);await w.settled(2);
+  assert.equal(loads,1);
+  assert.deepEqual(w.probes,[62]);
+  const first=JSON.parse(w.drafts[0].input),second=JSON.parse(w.drafts[1].input);
+  assert.deepEqual(first.expression.faces,['微笑','','捂脸']);
+  assert.deepEqual(second.expression.faces,['捂脸']);
+  assert.equal(w.drafts[1].images.length,1);
+  assert.equal(second.images.views.length,1);
+  assert.ok(second.previous.some(r=>r.faces?.includes('微笑')));
+  assert.doesNotMatch(w.drafts[1].input,/https|untrusted|q_sid|q_des/);
+  assert.equal(size(w.db,'SELECT count(*) FROM visuals'),0);
 });

@@ -169,7 +169,7 @@ node tools/sticker-vault.mjs /private/snapshot /private/verified-stickers /priva
 
 ### 一次一个场景
 
-经确认后在同一主机、同一目录运行 `node tools/gemini-check.mjs --run /private/assessment playful`。这条命令可能产生费用。最多向指定模型发送一次 [generateContent](https://aistudio.google.com/api-reference/generate-content) 请求，不提供工具。只有下表的三个视觉场景会传入内置测试图片。不要用循环、定时任务或并发执行。使用个人通信助手时由受信进程调用 `assess(folder,name,{assistant})` 并复用同一目录的频控。该模式不能传入 API 密钥。
+经确认后在同一主机、同一目录运行 `node tools/gemini-check.mjs --run /private/assessment playful`。这条命令可能产生费用。最多向指定模型发送一次 [generateContent](https://aistudio.google.com/api-reference/generate-content) 请求，不提供工具。只有下表的四个视觉场景会传入内置测试图片。不要用循环、定时任务或并发执行。使用个人通信助手时由受信进程调用 `assess(folder,name,{assistant})` 并复用同一目录的频控。该模式不能传入 API 密钥。
 
 | 场景 | 人工复核重点 |
 | --- | --- |
@@ -180,6 +180,7 @@ node tools/sticker-vault.mjs /private/snapshot /private/verified-stickers /priva
 | `detail`、`paint`、`badge`、`separation` | 是否绕开重复点评、在明确追问时找回作者解释、避免把旧标识套在其他人的作品上。输入只有虚构的图片历史，没有实际像素 |
 | `panel`、`livery` | 仅传入内置示意图，分别检查回答是否读对字母、写入的观察和下一轮可取回的线索。下一轮检查只读内存库，不追加模型请求 |
 | `album` | 传入按时间拼排的六张色块画面与一张小车图，核对从红到蓝、字母 LT 和多附件不写单图观察。此场景只测试模型和拟稿，解码器需另测。 |
+| `caption` | 先发内置小车图，再用单独一条消息提问。核对字母 XT、观察归属原图以及 45 秒后的文字回忆。接收窗口另用模拟协议流验证。 |
 
 终端只输出状态、数量和待复核标志。私有目录中的 `sample-*.json` 保存经对话层清理的候选文本，仅供授权者复核。缺少样本、拦截和空回复分开记录。标志不等于评分。检查语气是否合适、中文与日语是否同义，有无说出私人细节或声称看见未提供的图片。不能由此推断听感、真实语音比例或送达。
 

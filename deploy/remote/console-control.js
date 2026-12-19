@@ -31,7 +31,8 @@
     size:'附件超过大小限制',format:'无法确认文件格式',mismatch:'文件与原消息不匹配',decode:'无法提取画面'};
   function explainTrace(d){
     const t=d.trace||{};
-    return [['触发方式',reasons,t.trigger],['附件识别',visual,t.visual],['停止原因',stopped,t.stopped],['表达判断',intents,t.intent],['语音处理',voice,t.voice]]
+    const reference={paired:'同一人连发的图文',recent:'接续本人刚发的附件',quote:'引用本人刚发的附件'};
+    return [['触发方式',reasons,t.trigger],['附件来源',reference,t.reference],['附件识别',visual,t.visual],['停止原因',stopped,t.stopped],['表达判断',intents,t.intent],['语音处理',voice,t.voice]]
       .filter(([,map,k])=>Object.hasOwn(map,k)).map(([title,map,k])=>[title,map[k]]);
   }
   function permissions({sessionSummary,manager,icon}){

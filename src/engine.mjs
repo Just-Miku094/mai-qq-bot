@@ -12,6 +12,7 @@ import { replyGate } from './control/gates.mjs';
 import { recordTrace } from './control/trace.mjs';
 import { visualLayout } from './ports/current-image.mjs';
 import { visualShape,MAX_VISUALS } from './ports/onebot.mjs';
+import {canLead,pairVisual,priorVisual,visualTurns} from './visual-turn.mjs';
 
 const done=(state,reason,kind=null)=>({state,reason,kind});
 const safeFailure=err=>['limited','timeout','invalid','denied','verification','unavailable','ambiguous'].includes(err?.code)?err.code:'unavailable';
@@ -40,7 +41,8 @@ function retract(db,e,selfId){
   if(source){
     forgetMedia(db,{room:e.room,sender:source.sender,upstream:e.upstream,media:list(parse(source.media))});
     db.prepare("DELETE FROM preferences WHERE room=? AND json_valid(value) AND json_extract(value,'$.from')=?").run(e.room,source.seq);
-    db.prepare("DELETE FROM visuals WHERE room=? AND json_valid(labels) AND json_extract(labels,'$.from')=?").run(e.room,source.seq);
+    db.prepare("DELETE FROM visuals WHERE room=? AND json_valid(labels) AND "+
+      "(json_extract(labels,'$.from')=? OR json_extract(labels,'$.caption')=?)").run(e.room,source.seq,source.seq);
     const origin='utterance:'+source.seq;
     db.prepare("DELETE FROM revisions WHERE note IN (SELECT note FROM notes WHERE room=? AND origin=?) OR "+
       "(note IN (SELECT note FROM notes WHERE room=?) AND CASE WHEN json_valid(snapshot) THEN "+
@@ -107,7 +109,7 @@ export function recover(db,now=Date.now()) {
   });
 }
 export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>false,capacity=3,maxQueue=64,
-  readMedia,mergeMs,ownerAliases,recoverPictures=false}={}) {
+  readMedia,mergeMs,ownerAliases,recoverPictures=false,faceName}={}) {
   check(db&&ports&&(typeof ports.generate==='function')!==(typeof ports.draft==='function')&&
     typeof ports.send==='function'&&id(selfId),'Explicit local storage, transport and identity required');
   writableRuntime(db,id(selfId));
@@ -120,6 +122,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
   const busy=new Set();
   const delays=new Map();
   const checking=new Set(),recovered=new WeakSet();
+  const turns=recoverPictures&&typeof ports.images==='function'?visualTurns(db,clock):null;
   function freshAfterRecovery(e,reading=false){
     if(!recovered.has(e))return true;
     const age=clock()-e.at;
@@ -194,29 +197,39 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     db.prepare('INSERT INTO decisions VALUES(?,?,?,?)').run(e.room,clock(),+plan.reply,plan.reason);
     if(readMedia&&e.media.length)await attachments(e,plan.reply,config);
     if(stopped())return finish('stopped','withdrawn');
-    if(!plan.reply)return finish('ignored',plan.reason);
+    if(!plan.reply){
+      if(turns)turns.offer(e[priorVisual]??e,plan.reason);
+      return finish('ignored',plan.reason);
+    }
     finish('planning',plan.reason);
     let images=[];
-    if(e.media.some(m=>m.kind==='image'||m.kind==='video')&&ports.images){
-      try { images=await ports.images(e,()=>allowedNow(e)&&freshAfterRecovery(e,true),status=>{tags.visual=status;}); }
+    const earlier=e[priorVisual]??(!recovered.has(e)&&turns?.take(e));
+    const source=earlier||e;
+    if(earlier){
+      if(!allowedNow(source))return finish('stopped','withdrawn');
+      tags.reference=e.replyTo?'quote':e[priorVisual]?'paired':'recent';
+    }
+    if(source.media.some(m=>m.kind==='image'||m.kind==='video')&&ports.images){
+      try { images=await ports.images(source,()=>allowedNow(e)&&(!earlier||allowedNow(source))&&freshAfterRecovery(e,true),status=>{tags.visual=status;}); }
       catch(error){
         if(error?.service==='onebot'&&['verification','denied','limited'].includes(error.code))
           return finish('stopped',block('onebot',error));
         images=[];
       }
     }
-    if(stopped())return finish('stopped','withdrawn');
+    if(stopped()||earlier&&!allowedNow(earlier))return finish('stopped','withdrawn');
     if(recovered.has(e)&&e.media.length){
       // After idle every attachment needs positive proof. Never fall through
       // to a text-only draft or a later retry after an incomplete check.
       if(!freshAfterRecovery(e,true))return finish('stopped','stale');
       if(images.length!==e.media.length)return finish('stopped','unverified-photo');
     }
+    if(!earlier&&images.length)turns?.offer(e,tags.visual);
     const now=clock();
     const blocked=gate.textOnly?'room-text':!config.speech?'off':!ports.speak?'unavailable':availableVoice(db,config,e.room,clock());
     let expression;
     const ctx=contextFor(db,e,{now,policy:config,persona,ownerAliases:aliases,hasImage:images.length>0,
-      views:visualLayout(images),canSpeak:!blocked,
+      views:visualLayout(images),canSpeak:!blocked,faceName,visualSource:earlier||undefined,
       selectVoice:mode=>{
         expression=voicePlan(db,e,mode,{chance:random?.(e,'voice'),blocked});
         return expression==='try';
@@ -280,7 +293,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
       }
       if(channel==='sticker')noteSticker(db,reply.sticker,at);
       if(included(db,e)&&contextCurrent(ctx)) {
-        rememberTurn(db,e,reply,{now:at,policy:config,ownerAliases:aliases});refreshSearch(db);
+        rememberTurn(db,e,reply,{now:at,policy:config,ownerAliases:aliases,visualSource:earlier||undefined});refreshSearch(db);
       }
       return change(db,e.key,'sent',plan.reason,at,channel,output.id);
     });
@@ -291,7 +304,8 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
       if(!tasks.length||busy.has(room))continue;
       const first=tasks[0];
       const delay=mergeMs??(policy(property(db,'policy')).merge?750:0);
-      if(delay&&!closing&&!recovered.has(first.e)&&canMerge(first.e)){
+      const visualLead=!!(turns&&!first.e.body&&canLead(first.e));
+      if(delay&&!closing&&!recovered.has(first.e)&&(canMerge(first.e)||visualLead)){
         const remaining=delay-(performance.now()-first.received);
         if(remaining>1){
           if(!delays.has(room))delays.set(room,setTimeout(()=>{delays.delete(room);drain();},Math.ceil(remaining)));
@@ -299,12 +313,16 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
         }
       }
       const batch=[tasks.shift()];
-      if(delay&&!closing&&!recovered.has(first.e)&&canMerge(first.e)&&included(db,first.e)){
+      if(delay&&!closing&&!recovered.has(first.e)&&visualLead&&tasks.length&&tasks[0].received-first.received<=delay&&
+        !recovered.has(tasks[0].e)&&pairVisual(tasks[0].e,first.e)&&included(db,first.e)&&included(db,tasks[0].e)){
+        batch.push(tasks.shift());
+      }else if(delay&&!closing&&!recovered.has(first.e)&&canMerge(first.e)&&included(db,first.e)){
         while(tasks.length&&batch.length<5&&tasks[0].received-first.received<=delay&&
           tasks[0].e.gateEpoch===first.e.gateEpoch&&!recovered.has(tasks[0].e)&&canMerge(tasks[0].e,batch.at(-1).e)&&included(db,tasks[0].e))batch.push(tasks.shift());
       }
       const job=batch.at(-1);
-      const event=batch.length>1?combine(batch.map(j=>j.e)):job.e;
+      const event=batch.length===1?job.e:visualLead?
+        {...job.e,mention:job.e.mention||first.e.mention,[priorVisual]:first.e}:combine(batch.map(j=>j.e));
       const finish=result=>{
         for(const part of batch){
           if(part===job){part.resolve(result);continue;}
@@ -364,7 +382,10 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
     if(event.kind!=='recall'&&id(event.sender)===id(selfId))return Promise.resolve(done('ignored','self'));
     if(event.kind!=='recall'&&!permitted(policy(property(db,'policy')),event.room,event.sender))return Promise.resolve(done('ignored','access'));
     const incoming=atomic(db,()=>history(db,event,policy(property(db,'policy')),clock(),selfId,aliases));
-    if(!incoming.event)return Promise.resolve(incoming);
+    if(!incoming.event){
+      if(incoming.reason==='recalled')turns?.retract(event);
+      return Promise.resolve(incoming);
+    }
     const e=incoming.event;
     if(replyGate(db,e.room).mode==='paused')return enqueue(e);
     if(checkRecovery&&e.connection?.aborted&&recoveryCandidate(e)&&!checking.has(e.room)&&
@@ -388,6 +409,7 @@ export function createEngine({db,ports,clock=Date.now,selfId,random,quiet=()=>fa
   }
   function close(){
     closing=true;
+    turns?.close();
     for(const timer of delays.values())clearTimeout(timer);
     delays.clear();drain();
   }

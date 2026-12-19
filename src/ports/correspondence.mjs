@@ -32,7 +32,8 @@ function assignment(request){
     ['消息','轻戳'].includes(data.current.kind)&&Array.isArray(data.current.media)&&
     Array.isArray(data.previous)&&Array.isArray(data.memory)&&Array.isArray(data.stickers)&&
     !!data.images?.attached===!!images.length&&typeof data.expression?.canSpeak==='boolean');
-  const views=data.images?.views,media=data.current.media;
+  const views=data.images?.views,media=data.current.media.filter(k=>k!=='face');
+  requireValue(data.current.media.length<=MAX_MEDIA);
   if(views!==undefined){
     requireValue(images.length>0&&Array.isArray(views)&&views.length===images.length&&media.length<=MAX_MEDIA&&
       media.every(m=>m==='image'||m==='video')&&data.images.photos===media.filter(m=>m==='image').length&&

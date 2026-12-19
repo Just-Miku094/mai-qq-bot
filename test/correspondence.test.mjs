@@ -188,3 +188,13 @@ test('a video board and second picture remain separate and never authorize tool 
     await assert.rejects(async()=>client.draft(req),error('invalid'));
   }
 });
+
+test('a split caption binds a single observed label to the image and preserves it for the next turn',async()=>{
+  const sample={text:'小车上写的是 XT。',japanese:'',sticker:'',observation:{topic:'小车',labels:['XT'],detail:'侧面'}};
+  const {client,messages}=make({pictures:true,answer:JSON.stringify(sample)});
+  const result=await evaluateScene('caption',{generate:client.draft});
+  assert.deepEqual(result.summary.flags,[]);
+  const prompt=messages.at(-1).params.prompt;
+  assert.equal(prompt.length,2);
+  assert.doesNotMatch(prompt[0].text,/\bXT\b|fileid|rkey|\.png/u);
+});

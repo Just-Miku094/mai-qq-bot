@@ -1,7 +1,7 @@
 // Explicit composition root. Importing it never opens sockets, sends messages or reads credentials.
 import { check, id, atomic, parse } from './foundation.mjs';
 import { property,verifyStorage,writableRuntime } from './storage.mjs';
-import { createPorts,oneBotIdentity } from './ports/index.mjs';
+import { createPorts,oneBotIdentity,systemFaces } from './ports/index.mjs';
 import { forwardEvents } from './ports/ws-events.mjs';
 import { currentImage } from './ports/current-image.mjs';
 import { historyMonitor } from './history.mjs';
@@ -39,7 +39,8 @@ export function bindAccount(db,{selfId,now=Date.now()}) {
 
 const inUse=new WeakSet();
 export function createRuntime({db,selfId,secret,eventSocket,services,assistant,fetchImpl,readMedia,mediaBridge,clock=Date.now,quiet=()=>false,
-  random,capacity=1,maxQueue,ownerAliases,enableReminders=false,enableSocial=false,receivePictures=false,convertMedia}={}){
+  random,capacity=1,maxQueue,ownerAliases,enableReminders=false,enableSocial=false,receivePictures=false,convertMedia,
+  enableFaces=false}={}){
   check(!inUse.has(db),'This connection already has an engine');
   const bound=parse(db.prepare("SELECT value FROM service_notes WHERE key='runtime:account'").get()?.value);
   check(bound?.account===id(selfId)&&id(selfId),'Separate account binding required');
@@ -47,6 +48,7 @@ export function createRuntime({db,selfId,secret,eventSocket,services,assistant,f
   check(typeof enableSocial==='boolean'&&typeof enableReminders==='boolean','Explicit feature switches required');
   const socketMode=eventSocket!==undefined;
   check(typeof receivePictures==='boolean'&&(!receivePictures||socketMode),'Current pictures require the local protocol');
+  check(typeof enableFaces==='boolean'&&(!enableFaces||socketMode),'Invalid face catalog setting');
   check(convertMedia===undefined||receivePictures&&typeof convertMedia==='function','Invalid visual converter');
   if(socketMode)check(secret===undefined && !mediaBridge && !readMedia && eventSocket?.token,
     'Choose one inbound transport. Signed media requires HTTP.');
@@ -77,8 +79,20 @@ export function createRuntime({db,selfId,secret,eventSocket,services,assistant,f
     speak:fish?.key&&fish.model&&fish.referenceId?plain.speak:undefined},clock);
   const aliases=ownerNames(ownerAliases);
   const owner=property(db,'policy')?.owner;
+  let faces=null,loading=null;
+  const faceName=sid=>faces?.get(sid)??'';
+  function loadFaces(){
+    if(!enableFaces||faces||loading||!stream?.ready()||engine.status().closing||suspended(db,'onebot',clock()))return;
+    const signal=stream.signal();
+    faces=new Map();
+    loading=systemFaces(onebot,fetchImpl,signal).then(result=>{
+      if(!signal.aborted)faces=result;
+    }).catch(error=>{
+      if(!signal.aborted&&['denied','verification','limited'].includes(error?.code))stopService(db,'onebot',error,clock());
+    }).finally(()=>{loading=null;});
+  }
   const engine=createEngine({db,ports,selfId,clock,quiet:e=>!connected()||quiet(e),readMedia,random,capacity,maxQueue,
-    recoverPictures:receivePictures,ownerAliases:aliases});
+    recoverPictures:receivePictures,ownerAliases:aliases,faceName:enableFaces?faceName:undefined});
   const admission={engine,selfId,clock,onFriend:enableSocial?request=>acceptFriend(db,request):undefined};
   const history=socketMode?historyMonitor(db,{selfId,clock}):null;
   if(socketMode){
@@ -120,6 +134,7 @@ export function createRuntime({db,selfId,secret,eventSocket,services,assistant,f
     try{
       const now=clock();
       const home=advanceHome(db,{now,weather});
+      loadFaces();
       const expired=pruneImages(db,now);
       const result={changes:home.events.length,expired,reminder:'idle'};
       if(mediaBridge)result.removed=await mediaBridge.prune();
@@ -153,6 +168,7 @@ export function createRuntime({db,selfId,secret,eventSocket,services,assistant,f
     stream?.close();
     stopping=(async()=>{
       if(inbound?.listening)await new Promise(resolve=>inbound.close(resolve));
+      if(loading)await loading;
       while(engine.status().active||engine.status().waiting||dispatching||manual)await new Promise(resolve=>setTimeout(resolve,15));
       inUse.delete(db);
     })();
@@ -178,7 +194,7 @@ export function createRuntime({db,selfId,secret,eventSocket,services,assistant,f
         return await ports.send({room,text,connection});
       }finally{manual=false;}
     },
-    startup,reminder,tick,close,social,cancel:ref=>cancelReminder(db,ref),status:engine.status,
+    startup,reminder,tick,close,social,cancel:ref=>cancelReminder(db,ref),status:engine.status,faceName,
     usage:room=>usageOverview(db,{room,now:clock()}),
     outreach:(room,optedIn=false)=>outreachStatus(db,{room,now:clock(),optedIn,
       quiet:!connected()||engine.status().closing||engine.status().active>0||quiet({room,kind:'outreach',at:clock()})}),
@@ -194,7 +210,8 @@ export function createRuntime({db,selfId,secret,eventSocket,services,assistant,f
     }):null,
     connect:async()=>{
       check(stream&&!engine.status().closing,'Forward event stream is not configured');
-      return stream.start();
+      await stream.start();
+      loadFaces();
     },
     listen:port=>new Promise((resolve,reject)=>{
       check(inbound&&Number.isInteger(port)&&port>=0&&port<=65535&&!inbound.listening&&!engine.status().closing,'Invalid listener');

@@ -40,7 +40,8 @@ export function readingOf(text,v,attached,observation){
 
 export function rememberPicture(db,v,reply) {
   if(!v.current||!reply?.observation||v.current.kind!=='message')return false;
-  const photos=pics(parse(v.current.media));
+  const origin=v.via??v.current;
+  const photos=pics(parse(origin.media));
   if(photos.length!==1)return false;
   const picture=photoKey(photos[0]);
   if(!picture||picture!==photoKey(pics(v.media)[0]))return false;
@@ -50,10 +51,10 @@ export function rememberPicture(db,v,reply) {
     .get(v.room,v.current.upstream,v.current.seq);
   // 优先引用实际送达的条目。语音的配套中文原意不再复制进图片资料。
   const remark=sent?{saidFrom:sent.seq}:{said:v.clean(reply.text,96)};
-  const envelope={from:v.current.seq,picture,labels:info.labels,...remark};
-  const key=fingerprint([v.room,v.sender,v.current.seq,picture]);
+  const envelope={from:origin.seq,picture,labels:info.labels,...remark,...(v.via?{caption:v.current.seq}:{})};
+  const key=fingerprint([v.room,v.sender,origin.seq,picture]);
   return !!db.prepare('INSERT OR IGNORE INTO visuals VALUES(?,?,?,?,?,?,?)').run(
-    v.room,v.sender,key,info.topic,JSON.stringify(envelope),info.detail,v.at).changes;
+    v.room,v.sender,key,info.topic,JSON.stringify(envelope),info.detail,origin.happened).changes;
 }
 
 // 只有图片作者的原话能确认标识。模型看出的字母一直标为旧图观察。
@@ -196,6 +197,10 @@ function pictureHistory(db,v,attached,quotedImage,avoid,reposted=false) {
     if(target&&envelope?.from!==target.seq)continue;
     const source=v.source(envelope?.from);
     if(!source||source.happened!==a.happened||source.kind!=='message'||(v.current&&source.seq>=v.current.seq&&source.happened>=v.at))continue;
+    const caption=envelope.caption!==undefined?v.source(envelope.caption):null;
+    if(envelope.caption!==undefined&&(!caption||caption.seq<=source.seq||caption.kind!=='message'||caption.legacy||
+        caption.happened-source.happened>30000||caption.happened<source.happened||
+        caption.reply_to&&caption.reply_to!==source.upstream))continue;
     const original=pics(parse(source.media));
     if(original.length!==1||photoKey(original[0])!==envelope.picture)continue;
     const labels=list(envelope.labels).map(s=>v.clean(s,22)).filter(Boolean).slice(0,4);
@@ -203,7 +208,7 @@ function pictureHistory(db,v,attached,quotedImage,avoid,reposted=false) {
     let said=v.clean(envelope.said,96);
     if(Number.isSafeInteger(envelope.saidFrom)){
       const delivered=bySeq.get(v.room,envelope.saidFrom);
-      if(v.visible(delivered)&&delivered.reply_to===source.upstream){
+      if(v.visible(delivered)&&delivered.reply_to===(caption??source).upstream){
         v.keep(delivered);
         const speech=list(parse(delivered.media)).find(m=>['audio','voice','record'].includes(m?.kind));
         said=v.clean(speech?speech.japanese:delivered.body,96);

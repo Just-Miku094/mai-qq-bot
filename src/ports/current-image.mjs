@@ -27,7 +27,8 @@ function address(raw,video,direct){
 function eligible(e){
   if(e?.kind!=='message'||e.hidden||e.mine||!e.connection||e.connection.aborted||
     !e[visualShape]||!Array.isArray(e.media)||!e.media.length||e.media.length>MAX_MEDIA)return false;
-  return e.media.every(m=>/^[a-f0-9]{64}$/.test(m?.key)&&(m.kind==='image'||m.kind==='video'));
+  return e.media.some(m=>m?.kind==='image'||m?.kind==='video')&&
+    e.media.every(m=>/^[a-f0-9]{64}$/.test(m?.key)&&['image','video','face'].includes(m.kind));
 }
 function proof(data,e,me,now){
   if(!data||data.recalled||data.deleted||data.hidden||data.anonymous||

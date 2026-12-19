@@ -100,7 +100,7 @@ export function createDesk(db,{selfId,approved=new Set(),clock=Date.now,rt,direc
   writableRuntime(db,selfId);
   const tickets=new Map(),searching=new Set();
   let book={groups:new Map(),friends:new Map()},pending,refreshAt=0,sending=false;
-  const inbox=createInbox(db,{selfId,clock,groups:()=>book.groups,friends:()=>book.friends,
+  const inbox=createInbox(db,{selfId,clock,groups:()=>book.groups,friends:()=>book.friends,faceName:rt?.faceName,
     mode:room=>roomGate(db,room).mode,seen:room=>note(db,'seen:'+room,0)});
   const collections=createCollections(db,{selfId,clock,inbox,approved});
   function alive(){return permit()&&!rt.status().closing&&bound();}

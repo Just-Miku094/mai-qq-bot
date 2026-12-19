@@ -4,6 +4,7 @@ import { policy, permitted } from '../policy.mjs';
 import { authored } from '../dialogue/guard.mjs';
 import { archivedMeaning, archivedSpeech, isJapanese } from '../dialogue/expression.mjs';
 import {readTrace} from './trace.mjs';
+import {faceLabel} from '../ports/faces.mjs';
 
 const ensure=ok=>check(ok,'Invalid conversation request');
 const positive=n=>Number.isSafeInteger(n)&&n>0;
@@ -49,7 +50,7 @@ function textOf(s,n){
 }
 
 const hints=new Map([['image','[图片]'],['video','[视频]'],['audio','[语音]'],['face','[表情]'],['file','[文件]']]);
-function content(row){
+function content(row,faceName){
   const items=list(parse(row.media)).slice(0,16);
   const media=[];
   let text=authored(row);
@@ -57,7 +58,9 @@ function content(row){
     const kind=m?.kind==='voice'||m?.kind==='record'?'audio':m?.kind;
     if(!hints.has(kind))continue;
     const item={kind,summary:hints.get(kind)};
-    if(kind!=='file'&&typeof m.summary==='string'&&m.summary.length<=300&&!/[\\/\r\n]|\.\w{2,6}\b/iu.test(m.summary))
+    const label=faceLabel(m,faceName);
+    if(label)item.summary='['+label+']';
+    if(!label&&kind!=='file'&&typeof m.summary==='string'&&m.summary.length<=300&&!/[\\/\r\n]|\.\w{2,6}\b/iu.test(m.summary))
       item.summary=nameOf(m.summary,item.summary);
     if(kind==='audio'&&row.mine&&items.length===1){
       const value=m.japanese;
@@ -111,9 +114,9 @@ const latest=' ORDER BY e.happened DESC,e.seq DESC';
 const searchLimit=20;
 const searchFields=new Set(['q','kind','type','day','beforeRoom','beforeSeq']);
 const fieldsOf=value=>[value.text,...value.media.flatMap(m=>[m.summary,m.japanese??''])];
-function matchingContent(row,kind,q){
+function matchingContent(row,kind,q,faceName){
   if(kind==='mine'&&!row.mine)return;
-  const value=content(row);
+  const value=content(row,faceName);
   if(kind==='text'&&(!value.text||value.media.length))return;
   if((kind==='image'||kind==='audio')&&!value.media.some(m=>m.kind===kind))return;
   if(q&&!fieldsOf(value).some(v=>fold(v).includes(q)))return;
@@ -132,7 +135,7 @@ function messageOrder(a,b){
 }
 
 export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),friends=()=>new Map(),
-  mode=()=>'auto',seen=()=>0}={}){
+  mode=()=>'auto',seen=()=>0,faceName}={}){
   const me=id(selfId);
   ensure(me&&[clock,groups,friends,mode,seen].every(x=>typeof x==='function'));
   const exists=db.prepare('SELECT 1 FROM rooms WHERE room=? AND kind=?');
@@ -214,7 +217,7 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
         const sender=row.mine?me:row.sender;
         const prefix=s.kind==='group'||row.mine?contact(s,sender).name+' · ':'';
         result.push({room,type:s.kind,name:roomName(s),number:s.id,at:row.happened,count:count.n,mine:count.mine,
-          unread:unread(s,args,count.unread),last:prefix+brief(content(row),row.kind),mode:setting,seq:count.seq});
+          unread:unread(s,args,count.unread),last:prefix+brief(content(row,faceName),row.kind),mode:setting,seq:count.seq});
       }
       result.sort((a,b)=>b.at-a.at);
       return {rooms:result,at};
@@ -346,7 +349,7 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
       ...data,kind:row.kind,legacy:!!row.legacy};
     if(row.reply_to){
       const r=quote.get({...s.args,ref:row.reply_to,time:row.happened,seq:row.seq});
-      if(r)message.reply={seq:r.seq,name:contact(s,r.mine?me:r.sender).name,text:brief(content(r),r.kind)};
+      if(r)message.reply={seq:r.seq,name:contact(s,r.mine?me:r.sender).name,text:brief(content(r,faceName),r.kind)};
     }
     const item=decision(s,row);
     if(item)message.decision=item;
@@ -373,7 +376,7 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
       if(!cursor)return null;
       const s=roomScope(beforeRoom);
       const row=includes(s)&&anchor.get({...s.args,seq:beforeSeq});
-      if(!fits(row)||!matchingContent(row,kind,q))
+      if(!fits(row)||!matchingContent(row,kind,q,faceName))
         throw Object.assign(new Error('Message unavailable'),{code:'missing'});
       return row.happened;
     };
@@ -408,7 +411,7 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
             time=row.happened;seq=row.seq;
             const ref={at:time,room,seq};
             if(refs.length>searchLimit&&messageOrder(ref,refs.at(-1))>=0){done=true;return;}
-            if(matchingContent(row,kind,q)){
+            if(matchingContent(row,kind,q,faceName)){
               refs.push(ref);refs.sort(messageOrder);
               if(refs.length>searchLimit+1)refs.pop();
             }
@@ -425,7 +428,7 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
       for(const ref of refs){
         const s=roomScope(ref.room);
         const row=includes(s)&&anchor.get({...s.args,seq:ref.seq});
-        const value=fits(row)&&row.happened===ref.at&&matchingContent(row,kind,q);
+        const value=fits(row)&&row.happened===ref.at&&matchingContent(row,kind,q,faceName);
         if(!value)throw Object.assign(new Error('Message unavailable'),{code:'missing'});
         const author=contact(s,row.mine?me:row.sender).name;
         items.push({...ref,name:roomName(s),type:s.kind,author,mine:!!row.mine,snippet:excerpt(value,q)});
@@ -445,7 +448,7 @@ export function createInbox(db,{selfId,clock=Date.now,groups=()=>new Map(),frien
       if(ref!==undefined&&!target)throw Object.assign(new Error('Message unavailable'),{code:'missing'});
       const params={...s.args,sender,start:start??0,end:start===undefined?at+1:start+DAY,
         time:target?.happened??at+1,seq:ref??0};
-      const match=row=>matchingContent(row,kind,q);
+      const match=row=>matchingContent(row,kind,q,faceName);
       // The cursor is a local sequence number. Resolve its time in this room
       // on every read, then order by (happened,seq), including backfilled rows.
       // Never test a search term against unredacted text or serialized media.

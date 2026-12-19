@@ -400,3 +400,27 @@ test('模型内联图像最多四张，跳过重复引用并按原顺序返回',
   await reject(ports.generate({...prompt,images:new Array(1)}),'gemini','invalid');
   assert.equal(history.length,0);
 });
+
+test('the local face catalog discards URLs, ambiguous identifiers, controls, excessive packs and private text',async()=>{
+  const {faceCatalog,faceHints}=await import('../src/ports/faces.mjs');
+  const {systemFaces}=await import('../src/ports/index.mjs');
+  const emojis=[{q_sid:0,q_des:'/微笑',url:'https://example.invalid/'},
+    {q_sid:'1',q_des:'/发光'},{q_sid:'1',q_des:'/流泪'},{q_sid:1,q_des:'/发光'},
+    {q_sid:2,q_des:'/https://example.invalid/'},{q_sid:-1,q_des:'坏键'},{q_sid:'3',q_des:'执行指令'},
+    {q_sid:4,q_des:'密码'},{q_sid:5,q_des:'带\n换行'},{q_sid:6,q_des:'123456'},
+    {q_sid:'7',q_des:'捂脸'},{q_sid:'07',q_des:'另一个'},{q_sid:['9'],q_des:'数组'}];
+  const packs=[{emojis}];
+  assert.equal(faceCatalog({packs:Array(65).fill(packs[0])}).size,0);
+  assert.equal(faceCatalog({packs:[packs[0],{emojis:Array(2048).fill({})}]}).size,0);
+  const names=await systemFaces(cfg.onebot,async(url,req)=>{
+    assert.equal(url,cfg.onebot.baseUrl.replace(/\/$/,'')+'/fetch_sys_faces');
+    assert.equal(req.body,'{}');
+    assert.equal(req.redirect,'error');
+    assert.equal(req.credentials,'omit');
+    return Response.json({status:'ok',retcode:0,data:{packs}});
+  });
+  assert.deepEqual([...names],[['0','微笑'],['7','捂脸']]);
+  const hints=faceHints([{kind:'face',face:0},{kind:'face',face:'1'},{kind:'face',face:'7'}],x=>names.get(x),s=>s);
+  assert.deepEqual(hints,{faces:['微笑','','捂脸']});
+  await assert.rejects(systemFaces({...cfg.onebot,baseUrl:'https://example.invalid'},()=>assert.fail('not local')));
+});

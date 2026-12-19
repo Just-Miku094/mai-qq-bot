@@ -161,7 +161,7 @@ export async function service(operation,folder,{fetchImpl=globalThis.fetch,clock
     check(!quiet(),'Service paused');
     rt=createRuntime({db,selfId:cfg.account,ownerAliases:cfg.ownerAliases,eventSocket:cfg.eventSocket,
       services:{onebot:cfg.onebot,fish:cfg.fish??undefined},assistant,fetchImpl,clock,quiet,capacity:1,maxQueue:16,
-      receivePictures:cfg.pictures,convertMedia:cfg.pictures?frameSource('/run/stardust-media/frames.sock'):undefined});
+      enableFaces:true,receivePictures:cfg.pictures,convertMedia:cfg.pictures?frameSource('/run/stardust-media/frames.sock'):undefined});
     let done;
     const stopped=new Promise(resolve=>{done=resolve;});
     const stop=()=>{

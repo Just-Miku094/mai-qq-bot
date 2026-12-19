@@ -2,6 +2,7 @@ import {DAY,HOUR,list,parse,masked,fingerprint} from '../foundation.mjs';
 import {readableNote,saveRevision} from '../search.mjs';
 import {archivedMeaning,archivedSpeech,isJapanese} from './expression.mjs';
 import {words,overlap,signature,utterance,authored} from './guard.mjs';
+import {faceHints} from '../ports/faces.mjs';
 
 function mediaOf(row) {
   return list(parse(row.media));
@@ -9,7 +10,7 @@ function mediaOf(row) {
 const voice=m=>['audio','voice','record'].includes(m?.kind);
 
 // 只在当前会话内找引用。旧记录有时使用本地序号，不能用它去另一个房间碰运气。
-export function recentFor(db,v,event) {
+export function recentFor(db,v,event,faceName) {
   const speakers=new Map();
   const spokenText=row=>{
     const media=mediaOf(row);
@@ -40,7 +41,8 @@ export function recentFor(db,v,event) {
     // 未知旧语音的 body 可能是旁白、译文或内部备注，不能视为听到的原话。
     const spoken=row.mine&&media.find(voice);
     const types=media.slice(0,4).map(m=>voice(m)?'audio':['image','video','face'].includes(m?.kind)?m.kind:'other');
-    return {who:author(row),text:spoken?spokenText(row):v.clean(authored(row),190),...(types.length?{media:types}:{})};
+    return {who:author(row),text:spoken?spokenText(row):v.clean(authored(row),190),...(types.length?{media:types}:{}),
+      ...faceHints(media.slice(0,4),faceName,v.clean)};
   }
   const isVoice=r=>!!r?.mine&&mediaOf(r).some(voice);
   const wanted=reference(event.replyTo);
@@ -49,7 +51,7 @@ export function recentFor(db,v,event) {
     (wanted&&!wanted.mine&&editOf(authored(wanted)))?null:wanted;
   // Keep the local sequence out of the model input. A failed reference must
   // not be treated as an invitation to pick a different picture by recency.
-  const quoted=pictureReference(v,event,quotation,parent);
+  const quoted=v.via?v.via.seq:pictureReference(v,event,quotation,parent);
   const repeated=quoted===undefined?repostedImages(db,v):undefined;
   const quotedImage=repeated===undefined?quoted:repeated?.[0]??null;
   const prior=[],mine=[],spoken=[];
@@ -86,7 +88,7 @@ export function recentFor(db,v,event) {
     if(v.current&&r.happened===v.at&&r.seq>=v.current.seq)continue;
     const nearest=canFollow&&!!r.mine;
     if(nearest)canFollow=false;
-    if(!before(r)||r.kind!=='message'||v.joined.has(r.seq))continue;
+    if(!before(r)||r.kind!=='message'||v.joined.has(r.seq)||r.seq===v.via?.seq)continue;
     const addressed=r.reply_to?reference(r.reply_to):null;
     // 原问题已被撤回时不从机器人的答复间接取回。
     if(r.reply_to&&!addressed)continue;
@@ -108,7 +110,8 @@ export function recentFor(db,v,event) {
     if(!same&&!v.direct)ambient.add(r.seq);
     if(prior.length<14&&r.seq!==quotation?.seq)prior.push(summarize(r));
   }
-  return {history:prior.reverse(),quote:quotation?summarize(quotation):null,quotedImage,repeated,
+  const focus=v.via??quotation;
+  return {history:prior.reverse(),quote:focus?summarize(focus):null,quotedImage,repeated,
     heard,foundVoice,mine:mine.filter(Boolean).slice(0,5),spoken:spoken.filter(Boolean).slice(0,4)};
 }
 
