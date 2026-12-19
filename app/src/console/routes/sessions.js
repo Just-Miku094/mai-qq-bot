@@ -1,8 +1,34 @@
 // 会话快照 / 会话列表 / 暂停恢复 路由（从 console/app.js 拆出，2026-10-31 结构整治 M3）。
 // `/api/models` 也在这个连续块里：它原本就注册在 sessions 前面，保持原位。
 // 注意：`/api/sessions/:id` 在 app.js 更靠后的位置，不在这里，路由顺序不能动。
+import { createHash } from 'node:crypto';
 import { listModels } from '../../llm/llm.js';
 import { timeControlState } from '../../core/time-control.js';
+
+// 列表只传渲染、筛选和线程汇总要用的字段。倒计时由浏览器按绝对时刻计算，
+// 避免仅因当前时间变化就让整页摘要失效。原接口及单条详情仍保留所有字段。
+function listEntry(view) {
+  const { id, chatKey, startedAt, status, trigger, triggerKind, triggerSummary,
+    persona, conversationMode, threadId, threadState, lifecycle, usage } = view;
+  return {
+    id, chatKey, startedAt, status, trigger, triggerKind, triggerSummary,
+    triggerReason: view.triggerReason || view.contextReason || '',
+    persona, conversationMode, threadId, threadState,
+    ...(view.waitUntil && { waitUntil: view.waitUntil }),
+    ...(view.activity && { activity: view.activity }),
+    ...(view.rounds && { rounds: view.rounds }),
+    ...(view.webSearchCount && { webSearchCount: view.webSearchCount }),
+    usage: usage && {
+      totalTokens: usage.totalTokens, calls: usage.calls, promptTokens: usage.promptTokens,
+      completionTokens: usage.completionTokens, cachedTokens: usage.cachedTokens
+    },
+    lifecycle: lifecycle && {
+      isCurrent: lifecycle.isCurrent, state: lifecycle.state,
+      deadline: lifecycle.deadline, hardDeadline: lifecycle.hardDeadline
+    },
+    sessionMetrics: { estimatedCost: view.sessionMetrics?.estimatedCost }
+  };
+}
 
 export function registerSessionRoutes(router, deps = {}) {
   const json = deps.json;
@@ -35,13 +61,29 @@ export function registerSessionRoutes(router, deps = {}) {
     const now = Date.now();
     const threadCache = new Map();
     const rows = sessions.listSummaries(offset + limit).slice(offset);
-    return json(res, 200, {
-      sessions: rows.map((session) => buildSessionView(session, store, { now, threadCache })),
+    const list = url.searchParams.get('view') === 'list';
+    const result = {
+      sessions: rows.map(session => {
+        const view = buildSessionView(session, store, { now, threadCache });
+        return list ? listEntry(view) : view;
+      }),
       offset,
       limit,
       nextOffset: offset + rows.length,
       hasMore: rows.length >= limit
-    });
+    };
+    if (list) {
+      // 校验的是完整的当前页，包含旧行修订、移除、价格和线程状态。只在已鉴权的
+      // GET 内比较，不在代理或磁盘留存会话。弱标签允许同一份 JSON 有不同压缩格式。
+      const digest = createHash('sha256').update(JSON.stringify(result)).digest('hex').slice(0, 32);
+      result.etag = 'W/"' + digest + '"';
+      res.setHeader('etag', result.etag);
+      if (req.headers['if-none-match'] === result.etag) {
+        res.writeHead(304, { 'cache-control': 'private, no-store', vary: 'Accept-Encoding' });
+        return res.end();
+      }
+    }
+    return json(res, 200, result);
   });
   router.add('GET', '/api/chats', async (req, res) => {
     const cfgNow = getConfig();

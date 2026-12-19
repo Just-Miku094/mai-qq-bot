@@ -208,9 +208,9 @@ function resolveMoodImage(persona) {
   const isPaused = Boolean(state.paused || (pauseBtn && (pauseBtn.classList.contains('is-paused') || pauseBtn.textContent.trim() === '恢复')));
   if (isOffline) return persona.moods.sad;
   if (isPaused) return persona.moods.pout;
-  const activeSessions = Array.isArray(state.sessions)
-    ? state.sessions.some((s) => s && (s.status === 'running' || s.status === 'waiting'))
-    : false;
+  const live = state.status?.orchestrator;
+  const activeSessions = live?.running?.length || live?.activeSessions?.length ||
+    (state.tab === 'sessions' && state.sessions.some(s => s?.status === 'running' || s?.status === 'waiting'));
   if (activeSessions) return persona.moods.serious;
   return persona.moods.smile;
 }

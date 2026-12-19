@@ -12,12 +12,12 @@
 import { api } from './core/api.js';
 import { hasUnsavedModelReplacement } from './pages/model-replacement.js';
 import {
-  CORE_SERVICE_LINKS, SESSION_KEEP, THEME_ICON, THEME_LABEL, THEME_VALUES, UPDATE_ACTIVE_STATUSES,
+  CORE_SERVICE_LINKS, THEME_ICON, THEME_LABEL, THEME_VALUES, UPDATE_ACTIVE_STATUSES,
   UPDATE_PHASE_LABELS, UPDATE_STATUS_LABELS
 } from './core/constants.js';
 import {
   afterRender, askForConfirmation, bindPeekToggle, closeDialog, hideLoading, initSessionScrollLoader,
-  pollUntilReady, revealLoadingIfSlow, scheduleChatsRefresh, scheduleSessionRender, setBoxError,
+  pollUntilReady, revealLoadingIfSlow, scheduleChatsRefresh, setBoxError,
   setLoadingStatus, syncGraduatedFeatureNavigation
 } from './core/dom-util.js';
 import { $, $$, esc } from './core/dom.js';
@@ -53,7 +53,7 @@ import { refreshPendingBadge } from './pages/plugin-pending.js';
 import { loadSkillsPage } from './pages/skills.js';
 import { loadSocialTopologyPage } from './pages/social-topology.js';
 import { renderExperimentalSettingsSectionImpl } from './pages/moments.js';
-import { loadSessionDetail, loadSessions } from './pages/sessions.js';
+import { applySessionUpdate, leaveSessionView, loadSessionDetail, loadSessions, renderSessionList } from './pages/sessions.js';
 import {
   renderSettingsImpl, resetMenuReveal, resolveTheme, selectSettingsSection, startListPoller, syncPriceDialogBilling
 } from './pages/settings.js';
@@ -306,6 +306,7 @@ function switchTab(name) {
   // 离开插件页时停掉扫码轮询：设置块会随着页面切换消失，但定时器原本会继续
   // 每 3 秒打一次 /api/plugins/call，最长打到二维码过期。
   if (state.tab === 'plugins' && name !== 'plugins') stopQrPoll();
+  if (state.tab === 'sessions' && name !== 'sessions') leaveSessionView();
   activateView(name, state.tab);
   state.tab = name;
   // 侧栏：把"会滑动的选中块"挪到新页签上，并同步 aria-current（都按 .active 现推，见 core/side-nav.js）
@@ -1159,60 +1160,14 @@ function connectSSE() {
   es.addEventListener('session-start', () => {
     // 新运行只刷新列表。用户已经在阅读某个 Session 时绝不抢占右侧详情；
     // currentSessionId 为空的首屏场景由 loadSessions 自行选择活动会话。
-    loadSessions({ quiet: true });
+    if (state.tab === 'sessions') loadSessions({ quiet: true, refresh: true });
     refreshStatus({ light: true });
   });
-  es.addEventListener('session-update', (ev) => {
-    let data;
-    try { data = JSON.parse(ev.data); } catch { return; }
-    const id = data.sessionId;
-    if (!id) return;
-    // SSE 事件本身携带完整会话快照：patch 立即进 state，渲染走合批（见上）
-    const patch = {
-      id,
-      chatKey: data.chatKey || '',
-      status: data.status,
-      waitUntil: data.waitUntil ?? null,
-      activity: data.activity || '',
-      webSearchCount: data.webSearchCount || 0,
-      rounds: data.rounds || 0,
-      usage: data.usage || null,
-      messages: data.messages || [],
-      triggerKind: data.triggerKind || '',
-      triggerReason: data.triggerReason || '',
-      conversationMode: data.conversationMode || 'legacy',
-      threadId: data.threadId ?? null,
-      threadState: data.threadState ?? null,
-      lifecycle: data.lifecycle || null,
-      promptLayout: data.promptLayout || '',
-      lifecycleContinuation: data.lifecycleContinuation === true,
-      callUsage: data.callUsage || [],
-      sessionMetrics: data.sessionMetrics || null,
-      triggerSummary: data.triggerSummary ?? '',
-      startedAt: data.startedAt ?? 0
-    };
-    // sent/finishReason 等收尾字段：后端给了才进 patch。
-    // 不能无脑写 null —— pending 合并时 null 会把之前已有的值冲掉。
-    if (Array.isArray(data.sent)) patch.sent = data.sent;
-    if (data.finishReason !== undefined) patch.finishReason = data.finishReason;
-    if (data.error !== undefined) patch.error = data.error;
-    if (data.endedAt !== undefined) patch.endedAt = data.endedAt;
-    const existing = state.sessions.find((s) => s.id === id);
-    if (existing) {
-      Object.assign(existing, patch);
-    } else {
-      state.sessions.unshift({ ...patch, trigger: data.trigger || '', triggerSummary: data.triggerSummary || '', startedAt: data.startedAt ?? Date.now() });
-      // 上限要大于一次可取的数量，否则新会话一进来就把旧的挤没了
-      state.sessions = state.sessions.slice(0, SESSION_KEEP);
-    }
-    // 详情 patch 合并暂存，渲染合批到每帧一次（不再来一条事件全量重建一次）
-    pendingSessionDetail.set(id, { ...pendingSessionDetail.get(id), ...patch });
-    scheduleSessionRender();
-  });
+  es.addEventListener('session-update', applySessionUpdate);
   es.addEventListener('session-end', (ev) => {
     let data = {};
     try { data = JSON.parse(ev.data); } catch { /* 数据坏了也照常刷列表 */ }
-    loadSessions();
+    if (state.tab === 'sessions') loadSessions({ quiet: true, refresh: true });
     if (state.tab === 'chats') loadChats({ quiet: true });
     refreshStatus({ light: true });
     // ⚠️ 会话刚结束必须主动重拉一次详情：轮询只刷 running/waiting 的会话，
@@ -1221,7 +1176,8 @@ function connectSSE() {
     const id = data.sessionId;
     if (id && id === state.currentSessionId) {
       pendingSessionDetail.delete(id);   // 丢弃残留的过期 patch，防止把刚拉的最终态回闪成旧值
-      loadSessionDetail(id, { quiet: true });
+      state.sessionDetailStale = true;
+      if (state.tab === 'sessions') loadSessionDetail(id, { quiet: true });
     }
   });
   es.addEventListener('chat-update', () => {
@@ -1765,8 +1721,16 @@ async function init() {
   // 首次 startListPoller() 在配置加载前执行，会落到 4000ms 兜底值，导致会话列表每 4 秒重建一次（界面闪烁）；
   // 配置就绪后重新校准一次轮询间隔
   startListPoller();
-  loadSessions();
-  loadMemoryView();
+  // 总览只需要名称，避免并行拉取运行历史、记忆明细和第二份配置。
+  // 只有未被其它页面加载过时才填充，慢响应不能覆盖更新的群名。
+  if (!state.chats.length && state.tab !== 'memory' && state.tab !== 'chats') {
+    const initial = state.chats;
+    void api('/api/chats').then(data => {
+      if (state.chats !== initial || !Array.isArray(data.chats)) return;
+      state.chats = data.chats;
+      if (state.tab === 'sessions' && state.sessions.length) renderSessionList();
+    }).catch(() => {});
+  }
   initSessionScrollLoader();
 }
 

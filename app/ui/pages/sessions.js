@@ -7,9 +7,9 @@
 import { renderLifecycleOverview } from '../app.js';
 import { api } from '../core/api.js';
 import {
-  CONVERSATION_MODE_LABEL, SESSION_PAGE, STATUS_LABEL, THREAD_STATE_LABEL
+  CONVERSATION_MODE_LABEL, SESSION_KEEP, SESSION_PAGE, STATUS_LABEL, THREAD_STATE_LABEL
 } from '../core/constants.js';
-import { patchKeyedList, initSessionScrollLoader } from '../core/dom-util.js';
+import { patchKeyedList, initSessionScrollLoader, scheduleSessionRender } from '../core/dom-util.js';
 import { $, $$, esc } from '../core/dom.js';
 import {
   chatNameOf, fmtClock, fmtRate, fmtTime, fmtTok, fmtTokens, fmtWaitRemain, fmtYuan, formatChatTitle,
@@ -18,7 +18,7 @@ import {
 import {
   lifecycleRemainingText, lifecycleRunsFor, lifecycleStateOf, triggerKindLabel
 } from '../core/lifecycle-labels.js';
-import { startLifecycleTicker, startWaitTicker, state } from '../core/state.js';
+import { pendingSessionDetail, startLifecycleTicker, startWaitTicker, state } from '../core/state.js';
 function sessionStatusText(s) {
   const base = STATUS_LABEL[s.status] || s.status;
   return s.conversationMode === 'lifecycle' && ['done', 'noreply'].includes(s.status)
@@ -100,34 +100,147 @@ function renderSessionThreadTimeline(s) {
 }
 
 // ── 会话视图 ──
-async function loadSessions({ quiet = false } = {}) {
+function applySessionUpdate(ev) {
+  if (state.tab !== 'sessions') return;
+  let data;
+  try { data = JSON.parse(ev.data); } catch { return; }
+  const id = data.sessionId;
+  if (!id) return;
+  // 同一条实时通知既更新列表摘要，也可能包含当前选中会话的详情。
+  const patch = {
+    id,
+    chatKey: data.chatKey || '',
+    status: data.status,
+    waitUntil: data.waitUntil ?? null,
+    activity: data.activity || '',
+    webSearchCount: data.webSearchCount || 0,
+    rounds: data.rounds || 0,
+    usage: data.usage || null,
+    messages: data.messages || [],
+    triggerKind: data.triggerKind || '',
+    triggerReason: data.triggerReason || '',
+    conversationMode: data.conversationMode || 'legacy',
+    threadId: data.threadId ?? null,
+    threadState: data.threadState ?? null,
+    lifecycle: data.lifecycle || null,
+    promptLayout: data.promptLayout || '',
+    lifecycleContinuation: data.lifecycleContinuation === true,
+    callUsage: data.callUsage || [],
+    sessionMetrics: data.sessionMetrics || null,
+    triggerSummary: data.triggerSummary ?? '',
+    startedAt: data.startedAt ?? 0
+  };
+  // sent/finishReason 等收尾字段：后端给了才进 patch。
+  // 不能无脑写 null —— pending 合并时 null 会把之前已有的值冲掉。
+  if (Array.isArray(data.sent)) patch.sent = data.sent;
+  if (data.finishReason !== undefined) patch.finishReason = data.finishReason;
+  if (data.error !== undefined) patch.error = data.error;
+  if (data.endedAt !== undefined) patch.endedAt = data.endedAt;
+  // 大字段只留在当前打开的详情中，不能让摘要因 SSE 逐渐变成 2000 条完整记录。
+  const summary = { ...patch, trigger: data.trigger ?? data.triggerSummary ?? '', persona: data.persona || '' };
+  for (const key of ['messages', 'callUsage', 'sent', 'error', 'finishReason']) delete summary[key];
+  state.sessionListEtag = '';
+  if (state.sessionListRequest) {
+    state.sessionListRequest.updatesSeen = true;
+    state.sessionListRequest.updates.set(id, summary);
+  }
+  const existing = state.sessions.find((s) => s.id === id);
+  if (existing) {
+    Object.assign(existing, summary);
+  } else {
+    state.sessions.unshift({ ...summary, startedAt: data.startedAt ?? Date.now() });
+    state.sessions = state.sessions.slice(0, SESSION_KEEP);
+  }
+  // 详情 patch 合并暂存，渲染合批到每帧一次（不再来一条事件全量重建一次）
+  if (id === state.currentSessionId) pendingSessionDetail.set(id, { ...pendingSessionDetail.get(id), ...patch });
+  scheduleSessionRender();
+}
+
+function leaveSessionView() {
+  pendingSessionDetail.clear();
+  // 快速切走再返回时，即使网络层没有中断，旧请求也不能提交到新视图。
+  state.sessionListRequest?.controller?.abort();
+  state.sessionListRequest = null;
+  if (state.sessionDetailRequest) {
+    state.sessionDetailRequest.controller?.abort();
+    state.sessionDetailRequest = null;
+    state.sessionDetailStale = true;
+  }
+}
+
+function loadSessions({ quiet = false, refresh = false } = {}) {
+  if (state.tab !== 'sessions') return;
+  const active = state.sessionListRequest;
+  if (active) {
+    // 多个轮询共用同一请求。运行开始或结束时最多补刷一次，确保最终状态不丢。
+    if (refresh) active.again = true;
+    if (!quiet) active.quiet = false;
+    return active.promise;
+  }
+  const task = {
+    quiet, again: false, updates: new Map(),
+    controller: typeof AbortController === 'function' ? new AbortController() : null
+  };
+  state.sessionListRequest = task;
+  task.promise = readSessionList(task);
+  return task.promise;
+}
+
+async function readSessionList(task) {
   try {
-    // 最近 2000 条封顶：会话索引可能很大，前端再有筛选和分页渲染；不再一次拉 100 万条。
-    const data = await api('/api/sessions?limit=2000');
-    state.sessions = data.sessions || [];
-    renderSessionList();
-    // 自动跟随最新运行中的会话
+    const tag = state.sessionListEtag;
+    const data = await api('/api/sessions?view=list&limit=' + SESSION_KEEP, {
+      headers: tag ? { 'if-none-match': tag } : {},
+      signal: task.controller?.signal
+    });
+    if (state.sessionListRequest !== task || state.tab !== 'sessions') return;
+    if (!data.unchanged) {
+      if (!Array.isArray(data.sessions)) throw new Error('没有收到有效的会话列表');
+      // 传输期间先到的实时进度优先；下一轮重新取得一致的服务器快照。
+      const updates = task.updates;
+      const rows = data.sessions.map(row => {
+        const update = updates.get(row.id);
+        if (!update) return row;
+        updates.delete(row.id);
+        return { ...row, ...update };
+      });
+      state.sessions = [...updates.values()].reverse().concat(rows).slice(0, SESSION_KEEP);
+      state.sessionListEtag = task.updatesSeen ? '' : data.etag || '';
+      renderSessionList();
+    } else if (!task.quiet || state.sessionListError) {
+      renderSessionList();
+    }
+    state.sessionListError = false;
+    if (task.again) return;
     if (state.autoFollowRunning && !state.currentSessionId) {
       const active = state.sessions.find((s) => s.status === 'waiting' || s.status === 'running');
-      if (active) selectSession(active.id);
+      if (active) { void selectSession(active.id); return; }
     }
     // 在详情响应到达前切走，返回时补绘已读到的会话，避免停留在加载提示。
     if (state.tab === 'sessions' && state.sessionDetail && state.lastDetailFp === null
       && state.sessionDetail.id === state.currentSessionId) {
       renderSessionDetail(state.sessionDetail, { scrollMode: 'top' });
     }
-    // 当前打开的会话在等待/运行中时，也顺手刷新详情
-    if (state.currentSessionId) {
+    // 已打开的会话才请求详情。自动跟随后不再同时发出第二个详情请求。
+    if (state.currentSessionId && !state.sessionDetailRequest) {
       const cur = state.sessions.find((s) => s.id === state.currentSessionId);
-      if (cur && (cur.status === 'running' || cur.status === 'waiting')) {
+      const working = status => status === 'running' || status === 'waiting';
+      const missedEnd = cur && working(state.sessionDetail?.status) && !working(cur.status);
+      if (state.sessionDetailStale || missedEnd || working(cur?.status)) {
         loadSessionDetail(state.currentSessionId, { quiet: true });
       }
     }
   } catch (e) {
-    if (!quiet) {
+    if (state.sessionListRequest === task && !task.quiet) {
+      state.sessionListError = true;
       console.error(e);
       const more = $('#session-more');
       if (more) more.textContent = `会话加载失败：${e?.message || e}（稍后自动重试）`;
+    }
+  } finally {
+    if (state.sessionListRequest === task) {
+      state.sessionListRequest = null;
+      if (task.again) void loadSessions({ quiet: true });
     }
   }
 }
@@ -355,6 +468,7 @@ async function selectSession(id, { preserveDetail = false } = {}) {
     : 0;
   state.currentSessionId = id;
   state.sessionDetail = null;
+  state.sessionDetailStale = false;
   state.lastDetailFp = null;
   updateSessionListSelection();
   if (!preserveDetail) showSessionNotice('正在读取会话…');
@@ -371,18 +485,24 @@ async function loadSessionDetail(id, {
   scrollTop = null,
   timelineScrollLeft = null
 } = {}) {
+  const task = { controller: typeof AbortController === 'function' ? new AbortController() : null };
+  state.sessionDetailRequest?.controller?.abort();
+  state.sessionDetailRequest = task;
   try {
-    const s = await api(`/api/sessions/${id}`);
-    if (state.currentSessionId !== id) return;
+    const s = await api(`/api/sessions/${id}`, { signal: task.controller?.signal });
+    if (state.sessionDetailRequest !== task || state.currentSessionId !== id) return;
+    state.sessionDetailStale = false;
     state.sessionDetail = s;
     if (state.tab === 'sessions') {
       renderSessionDetail(s, { scrollMode, scrollTop, timelineScrollLeft });
     }
   } catch (e) {
-    if (!quiet && state.currentSessionId === id) {
+    if (state.sessionDetailRequest === task && state.currentSessionId === id && (!quiet || !state.sessionDetail)) {
       state.sessionDetail = null;
       showSessionNotice(`加载失败：${e.message}`);
     }
+  } finally {
+    if (state.sessionDetailRequest === task) state.sessionDetailRequest = null;
   }
 }
 
@@ -797,4 +917,4 @@ function renderSessionDetail(s, {
 }
 
 
-export { loadSessionDetail, loadSessions, renderSessionDetail, renderSessionList };
+export { applySessionUpdate, leaveSessionView, loadSessionDetail, loadSessions, renderSessionDetail, renderSessionList };

@@ -6,7 +6,7 @@
 // 列表分页：一次渲染多少条 / 滚到底部再追加多少条
 const SESSION_PAGE = 50;      // 会话页：一次渲染多少条
 
-const SESSION_KEEP = 400;     // 会话页：内存里最多保留多少条（与请求量一致）
+const SESSION_KEEP = 2000;    // 和列表查询上限一致，实时追加一条仅淘汰最旧的一条。
 
 const CHAT_MSG_PAGE = 500;    // 存档页：首次加载条数
 

@@ -14,6 +14,11 @@ const state = {
   magpieStatus: null,
   autoUpdateStatus: null,
   sessions: [],          // 摘要列表
+  sessionListRequest: null,
+  sessionListError: false,
+  sessionListEtag: '',
+  sessionDetailRequest: null,
+  sessionDetailStale: false,
   currentSessionId: null,
   sessionDetail: null,   // 完整记录
   sessionInspectorTab: 'input',

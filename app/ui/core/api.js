@@ -22,6 +22,7 @@ async function api(path, options = {}) {
       ...(options.headers || {})
     }
   });
+  if (res.status === 304 && options.headers?.['if-none-match']) return { unchanged: true };
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
     const dialog = $('#console-login');
