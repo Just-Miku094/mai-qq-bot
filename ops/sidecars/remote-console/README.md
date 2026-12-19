@@ -20,6 +20,10 @@ Deliver both credential files using a service credential store. Rotate the upstr
 
 Only a session with management permission can open the archive or operate the agent. Legacy statistics-only sessions require confirmation. Direct key display and changes to the local listener are reserved for local administration. A signed-in manager can read private messages and perform actions as the bot. Restrict access to trusted operators.
 
+## Web delivery
+
+The HTTPS listener negotiates HTTP/2 or HTTP/1.1. It supports Brotli and gzip for the fixed console document, JavaScript and CSS. Only content-addressed CSS can use a long-lived private cache. JavaScript keeps a single module URL and revalidates its ETag. The gateway leaves API data, uploads, media, byte ranges and the live event stream unchanged.
+
 ## Checks
 
-Run `node --test console.test.mjs` here. The suite uses disposable credentials and a loopback stub to test sign-in, expiry, revocation, event streams, request origin checks and local permissions. Test the deployed entry using HTTPS, view a conversation, and sign out. This does not require sending a message.
+Run `node --test` here. The suite uses disposable credentials and a loopback stub to test sign-in, expiry, revocation, event streams, request origin checks and local permissions. Test the deployed entry using HTTPS, view a conversation, and sign out. This does not require sending a message.

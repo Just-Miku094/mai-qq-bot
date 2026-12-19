@@ -1,4 +1,6 @@
 import { request } from 'node:http';
+import { Readable } from 'node:stream';
+import { matchesOrigin, staticEncoding, writeStatic } from './transport.mjs';
 import { accessControl } from './access.mjs';
 import { securityHeaders, secureRead } from './files.mjs';
 
@@ -52,7 +54,7 @@ export function consoleHandler({origin,verifier,devices,secret,clock=Date.now,po
       path.endsWith('.css')?'text/css':'text/html')+'; charset=utf-8'});
     const reject=(message,code=403)=>send(code,JSON.stringify({error:message}),{'Content-Type':'application/json; charset=utf-8'});
     try{
-      if(!req.socket.encrypted||h.host!==address.host||req.headersDistinct.host?.length!==1||
+      if(!matchesOrigin(req,address.host)||
         h.forwarded||h['x-forwarded-host']||h['x-forwarded-proto']||h['x-console-token']||
         h['transfer-encoding']||h['content-encoding']||h.upgrade||h.authorization||
         h.origin&&h.origin!==origin)return send(403);
@@ -130,12 +132,17 @@ export function consoleHandler({origin,verifier,devices,secret,clock=Date.now,po
           r.once('end',()=>{
             if(res.destroyed)return;
             const body=Buffer.from(addDevices(Buffer.concat(parts).toString('utf8')));
-            delete pass.etag;pass['content-length']=body.length;res.writeHead(200,pass);res.end(body);
+            delete pass.etag;pass['content-length']=body.length;
+            const coding=staticEncoding(req,r,path,pass,true);
+            res.writeHead(200,pass);writeStatic(Readable.from([body]),res,coding);
           });
           return;
         }
         if(doc){delete pass.etag;delete pass['content-length'];}
-        res.writeHead(r.statusCode,pass);r.pipe(res);
+        const coding=api||doc?'':staticEncoding(req,r,path,pass);
+        res.writeHead(r.statusCode,pass);
+        if(coding)writeStatic(r,res,coding);
+        else r.pipe(res);
       });
       if(input)upstream.end(input);else req.pipe(upstream);
     }catch{send(500);}

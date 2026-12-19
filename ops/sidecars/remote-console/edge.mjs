@@ -1,5 +1,5 @@
 import { createServer as httpServer } from 'node:http';
-import { createServer as httpsServer } from 'node:https';
+import { createSecureServer } from 'node:http2';
 import { createServer as tcpServer, isIP } from 'node:net';
 import { X509Certificate } from 'node:crypto';
 import { join, isAbsolute } from 'node:path';
@@ -48,8 +48,11 @@ export function tlsIdentity(cert,key,hostname){
 export function createEdge({origin,identity,handler,challenge,refresh}){
   const {hostname}=new URL(origin);
   let expires=identity.expires,renewing,next=0;
-  const secure=httpsServer({...limits,key:identity.key,cert:identity.cert,minVersion:'TLSv1.2',
-    handshakeTimeout:6000},handler);
+  // Leave headroom for the event stream and a second browser. HTTP/1.1
+  // clients and the plain HTTP-01 listener keep their previous contracts.
+  const secure=createSecureServer({...limits,key:identity.key,cert:identity.cert,minVersion:'TLSv1.2',
+    allowHTTP1:true,handshakeTimeout:6000,settings:{maxConcurrentStreams:32,maxHeaderListSize:8192},
+    maxHeaderListPairs:64,maxSessionMemory:8},handler);
   const plain=httpServer(limits,plainHandler(origin,challenge));
   const connections=new Set();
   async function maintain(){
@@ -74,8 +77,8 @@ export function createEdge({origin,identity,handler,challenge,refresh}){
     server.maxHeadersCount=64;
     server.maxRequestsPerSocket=64;
     server.keepAliveTimeout=5000;
-    server.setTimeout(12_000);
-    server.on('checkContinue',(_req,res)=>{res.writeHead(417,{Connection:'close'});res.end();});
+    server.setTimeout(server===secure?75_000:12_000);
+    server.on('checkContinue',(req,res)=>{res.writeHead(417,req.httpVersionMajor===2?{}:{Connection:'close'});res.end();});
     server.on('connect',(_req,socket)=>socket.destroy());
     server.on('upgrade',(_req,socket)=>socket.destroy());
     server.on('clientError',(_err,socket)=>socket.destroy());
