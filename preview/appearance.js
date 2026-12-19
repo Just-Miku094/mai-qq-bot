@@ -324,7 +324,9 @@
     apply();
   });
   panel.addEventListener('close',()=>{
-    if(!panel.open&&document.activeElement===document.body&&!document.querySelector('dialog[open]'))
+    // WebKit can leave focus on a hidden preview button through the close event.
+    const active=document.activeElement;
+    if(!panel.open&&(active===document.body||panel.contains(active))&&!document.querySelector('dialog[open]'))
       styleButton.focus({preventScroll:true});
   });
   darkOS.addEventListener('change',()=>{if(p.mode==='system'){window.StardustPour?.cancel();setTheme(dark());}});

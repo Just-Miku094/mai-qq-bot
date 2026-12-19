@@ -594,9 +594,10 @@ test('a late close cannot reset a reopened appearance preview or steal focus fro
   const document={body,activeElement:body,querySelector:()=>dialog};
   const focusable=()=>({focus(){document.activeElement=this;}});
   const styleButton={...focusable(),addEventListener:(key,handler)=>{events[key]=handler;}};
-  const next=focusable(),back=focusable();
+  const next=focusable(),back=focusable(),outside=focusable();
   const panel={
     open:false,
+    contains:node=>node===next||node===back,
     classList:{remove:key=>classes.delete(key),toggle:(key,on)=>on?classes.add(key):classes.delete(key)},
     setAttribute:(key,value)=>{if(key==='aria-labelledby')label=value;},
     querySelector:selector=>selector==='.look-scroll'?content:next,
@@ -620,11 +621,15 @@ test('a late close cannot reset a reopened appearance preview or steal focus fro
   peek(true);events['panel-close']();
   assert.equal(label,'coverLabel');assert.ok(classes.has('peek'));
   assert.equal(document.activeElement,next);
-  close();back.focus();events['panel-close']();
-  assert.equal(document.activeElement,back);
-  document.activeElement=body;dialog=button;events['panel-close']();
-  assert.equal(document.activeElement,body);
+  close();outside.focus();events['panel-close']();
+  assert.equal(document.activeElement,outside);
+  next.focus();dialog=button;events['panel-close']();
+  assert.equal(document.activeElement,next);
   dialog=null;events['panel-close']();
+  assert.equal(document.activeElement,styleButton);
+  back.focus();events['panel-close']();
+  assert.equal(document.activeElement,styleButton);
+  document.activeElement=body;events['panel-close']();
   assert.equal(document.activeElement,styleButton);
 });
 test('both front ends share all palette assets and do not load undeclared covers',()=>{
