@@ -14,12 +14,13 @@ const SAFE_EPHEMERAL_DIRS = Object.freeze(['conversations', 'brain', 'annotation
 /**
  * 结合 Gemini 主油箱余量、Claude 副油箱余量与距离 5h 重置剩余分钟数，计算自适应活力调速档位。
  */
-export function computeQuotaPace(gemini, claude = null) {
+export function computeQuotaPace(gemini, claude = null, geminiWeekly = null) {
   if (!gemini || !Number.isFinite(gemini.remainingFraction)) return null;
   const rem = gemini.remainingFraction;
   const claudeRem = claude && Number.isFinite(claude.remainingFraction) ? claude.remainingFraction : null;
   const mins = Number.isFinite(gemini.minutesToReset) ? gemini.minutesToReset : null;
 
+  let base;
   if (rem < 0.05) {
     if (claudeRem !== null && claudeRem >= 0.12) {
       return { mode: 'failover', label: '副油箱护航', quotaMult: 0.88 };
@@ -27,18 +28,28 @@ export function computeQuotaPace(gemini, claude = null) {
     return { mode: 'conserving', label: '极低余量护航', quotaMult: 0.62 };
   }
   if (mins !== null && mins > 0 && ((rem >= 0.45 && mins <= 45) || (rem >= 0.70 && mins <= 90))) {
-    return { mode: 'sprint', label: '临重置冲刺', quotaMult: 1.38 };
-  }
-  if (rem >= 0.50) {
+    base = { mode: 'sprint', label: '临重置冲刺', quotaMult: 1.38 };
+  } else if (rem >= 0.50) {
     const mult = 1.22 + (rem - 0.50) * 0.28;
-    return { mode: 'abundant', label: '余量充沛', quotaMult: Math.round(mult * 100) / 100 };
-  }
-  if (rem >= 0.22) {
+    base = { mode: 'abundant', label: '余量充沛', quotaMult: Math.round(mult * 100) / 100 };
+  } else if (rem >= 0.22) {
     const mult = 0.94 + ((rem - 0.22) / 0.28) * 0.28;
-    return { mode: 'balanced', label: '均衡巡航', quotaMult: Math.round(mult * 100) / 100 };
+    base = { mode: 'balanced', label: '均衡巡航', quotaMult: Math.round(mult * 100) / 100 };
+  } else {
+    const mult = 0.64 + (rem / 0.22) * 0.28;
+    base = { mode: 'conserving', label: '省流护航', quotaMult: Math.round(mult * 100) / 100 };
   }
-  const mult = 0.64 + (rem / 0.22) * 0.28;
-  return { mode: 'conserving', label: '省流护航', quotaMult: Math.round(mult * 100) / 100 };
+
+  if (
+    geminiWeekly
+    && geminiWeekly.source === 'google_official'
+    && Number.isFinite(geminiWeekly.remainingFraction)
+    && base.mode !== 'conserving'
+    && (geminiWeekly.remainingFraction < 0.25 || (Number(geminiWeekly.paceRatio) > 1.65 && geminiWeekly.remainingFraction < 0.45))
+  ) {
+    return { mode: 'conserving', label: '周池护航节流', quotaMult: 0.78 };
+  }
+  return base;
 }
 
 function quotaErrorCode(error) {
@@ -327,6 +338,52 @@ export class ProQuotaRadar {
     return q?.available && !q.stale ? q : null;
   }
 
+  // 路由专用零网络只读提示：30 分钟内直接返回精确快照；超时后若官方周池仍未跨重置窗且快照在 72 小时内，
+  // 依据官方周池与已自然重置的 5h 窗口推演保守路由参考，确保 Claude 副油箱与周池护航全天候生效。
+  getRoutingHint() {
+    const usable = this.getUsable();
+    if (usable) return usable;
+    const cached = this.getCached();
+    if (!cached || !cached.available) return null;
+    const now = this.now();
+    if (now - Number(cached.fetchedAt || 0) > 72 * 3600_000) return null;
+    const isLiveWeekly = (wk) => Boolean(
+      wk && wk.source === 'google_official' && Number.isFinite(wk.remainingFraction)
+      && (!wk.resetTime || Date.parse(wk.resetTime) > now)
+    );
+    const wkGemini = isLiveWeekly(cached.weekly?.gemini) ? cached.weekly.gemini : null;
+    const wkClaude = isLiveWeekly(cached.weekly?.claude) ? cached.weekly.claude : null;
+    if (!wkGemini && !wkClaude) return null;
+    const refreshTank = (tank, wk) => {
+      if (!tank) {
+        return wk
+          ? { remainingFraction: wk.remainingFraction, remainingPct: wk.remainingPct, resetTime: '', minutesToReset: null }
+          : null;
+      }
+      const resetMs = tank.resetTime ? Date.parse(tank.resetTime) : NaN;
+      if (Number.isFinite(resetMs) && resetMs <= now) {
+        const cap = wk ? Math.min(1, wk.remainingFraction) : 1;
+        return { ...tank, remainingFraction: cap, remainingPct: Math.round(cap * 1000) / 10, minutesToReset: null };
+      }
+      return tank;
+    };
+    const hintGemini = refreshTank(cached.gemini, wkGemini);
+    const hintClaude = refreshTank(cached.claude, wkClaude);
+    return {
+      ...cached,
+      gemini: hintGemini,
+      claude: hintClaude,
+      weekly: {
+        ...(cached.weekly || {}),
+        gemini: wkGemini || null,
+        claude: wkClaude || null
+      },
+      pace: computeQuotaPace(hintGemini, hintClaude, wkGemini),
+      stale: false,
+      source: 'weekly-routing-hint'
+    };
+  }
+
   #snapshot(officialSummary, fetchedAt, readOnly) {
     const { refinedGemini5h: gemini, refinedClaude5h: claude, weekly } = this.weeklyLedger.recordAndSummarize({
       officialSummary, now: fetchedAt, readOnly
@@ -337,7 +394,7 @@ export class ProQuotaRadar {
     return {
       available: true, reason: 'ok', fetchedAt, attemptedAt: fetchedAt,
       tierName: 'Antigravity', gemini, claude, weekly,
-      pace: computeQuotaPace(gemini, claude),
+      pace: computeQuotaPace(gemini, claude, weekly?.gemini || null),
       source: readOnly ? 'local_cache' : 'agy_usage',
       ...(officialSummary.legacy ? { stale: true } : {})
     };

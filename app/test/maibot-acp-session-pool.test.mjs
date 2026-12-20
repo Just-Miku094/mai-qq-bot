@@ -479,3 +479,53 @@ rl.on('line', (line) => {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore temp cleanup */ }
   }
 });
+
+test('AcpSessionPool deduplicates 【生命周期续接】 and structured threaded resume-intra user prompts', () => {
+  const pool = new AcpSessionPool();
+  const key = 'qq-agent:group:1000099:threaded';
+  const t0 = 1_700_000_000_000;
+  const seedUser = makeUserPrompt({
+    pastLines: ['[12-21 00:10] #9001 Alice：早上的事'],
+    memoryLine: '- Alice：[12-01] 喜欢喝咖啡。',
+    wakeLines: ['[12-21 00:11] #9002 Bob：刚刚那张图']
+  });
+  const m1 = [{ role: 'system', content: SYS_TEXT }, { role: 'user', content: seedUser }];
+  const hash = computeAcpSystemHash({ messages: m1, model: 'gemini-4-carbon', effort: 'low' });
+  const p1 = pool.prepareTurn({
+    sessionKey: key,
+    messages: m1,
+    systemHash: hash,
+    now: t0,
+    buildSeedBlocks: () => buildAcpPromptBlocks(m1, { imagesSupported: true, hasTools: true })
+  });
+  pool.commitSuccess(key, { sessionId: 'sid-thread-1', systemHash: hash, mode: 'seed', snapshot: p1.snapshot, now: t0 });
+
+  // Threaded continuation with assistant+tool+structured user prompt containing 【生命周期续接】 and unchanged 【记忆】
+  const followUser = [
+    '【此刻状态】\n当前在群聊',
+    '【生命周期续接】\n[12-21 00:10] #9001 Alice：早上的事\n[12-21 00:11] #9002 Bob：刚刚那张图\n[12-21 00:12] #9003 Carol：新插了一句',
+    '【对群友的全局印象】\n- Alice：[12-01] 喜欢喝咖啡。',
+    '【可用表情包】\n- smile：笑',
+    '【本次唤醒】\n[12-21 00:12] #9004 Bob：继续说'
+  ].join('\n\n');
+  const m2 = [
+    ...m1,
+    { role: 'assistant', content: '', tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'send_message', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'tc1', name: 'send_message', content: '{"ok":true}' },
+    { role: 'user', content: followUser }
+  ];
+  const p2 = pool.prepareTurn({
+    sessionKey: key,
+    messages: m2,
+    systemHash: hash,
+    now: t0 + 45_000,
+    buildSeedBlocks: () => buildAcpPromptBlocks(m2, { imagesSupported: true, hasTools: true })
+  });
+  assert.equal(p2.mode, 'resume-intra');
+  const txt2 = p2.promptBlocks[0].text;
+  assert.equal(txt2.includes('#9001'), false, 'seen lifecycle history must be deduplicated');
+  assert.equal(txt2.includes('#9003'), true, 'unseen message must be included');
+  assert.equal(txt2.includes('#9004'), true, 'current wake message must be included');
+  assert.equal(txt2.includes('【可用表情包】'), false, 'static sticker list must be omitted on resume');
+  assert.equal(txt2.includes('喜欢喝咖啡'), false, 'unchanged memory must be omitted on resume');
+});

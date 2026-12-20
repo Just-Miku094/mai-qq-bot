@@ -500,12 +500,13 @@ export function prewarmAcpFromConfig(api = {}) {
 
 export async function acpChatCompletion(opts = {}) {
   defaultAcpAccess.assertOpen();
-  const quota = defaultProQuotaRadar.getUsable();
+  const quota = defaultProQuotaRadar.getRoutingHint?.() || defaultProQuotaRadar.getUsable();
   const hasTools = Array.isArray(opts.tools) && opts.tools.length > 0;
   const routed = routeAcpCognitiveCall({
     api: opts.api || {},
     purpose: opts.purpose || '',
     hasTools,
+    ambientGroup: Boolean(opts.ambientGroup),
     quota
   });
   const baseOpts = {

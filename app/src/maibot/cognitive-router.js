@@ -12,6 +12,7 @@ const routerStats = {
   chatHydrogen: 0,
   writeHydrogen: 0,
   qzoneCarbon: 0,
+  weeklyConserveHelium: 0,
   judgeClaudeTank: 0,
   judgeNeon: 0,
   failoverClaude: 0,
@@ -23,6 +24,7 @@ export function resetCognitiveRouterStats() {
   routerStats.chatHydrogen = 0;
   routerStats.writeHydrogen = 0;
   routerStats.qzoneCarbon = 0;
+  routerStats.weeklyConserveHelium = 0;
   routerStats.judgeClaudeTank = 0;
   routerStats.judgeNeon = 0;
   routerStats.failoverClaude = 0;
@@ -60,6 +62,7 @@ export function routeAcpCognitiveCall({
   api = {},
   purpose = '',
   hasTools = false,
+  ambientGroup = false,
   quota = null,
   record = true
 } = {}) {
@@ -119,10 +122,13 @@ export function routeAcpCognitiveCall({
     };
   }
 
-  // 2. 后台纯内部 JSON 提炼/评估（purpose === 'judge'）：
-  //    优先收割独立 Claude 5.5 副油箱；平时保留 22% 周池做主对话应急护盾，
+  // 2. 后台纯内部 JSON 提炼/评估与表情/媒体描述（judge / sticker-image-description / media-describe）：
+  //    优先收割独立 Claude 5.5 副油箱（原生支持视觉）；平时保留 22% 周池做主对话应急护盾，
   //    消耗节奏过快（paceRatio > 1.85 且余量 < 65%）时回落 Neon，末日 24h 内放宽至 8% 收割。
-  if (normPurpose === 'judge') {
+  const isJudgePurpose = normPurpose === 'judge'
+    || normPurpose === 'sticker-image-description'
+    || normPurpose === 'media-describe';
+  if (isJudgePurpose) {
     const inFinalDayHarvest = Boolean(
       claudeWeekly && Number.isFinite(claudeWeekly.minutesToReset) && claudeWeekly.minutesToReset <= 1440
     );
@@ -150,6 +156,30 @@ export function routeAcpCognitiveCall({
       model: chosen,
       effortOverride: 'low',
       tier
+    };
+  }
+
+  // 2.5 周池水位自适应软换挡：Gemini 周池进入低水位（< 25% 或超速且 < 40%）时，
+  //     将空间互动与非直呼群聊环境插话自动平顺下切至轻快 Helium (low)，保住私聊与被 @ 主对话的旗舰体验。
+  const conserveModel = String(cfg.conserveModel || 'gemini-4-helium').trim() || 'gemini-4-helium';
+  const weeklySoftFloor = Number.isFinite(Number(cfg.weeklySoftFloor)) ? Number(cfg.weeklySoftFloor) : 0.25;
+  const weeklyTight = geminiWeeklyRem !== null && geminiWeeklyRem >= 0.04
+    && (geminiWeeklyRem < weeklySoftFloor || (Number(geminiWeeklyObj?.paceRatio) > 1.65 && geminiWeeklyRem < 0.40));
+  if (
+    weeklyTight
+    && cfg.weeklyConserve !== false
+    && primaryModel.startsWith('gemini-')
+    && (normPurpose === 'qzone' || (normPurpose === 'chat' && ambientGroup === true))
+  ) {
+    if (record) {
+      routerStats.weeklyConserveHelium += 1;
+      routerStats.lastRoute = { tier: 'weekly-conserve-helium', purpose: normPurpose, model: conserveModel, at: Date.now() };
+    }
+    return {
+      api: cloneApiWithModel(api, conserveModel, { freshSession: normPurpose === 'qzone' }),
+      model: conserveModel,
+      effortOverride: 'low',
+      tier: 'weekly-conserve-helium'
     };
   }
 

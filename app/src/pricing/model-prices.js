@@ -245,6 +245,7 @@ export const OFFICIAL_PRICES = {
   'claude-fable-5': { in: 72, out: 360, cached: 7.2, note: '旧版缓存贵 4 倍', src: 'derived' },
   'claude-mythos-5': { in: 72, out: 360, cached: 7.2, note: '受限供应', src: 'derived' },
   'claude-opus-5.5': { in: 36, out: 180, cached: 3.6, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Anthropic 旗舰', src: 'derived' },
+  'claude-opus-5-5': { in: 36, out: 180, cached: 3.6, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Anthropic 旗舰（ACP）', src: 'derived' },
   'claude-opus-5': { in: 36, out: 180, cached: 3.6, image: { mode: 'unknown', note: '支持图片输入，换算规则待补' }, note: '1M 上下文，无长上下文档附加费', src: 'derived' },
   'claude-opus-4.8': { in: 36, out: 180, cached: 3.6, note: '旧代旗舰', src: 'derived' },
   'claude-opus-4.7': { in: 36, out: 180, cached: 3.6, note: '旧代', src: 'derived' },
@@ -252,6 +253,7 @@ export const OFFICIAL_PRICES = {
   'claude-opus-4.5': { in: 36, out: 180, cached: 3.6, note: '旧代', src: 'derived' },
   'claude-opus-4.1': { in: 108, out: 540, cached: null, note: '已退役', src: 'derived' },
   'claude-sonnet-5.5': { in: 21.6, out: 108, cached: 2.16, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Anthropic 主力', src: 'derived' },
+  'claude-sonnet-5-5': { in: 21.6, out: 108, cached: 2.16, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Anthropic 主力（ACP）', src: 'derived' },
   'claude-sonnet-5': { in: 14.4, out: 72, cached: 1.44, image: { mode: 'unknown', note: '支持图片输入，换算规则待补' }, note: '促销价已转正', src: 'derived' },
   'claude-sonnet-4.6': { in: 21.6, out: 108, cached: 2.16, note: '旧代', src: 'derived' },
   'claude-haiku-4.5': { in: 7.2, out: 36, cached: 0.72, image: { mode: 'unknown', note: '支持图片输入，换算规则待补' }, note: '最便宜', src: 'derived' },
@@ -260,6 +262,8 @@ export const OFFICIAL_PRICES = {
   // ══ Google Gemini ══
   'gemini-4-neon': { in: 18, out: 108, cached: 1.8, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Gemini 4 旗舰推理', src: 'derived' },
   'gemini-4-hydrogen': { in: 14.4, out: 86.4, cached: 1.44, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Gemini 4 主力推理', src: 'derived' },
+  'gemini-4-carbon': { in: 14.4, out: 86.4, cached: 1.44, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Gemini 4 Carbon 均衡旗舰', src: 'derived' },
+  'gemini-4-helium': { in: 5.4, out: 27, cached: 0.54, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Gemini 4 Helium 轻快高刷', src: 'derived' },
   'gemini-4-argon': { in: 14.4, out: 86.4, cached: 1.44, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Gemini 4 Pro 档', src: 'derived' },
   // 3.6/3.7/3.8 Flash 三档同价，属促销价，2027-01-01 起翻倍
   'gemini-3.8-flash': { in: 5.4, out: 27, cached: 0.54, image: { mode: 'unknown', note: '支持图片输入，换算规则待补' }, note: '促销价至 2026-12-31', src: 'derived' },

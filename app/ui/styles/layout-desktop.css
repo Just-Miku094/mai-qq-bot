@@ -1,11 +1,11 @@
 /* ══════════════════════════════════════════════════════════════════════════════
-   外观 v6（2026-12-09）：星喵 · 双态灵动舱（移动端原生重构 + PC 宽屏灵动岛 & 专注工作台）
+   外观 v6（2026-12-21）：双态灵动舱（移动端原生重构 + PC 宽屏灵动岛 & 专注工作台）
    ──────────────────────────────────────────────────────────────────────────────
    设计要点：
      · 手机端（≤900px / ≤760px）：彻底取消旧版 300px+ 三层堆叠顶栏，改为 54px 单行灵动岛
        + 底部悬浮液态玻璃 5 键导航坞 + Bento 全模块底部抽屉 + 全域主从全屏钻取 + 宽松卡片呼吸感；
      · PC 端（≥901px）：顶栏从右上角绝对悬浮遮挡改为工作区顶部的全宽悬浮灵动状态栏，
-       左置动态面包屑、中置可点击遥测胶囊、右置「专注宽屏（Zen Mode，Alt+Z）」与 AI 娘切换；
+       左置动态面包屑、中置可点击遥测胶囊、右置「专注宽屏（Zen Mode，Alt+Z）」与快捷配色；
      · 严格遵守既有 CSS 测试锚点：不动 glass token 块、不写死 .2s ease、不出现 --glass-bright
        或直写 url()、所有 hover 位移均门控在 (hover: hover) and (pointer: fine)。
    ══════════════════════════════════════════════════════════════════════════════ */
@@ -16,15 +16,6 @@ body {
 }
 
 /* ── 1. 通用互动与抽屉基础 ── */
-button.aichan-hero-art {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-}
-
 .aichan-sheet-grabber {
   display: none;
   justify-content: center;
@@ -206,15 +197,6 @@ button.aichan-hero-art {
   html[data-ac6-zen='1'] #sidebar:not([data-side-open]) .side-foot .runtime-control,
   html[data-ac6-zen='1'] #sidebar:not([data-side-open]) .side-foot #pause-btn {
     display: none;
-  }
-  /* 浮窗挂在 body 上，按钮在缩放后的 #shell 内。滚动到右下角时也要能直接点击。 */
-  html:not([data-ac6-zen='1']) body:has(> .aichan-dock:not(.is-minimized)) #view-overview .setup-action {
-    margin-inline-end: calc(112px / var(--zoom, 1));
-  }
-  html[data-ac6-zen='1'] .aichan-dock {
-    visibility: hidden;
-    opacity: 0;
-    pointer-events: none;
   }
   html[data-ac6-zen='1'] .overview-pane > *,
   html[data-ac6-zen='1'] .control-pane > *,

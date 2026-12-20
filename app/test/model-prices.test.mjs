@@ -466,3 +466,20 @@ test('别名的时间边界写错：整条别名叫它失效，不按"没有边�
   // 没写边界 = 永久别名，照常生效
   assert.equal(prices.aliasTargetAt({ to: 'flash' }, Date.parse('2020-01-01T00:00:00+08:00')), 'flash');
 });
+
+test('agy 1.6.1 主力模型（Carbon / Helium / Claude 5.5 连字符别名）精确命中官方价表', () => {
+  for (const id of ['gemini-4-carbon', 'gemini-4-helium']) {
+    const p = priceOf(id);
+    assert.equal(p.source, 'official', id + ' 应命中官方价表');
+    assert.equal(p.confidence, 'exact', id + ' 应精确匹配');
+    assert.equal(p.unpriced, false, id + ' 不应标为未定价');
+    assert.ok(p.in > 0 && p.out > 0, id + ' 单价应为正数');
+  }
+  for (const id of ['claude-sonnet-5-5', 'claude-opus-5-5']) {
+    const p = priceOf(id);
+    assert.equal(p.source, 'official', id + ' 应命中官方价表');
+    assert.ok(['exact', 'alias'].includes(p.confidence), id + ' 应精确或别名命中');
+    assert.equal(p.unpriced, false, id + ' 不应标为未定价');
+    assert.ok(p.in > 0 && p.out > 0, id + ' 单价应为正数');
+  }
+});

@@ -27,6 +27,7 @@ const MEMORY_SECTION_PREFIXES = [
 
 const OMIT_ON_RESUME_PREFIXES = [
   '【可用表情包】',
+  '【表情包】',
   '【可用技能】',
   '【上次会话交接】',
   '【当前对话线程】'
@@ -157,9 +158,52 @@ export function collectSeedSnapshot(messages, imagesSupported) {
   };
 }
 
+function isPastHistorySection(sec) {
+  return sec.startsWith('【过去状态】') || sec.startsWith('【生命周期续接】');
+}
+
+function sliceStructuredUserSections(text, entry, addedMessageIds) {
+  const sections = splitSections(text);
+  const hasPastSection = sections.some(isPastHistorySection);
+  const hasWakeSection = sections.some((s) => s.startsWith('【本次唤醒】'));
+  const currentMemFp = computeMemoryFingerprint(sections);
+  const memoryChanged = Boolean(currentMemFp) && currentMemFp !== entry.lastMemoryFingerprint;
+  const out = [];
+
+  if (!hasPastSection && !hasWakeSection) {
+    if (text.trim()) out.push(text.trim());
+    for (const { id } of extractMessageLines(text)) addedMessageIds.push(id);
+    return { out, lastMemoryFingerprint: currentMemFp || entry.lastMemoryFingerprint };
+  }
+
+  for (const sec of sections) {
+    if (isPastHistorySection(sec)) {
+      const lines = extractMessageLines(sec);
+      const unseen = [];
+      for (const item of lines) {
+        addedMessageIds.push(item.id);
+        if (!entry.seenMessageIds.has(item.id)) unseen.push(item.line);
+      }
+      if (unseen.length) {
+        out.push(['【上轮之后补齐的聊天记录】', ...unseen].join('\n'));
+      }
+      continue;
+    }
+    if (isOmittedStaticSection(sec)) continue;
+    if (isMemorySection(sec)) {
+      if (memoryChanged) out.push(sec);
+      continue;
+    }
+    if (sec.startsWith('【本次唤醒】')) {
+      for (const { id } of extractMessageLines(sec)) addedMessageIds.push(id);
+    }
+    out.push(sec);
+  }
+  return { out, lastMemoryFingerprint: currentMemFp || entry.lastMemoryFingerprint };
+}
+
 function buildIncrementalTurnBlocks(userMsg, entry, { imagesSupported = true, maxTurns = 0 } = {}) {
   const { text, images } = extractTextAndImages(userMsg?.content, { imagesSupported });
-  const sections = splitSections(text);
   const nextTurn = entry.turns + 1;
   const addedMessageIds = [];
   const addedImageHashes = [];
@@ -167,43 +211,8 @@ function buildIncrementalTurnBlocks(userMsg, entry, { imagesSupported = true, ma
 
   const turnLabel = Number(maxTurns) > 0 ? `第 ${nextTurn}/${maxTurns} 轮` : `第 ${nextTurn} 轮`;
   const header = `【增量续聊（${turnLabel}）】上一轮你的工具调用已由宿主执行完毕；请继续沿用本会话开头的【角色设定】与规则处理下方增量上下文。`;
-  const textOut = [header];
-
-  const hasPastSection = sections.some((s) => s.startsWith('【过去状态】'));
-  const hasWakeSection = sections.some((s) => s.startsWith('【本次唤醒】'));
-  const currentMemFp = computeMemoryFingerprint(sections);
-  const memoryChanged = Boolean(currentMemFp) && currentMemFp !== entry.lastMemoryFingerprint;
-
-  if (!hasPastSection && !hasWakeSection) {
-    if (text.trim()) textOut.push(text.trim());
-    for (const { id } of extractMessageLines(text)) addedMessageIds.push(id);
-  } else {
-    for (const sec of sections) {
-      if (sec.startsWith('【过去状态】')) {
-        const lines = extractMessageLines(sec);
-        const unseen = [];
-        for (const item of lines) {
-          addedMessageIds.push(item.id);
-          if (!entry.seenMessageIds.has(item.id)) unseen.push(item.line);
-        }
-        if (unseen.length) {
-          textOut.push(['【上轮之后补齐的聊天记录】', ...unseen].join('\n'));
-        }
-        continue;
-      }
-      if (isOmittedStaticSection(sec)) continue;
-      if (isMemorySection(sec)) {
-        if (memoryChanged) {
-          textOut.push(sec);
-        }
-        continue;
-      }
-      if (sec.startsWith('【本次唤醒】')) {
-        for (const { id } of extractMessageLines(sec)) addedMessageIds.push(id);
-      }
-      textOut.push(sec);
-    }
-  }
+  const sliced = sliceStructuredUserSections(text, entry, addedMessageIds);
+  const textOut = [header, ...sliced.out];
 
   const attachedImages = [];
   let skippedImages = 0;
@@ -227,7 +236,7 @@ function buildIncrementalTurnBlocks(userMsg, entry, { imagesSupported = true, ma
     snapshot: {
       addedMessageIds,
       addedImageHashes,
-      lastMemoryFingerprint: currentMemFp || entry.lastMemoryFingerprint,
+      lastMemoryFingerprint: sliced.lastMemoryFingerprint,
       messagesLen: 2
     }
   };
@@ -239,6 +248,8 @@ function buildIntraTurnBlocks(tailMessages, entry, { imagesSupported = true } = 
   const attachedImages = [];
   const addedMessageIds = [];
   const addedImageHashes = [];
+  let lastMemoryFingerprint = entry.lastMemoryFingerprint;
+  const localSeen = new Set(entry.seenMessageIds || []);
   let usefulCount = 0;
 
   for (const msg of tailMessages) {
@@ -246,15 +257,33 @@ function buildIntraTurnBlocks(tailMessages, entry, { imagesSupported = true } = 
     const role = String(msg.role || '');
     if (role === 'assistant' || role === 'system' || role === 'developer') continue;
     const { text, images } = extractTextAndImages(msg.content, { imagesSupported });
-    for (const { id } of extractMessageLines(text)) addedMessageIds.push(id);
     if (role === 'tool') {
+      for (const { id } of extractMessageLines(text)) addedMessageIds.push(id);
       const label = String(msg.name || msg.tool_call_id || 'tool').trim();
       textOut.push(`【工具返回：${label}】\n${text}`);
       usefulCount += 1;
     } else if (role === 'user') {
-      if (text.trim()) {
-        textOut.push(text.trim());
-        usefulCount += 1;
+      const trimmed = text.trim();
+      if (trimmed) {
+        const isStructured = trimmed.includes('【本次唤醒】')
+          && (trimmed.includes('【过去状态】') || trimmed.includes('【生命周期续接】') || trimmed.includes('【此刻状态】'));
+        if (isStructured) {
+          const prevCount = addedMessageIds.length;
+          const sliced = sliceStructuredUserSections(trimmed, { ...entry, seenMessageIds: localSeen, lastMemoryFingerprint }, addedMessageIds);
+          for (let k = prevCount; k < addedMessageIds.length; k += 1) localSeen.add(addedMessageIds[k]);
+          lastMemoryFingerprint = sliced.lastMemoryFingerprint;
+          if (sliced.out.length) {
+            textOut.push(sliced.out.join('\n\n'));
+            usefulCount += 1;
+          }
+        } else {
+          for (const { id } of extractMessageLines(trimmed)) {
+            addedMessageIds.push(id);
+            localSeen.add(id);
+          }
+          textOut.push(trimmed);
+          usefulCount += 1;
+        }
       }
     }
     for (const img of images) {
@@ -276,7 +305,7 @@ function buildIntraTurnBlocks(tailMessages, entry, { imagesSupported = true } = 
     snapshot: {
       addedMessageIds,
       addedImageHashes,
-      lastMemoryFingerprint: entry.lastMemoryFingerprint
+      lastMemoryFingerprint
     }
   };
 }

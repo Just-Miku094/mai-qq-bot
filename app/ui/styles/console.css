@@ -444,39 +444,6 @@ html[data-hide-theme-btn='1'] #aichan-daynight-btn { display: none; }
 }
 #shell .aichan-hero-actions [data-hero-switch-theme] { width: 42px; padding: 0; }
 #shell .aichan-hero-actions [data-hero-switch-theme] span { display: none; }
-#shell button.aichan-hero-art {
-  display: flex;
-  justify-content: center;
-  align-items: end;
-  position: absolute;
-  inset: auto 2.5% 0 auto;
-  width: 25%;
-  height: 100%;
-  border-radius: 0;
-  overflow: visible;
-  pointer-events: auto;
-  touch-action: manipulation;
-}
-#shell .aichan-hero-art .aichan-hero-aura {
-  inset: 6% 8% 0;
-  filter: blur(10px);
-  background:
-    radial-gradient(ellipse 68% 64% at 50% 56%, color-mix(in srgb, var(--ac-swatch, var(--accent)) 22%, rgba(255, 255, 255, .28)), transparent 70%);
-}
-#shell .aichan-hero-art .aichan-hero-portrait {
-  height: 98%;
-  width: 100%;
-  object-fit: contain;
-  object-position: center bottom;
-  transform: none;
-  mask-image: linear-gradient(180deg, #000 0%, #000 91%, transparent 100%);
-  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 91%, transparent 100%);
-  filter: drop-shadow(0 10px 22px rgba(8, 52, 62, .20));
-}
-html:not([data-motion]) #shell .aichan-hero-art .aichan-hero-portrait {
-  animation: aichanFloat 5.2s ease-in-out infinite;
-}
-#shell .aichan-hero-art:focus-visible { outline-offset: -5px; border-radius: var(--r-xl); }
 html[data-contrast='high'] #shell .aichan-hero { --hero-base: var(--bg-2); border: 1px solid var(--border); }
 html[data-contrast='high'] .horizon { display: none; }
 
@@ -495,9 +462,6 @@ html[data-contrast='high'] .horizon { display: none; }
 #settings-form .model-rows-table input { min-width: 0; }
 #price-advanced .search-options { flex-wrap: wrap; }
 #price-advanced :is(#price-feed-status, .hint, code) { overflow-wrap: anywhere; }
-@media (min-width: 901px) and (max-width: 1140px) {
-  html:not([data-side-rail]) #shell button.aichan-hero-art { width: 30%; inset-inline-end: 1%; }
-}
 @media (max-width: 600px) {
   #settings-form .model-rows-table :is(td, th) { padding-inline: 3px; }
   #settings-form .model-rows-table .mr-del { padding-inline: 6px; }
@@ -588,36 +552,6 @@ html[data-contrast='high'] .horizon { display: none; }
 #shell .setup-row + .setup-row { border-top: 1px solid var(--console-line); }
 #shell .setup-label { font-size: var(--fs-md); }
 #shell .setup-row .setup-action { margin-left: auto; }
-@media (min-width: 901px) {
-  /* 缩小角落热区，气泡关闭时不接管背后按钮的点击。 */
-  #aichan-dock .aichan-bubble { pointer-events: none; font-size: var(--fs-sm); }
-  #aichan-dock { right: 16px; bottom: 16px; }
-  #aichan-dock.above-savebar { bottom: 86px; }
-  #aichan-dock .aichan-figure-btn {
-    width: 50px;
-    height: 50px;
-    padding: 2px;
-    overflow: hidden;
-    border-radius: 50%;
-    background: var(--console-haze);
-    box-shadow: 0 0 0 3px var(--bg-2), 0 5px 16px #23306024;
-  }
-  #aichan-dock .aichan-figure-btn img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    object-position: center top;
-    filter: none;
-    border-radius: 50%;
-    animation: none;
-  }
-  #aichan-dock.is-minimized .aichan-figure-btn { width: 31px; height: 31px; }
-  #aichan-dock .aichan-figure-tag { display: none; }
-  #aichan-dock .aichan-dock-close { z-index: 1; top: -10px; right: -6px; }
-  #aichan-dock:focus-within .aichan-dock-close { opacity: 1; pointer-events: auto; }
-  #aichan-dock:focus-within:not(.is-minimized) .aichan-bubble { opacity: 1; transform: none; }
-  html:not([data-ac6-zen='1']) body:has(> .aichan-dock:not(.is-minimized)) #view-overview .setup-action { margin-right: 40px; }
-}
 /* 首屏与登录共用星轨，不从站外加载图片。 */
 html dialog#console-login {
   width: min(408px, calc(100vw - 32px));
@@ -754,7 +688,6 @@ dialog[aria-labelledby='remote-title'] [data-signout='/logout-all'] { color: var
   #shell .aichan-hero-model { font-size: var(--fs-sm); }
   #shell .aichan-hero-actions { position: relative; z-index: 1; margin-top: 11px; display: flex; flex-flow: row nowrap; gap: 7px; width: fit-content; }
   #shell .aichan-hero-actions .btn { height: var(--touch-min); padding: 0 11px; width: auto; }
-  #shell button.aichan-hero-art { inset: auto 1% 0 auto; width: 30%; }
   #shell .pc7-deck { padding: 15px; }
   #shell .pc7-gauge-card { padding: 11px 12px; }
   #shell .panel { padding: 15px; }
@@ -778,8 +711,6 @@ dialog[aria-labelledby='remote-title'] [data-signout='/logout-all'] { color: var
   .horizon-orbit { width: 120%; right: -5%; height: 79%; }
   .horizon-star { left: 61%; top: 26%; width: 10px; height: 14px; }
   .horizon-sky { mask-image: linear-gradient(90deg, transparent 15%, black 68%); }
-  #shell button.aichan-hero-art { inset: 5px 1% 59px auto; width: 35%; height: auto; }
-  #shell .aichan-hero-art .aichan-hero-portrait { height: 100%; mask-image: linear-gradient(black 80%, transparent); }
   #shell .aichan-hero-kicker { font-size: var(--fs-xs); gap: 7px; letter-spacing: 0; max-width: 100%; }
   #shell #overview-refresh {
     position: relative;
@@ -868,23 +799,12 @@ dialog[aria-labelledby='remote-title'] [data-signout='/logout-all'] { color: var
   #shell .aichan-hero-actions .btn:not([data-hero-switch-theme]) svg { display: none; }
   #shell .aichan-hero-kicker :is(.hero-separator, [data-hero-name]) { display: none; }
   #shell .aichan-hero-title, #shell .aichan-hero-model { max-width: 100%; }
-  /* 给连接状态、完整时间和刷新按钮留出空间，透明图边也不会截走点击。 */
-  #shell button.aichan-hero-art {
-    inset: 5px 1% calc(var(--touch-min) + 15px) auto;
-    width: min(35%, calc(99% - 194px));
-    height: auto;
-  }
 }
 @container hero (max-width: 251px) {
   #shell .aichan-hero-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #shell .aichan-hero-actions [data-hero-switch-theme] { width: 100%; }
   #shell .aichan-hero-actions [data-hero-switch-theme] span { display: inline; }
   #shell .aichan-hero-actions [data-hero-switch-theme] svg { display: none; }
-  #shell button.aichan-hero-art {
-    top: calc(var(--touch-min) + 10px);
-    bottom: calc(2 * var(--touch-min) + 22px);
-    width: 35%;
-  }
   #shell .aichan-hero-kicker { max-width: 100%; flex-wrap: wrap; }
   #shell #overview-refresh { padding-inline: 4px; }
   #shell .horizon-star { display: none; }

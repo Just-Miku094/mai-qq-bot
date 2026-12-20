@@ -3,7 +3,7 @@
   --stx-chat: #38bdf8;
   --stx-qzone: #fb7185;
   --stx-like: #fbbf24;
-  --stx-echo: #c084fc;
+  --stx-echo: #2dd4bf;
   --stx-glass: rgba(10, 16, 38, 0.66);
   --stx-hud-line: rgba(148, 163, 184, 0.22);
   --stx-hud-text: #e8eefc;
@@ -609,7 +609,7 @@
   place-items: center;
   font-weight: 800;
   color: #ffffff;
-  background: linear-gradient(135deg, #fb7185, #c084fc);
+  background: linear-gradient(135deg, #14b8a6, #38bdf8);
   box-shadow: 0 0 24px rgba(251, 113, 133, 0.38);
 }
 
@@ -788,7 +788,7 @@
 .st6-ev-qzone_feed { background: rgba(251, 113, 133, 0.16); color: #fb7185; }
 .st6-ev-qzone_comment { background: rgba(56, 189, 248, 0.16); color: #38bdf8; }
 .st6-ev-profile_like { background: rgba(251, 191, 36, 0.18); color: #d97706; }
-.st6-ev-cross_echo { background: rgba(192, 132, 252, 0.18); color: #a855f7; }
+.st6-ev-cross_echo { background: rgba(45, 212, 191, 0.18); color: #14b8a6; }
 .st6-tag-soft { background: rgba(148, 163, 184, 0.16); color: var(--muted); font-weight: 500; }
 
 .st6-ev-text,

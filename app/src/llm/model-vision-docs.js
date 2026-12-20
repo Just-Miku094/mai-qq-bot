@@ -344,6 +344,14 @@ export const MODEL_DOCS = {
     verdict: 'vision',
     note: 'Gemini 4 Hydrogen 原生多模态，支持图片输入。来源：ai.google.dev / Magpie agy-cli catalog'
   },
+  'gemini-4-carbon': {
+    verdict: 'vision',
+    note: 'Gemini 4 Carbon 原生多模态，支持图片输入。来源：ai.google.dev / Magpie agy-cli catalog'
+  },
+  'gemini-4-helium': {
+    verdict: 'vision',
+    note: 'Gemini 4 Helium 原生多模态，支持图片输入。来源：ai.google.dev / Magpie agy-cli catalog'
+  },
   'gemini-4-argon': {
     verdict: 'vision',
     note: 'Gemini 4 Argon 原生多模态，支持图片输入。来源：ai.google.dev / Magpie agy-cli catalog'

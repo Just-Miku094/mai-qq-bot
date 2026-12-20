@@ -14,7 +14,7 @@ import { esc } from './core/dom.js';
   const DRIFT_LEVELS = [['subtle', '轻微'], ['active', '活跃联想'], ['scattered', '明显发散'], ['wild', '强烈跳跃']];
   const ANCHOR_POLICIES = [['strict', '严格回钩'], ['balanced', '自然回钩'], ['loose', '宽松关联']];
   const REACTION_STYLES = [['reserved', '少量短反应'], ['natural', '自然短反应'], ['snappy', '干脆接梗']];
-  const ACP_MODELS = ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash'];
+  const ACP_MODELS = ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-helium', 'gemini-4-neon', 'claude-sonnet-5-5', 'claude-opus-5-5'];
   const ACP_ARGS = ['acp', '--include-default-customizations=false', '--disable-telemetry'];
 
   let timer = null;

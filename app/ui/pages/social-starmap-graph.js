@@ -6,14 +6,14 @@ const ST6M_COLORS = {
   chat: '#38bdf8',
   qzone: '#fb7185',
   like: '#fbbf24',
-  echo: '#c084fc'
+  echo: '#2dd4bf'
 };
 
 const ST6M_RGB = {
   chat: [56, 189, 248],
   qzone: [251, 113, 133],
   like: [251, 191, 36],
-  echo: [192, 132, 252],
+  echo: [45, 212, 191],
   core: [251, 113, 133],
   relay: [96, 178, 246],
   amber: [251, 191, 36]
@@ -244,13 +244,13 @@ function st6mBuildGraph(rawFriends, prevDimMap) {
   const high = scores.length ? Math.max(...scores) : 100;
   const span = Math.max(1, high - low);
 
-  // kind: 0 = AI 核心核团, 1 = 好友主神经元, 2 = 皮层中继中间神经元
+  // kind: 0 = 02 核心核团, 1 = 好友主神经元, 2 = 皮层中继中间神经元
   const coreNode = {
     idx: 0,
-    id: 'AI',
-    uin: 'AI',
+    id: '02',
+    uin: '02',
     kind: 0,
-    name: 'AI',
+    name: '02',
     score: 100,
     isAdmin: false,
     channels: ['chat', 'qzone', 'like', 'echo'],
@@ -389,7 +389,7 @@ function st6mBuildGraph(rawFriends, prevDimMap) {
     return e;
   }
 
-  // AI 与 3 个皮层内枢纽形成中央神经核团互连
+  // 02 与 3 个皮层内枢纽形成中央神经核团互连
   for (let i = 0; i < hubs.length; i += 1) {
     for (let j = i + 1; j < hubs.length; j += 1) {
       link(hubs[i], hubs[j], 'core');

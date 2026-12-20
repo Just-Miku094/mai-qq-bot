@@ -19,21 +19,21 @@ function st6mBuildBackdrop(width, height, dpr) {
   const cy = height * 0.44;
   const maxR = Math.hypot(width, height) * 0.72;
 
-  // 深邃神经皮层暗场
+  // 深海极光皮层暗场（去紫化，与液态玻璃深海青统一）
   const base = ctx.createRadialGradient(cx, cy, 10, width * 0.5, height * 0.5, maxR);
-  base.addColorStop(0, '#0d152c');
-  base.addColorStop(0.45, '#070b1a');
-  base.addColorStop(0.82, '#040610');
-  base.addColorStop(1, '#020308');
+  base.addColorStop(0, '#0b2230');
+  base.addColorStop(0.44, '#061420');
+  base.addColorStop(0.82, '#030a12');
+  base.addColorStop(1, '#02050a');
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, width, height);
 
-  // 克制的低透明度体积神经雾
+  // 克制的低透明度极光体积神经雾
   const mists = [
-    { x: width * 0.32, y: height * 0.34, r: maxR * 0.54, col: [251, 113, 133], a: 0.075 },
-    { x: width * 0.72, y: height * 0.62, r: maxR * 0.58, col: [139, 92, 246], a: 0.085 },
-    { x: width * 0.66, y: height * 0.26, r: maxR * 0.48, col: [56, 189, 248], a: 0.070 },
-    { x: width * 0.28, y: height * 0.74, r: maxR * 0.42, col: [34, 211, 238], a: 0.045 }
+    { x: width * 0.30, y: height * 0.32, r: maxR * 0.56, col: [45, 212, 191], a: 0.095 },
+    { x: width * 0.72, y: height * 0.64, r: maxR * 0.58, col: [14, 165, 233], a: 0.085 },
+    { x: width * 0.66, y: height * 0.24, r: maxR * 0.46, col: [251, 113, 133], a: 0.065 },
+    { x: width * 0.26, y: height * 0.74, r: maxR * 0.44, col: [56, 189, 248], a: 0.055 }
   ];
   ctx.save();
   ctx.globalCompositeOperation = 'screen';
@@ -67,7 +67,7 @@ function st6mCreateDust(count) {
       p,
       size: 0.6 + rng() * 1.15,
       alpha: 0.08 + rng() * 0.16,
-      tint: i % 5 === 0 ? [251, 182, 206] : (i % 3 === 0 ? [186, 230, 253] : [196, 181, 253])
+      tint: i % 5 === 0 ? [251, 182, 206] : (i % 3 === 0 ? [186, 230, 253] : [153, 246, 228])
     });
   }
   return out;
@@ -140,7 +140,7 @@ function st6MountStarMap(canvas, options = {}) {
   let replay = null;
 
   function fly(node) {
-    // 让目标停在核心右侧约短边的 18%，近壳与远壳都避开 AI。
+    // 让目标停在核心右侧约短边的 18%，近壳与远壳都避开 02。
     let to = DEFAULT_Q.slice();
     if (node) {
       const slope = 0.16;
@@ -232,9 +232,9 @@ function st6MountStarMap(canvas, options = {}) {
   }
 
   // 真实 3D 图上 BFS 多跳突触级联放电
-  function fireCascade(startUin = 'AI') {
+  function fireCascade(startUin = '02') {
     if (destroyed || replay) return;
-    const root = graph.uinToIdx.get(String(startUin || 'AI')) ?? 0;
+    const root = graph.uinToIdx.get(String(startUin || '02')) ?? 0;
     const t = simTime;
     const hops = new Int8Array(graph.nodes.length);
     hops.fill(-1);
@@ -285,6 +285,55 @@ function st6MountStarMap(canvas, options = {}) {
       warped[2] = (1 + c) * pt[2] + a * pt[1];
       return st6mProject(warped, m, cam, out);
     };
+  }
+
+  // 三层倾角 3D 皮层深度轨道壳（近景透亮、远景雾化，强化三维球体体积感与视差）
+  const corticalShells = [
+    { r: 0.30, tx: 0.46, tz: 0.22, rgb: [251, 113, 133], alpha: 0.22, segs: 40 },
+    { r: 0.62, tx: -0.58, tz: 0.64, rgb: [45, 212, 191], alpha: 0.20, segs: 48 },
+    { r: 0.94, tx: 0.28, tz: -0.48, rgb: [56, 189, 248], alpha: 0.16, segs: 56 }
+  ].map((ring) => {
+    const cx = Math.cos(ring.tx);
+    const sx = Math.sin(ring.tx);
+    const cz = Math.cos(ring.tz);
+    const sz = Math.sin(ring.tz);
+    const pts = [];
+    for (let i = 0; i <= ring.segs; i += 1) {
+      const a = (i / ring.segs) * ST6M_TAU;
+      const x0 = ring.r * Math.cos(a);
+      const z0 = ring.r * Math.sin(a);
+      const y1 = -z0 * sx;
+      const z1 = z0 * cx;
+      const x2 = x0 * cz - y1 * sz;
+      const y2 = x0 * sz + y1 * cz;
+      pts.push([x2, y2, z1]);
+    }
+    return { ...ring, pts };
+  });
+  const shellProjA = {};
+  const shellProjB = {};
+
+  function drawCorticalShells(view) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const ring of corticalShells) {
+      for (let i = 0; i < ring.segs; i += 1) {
+        if (i % 3 === 2) continue;
+        view(ring.pts[i], shellProjA);
+        view(ring.pts[i + 1], shellProjB);
+        if (!shellProjA.visible || !shellProjB.visible) continue;
+        const depth = (shellProjA.depth01 + shellProjB.depth01) * 0.5;
+        const alpha = ring.alpha * (0.14 + 0.86 * depth * depth);
+        if (alpha < 0.014) continue;
+        ctx.strokeStyle = st6mRgba(ring.rgb, alpha);
+        ctx.lineWidth = 0.55 + depth * 0.75;
+        ctx.beginPath();
+        ctx.moveTo(shellProjA.sx, shellProjA.sy);
+        ctx.lineTo(shellProjB.sx, shellProjB.sy);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
 
   function drawDust(view) {
@@ -382,6 +431,20 @@ function st6MountStarMap(canvas, options = {}) {
     ctx.lineWidth = emph || n.kind === 0 ? 1.35 : 0.9;
     ctx.stroke();
 
+    // 4.5 突触抵达后的去极化扩散波纹
+    if (hit > 0.04) {
+      const waveT = 1 - st6mClamp(hit, 0, 1);
+      const waveR = r * (1.12 + waveT * 1.45);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = st6mRgba(n.rgb, hit * 0.58);
+      ctx.lineWidth = Math.max(0.8, 1.8 * hit);
+      ctx.beginPath();
+      ctx.arc(sx, sy, waveR, 0, ST6M_TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // 5. 偏移发光细胞核仁 + 微高光
     const nx = sx - r * 0.18;
     const ny = sy - r * 0.18;
@@ -395,7 +458,7 @@ function st6MountStarMap(canvas, options = {}) {
     ctx.arc(nx, ny, nr, 0, ST6M_TAU);
     ctx.fill();
 
-    // AI 核团专属双层心跳脉冲波 + 精致核心字标
+    // 02 核团专属双层心跳脉冲波 + 精致核心字标
     if (n.kind === 0) {
       const wave = (simTime * 0.42) % 1;
       ctx.strokeStyle = st6mRgba(ST6M_RGB.core, (1 - wave) * 0.42);
@@ -408,7 +471,7 @@ function st6MountStarMap(canvas, options = {}) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.font = `800 ${Math.max(10, Math.round(r * 0.56))}px system-ui, -apple-system, sans-serif`;
-      ctx.fillText('AI', sx, sy + 0.5);
+      ctx.fillText('02', sx, sy + 0.5);
     }
 
     // isAdmin 专属双层膜 + 6 颗慢转琥珀色突触小泡
@@ -653,8 +716,9 @@ function st6MountStarMap(canvas, options = {}) {
     const m = st6mQMatrix(quat);
     const view = makeViewFn(m, cam);
 
-    // 1. 远近组织液微尘视差层
+    // 1. 远近组织液微尘视差层 + 3D 皮层深度参考壳
     drawDust(view);
+    drawCorticalShells(view);
 
     // 2. 投影所有神经元胞体 & 树突，入景深桶
     const hoverIdx = hoveredUin ? (graph.uinToIdx.get(hoveredUin) ?? -1) : -1;
@@ -1012,7 +1076,7 @@ function st6MountStarMap(canvas, options = {}) {
     const hit = hitTest(px, py, pType === 'touch');
     if (hit) {
       if (hit.kind === 0) {
-        fireCascade('AI');
+        fireCascade('02');
       } else if (hit.kind === 1) {
         selectedUin = hit.uin;
         fly(hit);
@@ -1047,7 +1111,7 @@ function st6MountStarMap(canvas, options = {}) {
     if (!immersive && !e.ctrlKey && !e.metaKey) return;
     e.preventDefault();
     const factor = e.deltaY < 0 ? 0.12 : -0.12;
-    targetZoom = st6mClamp(targetZoom + factor, 0.72, 1.82);
+    targetZoom = st6mClamp(targetZoom + factor, 0.66, 2.05);
     if (reducedMotion) startLoop();
   }
 
@@ -1167,7 +1231,7 @@ function st6MountStarMap(canvas, options = {}) {
       selectedUin = String(uin || '');
       const node = graph.nodes[graph.uinToIdx.get(selectedUin)];
       fly(node?.kind === 1 ? node : null);
-      fireCascade(selectedUin || 'AI');
+      fireCascade(selectedUin || '02');
     },
     replayHour(ids) {
       if (destroyed) return;
@@ -1195,7 +1259,7 @@ function st6MountStarMap(canvas, options = {}) {
     },
     zoomBy(delta) {
       if (destroyed) return;
-      targetZoom = st6mClamp(targetZoom + (Number(delta) || 0), 0.72, 1.82);
+      targetZoom = st6mClamp(targetZoom + (Number(delta) || 0), 0.66, 2.05);
       if (reducedMotion) startLoop();
     },
     resetView,
@@ -1209,7 +1273,7 @@ function st6MountStarMap(canvas, options = {}) {
       return autoOrbit;
     },
     triggerPulseBurst() {
-      fireCascade('AI');
+      fireCascade('02');
     },
     resize,
     destroy() {

@@ -1,11 +1,11 @@
 /* ══════════════════════════════════════════════════════════════════════════════
-   外观 v5 · AI 娘星喵领航台（2026-12-09）
+   外观 v5 · 控制台快捷导航与液态主题层（2026-12-21 纯净精简）
    ──────────────────────────────────────────────────────────────────────────────
    设计目标：
      1) 触感按钮体系：高光顶沿 + 语义化主次层次 + 按钮组（.btn-cluster）+ 精细指针微抬；
-     2) 统一底栏与顶栏：侧栏底栏四控件统一 34px 轴线，顶栏集成「Ctrl+K 跳转」与「AI 娘切换器」；
+     2) 统一底栏与顶栏：侧栏底栏四控件统一 34px 轴线，顶栏集成「Ctrl+K 跳转」与「快捷配色器」；
      3) 工具栏重排：存档详情页两行化（主操作 + 维护簇 + 胶囊发信条），人设页主次分明；
-     4) AI 娘领航横幅、外观主题工坊、右下角情绪看板娘与全站 GPU 微动效（全遵守 data-motion）。
+     4) 全宽状态领航横幅、纯色快捷主题弹层与全站 GPU 微动效（全遵守 data-motion）。
    ══════════════════════════════════════════════════════════════════════════════ */
 
 /* ── 1. 操作组与附属图标。按钮外观统一在 controls.css。 ── */
@@ -25,7 +25,7 @@
   html:not([data-motion]) #theme-btn:hover .ico-svg { transform: rotate(15deg); }
 }
 
-/* ── 2. 侧栏星喵徽章与统一 34px 底栏控件轴 ── */
+/* ── 2. 侧栏品牌徽章与统一 34px 底栏控件轴 ── */
 .side-head .brand-mark {
   box-shadow: 0 3px 10px -2px color-mix(in srgb, var(--accent-side) 36%, transparent);
   transition: transform 280ms var(--ease-side-spring), box-shadow var(--dur-base) var(--ease-in-out);
@@ -264,30 +264,6 @@
 .aichan-hero-actions {
   margin-top: 2px;
 }
-.aichan-hero-art {
-  position: relative;
-  height: 132px;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  pointer-events: none;
-}
-.aichan-hero-aura {
-  position: absolute;
-  inset: 8px 14px 2px;
-  border-radius: 50%;
-  background: radial-gradient(circle, color-mix(in srgb, var(--ac-swatch, var(--accent)) 32%, transparent) 0%, transparent 70%);
-  filter: blur(8px);
-}
-.aichan-hero-portrait {
-  position: relative;
-  height: 146px;
-  width: auto;
-  object-fit: contain;
-  transform: translateY(10px);
-  filter: drop-shadow(0 8px 16px rgba(15, 23, 42, .18));
-  animation: aichanFloat 4.6s ease-in-out infinite;
-}
 .kpi-ico {
   width: 26px;
   height: 26px;
@@ -416,189 +392,11 @@
   border-top: 1px solid var(--border);
 }
 
-.aichan-stage-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-  gap: 10px;
-  margin: 10px 0 6px;
-}
-.aichan-stage-tile {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  padding: 8px 6px 10px;
-  border-radius: var(--r-card);
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg-3) 55%, transparent);
-  color: var(--text);
-  cursor: pointer;
-  font-family: inherit;
-  transition: transform var(--dur-interaction) var(--ease-out-quart), border-color var(--dur-interaction) var(--ease-in-out), box-shadow var(--dur-interaction) var(--ease-in-out);
-}
-.aichan-stage-tile.is-on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  box-shadow: 0 0 0 2px var(--accent-ring);
-}
-.aichan-stage-img {
-  width: 100%;
-  height: 82px;
-  border-radius: calc(10px * var(--r-scale));
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  overflow: hidden;
-  background: radial-gradient(circle at 50% 80%, color-mix(in srgb, var(--ac-swatch, var(--accent)) 28%, transparent), transparent 75%);
-}
-.aichan-stage-img img { height: 78px; width: auto; object-fit: contain; }
-.aichan-stage-name { font-size: var(--fs-sm); font-weight: 600; }
-.aichan-stage-role { font-size: var(--fs-xs); color: var(--muted); }
-
 @media (hover: hover) and (pointer: fine) {
-  .aichan-pick-card:hover,
-  .aichan-stage-tile:hover {
+  .aichan-pick-card:hover {
     transform: translateY(-2px);
     border-color: var(--accent-border);
   }
-}
-
-/* ── 7. 右下角实时情绪看板娘（#aichan-dock） ── */
-@keyframes aichanFloat {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-4px); }
-}
-@keyframes aichanPop {
-  0% { transform: scale(1); }
-  35% { transform: scale(1.07) translateY(-5px); }
-  70% { transform: scale(.98); }
-  100% { transform: scale(1); }
-}
-.aichan-dock {
-  position: fixed;
-  right: 18px;
-  bottom: 16px;
-  z-index: 45;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-  pointer-events: none;
-  transition: bottom 240ms var(--ease-out-expo);
-}
-.aichan-dock.above-savebar {
-  bottom: 78px;
-}
-.aichan-bubble {
-  max-width: 230px;
-  padding: 7px 11px;
-  border-radius: var(--r-xl) var(--r-xl) var(--r-xs) var(--r-xl);
-  border: 1px solid var(--card-line, var(--border));
-  background: var(--glass-modal-fill, var(--bg-2));
-  backdrop-filter: blur(16px) saturate(140%);
-  -webkit-backdrop-filter: blur(16px) saturate(140%);
-  color: var(--text);
-  font-size: var(--fs-xs);
-  line-height: 1.45;
-  box-shadow: var(--shadow-md);
-  opacity: 0;
-  transform: translateY(4px) scale(.96);
-  transition: opacity var(--dur-base) var(--ease-out-quart), transform var(--dur-base) var(--ease-out-quart);
-  pointer-events: auto;
-}
-.aichan-dock:hover .aichan-bubble,
-.aichan-bubble.is-shown {
-  opacity: 1;
-  transform: none;
-}
-.aichan-figure-wrap {
-  position: relative;
-  pointer-events: auto;
-}
-.aichan-figure-btn {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 4px 6px 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  font-family: inherit;
-}
-.aichan-figure-btn img {
-  height: 126px;
-  width: auto;
-  display: block;
-  object-fit: contain;
-  filter: drop-shadow(0 8px 18px rgba(15, 23, 42, .22));
-  animation: aichanFloat 4.2s ease-in-out infinite;
-  transition: transform var(--dur-interaction) var(--ease-side-spring);
-}
-.aichan-dock.is-bouncing .aichan-figure-btn img {
-  animation: aichanPop 480ms var(--ease-side-spring);
-}
-.aichan-figure-tag {
-  margin-top: -8px;
-  padding: 2px 9px;
-  border-radius: var(--r-pill);
-  border: 1px solid var(--accent-border);
-  background: var(--glass-modal-fill, var(--bg-2));
-  color: var(--console-accent);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  box-shadow: var(--shadow-sm);
-}
-.aichan-dock-close {
-  position: absolute;
-  top: 0;
-  right: 0;
-  z-index: 2;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: 1px solid var(--border);
-  background: var(--glass-modal-fill, var(--bg-2));
-  color: var(--muted);
-  font-size: var(--fs-sm);
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity var(--dur-fast) var(--ease-in-out), color var(--dur-fast) var(--ease-in-out), border-color var(--dur-fast) var(--ease-in-out);
-}
-.aichan-dock:hover .aichan-dock-close,
-.aichan-dock.is-minimized .aichan-dock-close {
-  opacity: 1;
-}
-.aichan-dock-close:hover {
-  color: var(--console-accent);
-  border-color: var(--accent);
-}
-.aichan-dock.is-minimized .aichan-bubble,
-.aichan-dock.is-minimized .aichan-figure-tag {
-  display: none;
-}
-.aichan-dock.is-minimized .aichan-figure-btn {
-  width: 44px;
-  height: 44px;
-  padding: 2px;
-  border-radius: 50%;
-  border: 1.5px solid var(--accent-border);
-  background: var(--glass-modal-fill, var(--bg-2));
-  box-shadow: var(--shadow-md);
-  overflow: hidden;
-}
-.aichan-dock.is-minimized .aichan-figure-btn img {
-  height: 40px;
-  width: 40px;
-  border-radius: 50%;
-  object-fit: cover;
-  object-position: top center;
-  animation: none;
-  filter: none;
 }
 
 /* ── 8. Ctrl+K 快速跳转指令台（Command Spotlight） ── */
@@ -716,18 +514,12 @@
 @media (max-width: 900px) {
   .aichan-cmdk-btn kbd,
   .aichan-cmdk-label { display: none; }
-  .aichan-dock:not(.is-minimized) { display: none; }
 }
 @media (max-width: 720px) {
   .aichan-hero { grid-template-columns: minmax(0, 1fr); }
-  .aichan-hero-art { display: none; }
 }
 html[data-motion='reduced'] .bars-bar,
 html[data-motion='off'] .bars-bar,
-html[data-motion='reduced'] .aichan-hero-portrait,
-html[data-motion='off'] .aichan-hero-portrait,
-html[data-motion='reduced'] .aichan-figure-btn img,
-html[data-motion='off'] .aichan-figure-btn img,
 html[data-motion='reduced'] .aichan-popover,
 html[data-motion='off'] .aichan-popover,
 html[data-motion='reduced'] .aichan-cmdk-panel,
@@ -736,14 +528,11 @@ html[data-motion='off'] .aichan-cmdk-panel {
 }
 @media (prefers-reduced-motion: reduce) {
   .bars-bar,
-  .aichan-hero-portrait,
-  .aichan-figure-btn img,
   .aichan-popover,
   .aichan-cmdk-panel { animation: none !important; }
   #shell .btn:hover,
   .control-service:hover,
   .feed-card:hover,
   .per-chat-row:hover,
-  .aichan-pick-card:hover,
-  .aichan-stage-tile:hover { transform: none !important; }
+  .aichan-pick-card:hover { transform: none !important; }
 }

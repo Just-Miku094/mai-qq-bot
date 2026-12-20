@@ -571,3 +571,76 @@ test('测试进程启动控制台时不注册宿主 ACP 清理任务', async (t)
     if (previous !== undefined) process.env.QQ_AGENT_SKIP_ACP_AUTO_PRUNE = previous;
   }
 });
+
+test('ProQuotaRadar.getRoutingHint preserves weekly-anchored Claude & Gemini routing after 30m UI staleness, and CognitiveRouter soft-shifts tight weekly qzone/ambient to Helium', async () => {
+  const { ProQuotaRadar, computeQuotaPace } = await import('../src/maibot/pro-quota-radar.js');
+  const { routeAcpCognitiveCall, resetCognitiveRouterStats, getCognitiveRouterStats } = await import('../src/maibot/cognitive-router.js');
+
+  const t0 = Date.parse('2026-12-20T18:00:00Z');
+  let curNow = t0;
+  const radar = new ProQuotaRadar({
+    ledgerPath: null,
+    now: () => curNow,
+    getUsageCommand: () => 'stub',
+    readUsage: async () => ({
+      buckets: [
+        { bucketId: 'gemini-5h', remainingFraction: 0.70, resetTime: '2026-12-20T19:00:00Z' },
+        { bucketId: 'gemini-weekly', remainingFraction: 0.18, resetTime: '2026-12-27T01:00:00Z' },
+        { bucketId: '3p-5h', remainingFraction: 1, resetTime: null },
+        { bucketId: '3p-weekly', remainingFraction: 1, resetTime: null }
+      ]
+    })
+  });
+  await radar.refreshManually();
+
+  // 2 hours later: 5h resetTime passed & >30m stale -> UI getUsable() MUST be null,
+  // while getRoutingHint() keeps valid weekly pools & replenished 5h bounds with zero CLI call.
+  curNow = Date.parse('2026-12-20T20:00:00Z');
+  assert.equal(radar.getUsable(), null);
+  const hint = radar.getRoutingHint();
+  assert.ok(hint && hint.source === 'weekly-routing-hint');
+  assert.equal(hint.claude.remainingFraction, 1);
+  assert.equal(hint.weekly.gemini.remainingFraction, 0.18);
+  assert.equal(hint.pace.mode, 'conserving');
+
+  // computeQuotaPace respects tight weekly watermark when 3rd arg is provided
+  const tightPace = computeQuotaPace(
+    { remainingFraction: 0.90, minutesToReset: 200 },
+    { remainingFraction: 1 },
+    { source: 'google_official', remainingFraction: 0.18, paceRatio: 1.3 }
+  );
+  assert.equal(tightPace.mode, 'conserving');
+
+  resetCognitiveRouterStats();
+  const carbonApi = { apiFormat: 'acp', model: 'gemini-4-carbon', acp: { model: 'gemini-4-carbon' } };
+  // judge & media/sticker description harvest Claude 5.5 auxiliary tank 24/7 via routing hint
+  const rSticker = routeAcpCognitiveCall({ api: carbonApi, purpose: 'sticker-image-description', hasTools: false, quota: hint });
+  assert.equal(rSticker.tier, 'judge-claude-tank');
+  assert.equal(rSticker.model, 'claude-sonnet-5-5');
+  const rMedia = routeAcpCognitiveCall({ api: carbonApi, purpose: 'media-describe', hasTools: false, quota: hint });
+  assert.equal(rMedia.model, 'claude-sonnet-5-5');
+
+  // Tight weekly Gemini (18%) shifts qzone & ambient group chatter down to Helium Low,
+  // while keeping direct chat on primary Carbon.
+  const rQzoneTight = routeAcpCognitiveCall({ api: carbonApi, purpose: 'qzone', hasTools: true, quota: hint });
+  assert.equal(rQzoneTight.tier, 'weekly-conserve-helium');
+  assert.equal(rQzoneTight.model, 'gemini-4-helium');
+  assert.equal(rQzoneTight.effortOverride, 'low');
+
+  const rAmbientTight = routeAcpCognitiveCall({ api: carbonApi, purpose: 'chat', ambientGroup: true, hasTools: true, quota: hint });
+  assert.equal(rAmbientTight.tier, 'weekly-conserve-helium');
+  assert.equal(rAmbientTight.model, 'gemini-4-helium');
+
+  const rDirectChat = routeAcpCognitiveCall({ api: carbonApi, purpose: 'chat', hasTools: true, quota: hint });
+  assert.equal(rDirectChat.model, 'gemini-4-carbon');
+  assert.equal(getCognitiveRouterStats().weeklyConserveHelium, 2);
+
+  // Rich weekly Gemini (78%) keeps qzone on Carbon
+  const richWeekly = {
+    ...hint,
+    weekly: { ...hint.weekly, gemini: { source: 'google_official', remainingFraction: 0.78, paceRatio: 0.8 } }
+  };
+  const rQzoneRich = routeAcpCognitiveCall({ api: carbonApi, purpose: 'qzone', hasTools: true, quota: richWeekly });
+  assert.equal(rQzoneRich.tier, 'qzone-carbon');
+  assert.equal(rQzoneRich.model, 'gemini-4-carbon');
+});

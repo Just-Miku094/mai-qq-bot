@@ -15,7 +15,7 @@
     height: 100%;
   }
 
-  /* 单行 54px 星喵灵动状态岛顶栏 */
+  /* 单行 54px 灵动状态岛顶栏 */
   #topbar {
     position: relative;
     top: auto;
@@ -195,11 +195,6 @@
     font-weight: 600;
     line-height: 1;
     white-space: nowrap;
-  }
-
-  /* 隐藏桌面角落挂件，手机端由底栏与总览立绘承担 AI 娘陪伴 */
-  .aichan-dock {
-    display: none !important;
   }
 
   /* 设置页在手机端：顶部仅留一条清爽分区横滑胶囊，保存条自动抬升避让底栏 */
@@ -422,29 +417,6 @@
     line-height: 1.5;
     flex-wrap: wrap;
   }
-  .aichan-hero-art {
-    display: flex !important;
-    position: absolute;
-    top: 12px;
-    right: 12px;
-    width: 66px;
-    height: 66px;
-    border-radius: var(--r-sheet);
-    overflow: hidden;
-    align-items: flex-end;
-    justify-content: center;
-    background: radial-gradient(circle at 50% 75%, color-mix(in srgb, var(--accent) 24%, transparent), color-mix(in srgb, var(--bg-3) 84%, transparent));
-    border: 1px solid var(--accent-border);
-  }
-  .aichan-hero-art .aichan-hero-aura {
-    width: 58px;
-    height: 58px;
-  }
-  .aichan-hero-art .aichan-hero-portrait {
-    height: 62px;
-    width: auto;
-    object-fit: contain;
-  }
   .aichan-hero-actions {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -514,12 +486,7 @@
   .seg::-webkit-scrollbar {
     display: none;
   }
-  .aichan-stage-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
-
-  /* AI 娘主题弹出层在手机端升级为居中底部圆角抽屉，永不裁切出屏 */
+  /* 快捷主题弹出层在手机端升级为居中底部圆角抽屉，永不裁切出屏 */
   .aichan-popover {
     position: fixed;
     left: 10px;
@@ -579,9 +546,6 @@
   .ac6-zen-btn:hover {
     border-color: var(--accent-border);
     color: var(--console-accent);
-  }
-  button.aichan-hero-art:hover .aichan-hero-portrait {
-    transform: translateY(-3px) scale(1.03);
   }
 }
 
