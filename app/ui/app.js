@@ -110,7 +110,17 @@ function applyTheme(pref) {
   if (btn) {
     // 主题按钮也是 SVG 图标：原来这里塞 emoji（🌙/☀️/🖥️），各系统形状不一、还自带配色
     btn.innerHTML = iconSvg(THEME_ICON[pref] || THEME_ICON.dark, { size: 17 });
-    btn.title = `主题：${THEME_LABEL[pref] || '暗色'}（点击切换）`;
+    btn.title = `当前${THEME_LABEL[actual] || '浅色'}模式（点击切换黑夜 / 白天）`;
+  }
+  const topBtn = $('#aichan-daynight-btn');
+  if (topBtn) {
+    const isDark = actual === 'dark';
+    topBtn.innerHTML = iconSvg(isDark ? 'sun' : 'moon', { size: 16 });
+    const tip = isDark ? '切换至白天模式' : '切换至黑夜模式';
+    topBtn.title = tip;
+    topBtn.setAttribute('aria-label', tip);
+    topBtn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+    topBtn.dataset.mode = actual;
   }
   try { localStorage.setItem('qqa-theme', pref); } catch { /* 忽略 */ }
 }
@@ -217,11 +227,10 @@ function toggleSideRail() {
     .catch(() => { /* 后端不可达时静默：本地已经生效 */ });
 }
 
-/** 点击顶栏按钮：暗 → 亮 → 跟随系统 → 暗。波纹从按钮处铺开。 */
+/** 点击白天 / 黑夜切换按钮：直接在浅色与深色之间切换（流体倒水转场自按钮处铺满全屏）。 */
 function cycleTheme(ev) {
-  const order = THEME_VALUES;
-  const cur = (desiredAppearance || appearancePatch(currentAppearance())).mode;
-  const next = order[(order.indexOf(cur) + 1) % order.length];
+  const resolved = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  const next = resolved === 'dark' ? 'light' : 'dark';
   setAppearance({ mode: next }, ev, { reveal: true });
   // 尽力同步到后端，失败不影响本地使用
   api('/api/config', { method: 'POST', body: JSON.stringify({ ui: { theme: next } }) })
@@ -1748,7 +1757,7 @@ else document.addEventListener('DOMContentLoaded', init, { once: true });
 
 
 export {
-  applyAppearance, applyTheme, closeModelModal, currentAppearance, currentThinkingRaw,
+  applyAppearance, applyTheme, closeModelModal, currentAppearance, currentThinkingRaw, cycleTheme,
   getAppearancePref, getThemePref, loadFriendFeaturePage,
   loadIdentityFeaturePage, loadIncidentFeaturePage, loadSettings, modelModalShell, refreshStatus,
   renderBanner, renderControlHub, renderExperimentalSettingsSection, renderLifecycleOverview,

@@ -11,11 +11,37 @@
   --console-elevation: inset 0 1px var(--console-rim), 0 2px 6px #183e4803, 0 10px 29px -21px #14454a44;
 }
 :root[data-glass]:not([data-contrast='high']) {
-  --console-paper: color-mix(in srgb, var(--bg-2) 84%, transparent);
+  --console-paper: color-mix(in srgb, var(--bg-2) 66%, rgba(255, 255, 255, .24));
+  --console-glass-blur: 18px;
+  --console-glass-sat: 152%;
+  --console-glass-bright: 1.03;
+  --console-elevation:
+    inset 0 1.5px 0 rgba(255, 255, 255, .86),
+    inset 0 -1px 0 rgba(255, 255, 255, .42),
+    inset 1px 0 0 rgba(255, 255, 255, .44),
+    inset -1px 0 0 rgba(255, 255, 255, .44),
+    0 12px 32px -16px rgba(10, 56, 66, .16),
+    0 2px 6px rgba(10, 56, 66, .05);
+}
+:root[data-glass='frost']:not([data-contrast='high']) {
+  --console-paper: color-mix(in srgb, var(--bg-2) 72%, rgba(255, 255, 255, .22));
+  --console-glass-blur: 24px;
+  --console-glass-sat: 138%;
+  --console-glass-bright: 1.02;
 }
 :root[data-theme='dark'] {
-  --console-rim: #ffffff0d;
+  --console-rim: #ffffff14;
   --console-elevation: inset 0 1px var(--console-rim), 0 10px 28px -19px #000b;
+}
+:root[data-theme='dark'][data-glass]:not([data-contrast='high']) {
+  --console-paper: color-mix(in srgb, var(--bg-2) 60%, rgba(12, 28, 36, .28));
+  --console-glass-bright: 1.04;
+  --console-elevation:
+    inset 0 1px 0 rgba(255, 255, 255, .18),
+    inset 0 -1px 0 rgba(125, 211, 252, .08),
+    inset 1px 0 0 rgba(255, 255, 255, .07),
+    inset -1px 0 0 rgba(255, 255, 255, .07),
+    0 16px 38px -16px rgba(0, 0, 0, .58);
 }
 /* 小号文字与焦点环沿用所选色相，避免亮底浅字或暗底深字。 */
 @supports (color: oklch(from red l c h)) {
@@ -40,14 +66,23 @@
   .btn, .ac6-peer-btn, .ac6-dock-item { border: 1px solid ButtonText; }
   .btn-primary, .ac6-peer-btn.is-on, .ac6-dock-item.is-on { outline: 2px solid Highlight; outline-offset: -3px; }
 }
-html[data-glass='liquid'][data-background='none']:not([data-contrast='high']) {
+html:is([data-glass='liquid'], [data-glass='frost'])[data-background='none']:not([data-contrast='high']) {
   background-color: var(--bg);
+  background-attachment: fixed;
   background-image:
-    radial-gradient(88% 66% at 12% -4%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 86%),
-    radial-gradient(65% 70% at 110% 34%, color-mix(in srgb, #8cb7d7 12%, transparent), transparent),
-    radial-gradient(55% 36% at 28% 108%, color-mix(in srgb, #72d9b3 11%, transparent), transparent);
+    radial-gradient(58% 52% at 10% 4%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 76%),
+    radial-gradient(52% 54% at 92% 16%, rgba(125, 211, 252, .26), transparent 74%),
+    radial-gradient(46% 42% at 76% 86%, rgba(244, 184, 198, .20), transparent 72%),
+    radial-gradient(50% 44% at 18% 96%, rgba(94, 234, 212, .22), transparent 74%);
 }
-html[data-glass='liquid'][data-background='none']:not([data-contrast='high']) body {
+html[data-theme='dark']:is([data-glass='liquid'], [data-glass='frost'])[data-background='none']:not([data-contrast='high']) {
+  background-image:
+    radial-gradient(56% 52% at 12% 6%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 76%),
+    radial-gradient(52% 56% at 90% 18%, rgba(56, 189, 248, .18), transparent 74%),
+    radial-gradient(44% 40% at 74% 88%, rgba(245, 194, 139, .10), transparent 72%),
+    radial-gradient(48% 42% at 22% 94%, rgba(20, 184, 166, .16), transparent 74%);
+}
+html:is([data-glass='liquid'], [data-glass='frost'])[data-background='none']:not([data-contrast='high']) body {
   background: transparent;
 }
 #shell {
@@ -67,17 +102,20 @@ html[data-glass='liquid'][data-background='none']:not([data-contrast='high']) bo
 #shell :is(.list-pane, .settings-sidebar, .settings-card, .panel, .kpi-grid, .usage-card, .pc7-deck) {
   border-color: var(--console-line);
 }
-html[data-glass] #shell :is(.panel, .kpi-grid, .usage-card, .pc7-deck, .settings-card, .list-pane, .settings-sidebar) {
+html[data-glass]:not([data-contrast='high']) #shell :is(.panel, .kpi-grid, .usage-card, .pc7-deck, .settings-card, .list-pane, .settings-sidebar, .save-bar) {
   background: var(--console-paper);
   box-shadow: var(--console-elevation);
-  border: 1px solid var(--console-line);
+  border: 1px solid color-mix(in srgb, var(--console-line) 78%, rgba(255, 255, 255, .36));
   border-radius: var(--r-xl);
+  backdrop-filter: blur(var(--console-glass-blur, 18px)) saturate(var(--console-glass-sat, 152%)) brightness(var(--console-glass-bright, 1.03));
+  -webkit-backdrop-filter: blur(var(--console-glass-blur, 18px)) saturate(var(--console-glass-sat, 152%)) brightness(var(--console-glass-bright, 1.03));
 }
-/* 纯色渐变上省去重复采样，保留自定义背景与主动开启的折射。 */
-html[data-background='none'][data-glass='liquid']:not([data-refract='1']) #shell
-  :is(.panel, .usage-card, .settings-card, .pc7-deck, .kpi-grid, .settings-sidebar, .list-pane, .save-bar) {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+@media (prefers-reduced-transparency: reduce) {
+  html[data-glass] #shell :is(.panel, .kpi-grid, .usage-card, .pc7-deck, .settings-card, .list-pane, .settings-sidebar, .save-bar, #sidebar, #aichan-topbar-actions) {
+    background: var(--bg-2);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 html[data-glass='liquid'] #shell #settings-form {
   background: transparent;
@@ -164,9 +202,18 @@ html[data-glass] #shell #settings-sidebar {
   padding: 3px;
   background: var(--console-paper);
   box-shadow: var(--console-elevation);
-  border: 1px solid var(--console-line);
+  border: 1px solid color-mix(in srgb, var(--console-line) 78%, rgba(255, 255, 255, .36));
   border-radius: var(--r-xl);
+  backdrop-filter: blur(var(--console-glass-blur, 18px)) saturate(var(--console-glass-sat, 152%));
+  -webkit-backdrop-filter: blur(var(--console-glass-blur, 18px)) saturate(var(--console-glass-sat, 152%));
 }
+#topbar #aichan-daynight-btn {
+  width: 34px;
+  min-width: 34px;
+  padding: 0;
+  justify-content: center;
+}
+html[data-hide-theme-btn='1'] #aichan-daynight-btn { display: none; }
 #topbar #aichan-topbar-actions > .btn {
   min-height: 34px;
   border: 1px solid transparent;
@@ -193,9 +240,11 @@ html[data-glass] #shell #settings-sidebar {
     grid-template-rows: minmax(0, 1fr);
   }
   #shell #sidebar { position: relative; z-index: 65; }
-  html[data-glass='liquid'][data-sidebar-style='follow'] #shell #sidebar {
+  html:is([data-glass='liquid'], [data-glass='frost'])[data-sidebar-style='follow']:not([data-contrast='high']) #shell #sidebar {
     background: var(--console-paper);
     box-shadow: var(--console-elevation), inset 0 0 0 1px var(--console-line);
+    backdrop-filter: blur(var(--console-glass-blur, 18px)) saturate(var(--console-glass-sat, 152%));
+    -webkit-backdrop-filter: blur(var(--console-glass-blur, 18px)) saturate(var(--console-glass-sat, 152%));
   }
   html[data-side-rail='1'] #shell #sidebar[data-side-open] {
     box-shadow: 0 15px 45px -12px #141f4c41;
@@ -400,8 +449,8 @@ html[data-glass] #shell #settings-sidebar {
   justify-content: center;
   align-items: end;
   position: absolute;
-  inset: auto 3% 0 auto;
-  width: 23%;
+  inset: auto 2.5% 0 auto;
+  width: 25%;
   height: 100%;
   border-radius: 0;
   overflow: visible;
@@ -409,18 +458,23 @@ html[data-glass] #shell #settings-sidebar {
   touch-action: manipulation;
 }
 #shell .aichan-hero-art .aichan-hero-aura {
-  inset: 0;
-  filter: none;
-  background: radial-gradient(ellipse, color-mix(in srgb, var(--ac-swatch) 14%, transparent), transparent 67%);
+  inset: 6% 8% 0;
+  filter: blur(10px);
+  background:
+    radial-gradient(ellipse 68% 64% at 50% 56%, color-mix(in srgb, var(--ac-swatch, var(--accent)) 22%, rgba(255, 255, 255, .28)), transparent 70%);
 }
 #shell .aichan-hero-art .aichan-hero-portrait {
-  height: 96%;
+  height: 98%;
   width: 100%;
   object-fit: contain;
   object-position: center bottom;
-  animation: none;
   transform: none;
-  filter: drop-shadow(0 6px 16px #28425b28);
+  mask-image: linear-gradient(180deg, #000 0%, #000 91%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, #000 0%, #000 91%, transparent 100%);
+  filter: drop-shadow(0 10px 22px rgba(8, 52, 62, .20));
+}
+html:not([data-motion]) #shell .aichan-hero-art .aichan-hero-portrait {
+  animation: aichanFloat 5.2s ease-in-out infinite;
 }
 #shell .aichan-hero-art:focus-visible { outline-offset: -5px; border-radius: var(--r-xl); }
 html[data-contrast='high'] #shell .aichan-hero { --hero-base: var(--bg-2); border: 1px solid var(--border); }
@@ -851,4 +905,34 @@ dialog[aria-labelledby='remote-title'] [data-signout='/logout-all'] { color: var
     font-size: max(var(--fs-touch), calc(var(--fs-touch) / var(--zoom)));
   }
   #aichan-cmdk-modal .aichan-cmdk-head input, #console-login input { font-size: var(--fs-touch); }
+}
+
+/* ── 流体倒水主题切换转场（自按钮处倾泻并铺满全屏） ── */
+html[data-vt-pour='1']::view-transition-old(root),
+html[data-vt-pour='1']::view-transition-new(root) {
+  animation: none !important;
+  mix-blend-mode: normal;
+}
+html[data-vt-pour='1']::view-transition-old(root) { z-index: 1; }
+html[data-vt-pour='1']::view-transition-new(root) {
+  z-index: 2;
+  clip-path: var(--vt-pour-clip, circle(0px at var(--vt-x, 50%) var(--vt-y, 0px)));
+  will-change: clip-path;
+}
+.vt-pour-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 2147483646;
+}
+html[data-motion='reduced'] .vt-pour-canvas,
+html[data-motion='off'] .vt-pour-canvas { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .vt-pour-canvas { display: none; }
+}
+@container toolbar (max-width: 340px) {
+  #topbar #aichan-switcher-name { display: none; }
+  #topbar #aichan-switcher-btn { padding-inline: 5px; }
 }

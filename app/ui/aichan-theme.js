@@ -5,7 +5,7 @@
 //   ④ 右下角实时情绪看板娘（在线微笑 / 点击轻笑 / 暂停鼓腮 / 离线委屈 / 自动避让设置页保存条）。
 'use strict';
 
-import { currentAppearance, setAppearance, showSettingsSection, switchTab } from './app.js';
+import { currentAppearance, cycleTheme, setAppearance, showSettingsSection, switchTab } from './app.js';
 import { bindSheetDrag, dismissSurface, presentSurface } from './core/surfaces.js';
 import { iconSvg } from './core/icons.js';
 import { $, esc } from './core/dom.js';
@@ -34,7 +34,7 @@ const AICHAN_ROSTER = [
     lightPatch: { accentPreset: 'lagoon', accent: '', scheme: 'default', glass: 'liquid' },
     darkPatch: { accentPreset: 'lagoon', accent: '', scheme: 'default', glass: 'liquid' },
     quotes: [
-      '星芒校准完毕，02 正在线上乖乖值勤哦 ✦',
+      '星芒校准完毕，今日也在乖乖线上值勤哦 ✦',
       '按 Ctrl+K 可以随时召唤我快速跳到任意页面',
       '点一下右上角的头像胶囊，可以随时换姐妹们来值班',
       '缓存命中稳稳的，今天也是聪明省流的一天 ✦'
@@ -73,17 +73,17 @@ const AICHAN_ROSTER = [
   },
   {
     id: 'gpt',
-    name: 'GPT 白紫龙娘',
+    name: 'GPT 星霜龙娘',
     shortName: '白龙娘',
-    role: '银角星纱 · 幻紫星辉',
-    badge: '星纱优雅',
+    role: '银角冰纱 · 澄澈冰蓝',
+    badge: '冰海优雅',
     avatar: '/assets/ai-chan/gpt-chibi.png',
-    swatch: '#a78bfa',
-    lightPatch: { accentPreset: 'violet', accent: '', scheme: 'slate', glass: 'liquid' },
-    darkPatch: { accentPreset: 'violet', accent: '', scheme: 'slate', glass: 'liquid' },
+    swatch: '#4c8dff',
+    lightPatch: { accentPreset: 'indigo', accent: '', scheme: 'nord', glass: 'liquid' },
+    darkPatch: { accentPreset: 'indigo', accent: '', scheme: 'slate', glass: 'liquid' },
     quotes: [
       '银白龙角校准中，所有模块状态清晰可见',
-      '紫韵与石板灰相配，沉稳又有灵气呢'
+      '冰蓝与通透液态玻璃相配，清透又沉稳呢'
     ]
   },
   {
@@ -269,6 +269,9 @@ function syncTopbarControls() {
     wrap.id = 'aichan-topbar-actions';
     wrap.className = 'aichan-topbar-actions';
     wrap.innerHTML = `
+      <button type="button" class="btn btn-small aichan-daynight-btn" id="aichan-daynight-btn" title="切换至黑夜模式" aria-label="切换至黑夜模式" aria-pressed="false">
+        ${iconSvg('moon', { size: 16 })}
+      </button>
       <button type="button" class="btn btn-small aichan-cmdk-btn" id="aichan-cmdk-btn" title="快速跳转页面与设置（Ctrl+K）" aria-label="快速跳转">
         ${iconSvg('search', { size: 16 })}
         <span class="aichan-cmdk-label">快速跳转</span>
@@ -279,11 +282,24 @@ function syncTopbarControls() {
         <span id="aichan-switcher-name"></span>
       </button>`;
     topbar.appendChild(wrap);
+    $('#aichan-daynight-btn')?.addEventListener('click', (ev) => cycleTheme(ev));
     $('#aichan-cmdk-btn')?.addEventListener('click', () => openCmdk());
     $('#aichan-switcher-btn')?.addEventListener('click', (ev) => {
       ev.stopPropagation();
       togglePopover();
     });
+  }
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+  const dnBtn = $('#aichan-daynight-btn');
+  if (dnBtn) {
+    const tip = isDark ? '切换至白天模式' : '切换至黑夜模式';
+    if (dnBtn.dataset.mode !== (isDark ? 'dark' : 'light')) {
+      dnBtn.innerHTML = iconSvg(isDark ? 'sun' : 'moon', { size: 16 });
+      dnBtn.dataset.mode = isDark ? 'dark' : 'light';
+    }
+    dnBtn.title = tip;
+    dnBtn.setAttribute('aria-label', tip);
+    dnBtn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
   }
   const persona = getPersona();
   const img = $('#aichan-switcher-img');
@@ -833,7 +849,21 @@ function observeConsoleDom() {
   });
 }
 
+function migrateLegacyPurpleOnce() {
+  if (readStorage('qqa-pal-v65', '')) return;
+  writeStorage('qqa-pal-v65', '1');
+  try {
+    const raw = localStorage.getItem('qqa-appearance');
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (saved && (saved.accentPreset === 'violet' || saved.accentPreset === 'iris') && !saved.accent) {
+      setAppearance({ accentPreset: 'lagoon', accent: '', glass: 'liquid' });
+    }
+  } catch { /* 忽略 */ }
+}
+
 function initAiChanTheme() {
+  migrateLegacyPurpleOnce();
   const saved = readStorage(STORAGE_KEY, 'gemini');
   activeId = getPersona(saved).id;
   dockMinimized = readStorage(STORAGE_DOCK, 'open') === 'min';

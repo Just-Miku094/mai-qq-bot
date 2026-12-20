@@ -5,7 +5,7 @@
 // 注意：全部顶层标识符统一以 AC6_ / ac6 开头，避免在 console-side-nav 的共享 vm 沙箱里与其它模块重名。
 'use strict';
 
-import { switchTab } from './app.js';
+import { cycleTheme, switchTab } from './app.js';
 import { $, esc } from './core/dom.js';
 import { iconSvg } from './core/icons.js';
 import { state } from './core/state.js';
@@ -390,7 +390,7 @@ function ac6QuickControlsHtml() {
     </div>`;
 }
 
-function ac6HandleQuickControlClick(target) {
+function ac6HandleQuickControlClick(target, ev = null) {
   const modeBtn = target?.closest('[data-ac6-mode]');
   if (modeBtn) {
     const sel = $('#runtime-mode');
@@ -406,7 +406,14 @@ function ac6HandleQuickControlClick(target) {
   if (actBtn) {
     const act = actBtn.dataset.ac6Action;
     if (act === 'pause') $('#pause-btn')?.click();
-    else if (act === 'theme') $('#theme-btn')?.click();
+    else if (act === 'theme') {
+      cycleTheme({
+        currentTarget: actBtn,
+        clientX: ev?.clientX,
+        clientY: ev?.clientY,
+        detail: ev?.detail || 0
+      });
+    }
     setTimeout(() => ac6SyncAll(), 80);
     return true;
   }
@@ -426,7 +433,7 @@ function ac6EnsureNavSheet() {
 
   sheet.addEventListener('click', (ev) => {
     const target = ev.target instanceof Element ? ev.target : null;
-    if (ac6HandleQuickControlClick(target)) return;
+    if (ac6HandleQuickControlClick(target, ev)) return;
     const tile = target?.closest('[data-ac6-nav-tab]');
     if (tile) {
       const id = tile.dataset.ac6NavTab || '';
@@ -526,7 +533,7 @@ function ac6EnsureStatusSheet() {
 
   sheet.addEventListener('click', (ev) => {
     const target = ev.target instanceof Element ? ev.target : null;
-    if (ac6HandleQuickControlClick(target)) return;
+    if (ac6HandleQuickControlClick(target, ev)) return;
     const tabJump = target?.closest('[data-ac6-jump-tab]');
     if (tabJump) {
       const id = tabJump.dataset.ac6JumpTab || '';

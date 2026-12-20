@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-const { applyWithReveal, motionDisabled, revealOrigin } = await import('../ui/core/theme-transition.js');
+const { applyWithReveal, buildLiquidPourPath, motionDisabled, revealOrigin } = await import('../ui/core/theme-transition.js');
 
 /** 装一个假的浏览器环境（只提供这段代码真正用到的那几样）。 */
 function fakeBrowser({ motion = '', reduceMedia = false, withVT = true, viewport = [1000, 500], skipUpdate = false, deferUpdate = true } = {}) {
@@ -185,4 +185,17 @@ test('回调没被调用时，兜底计时器最后一定会把变更补上', as
     await new Promise((r) => setTimeout(r, 800));   // 越过 BUSY_FALLBACK_MS
     assert.equal(applied, 1, '兜底计时器必须把变更补上');
   } finally { await env.release(); env.restore(); }
+});
+
+test('buildLiquidPourPath：自按钮处向下倾泻并铺满视口，终点退化为 none', () => {
+  const start = buildLiquidPourPath(0.05, { x: 920, y: 28 }, 1280, 800);
+  assert.match(start.clipPath, /^path\("M /, '初始阶段应产出多段 SVG path');
+  assert.ok(start.streamEdges && start.streamEdges.leftPts.length > 2, '水柱自按钮向下倾泻');
+
+  const mid = buildLiquidPourPath(0.45, { x: 920, y: 28 }, 1280, 800);
+  assert.ok(mid.wavePoints.length >= 20, '中段应形成覆盖全宽的波浪液面');
+  assert.ok(mid.waterLevel < 800 && mid.waterLevel > 0, '中段液面位于视口上升途中');
+
+  const end = buildLiquidPourPath(1, { x: 920, y: 28 }, 1280, 800);
+  assert.equal(end.clipPath, 'none', '终点 100% 铺满后释放裁剪路径');
 });

@@ -246,3 +246,22 @@ test.describe('触屏控制台', () => {
     await expect(search).toHaveCSS('font-size', '20px');
   });
 });
+
+test('顶栏黑白切换按钮可即时切换明暗，星喵立绘正常加载且 320px 无横向溢出', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await login(page);
+  await page.goto('/');
+  const dn = page.locator('#aichan-daynight-btn');
+  await expect(dn).toBeVisible();
+  const before = await page.locator('html').getAttribute('data-theme');
+  await dn.click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', before === 'dark' ? 'light' : 'dark');
+  await dn.click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', before);
+
+  const portraitOk = await page.locator('.aichan-hero-portrait').evaluate((img) => img.complete && img.naturalWidth > 200 && img.naturalHeight > 300);
+  expect(portraitOk).toBe(true);
+
+  await page.setViewportSize({ width: 320, height: 740 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
