@@ -5,7 +5,8 @@
    · 缩放：#shell 的 zoom（Chromium/Safari/新 Firefox 都支持；老浏览器忽略 =1，不影响可用）
    · 圆角：组件读 --r-sm/--r-md/--r-lg（都乘 --r-scale），改倍率整机跟着变
 */
-#shell { zoom: var(--zoom, 1); }
+/* 缩放必须和触控尺寸同帧更新。减弱动效的全局时长会让默认的 transition-property: all 延后一帧。 */
+#shell { zoom: var(--zoom, 1); transition-property: none; }
 
 [data-density='compact'] .kpi { padding: 10px 12px 11px; }
 [data-density='compact'] .panel { padding: 10px 18px 11px; }
@@ -89,12 +90,13 @@ input[type='range'] { accent-color: var(--accent); height: 20px; }
      2026-10-09 收口：新增 `--fs-2xs` 一档给芯片/标签/微元信息（9/9.5/10/10.5 四个历史值
      原先挤在这里，而最小档 xs 是 11 —— 全并到 11 会让 chip 整体胖一号、长标签要溢出，
      所以保留一个比 xs 更小的微档，而不是把它们往上推）。其余历史值按下表归位：
-     11/11.5→xs、12/12.5→sm、13/13.5/14/14.5→md、15/16→lg、17~20→xl、22→2xl。 */
+     11/11.5→xs、12/12.5→sm、13/13.5/14/14.5→md、15→lg、16→touch、17~20→xl、22→2xl。 */
   --fs-2xs: 10px;
   --fs-xs: 11px;
   --fs-sm: 12px;
   --fs-md: 13.5px;
   --fs-lg: 15px;
+  --fs-touch: 16px;
   --fs-xl: 19px;
   --fs-2xl: 23px;
   --lh-tight: 1.35;
@@ -133,7 +135,7 @@ body { font-size: var(--fs-lg); line-height: var(--lh-base); }
 .tab .ico { width: 17px; height: 17px; }
 
 /* 按钮：统一高度与内边距（原来 7/4px 两档落差太大） */
-.btn { font-size: var(--fs-md); padding: 6px 14px; border-radius: var(--r-input); min-height: 32px; }
+.btn { min-height: 32px; }
 .btn-small { font-size: var(--fs-sm); padding: 4px 10px; border-radius: var(--r-sm); min-height: 27px; }
 
 /* 输入/下拉/文本域：几何与聚焦统一在navigation.css 的「表单控件 v2」。
@@ -657,7 +659,7 @@ input.sw[type='checkbox']:focus-visible {
   margin: 0 0 var(--sp-4);
 }
 .opt-head { display: flex; align-items: center; gap: 8px; }
-.opt-head .ico { display: inline-flex; color: var(--accent); }
+.opt-head .ico { display: inline-flex; color: var(--console-accent); }
 .opt-head h4 { margin: 0; font-size: var(--fs-md); font-weight: 600; letter-spacing: -.1px; }
 .opt-desc { color: var(--muted); font-size: var(--fs-sm); margin: 4px 0 var(--sp-3); line-height: var(--lh-base); }
 .opt-row {
@@ -771,14 +773,12 @@ input.sw[type='checkbox']:focus-visible {
   transition-duration: var(--dur-interaction);
   transition-timing-function: var(--ease-in-out);
 }
-.btn:active:not(:disabled), .icon-btn:active:not(:disabled), .seg-item:active,
+.icon-btn:active:not(:disabled), .seg-item:active,
 .tier-btn:active:not(:disabled), .tweak-reset:active:not(:disabled) {
   transform: scale(.96);
 }
-.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
-.btn-primary:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); opacity: .92; }
 @media (prefers-reduced-motion: reduce) {
-  .btn:active:not(:disabled), .icon-btn:active:not(:disabled), .seg-item:active,
+  .icon-btn:active:not(:disabled), .seg-item:active,
   .tier-btn:active:not(:disabled), .swatch:active, .scheme-card:active { transform: none; }
 }
 

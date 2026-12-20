@@ -382,8 +382,8 @@ function ac6QuickControlsHtml() {
   return `
     <div class="ac6-ctrl-strip">
       <div class="ac6-mode-pair" role="group" aria-label="运行模式">
-        <button type="button" class="ac6-ctrl-pill${curMode === 'active' ? ' is-on' : ''}" data-ac6-mode="active"${modeDisabled ? ' disabled' : ''}>启用</button>
-        <button type="button" class="ac6-ctrl-pill${curMode === 'observe' ? ' is-on' : ''}" data-ac6-mode="observe"${modeDisabled ? ' disabled' : ''}>观察</button>
+        <button type="button" class="ac6-ctrl-pill${curMode === 'active' ? ' is-on' : ''}" data-ac6-mode="active" aria-pressed="${curMode === 'active'}"${modeDisabled ? ' disabled' : ''}>启用</button>
+        <button type="button" class="ac6-ctrl-pill${curMode === 'observe' ? ' is-on' : ''}" data-ac6-mode="observe" aria-pressed="${curMode === 'observe'}"${modeDisabled ? ' disabled' : ''}>观察</button>
       </div>
       <button type="button" class="ac6-ctrl-pill${isPaused ? ' is-warn' : ''}" data-ac6-action="pause">${isPaused ? '恢复运行' : '暂停回复'}</button>
       <button type="button" class="ac6-ctrl-pill" data-ac6-action="theme">${isDark ? '切浅色' : '切深色'}</button>

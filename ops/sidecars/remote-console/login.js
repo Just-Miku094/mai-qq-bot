@@ -19,7 +19,7 @@
   }catch{}
   root.dataset.theme=dark?'dark':'light';
   root.dataset.art=art;
-  $('meta[name=theme-color]').content=dark?'#151931':'#e9e5ff';
+  $('meta[name=theme-color]').content=dark?'#0a141b':'#ecf8f7';
   const field=$('#code'),show=$('#reveal'),button=$('#enter'),hint=$('#feedback');
   try{
     if(sessionStorage.getItem('stardust-exit-incomplete')==='1'){

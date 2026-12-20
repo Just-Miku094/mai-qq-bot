@@ -80,14 +80,14 @@
         var root = document.documentElement;
         var patch = JSON.parse(localStorage.getItem('qqa-appearance') || '{}') || {};
         var DEFAULT_ACCENT = '#4c8dff';
-        var FG_THRESHOLD = 0.54;   // 与 appearance.js 的 readableOn 阈值一致
-        function lin(c) { return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+        function lin(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
         function accentFg(hex) {
           var m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
           if (!m) return '#ffffff';
           var n = parseInt(m[1], 16);
           var lum = 0.2126 * lin((n >> 16 & 255) / 255) + 0.7152 * lin((n >> 8 & 255) / 255) + 0.0722 * lin((n & 255) / 255);
-          return lum > FG_THRESHOLD ? '#0b1220' : '#ffffff';
+          if (lum <= 0.18) return '#ffffff';
+          return lum < 0.21 ? '#000000' : '#0b1220';
         }
         // 选了预设色时 patch.accent 是空串（只有自定义色才存 hex，见 appearance.js 的 appearancePatch），
         // 所以这里必须能按预设 id 查出颜色 —— 否则首屏一律先画成默认蓝，等模块跑起来才换成用户挑的
@@ -95,6 +95,7 @@
         // 这张表与 appearance.js 的 ACCENTS **必须逐色一致**：test/console-boot-appearance.test.mjs
         // 会逐项核对，改了一边忘了另一边会直接红。
         var PRESET_HEX = {
+          lagoon: '#087571', iris: '#6366f1',
           sky: '#38bdf8', indigo: '#4c8dff', violet: '#a78bfa', rose: '#f472b6',
           emerald: '#2fd07a', amber: '#f7b955', sunset: '#f97316'
         };

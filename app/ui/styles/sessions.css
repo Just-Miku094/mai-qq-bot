@@ -30,13 +30,13 @@
 /* （.status-done 的旧副本已删，2026-10-09 复核：本处 16%/88% 的一套被会话徽章区的权威规则
    完整覆盖成死声明 —— token 改在死副本上会"改了没反应"。语义说明随权威规则走。） */
 .status-noreply { background: rgba(139,147,167,.15); color: var(--muted); }
-.status-running { background: rgba(91,140,255,.18); color: var(--accent); }
+.status-running { background: rgba(91,140,255,.18); color: var(--console-accent); }
 .status-waiting { background: rgba(255,180,84,.18); color: var(--orange); }
 .status-error { background: rgba(255,107,107,.15); color: var(--red); }
 .status-aborted { background: rgba(255,180,84,.15); color: var(--orange); }
 .session-wait { font-size: var(--fs-xs); color: var(--orange); font-variant-numeric: tabular-nums; }
 .session-item.session-waiting-row { border-left: 3px solid var(--orange); padding-left: 11px; }
-.session-activity { font-size: var(--fs-xs); color: var(--accent); }
+.session-activity { font-size: var(--fs-xs); color: var(--console-accent); }
 .mode-legacy { --mode-color: var(--green); --mode-soft: rgba(63, 206, 122, .11); }
 .mode-threaded { --mode-color: var(--accent); --mode-soft: rgba(91, 140, 255, .12); }
 /* 生命周期模式原来用橙色：亮色下 --orange 是 #c97a12，配 12% 暖底，在列表里就是一条条棕黄，
@@ -279,7 +279,7 @@
   font-size: var(--fs-sm);
 }
 .context-tabs button:hover { color: var(--text); }
-.context-tabs button.active { border-bottom-color: var(--accent); color: var(--accent); }
+.context-tabs button.active { border-bottom-color: var(--accent); color: var(--console-accent); }
 .identity-pilot-people {
   margin-top: 12px;
   max-height: 420px;
@@ -358,7 +358,7 @@
   color: var(--muted);
   border-bottom: 1px solid var(--border);
 }
-.context-msg-system .context-msg-head { color: var(--accent); }
+.context-msg-system .context-msg-head { color: var(--console-accent); }
 /* 机器人自己的回合：一道 2px 冷青左沿 + 冷青标签。全上下文视图里“哪几段是它说的”一眼可扫，
    不需要读标签文字；system 仍走强调蓝（它代表“系统/规则”，不是“它说的”）。 */
 .context-msg-assistant { border-left: 2px solid var(--voice); }
@@ -383,7 +383,7 @@
 .context-msg-tool pre.context-json { margin: 4px 0 0; }
 .context-raw-json { margin-top: 10px; }
 .context-raw-json summary { cursor: pointer; color: var(--muted); font-size: var(--fs-sm); padding: 4px 0; }
-.context-raw-json[open] summary { color: var(--accent); }
+.context-raw-json[open] summary { color: var(--console-accent); }
 /* 存档筛选（关键字 + 类型） */
 .archive-filter { display: flex; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
 .archive-filter input {
@@ -412,7 +412,7 @@
   position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
   z-index: 9999; cursor: pointer;
   border: 1px solid var(--accent); border-radius: var(--r-pill);
-  background: var(--bg-2); color: var(--accent);
+  background: var(--bg-2); color: var(--console-accent);
   font-size: var(--fs-sm); padding: 6px 14px; box-shadow: var(--shadow-md);
 }
 #ui-build-banner:hover { background: var(--bg-3); }
@@ -447,7 +447,7 @@
 }
 .reasoning-entry { padding: 0 0 14px; margin-bottom: 14px; border-bottom: 1px solid var(--border); }
 .reasoning-entry:last-child { margin-bottom: 0; border-bottom: none; }
-.reasoning-entry-head { margin-bottom: 7px; color: var(--accent); font-size: var(--fs-xs); font-weight: 600; }
+.reasoning-entry-head { margin-bottom: 7px; color: var(--console-accent); font-size: var(--fs-xs); font-weight: 600; }
 
 .collapsible { border: 1px solid var(--border); border-radius: var(--r-sm); margin-bottom: 14px; background: var(--bg-2); }
 .collapsible > summary::before { content: '▸ '; }
@@ -598,7 +598,7 @@
   font-size: var(--fs-sm);
   line-height: 1.6;
 }
-.chat-picture-note summary { color: var(--accent); cursor: pointer; padding-block: 4px; }
+.chat-picture-note summary { color: var(--console-accent); cursor: pointer; padding-block: 4px; }
 .chat-picture-note summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .chat-picture-note small { display: block; color: var(--muted); }
 .chat-picture-note p { margin-block: 4px; }

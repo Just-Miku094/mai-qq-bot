@@ -35,14 +35,21 @@ test('accentShades：派生出柔和底 / 描边 / 焦点环 / 可读前景色',
   assert.equal(accentShades('nope'), null);
 });
 
-test('可读前景色：亮强调色判深字、深强调色判白字；七个预设只有琥珀翻深字', () => {
-  // 相对亮度越高越该配深字。阈值 0.54 是刻意选的（见 readableOn 注释）：正好只把琥珀翻过去。
-  assert.equal(ACCENTS.find((a) => a.id === 'amber').hex, '#f7b955');
-  assert.equal(accentForeground('#f7b955'), '#0b1220', '琥珀（最亮的那个）要配深字');
-  for (const id of ['sky', 'indigo', 'violet', 'rose', 'emerald', 'sunset']) {
-    const hex = ACCENTS.find((a) => a.id === id).hex;
-    assert.equal(accentForeground(hex), '#ffffff', `${id} 应保持白字（默认外观不变）`);
+test('所有预设与自定义灰阶的主按钮文字对比度至少为 4.5', () => {
+  const luminance = (hex) => {
+    const { r, g, b } = hexToRgb(hex);
+    const linear = (n) => n <= 10 ? n / 3294.6 : ((n / 255 + 0.055) / 1.055) ** 2.4;
+    return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+  };
+  const grays = Array.from({ length: 256 }, (_, i) => '#' + i.toString(16).padStart(2, '0').repeat(3));
+  for (const hex of [...ACCENTS.map((a) => a.hex), ...grays]) {
+    const ink = luminance(accentForeground(hex));
+    const bg = luminance(hex);
+    const contrast = (Math.max(ink, bg) + 0.05) / (Math.min(ink, bg) + 0.05);
+    assert.ok(contrast >= 4.5, hex + ' 对比度只有 ' + contrast.toFixed(2));
   }
+  assert.equal(accentForeground('#087571'), '#ffffff');
+  assert.equal(accentForeground('#f7b955'), '#0b1220');
   assert.equal(readableOn({ r: 255, g: 255, b: 255 }), '#0b1220', '纯白底必须深字');
   assert.equal(readableOn({ r: 0, g: 0, b: 0 }), '#ffffff', '纯黑底必须白字');
   assert.equal(accentForeground('不是颜色'), '#ffffff', '认不出的颜色也要给一个安全值');
@@ -128,7 +135,7 @@ test('appearanceVars：应用范围=仅侧栏时全局保持默认蓝，只有 -
   const vars = appearanceVars(app);
   assert.equal(vars['--accent'], DEFAULT_ACCENT, '全局强调色不许被染色（否则按钮突然变黄）');
   assert.equal(vars['--accent-side'], '#f7b955');
-  assert.equal(vars['--accent-fg'], '#ffffff', '按钮上的字色要按"全局那一个色"算');
+  assert.equal(vars['--accent-fg'], accentForeground(DEFAULT_ACCENT), '按钮上的字色要按"全局那一个色"算');
   assert.equal(appearanceVars(resolveAppearance({ accentPreset: 'amber' }))['--accent'], '#f7b955');
 });
 

@@ -39,6 +39,7 @@
   #ac6-bottom-dock .is-on { background: transparent; color: var(--console-accent); }
 }
 
+@keyframes consoleRefresh { to { rotate: 1turn; } }
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-motion]) {
     --enter-x: 0px;
@@ -49,19 +50,26 @@
   html:not([data-motion]) #layout[data-travel] > .view.active {
     animation: consolePageIn 265ms var(--console-settle);
   }
-  html:not([data-motion]) #layout:not([data-travel]) .horizon-coast {
+  html:not([data-motion]) #layout:not([data-travel]) .horizon-orbit {
     animation: consoleHorizon 650ms var(--console-settle);
   }
   html:not([data-motion]) .horizon-star { animation: consoleStar 700ms 110ms var(--console-settle) backwards; }
   @media (hover: hover) and (pointer: fine) {
-    html:not([data-motion]) .horizon-coast {
+    html:not([data-motion]) .horizon-orbit {
       transform-origin: 68% 60%;
       transition: scale 560ms var(--console-settle);
     }
-    html:not([data-motion]) .aichan-hero:hover .horizon-coast { scale: 1.016; }
-    html:not([data-motion]) .aichan-hero-actions .btn { transition: translate 190ms var(--console-settle), box-shadow 180ms ease; }
-    html:not([data-motion]) .aichan-hero-actions .btn:hover { translate: 0 -2px; }
-    html:not([data-motion]) .aichan-hero-actions .btn:active { translate: none; }
+    html:not([data-motion]) .aichan-hero:hover .horizon-orbit { scale: 1.016; }
+    html:not([data-motion]) .btn:not(:disabled, [aria-disabled='true']):hover {
+      transform: translateY(-1px);
+    }
+  }
+  html:not([data-motion]) .btn:not(:disabled, [aria-disabled='true']):active {
+    transform: scale(.975);
+    transition-duration: 85ms;
+  }
+  html:not([data-motion]) :is(#overview-refresh[aria-disabled='true'], .pc7-refresh-btn[aria-busy='true']) .ico-svg {
+    animation: consoleRefresh 850ms linear infinite;
   }
   html:not([data-motion]) #settings-form[data-section] > .settings-card {
     animation: consoleStep 235ms var(--console-settle);

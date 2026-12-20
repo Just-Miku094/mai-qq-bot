@@ -153,7 +153,7 @@
   transition: background-color var(--dur-interaction) var(--ease-in-out);
 }
 .kpi-head { display: flex; align-items: center; gap: 7px; color: var(--muted); }
-.kpi-ico { display: inline-flex; color: var(--accent); }
+.kpi-ico { display: inline-flex; color: var(--console-accent); }
 /* "机器人"那张卡的图标走冷青 —— 它是这张台面上"那个会说话的东西"的身份证，与 --voice 同口径 */
 #kpi-bot .kpi-ico { color: var(--voice); }
 .kpi-label { font-size: var(--fs-sm); }
@@ -177,9 +177,9 @@
 .panel-titles h3 { margin: 0; font-size: var(--fs-md); font-weight: 600; }
 .panel-sub { margin-top: 3px; font-size: var(--fs-xs); color: var(--muted); }
 .panel-actions { flex-shrink: 0; font-size: var(--fs-sm); }
-.panel-link { color: var(--accent); text-decoration: none; }
+.panel-link { color: var(--console-accent); text-decoration: none; }
 /* 行内文字按钮：用在提示句子里（"统一在…里配置 去设置"），不带边框与内边距 */
-.link-btn { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); cursor: pointer; }
+.link-btn { background: none; border: 0; padding: 0; font: inherit; color: var(--console-accent); cursor: pointer; }
 .link-btn:hover { text-decoration: underline; }
 .panel-link:hover { text-decoration: underline; }
 .panel-body { min-width: 0; }
@@ -207,7 +207,7 @@
 .kv { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 7px 10px; margin: 0; font-size: var(--fs-sm); }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
-.kv a { color: var(--accent); text-decoration: none; }
+.kv a { color: var(--console-accent); text-decoration: none; }
 .kv a:hover { text-decoration: underline; }
 
 .feed { list-style: none; margin: 0; padding: 0; font-size: var(--fs-sm); }
@@ -232,7 +232,7 @@
 .bars-bar.on { background: var(--accent-border); border-color: var(--accent-border); }
 .bars-x { margin-top: 6px; font-family: var(--mono); font-size: var(--fs-2xs); color: var(--faint); white-space: nowrap; }
 
-.chip.bad { color: var(--red); border-color: rgba(255, 107, 107, .45); background: rgba(255, 107, 107, .08); }
+.chip.bad { color: var(--red); }
 
 /* 设置侧栏分组标题（2026-10-08）：17 个分区平铺太劝退，按组归位。
    这一层保留分组标题：它是一页之内的二级导航，项多、且不带说明行，标题是它唯一的结构。 */

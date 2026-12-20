@@ -1,25 +1,51 @@
 /* 控制台工作区。外观页的配色、背景、字号和材质仍是基础值。 */
 :root {
   --console-gap: 16px;
-  --console-line: color-mix(in srgb, var(--border) 80%, transparent);
-  --console-accent: color-mix(in srgb, var(--accent) 68%, var(--text));
+  --touch-min: max(44px, calc(44px / var(--zoom)));
+  --console-line: color-mix(in srgb, var(--border) 74%, transparent);
+  --console-accent: color-mix(in srgb, var(--accent) 34%, var(--text));
+  --console-side-ink: color-mix(in srgb, var(--accent-side) 34%, var(--text));
+  --console-rim: #ffffffcc;
   --console-haze: color-mix(in srgb, var(--accent) 7%, var(--bg));
   --console-paper: var(--bg-2);
-  --console-elevation: 0 2px 4px #12183406, 0 10px 32px -18px #10163832;
+  --console-elevation: inset 0 1px var(--console-rim), 0 2px 6px #183e4803, 0 10px 29px -21px #14454a44;
 }
 :root[data-glass]:not([data-contrast='high']) {
-  --console-paper: color-mix(in srgb, var(--bg-2) 86%, transparent);
+  --console-paper: color-mix(in srgb, var(--bg-2) 84%, transparent);
 }
 :root[data-theme='dark'] {
-  --console-elevation: 0 8px 28px -18px #0009;
+  --console-rim: #ffffff0d;
+  --console-elevation: inset 0 1px var(--console-rim), 0 10px 28px -19px #000b;
 }
-:root[data-contrast='high'] { --console-line: var(--border); }
+/* 小号文字与焦点环沿用所选色相，避免亮底浅字或暗底深字。 */
+@supports (color: oklch(from red l c h)) {
+  :root {
+    --console-accent: oklch(from var(--accent) min(l, .46) min(c, .13) h);
+    --console-side-ink: oklch(from var(--accent-side) min(l, .46) min(c, .13) h);
+  }
+  :root[data-theme='dark'] {
+    --console-accent: oklch(from var(--accent) max(l, .81) min(c, .11) h);
+    --console-side-ink: oklch(from var(--accent-side) max(l, .81) min(c, .11) h);
+  }
+}
+:root[data-contrast='high'] {
+  --console-line: var(--border);
+  --console-accent: var(--text);
+  --console-side-ink: var(--text);
+}
+:root[data-contrast='high'] :is(.btn, .ac6-peer-btn, .pc7-sf-btn, .ac6-nav-tile) {
+  border: 1px solid var(--text);
+}
+@media (forced-colors: active) {
+  .btn, .ac6-peer-btn, .ac6-dock-item { border: 1px solid ButtonText; }
+  .btn-primary, .ac6-peer-btn.is-on, .ac6-dock-item.is-on { outline: 2px solid Highlight; outline-offset: -3px; }
+}
 html[data-glass='liquid'][data-background='none']:not([data-contrast='high']) {
   background-color: var(--bg);
   background-image:
-    radial-gradient(88% 66% at 12% -4%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 85%),
-    radial-gradient(65% 70% at 110% 34%, color-mix(in srgb, #ab86eb 11%, transparent), transparent),
-    radial-gradient(55% 36% at 28% 108%, color-mix(in srgb, #85c9dd 10%, transparent), transparent);
+    radial-gradient(88% 66% at 12% -4%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 86%),
+    radial-gradient(65% 70% at 110% 34%, color-mix(in srgb, #8cb7d7 12%, transparent), transparent),
+    radial-gradient(55% 36% at 28% 108%, color-mix(in srgb, #72d9b3 11%, transparent), transparent);
 }
 html[data-glass='liquid'][data-background='none']:not([data-contrast='high']) body {
   background: transparent;
@@ -28,21 +54,9 @@ html[data-glass='liquid'][data-background='none']:not([data-contrast='high']) bo
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
-#shell .btn { border-radius: var(--r-input); }
 #shell .btn:not(.btn-small) { min-height: 36px; }
 #shell .btn-small { min-height: 32px; }
-#shell .btn:not(.btn-danger, .btn-primary, .btn-soft, .btn-warn, .active, :hover) {
-  box-shadow: none;
-}
-html[data-theme='light'][data-scheme='default'] :is(#shell, #console-login) .btn.btn-primary:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 77%, #132b65);
-  border-color: transparent;
-  color: #fff;
-}
-#shell .btn.btn-primary:not(:disabled) {
-  color: var(--accent-fg);
-  box-shadow: 0 4px 10px -4px color-mix(in srgb, var(--accent) 65%, transparent);
-}
+#shell :is(#overview-refresh[aria-disabled='true'], .pc7-refresh-btn[aria-busy='true']) { cursor: progress; opacity: .76; }
 :root :is(button, a, input, select, textarea, summary, [role='button']):focus-visible {
   outline: 2px solid var(--console-accent);
   outline-offset: 2px;
@@ -144,19 +158,30 @@ html[data-glass] #shell #settings-sidebar {
   border-radius: var(--r-sm);
 }
 #topbar .top-status > .muted:hover { color: var(--text); background: var(--hover); }
-#topbar #aichan-topbar-actions { flex-shrink: 0; gap: 8px; }
-#topbar #aichan-topbar-actions > .btn {
+#topbar #aichan-topbar-actions {
+  flex-shrink: 0;
+  gap: 2px;
+  padding: 3px;
   background: var(--console-paper);
+  box-shadow: var(--console-elevation);
   border: 1px solid var(--console-line);
-  color: var(--text);
-  min-height: 36px;
-  font-size: var(--fs-sm);
-  box-shadow: var(--shadow-card);
+  border-radius: var(--r-xl);
 }
-#topbar #aichan-topbar-actions > .btn:is(:hover, .is-on, [aria-expanded='true']) {
+#topbar #aichan-topbar-actions > .btn {
+  min-height: 34px;
+  border: 1px solid transparent;
+  border-radius: var(--r-card);
+  color: var(--text);
+  background: transparent;
+  box-shadow: none;
+  font-size: var(--fs-sm);
+}
+#topbar #aichan-topbar-actions > .btn:is(.is-on, [aria-expanded='true'], :active) {
   color: var(--console-accent);
   background: var(--accent-soft);
-  border-color: var(--accent-border);
+}
+@media (hover: hover) and (pointer: fine) {
+  #topbar #aichan-topbar-actions > .btn:hover { background: var(--hover); transform: none; }
 }
 
 @media (min-width: 901px) {
@@ -200,7 +225,12 @@ html[data-glass] #shell #settings-sidebar {
   #sidebar #side-pin-btn { grid-area: pin; justify-self: center; }
   #sidebar .runtime-control { grid-area: mode; }
   #sidebar #pause-btn { grid-area: pause; justify-content: center; }
-  #sidebar .side-pill { background: color-mix(in srgb, var(--accent-side) 13%, transparent); }
+  #sidebar .side-pill {
+    background: color-mix(in srgb, var(--accent-side) 12%, transparent);
+    border-radius: var(--r-xl);
+  }
+  #sidebar .tab.active, #sidebar .tab.active .ico, #sidebar .tab.active .tab-label i { color: var(--console-side-ink); }
+  #sidebar .side-head .brand-mark { box-shadow: none; }
   html[data-side-rail='1'] #sidebar:not([data-side-open]) .side-pill { width: 40px; }
   #shell #topbar { min-height: 48px; height: auto; padding: 2px 16px 8px; gap: 12px; }
   #shell #banner:not(.hidden) { margin: 4px 14px 12px; }
@@ -225,22 +255,43 @@ html[data-glass] #shell #settings-sidebar {
 }
 
 /* 总览，衔接实时状态与可交互的看板。 */
-#overview-page > .pane-head { flex-direction: row; flex-wrap: nowrap; margin: 0 0 14px; }
-#overview-page > .pane-head > div { display: flex; align-items: baseline; gap: 14px; }
-#overview-page .pane-head .pane-sub { margin: 0; }
-#overview-page > .pane-head > .btn { padding-inline: 14px; }
+#overview-page > .pane-head { margin: 0; }
+#overview-page > .pane-head h2, #overview-page .overview-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+#overview-page > .pane-head:has(#overview-refresh) { margin-bottom: 10px; }
+.hero-refresh {
+  display: inline-flex;
+  align-items: center;
+  margin-block: -9px;
+  flex-shrink: 0;
+}
+#shell #overview-refresh {
+  background: color-mix(in srgb, var(--bg-2) 56%, transparent);
+  border-color: transparent;
+  color: var(--console-accent);
+  border-radius: var(--r-lg);
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  padding-inline: 9px;
+}
+#shell #overview-refresh:is(:hover, :focus-visible) { background: var(--bg-2); }
 #overview-page > .panel,
 #overview-page > .grid-2,
 #overview-page .kpi-grid,
 #shell .pc7-deck { margin-bottom: var(--console-gap); }
 #overview-page .grid-2 { gap: var(--console-gap); }
 #shell .aichan-hero {
-  --shore-ink: #202e54;
-  --shore-muted: #49597e;
-  --shore-mist: #edf1ff;
-  --shore-veil: #e1eaff;
-  --shore-sky: #7c98e3;
-  --shore-peach: #ffd9d9;
+  container: hero / inline-size;
+  --hero-base: color-mix(in srgb, var(--accent) 7%, var(--bg-2));
+  --hero-glow: color-mix(in srgb, var(--accent) 22%, var(--bg-2));
+  --hero-sky: #cfe2fb;
+  --hero-light: #c6f3ea;
   position: relative;
   display: flex;
   isolation: isolate;
@@ -250,20 +301,17 @@ html[data-glass] #shell #settings-sidebar {
   padding: 26px clamp(24px, 3vw, 46px);
   border: 0;
   margin: 0 0 var(--console-gap);
-  background: var(--shore-mist);
-  box-shadow: var(--console-elevation);
-  color: var(--shore-ink);
+  background: var(--hero-base);
+  box-shadow: var(--console-elevation), inset 0 0 0 1px var(--console-line);
+  color: var(--text);
   overflow: hidden;
 }
 [data-theme='dark'] #shell .aichan-hero {
-  --shore-ink: #f5f6ff;
-  --shore-muted: #c7d4f2;
-  --shore-mist: #1c2647;
-  --shore-veil: #243560;
-  --shore-sky: #2c3371;
-  --shore-peach: #c391b1;
+  --hero-base: color-mix(in srgb, var(--accent) 8%, var(--bg-2));
+  --hero-sky: #2d4063;
+  --hero-light: #174842;
 }
-.horizon, .horizon::after, .horizon-sky, .horizon-coast {
+.horizon, .horizon-sky, .horizon-orbit {
   pointer-events: none;
   position: absolute;
   inset: 0;
@@ -271,37 +319,36 @@ html[data-glass] #shell #settings-sidebar {
 .horizon {
   z-index: -1;
   overflow: hidden;
-  background: linear-gradient(180deg, var(--shore-sky), var(--shore-peach) 63%, #7d95d9);
-}
-.horizon::after {
-  content: '';
-  background: linear-gradient(100deg, var(--shore-mist) 0%, var(--shore-veil) 27%, transparent 65%);
+  background: linear-gradient(104deg, var(--hero-base) 22%, var(--hero-glow) 76%, var(--hero-sky));
 }
 .horizon-sky {
   background:
-    radial-gradient(ellipse at 68% 52%, #ffcaca99, transparent 34%),
-    radial-gradient(ellipse at 87% -55%, #666adc, transparent 76%);
+    radial-gradient(ellipse 42% 98% at 54% 126%, var(--hero-light), transparent),
+    radial-gradient(ellipse 35% 105% at 82% 88%, var(--hero-sky), transparent),
+    radial-gradient(ellipse 24% 84% at 97% -6%, var(--hero-light), transparent);
 }
-.horizon-coast {
-  width: 77%;
+.horizon-orbit {
+  width: 72%;
   left: auto;
-  background: url('/assets/coast.svg') center / 100% 100% no-repeat;
+  background: url('/assets/orbit.svg') center / cover no-repeat;
 }
-[data-theme='dark'] .horizon-coast { filter: brightness(.84) saturate(.94); }
+[data-theme='dark'] .horizon-orbit { opacity: .43; }
 .horizon-star {
   position: absolute;
-  left: 72%;
-  top: 22%;
-  width: 12px;
-  height: 18px;
+  left: 73%;
+  top: 34%;
+  width: 14px;
+  height: 19px;
   background: #fff;
   clip-path: polygon(50% 0%, 60% 41%, 100% 50%, 60% 59%, 50% 100%, 40% 59%, 0% 50%, 40% 41%);
 }
-#shell .aichan-hero-main { gap: 9px; width: 54%; }
+/* 容器断点改变时直接排版，按钮仍有各自的悬停、按压反馈。 */
+#shell .aichan-hero, #shell .aichan-hero-main, #shell .aichan-hero-actions { transition-property: none; }
+#shell .aichan-hero-main { gap: 9px; width: 65%; }
 #shell .aichan-hero-kicker {
   font-size: var(--fs-sm);
   letter-spacing: .04em;
-  color: var(--shore-muted);
+  color: color-mix(in srgb, var(--text) 37%, var(--muted));
   gap: 9px;
 }
 .hero-signal { background: #24ac81; box-shadow: 0 0 0 4px #25ae831f; width: 8px; height: 8px; border-radius: 50%; }
@@ -309,7 +356,7 @@ html[data-glass] #shell #settings-sidebar {
 [data-connection='paused'] .hero-signal { background: #e4a041; box-shadow: 0 0 0 4px #e4a04122; }
 .hero-separator { width: 1px; height: 12px; background: currentColor; opacity: .42; }
 #shell .aichan-hero-title {
-  color: var(--shore-ink);
+  color: var(--text);
   font-size: clamp(var(--fs-2xl), 2.25vw, 2.5em);
   letter-spacing: .01em;
   font-weight: 700;
@@ -320,11 +367,12 @@ html[data-glass] #shell #settings-sidebar {
   overflow: hidden;
   padding: 0;
 }
-#shell .aichan-hero-model { color: var(--shore-muted); font-size: var(--fs-md); }
+#shell .aichan-hero-model { flex-wrap: nowrap; color: color-mix(in srgb, var(--text) 37%, var(--muted)); font-size: var(--fs-md); }
 #shell .aichan-hero-model span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 #shell .aichan-hero-actions { margin-top: 12px; gap: 9px; }
 #shell .aichan-hero-actions .btn {
-  height: 38px;
+  height: 42px;
+  border-radius: var(--r-xl);
   font-size: var(--fs-md);
   line-height: 1.2;
   padding-inline: 15px;
@@ -334,11 +382,19 @@ html[data-glass] #shell #settings-sidebar {
   align-items: center;
 }
 #shell .aichan-hero-actions .btn:not(.btn-primary) {
-  background-color: color-mix(in srgb, var(--bg-2) 80%, transparent);
+  background-color: color-mix(in srgb, var(--bg-2) 74%, transparent);
   color: var(--text);
-  border: 1px solid color-mix(in srgb, var(--bg-2) 50%, transparent);
+  border: 1px solid var(--console-rim);
 }
-#shell .aichan-hero-actions [data-hero-switch-theme] { width: 38px; padding: 0; }
+@media (hover: hover) and (pointer: fine) {
+  #shell .aichan-hero-actions .btn:not(.btn-primary):hover {
+    background-color: var(--bg-2);
+    color: var(--console-accent);
+    border-color: var(--accent-border);
+  }
+}
+#shell .aichan-hero-actions [data-hero-switch-theme] { width: 42px; padding: 0; }
+#shell .aichan-hero-actions [data-hero-switch-theme] span { display: none; }
 #shell button.aichan-hero-art {
   display: flex;
   justify-content: center;
@@ -355,7 +411,7 @@ html[data-glass] #shell #settings-sidebar {
 #shell .aichan-hero-art .aichan-hero-aura {
   inset: 0;
   filter: none;
-  background: radial-gradient(ellipse, color-mix(in srgb, var(--ac-swatch) 28%, transparent), transparent 67%);
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--ac-swatch) 14%, transparent), transparent 67%);
 }
 #shell .aichan-hero-art .aichan-hero-portrait {
   height: 96%;
@@ -364,14 +420,14 @@ html[data-glass] #shell #settings-sidebar {
   object-position: center bottom;
   animation: none;
   transform: none;
-  filter: drop-shadow(0 6px 16px #2f315449);
+  filter: drop-shadow(0 6px 16px #28425b28);
 }
 #shell .aichan-hero-art:focus-visible { outline-offset: -5px; border-radius: var(--r-xl); }
-html[data-contrast='high'] #shell .aichan-hero { --shore-mist: var(--bg-2); --shore-ink: var(--text); --shore-muted: var(--text); border: 1px solid var(--border); }
+html[data-contrast='high'] #shell .aichan-hero { --hero-base: var(--bg-2); border: 1px solid var(--border); }
 html[data-contrast='high'] .horizon { display: none; }
 
 /* 额度、运行概览与辅助入口。 */
-#shell .pc7-deck { padding: 19px 22px 15px; background: var(--console-paper); border-radius: var(--r-xl); }
+#shell .pc7-deck { container: deck / inline-size; padding: 19px 22px 15px; background: var(--console-paper); border-radius: var(--r-xl); }
 /* 宽表局部滚动，保留区块标题，不把整页的工具栏推到屏幕外。 */
 #usage-page .usage-wrap { max-width: 1320px; }
 #usage-page .usage-wrap > [data-block] { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
@@ -385,12 +441,7 @@ html[data-contrast='high'] .horizon { display: none; }
 #settings-form .model-rows-table input { min-width: 0; }
 #price-advanced .search-options { flex-wrap: wrap; }
 #price-advanced :is(#price-feed-status, .hint, code) { overflow-wrap: anywhere; }
-#overview-refresh[aria-disabled='true'] { opacity: .67; cursor: progress; }
 @media (min-width: 901px) and (max-width: 1140px) {
-  html:not([data-side-rail]) #shell .aichan-hero-main { width: 70%; }
-  html:not([data-side-rail]) #shell .aichan-hero-actions { flex-wrap: nowrap; gap: 6px; }
-  html:not([data-side-rail]) #shell .aichan-hero-actions .btn { padding-inline: 10px; }
-  html:not([data-side-rail]) #shell .aichan-hero-actions .btn:not([data-hero-switch-theme]) svg { display: none; }
   html:not([data-side-rail]) #shell button.aichan-hero-art { width: 30%; inset-inline-end: 1%; }
 }
 @media (max-width: 600px) {
@@ -411,10 +462,9 @@ html[data-contrast='high'] .horizon { display: none; }
 #shell .pc7-deck-sub { font-size: var(--fs-sm); }
 #shell .pc7-sync { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; color: var(--console-accent); }
 #shell .pc7-sync.is-warning { color: color-mix(in srgb, #e78a26 60%, var(--text)); font-weight: 600; }
-#shell .pc7-refresh-btn[aria-busy="true"] { cursor: progress; opacity: .76; }
 #shell .pc7-gauge-grid { gap: 12px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 #shell .pc7-gauge-card {
-  background: color-mix(in srgb, var(--bg-3) 61%, transparent);
+  background: color-mix(in srgb, var(--bg-3) 62%, var(--bg-2));
   padding: 14px 16px;
   border: 0;
   transform: none;
@@ -424,11 +474,7 @@ html[data-contrast='high'] .horizon { display: none; }
 #shell .pc7-gauge-name { font-size: var(--fs-md); }
 #shell .pc7-gauge-val { font-size: var(--fs-xl); font-weight: 650; }
 #shell .pc7-bar { height: 6px; }
-.pc7-bar .is-gemini { background: linear-gradient(90deg,#5b7cfa,#789dfa); }
-.pc7-bar .is-cyan { background: linear-gradient(90deg,#208ab7,#60bad3); }
-.pc7-bar .is-claude { background: linear-gradient(90deg,#dc765a,#eea387); }
-.pc7-bar .is-violet { background: linear-gradient(90deg,#8e6ee0,#b597ed); }
-#shell .pc7-gauge-foot { margin-top: 9px; line-height: 1.6; overflow-wrap: anywhere; text-wrap: pretty; }
+#shell .pc7-gauge-foot { margin-top: 10px; font-size: var(--fs-sm); line-height: 1.6; overflow-wrap: anywhere; text-wrap: pretty; }
 #shell .pc7-gauge-foot span { display: block; }
 #shell .pc7-gauge-foot span:first-child { font-weight: 500; color: color-mix(in srgb, var(--text) 70%, var(--muted)); }
 #settings-form :is(#settings-tts, #settings-asr, #settings-imagegen) { scroll-margin-top: 20px; }
@@ -479,7 +525,7 @@ html[data-contrast='high'] .horizon { display: none; }
 #shell .kpi-label { font-size: var(--fs-md); font-weight: 500; }
 #shell .kpi-value { margin-block: 12px 7px; font-family: inherit; line-height: 1.3; font-weight: 650; }
 #shell .kpi-sub { overflow-wrap: anywhere; }
-#shell .kpi-grid .kpi-ico { border-radius: var(--r-sm); }
+#shell .kpi-grid .kpi-ico { border-radius: var(--r-sm); color: var(--console-accent); }
 #shell .panel { padding: 18px 22px; }
 #shell .panel-head { gap: 10px; }
 #shell .panel-ico { margin-top: 2px; color: var(--console-accent); }
@@ -518,7 +564,7 @@ html[data-contrast='high'] .horizon { display: none; }
   #aichan-dock:focus-within:not(.is-minimized) .aichan-bubble { opacity: 1; transform: none; }
   html:not([data-ac6-zen='1']) body:has(> .aichan-dock:not(.is-minimized)) #view-overview .setup-action { margin-right: 40px; }
 }
-/* 首屏与登录共用海岸线，不从站外加载图片。 */
+/* 首屏与登录共用星轨，不从站外加载图片。 */
 html dialog#console-login {
   width: min(408px, calc(100vw - 32px));
   padding: 0;
@@ -530,25 +576,31 @@ html dialog#console-login {
 }
 #console-login::backdrop {
   background: radial-gradient(ellipse at 20% 5%, var(--console-haze), transparent 74%),
-              radial-gradient(ellipse at 95% 62%, color-mix(in srgb, #ac99f6 16%, var(--bg)), var(--bg) 64%);
+              radial-gradient(ellipse at 95% 62%, color-mix(in srgb, #91cfda 18%, var(--bg)), var(--bg) 64%);
   backdrop-filter: none;
 }
 #console-login::before {
   content: '';
   display: block;
   aspect-ratio: 970 / 260;
-  background: url('/assets/coast.svg') center / cover no-repeat,
-              linear-gradient(172deg, #5c7be0 7%, #ffd1cb 66%, #9d8fd5);
+  background: url('/assets/orbit.svg') center / cover no-repeat,
+              linear-gradient(112deg, #e3f8f3, #afe6dc 50%, #b1cff5);
 }
-html[data-theme='dark'] #console-login::before { filter: brightness(.8); }
+html[data-theme='dark'] #console-login::before { filter: brightness(.55); }
 #console-login #console-login-form { padding: 22px clamp(18px, 5vw, 28px) 26px; gap: 12px; }
 #console-login h2#console-login-title { display: flex; gap: 10px; align-items: center; font-size: var(--fs-xl); margin-bottom: 6px; }
 #console-login-title::before { content: ''; width: 30px; height: 30px; background: url('/mark.svg') center / cover; }
 #console-login-form .pw-row { display: flex; align-items: center; gap: 10px; }
 #console-login-form .pw-row .btn { flex-shrink: 0; }
 #console-login #console-login-error:empty { display: none; }
-#console-login :is(input, button.btn) { border-radius: var(--r-input); min-height: 42px; }
+#console-login :is(input, button.btn) { border-radius: var(--r-card); min-height: 44px; }
 #console-login button[type='submit'] { margin-top: 6px; font-weight: 600; }
+#console-login {
+  --accent: #087571;
+  --accent-fg: #fff;
+  --accent-ring: #08757138;
+  --console-accent: color-mix(in srgb, var(--accent) 34%, var(--text));
+}
 @media (max-height: 430px) { #console-login::before { display: none; } }
 
 #aichan-cmdk-modal .aichan-cmdk-panel {
@@ -591,7 +643,24 @@ html[data-theme='dark'] #console-login::before { filter: brightness(.8); }
 .ac6-sheet .ac6-nav-tile { border-color: transparent; background: var(--bg-3); }
 .ac6-sheet .ac6-nav-tile.is-on { color: var(--console-accent); border-color: var(--accent-border); background: var(--accent-soft); }
 .ac6-sheet .ac6-sheet-body { min-height: 0; }
-.ac6-sheet :is(.ac6-ctrl-pill, .ac6-sheet-head .btn) { min-height: 36px; }
+dialog[aria-labelledby='remote-title'] .btn { min-height: 44px; }
+dialog[aria-labelledby='remote-title'] [data-signout='/logout-all'] { color: var(--red); }
+#shell #device-exit-mobile { min-width: 44px; min-height: 44px; }
+.ac6-sheet :is(.ac6-ctrl-pill, .ac6-sheet-head .btn) { min-height: 44px; font-size: var(--fs-sm); }
+.ac6-sheet .ac6-ctrl-strip { gap: 6px; }
+.ac6-sheet .ac6-ctrl-pill { padding-inline: 11px; border-radius: var(--r-card); }
+.ac6-sheet .ac6-mode-pair { border-radius: var(--r-xl); box-shadow: none; }
+.ac6-sheet .ac6-ctrl-pill.is-on {
+  background: var(--bg-2);
+  color: var(--console-accent);
+  border-color: transparent;
+  box-shadow: 0 1px 4px #17374a19;
+}
+@media (max-width: 360px) {
+  .ac6-sheet .ac6-ctrl-strip { display: grid; grid-template-columns: 1fr 1fr; }
+  .ac6-sheet .ac6-mode-pair { grid-column: 1/-1; }
+  .ac6-sheet .ac6-mode-pair > .ac6-ctrl-pill { flex: 1; }
+}
 @media (max-width: 1140px) {
   #shell .pc7-gauge-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
   #shell .kpi-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
@@ -600,34 +669,37 @@ html[data-theme='dark'] #console-login::before { filter: brightness(.8); }
 }
 @media (max-width: 900px) {
   :root { --console-gap: 13px; }
-  #shell #topbar { padding: calc(9px + env(safe-area-inset-top, 0px)) 14px 9px; min-height: 60px; }
+  #shell #topbar { container: toolbar / inline-size; padding: calc(9px + env(safe-area-inset-top, 0px)) 14px 9px; min-height: 60px; }
   #shell #banner:not(.hidden) { margin: 0 14px 8px; font-size: var(--fs-sm); padding: 8px 10px; max-height: 22dvh; overflow-y: auto; }
   #shell .ac6-mob-title-btn { background: none; border: 0; padding-left: 0; flex: 0 1 auto; }
   #shell .ac6-mob-brand { width: 30px; height: 30px; }
   #shell .ac6-mob-title-text { font-size: var(--fs-lg); }
-  #shell #topbar #aichan-topbar-actions > .btn { min-height: 39px; border-radius: var(--r-card); }
+  #shell #topbar #aichan-topbar-actions > .btn { min-height: var(--touch-min); min-width: var(--touch-min); }
+  #shell #topbar #aichan-topbar-actions { padding: 1px; }
+  #shell .ac6-mob-title-btn { min-height: var(--touch-min); }
+  #shell .aichan-hero-actions [data-hero-switch-theme] { min-width: var(--touch-min); }
+  .aichan-pop-head [data-theme-close] { min-width: 44px; height: 44px; }
+  .aichan-pop-foot .btn { min-height: 44px; }
   #shell :is(.overview-pane, .control-pane, .usage-pane, .asset-pane, .plugins-pane, .detail-pane) { padding-top: 6px; }
-  #overview-page > .pane-head h2 { display: none; }
-  #overview-page > .pane-head { margin-bottom: 8px; }
-  #shell #overview-refresh { min-height: 34px; padding-inline: 10px; }
+  #shell #overview-refresh { min-height: var(--touch-min); padding-inline: 9px; }
+  .hero-refresh { margin-block: -10px; }
   #shell #settings-sidebar { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; padding: 10px; border-radius: var(--r-xl); width: auto; margin: 0 12px; }
   #shell #settings-sidebar > :not(.settings-search, .pc7-settings-filter) { grid-column: 1/-1; }
   #shell #settings-sidebar > .settings-search { margin: 0; min-width: 0; width: 100%; }
-  #shell #settings-sidebar .pc7-settings-filter { margin: 0; align-self: center; height: 40px; }
+  #shell #settings-sidebar .pc7-settings-filter { margin: 0; align-self: center; height: 46px; }
   #shell #settings-sidebar .pc7-sf-btn { padding: 0 7px; white-space: nowrap; }
   #shell #settings-sidebar .settings-menu { padding: 0; gap: 5px; margin: 0; }
-  #shell #settings-sidebar .settings-menu-item { border-radius: var(--r-input); min-height: 38px; padding: 7px 12px; }
+  #shell #settings-sidebar .settings-menu-item { border-radius: var(--r-input); min-height: 44px; padding: 7px 12px; }
   #shell #settings-form { padding: 12px 12px 0; scroll-padding-block: 14px 78px; }
   #shell .settings-card { padding: 15px; }
   #shell .save-bar { padding: 8px 10px; }
-  #shell #save-cfg-btn { min-height: 40px; }
+  #shell #save-cfg-btn { min-height: var(--touch-min); }
   #shell .aichan-hero { min-height: 193px; padding: 20px; }
   #shell .aichan-hero-main { width: 100%; gap: 7px; }
-  #shell .aichan-hero-art { right: 2%; }
   #shell .aichan-hero-kicker, #shell .aichan-hero-title, #shell .aichan-hero-model { padding: 0; max-width: 64%; }
   #shell .aichan-hero-model { font-size: var(--fs-sm); }
   #shell .aichan-hero-actions { position: relative; z-index: 1; margin-top: 11px; display: flex; flex-flow: row nowrap; gap: 7px; width: fit-content; }
-  #shell .aichan-hero-actions .btn { height: 40px; padding: 0 11px; width: auto; }
+  #shell .aichan-hero-actions .btn { height: var(--touch-min); padding: 0 11px; width: auto; }
   #shell button.aichan-hero-art { inset: auto 1% 0 auto; width: 30%; }
   #shell .pc7-deck { padding: 15px; }
   #shell .pc7-gauge-card { padding: 11px 12px; }
@@ -639,7 +711,8 @@ html[data-theme='dark'] #console-login::before { filter: brightness(.8); }
   .ac6-bottom-dock {
     bottom: calc(8px + env(safe-area-inset-bottom, 0px));
     border-color: var(--console-line);
-    background: color-mix(in srgb, var(--bg-2) 92%, transparent);
+    background: color-mix(in srgb, var(--bg-2) 89%, transparent);
+    box-shadow: inset 0 1px var(--console-rim), 0 6px 24px -10px #092f4d43;
     backdrop-filter: blur(10px) saturate(128%);
     -webkit-backdrop-filter: blur(10px) saturate(128%);
   }
@@ -648,44 +721,52 @@ html[data-theme='dark'] #console-login::before { filter: brightness(.8); }
 }
 @media (max-width: 620px) {
   #shell .aichan-hero { padding: 18px 15px 14px; min-height: 0; border-radius: var(--r-xl); }
-  .horizon-coast { width: 140%; right: -40%; height: 78%; }
-  .horizon::after {
-    background: linear-gradient(90deg, var(--shore-mist), transparent 93%),
-      linear-gradient(0deg, var(--shore-mist) 17%, transparent 43%);
-  }
-  #shell button.aichan-hero-art { inset: 5px 1% 55px auto; width: 35%; height: auto; }
+  .horizon-orbit { width: 120%; right: -5%; height: 79%; }
+  .horizon-star { left: 61%; top: 26%; width: 10px; height: 14px; }
+  .horizon-sky { mask-image: linear-gradient(90deg, transparent 15%, black 68%); }
+  #shell button.aichan-hero-art { inset: 5px 1% 59px auto; width: 35%; height: auto; }
   #shell .aichan-hero-art .aichan-hero-portrait { height: 100%; mask-image: linear-gradient(black 80%, transparent); }
-  #shell .aichan-hero-kicker { font-size: var(--fs-xs); gap: 7px; letter-spacing: 0; }
+  #shell .aichan-hero-kicker { font-size: var(--fs-xs); gap: 7px; letter-spacing: 0; max-width: 72%; }
+  #shell #overview-refresh {
+    position: relative;
+    isolation: isolate;
+    z-index: 1;
+    font-size: var(--fs-xs);
+    background: transparent;
+    padding-inline: 6px;
+    gap: 4px;
+    min-width: 44px;
+  }
+  #shell #overview-refresh::before {
+    position: absolute;
+    content: '';
+    inset: 8px 0;
+    border-radius: var(--r-sm);
+    z-index: -1;
+    background: color-mix(in srgb, var(--bg-2) 60%, transparent);
+  }
+  .hero-refresh { margin-block: -11px; }
   #shell .aichan-hero-title { font-size: var(--fs-2xl); }
   #shell .aichan-hero-main { gap: 6px; }
-  #shell .aichan-hero-actions {
-    width: 100%;
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr)) 40px;
-    gap: 6px;
-    margin-top: 13px;
-  }
-  #shell .aichan-hero-actions .btn { font-size: var(--fs-sm); padding: 0 2px; min-width: 0; }
-  #shell .aichan-hero-actions [data-hero-tab] svg, #shell .aichan-hero-actions [data-open-settings] svg { display: none; }
+  #shell .aichan-hero-actions { margin-top: 13px; }
   #shell .pc7-deck { padding: 14px 13px 11px; }
-  #shell .pc7-deck-head { display: grid; grid-template-columns: 1fr auto; gap: 10px 4px; margin-bottom: 10px; }
+  #shell .pc7-deck-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 4px; margin-bottom: 10px; }
   #shell .pc7-deck-title { display: contents; }
   #shell .pc7-deck-title > div { display: contents; }
   #shell .pc7-deck-title .pc7-deck-ico { display: none; }
-  #shell .pc7-deck-title h3 { grid-area: 1/1; }
-  #shell .pc7-deck-title h3 span { display: block; padding: 0; font-size: var(--fs-xs); }
+  #shell .pc7-deck-title h3 { grid-area: 1/1; overflow-wrap: anywhere; }
+  #shell .pc7-deck-title h3 span { display: inline; padding: 0 0 0 2px; font-size: var(--fs-xs); }
   #shell .pc7-deck-sub { grid-area: 2/1/3/-1; font-size: var(--fs-xs); }
   #shell .pc7-deck-actions { grid-area: 1/2; gap: 5px; flex-wrap: wrap; justify-content: end; }
-  #shell .pc7-deck-actions .btn { padding: 0 7px; }
-  #shell .pc7-gauge-grid { gap: 7px; }
+  #shell .pc7-deck-actions .btn { padding: 0 7px; min-height: var(--touch-min); }
+  #shell .pc7-gauge-grid { gap: 9px; }
   #shell .pc7-gauge-name { width: 100%; font-size: var(--fs-sm); }
-  #shell .pc7-gauge-name small { margin-left: 1px; }
+  #shell .pc7-gauge-name small { margin-left: 1px; white-space: nowrap; }
   #shell .pc7-gauge-val { font-size: var(--fs-xl); }
-  #shell .pc7-gauge-foot { font-size: var(--fs-xs); }
-  #shell .pc7-gauge-card { padding: 10px; }
+  #shell .pc7-gauge-card { padding: 12px 11px; }
   #shell .pc7-deck-bottom { align-items: stretch; gap: 5px; margin-top: 8px; }
   #shell .pc7-synergy-pills { gap: 3px; }
-  #shell .pc7-pill-btn { font-size: var(--fs-xs); padding: 6px 5px; min-height: 36px; }
+  #shell .pc7-pill-btn { font-size: var(--fs-sm); padding: 6px 5px; min-height: 44px; }
   #shell .kpi-grid .kpi { grid-column: span 3; padding: 13px 14px; }
   #shell .kpi-grid .kpi:last-child { grid-column: 1 / -1; }
   #shell .kpi-label { font-size: var(--fs-sm); }
@@ -699,9 +780,75 @@ html[data-theme='dark'] #console-login::before { filter: brightness(.8); }
 }
 @media (max-width: 365px) {
   #shell .pc7-deck-actions .btn { font-size: var(--fs-xs); padding-inline: 5px; }
+  #shell .pc7-deck-title h3 span { display: block; }
   #shell .pc7-gauge-name small { display: block; }
-  #shell .aichan-hero-actions { grid-template-columns: repeat(3, minmax(0, 1fr)) 36px; }
-  #shell .aichan-hero-kicker { max-width: 71%; gap: 5px; }
+  #shell .aichan-hero-kicker { max-width: 74%; gap: 5px; }
+  #shell .pc7-pill-btn { font-size: var(--fs-xs); gap: 4px; padding-inline: 3px; }
   #shell #settings-sidebar .pc7-sf-btn { padding-inline: 4px; }
   .ac6-sheet-body .ac6-nav-tile-ico { display: none; }
+}
+
+/* 侧栏固定和界面缩放会改变真正可用的宽度，视口断点单独判断会让最后一个按钮落单。 */
+@container toolbar (max-width: 286px) {
+  #topbar #aichan-switcher-name { display: none; }
+  #topbar #aichan-switcher-btn { padding-inline: 5px; }
+  #topbar .ac6-mob-title-btn { max-width: none; gap: 5px; padding-right: 0; }
+}
+@container hero (404px < width <= 645px) {
+  #shell .aichan-hero-main { width: 100%; }
+  #shell .aichan-hero-actions { gap: 6px; flex-wrap: nowrap; }
+  #shell .aichan-hero-kicker { max-width: 80%; }
+  #shell .aichan-hero-actions .btn:not([data-hero-switch-theme]) { padding-inline: 8px; }
+  #shell .aichan-hero-actions .btn:not([data-hero-switch-theme]) svg { display: none; }
+  #shell .aichan-hero-title, #shell .aichan-hero-model { max-width: 65%; }
+}
+@container hero (max-width: 404px) {
+  #shell .aichan-hero-main { width: 100%; }
+  #shell .aichan-hero-actions {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) var(--touch-min);
+    gap: 6px;
+  }
+  #shell .aichan-hero-actions .btn { min-width: 0; padding: 0 2px; font-size: var(--fs-sm); border-radius: var(--r-card); }
+  #shell .aichan-hero-actions .btn:not([data-hero-switch-theme]) svg { display: none; }
+  #shell .aichan-hero-kicker :is(.hero-separator, [data-hero-name]) { display: none; }
+  #shell .aichan-hero-title, #shell .aichan-hero-model { max-width: 64%; }
+  /* 给连接状态、完整时间和刷新按钮留出空间，透明图边也不会截走点击。 */
+  #shell button.aichan-hero-art {
+    inset: 5px 1% calc(var(--touch-min) + 15px) auto;
+    width: min(35%, calc(99% - 194px));
+    height: auto;
+  }
+}
+@container hero (max-width: 251px) {
+  #shell .aichan-hero-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #shell .aichan-hero-actions [data-hero-switch-theme] { width: 100%; }
+  #shell .aichan-hero-actions [data-hero-switch-theme] span { display: inline; }
+  #shell .aichan-hero-actions [data-hero-switch-theme] svg { display: none; }
+  #shell button.aichan-hero-art {
+    top: calc(var(--touch-min) + 10px);
+    bottom: calc(2 * var(--touch-min) + 22px);
+    width: 35%;
+  }
+  #shell .aichan-hero-kicker { max-width: 100%; flex-wrap: wrap; }
+  #shell #overview-refresh { padding-inline: 4px; }
+  #shell .horizon-star { display: none; }
+}
+@container deck (max-width: 266px) {
+  #shell .pc7-deck-head { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  #shell .pc7-deck-title h3 span { display: inline; }
+  #shell .pc7-deck-actions { grid-area: 3 / 1; justify-content: start; }
+  #shell .pc7-pill-btn { font-size: var(--fs-xs); padding-inline: 4px; }
+  #shell .pc7-gauge-card { padding-inline: 8px; }
+  #shell .pc7-gauge-name small { display: block; }
+}
+
+@media (max-width: 900px) and (pointer: coarse) {
+  /* 避免手机聚焦输入时意外放大页面。 */
+  #shell :is(input:not([type='checkbox'], [type='radio'], [type='range']), select, textarea),
+  #shell .archive-filter :is(input, select) {
+    font-size: max(var(--fs-touch), calc(var(--fs-touch) / var(--zoom)));
+  }
+  #aichan-cmdk-modal .aichan-cmdk-head input, #console-login input { font-size: var(--fs-touch); }
 }

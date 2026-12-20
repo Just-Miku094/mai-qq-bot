@@ -59,7 +59,7 @@ function runBoot(patch, themePref = 'dark', serverPref = '') {
 test('首屏脚本与模块对 --accent-fg 的判断逐色一致（唯一带逻辑的一处）', () => {
   const colors = [
     ...ACCENTS.map((a) => a.hex),
-    '#ffffff', '#000000', '#0b1220', '#f7b955', '#4c8dff', '#2f6fe4',
+    '#ffffff', '#000000', '#757575', '#777777', '#808080', '#0b1220', '#f7b955', '#4c8dff', '#2f6fe4',
     '#ff8800', '#00ff00', '#7f7f7f', '#010203', '#fefefe'
   ];
   for (const hex of colors) {

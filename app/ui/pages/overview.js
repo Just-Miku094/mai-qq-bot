@@ -295,14 +295,17 @@ async function loadOverview() {
   const previousDeck = box.querySelector('#pc7-overview-deck');
   const hadFocus = document.activeElement?.id === 'overview-refresh';
   const updatedAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  const updateNote = status ? '更新于 ' + updatedAt : '暂时无法读取运行状态';
   box.dataset.ready = '1';
   box.innerHTML = `
     <div class="pane-head">
-      <div>
-        <h2>总览</h2>
-        <div class="pane-sub" role="status">${status ? `更新于 ${esc(updatedAt)}` : '暂时无法读取运行状态'}</div>
-      </div>
-      <button class="btn btn-small" id="overview-refresh">${iconSvg('refresh', { size: 15 })}<span>刷新</span></button>
+      <h2>总览</h2>
+      <span class="overview-status" id="overview-updated" role="status">${esc(updateNote)}</span>
+      <button type="button" class="btn btn-small" id="overview-refresh" title="刷新总览 · ${esc(updateNote)}"
+        aria-label="刷新总览" aria-describedby="overview-updated">
+        ${iconSvg('refresh', { size: 15 })}
+        <span aria-hidden="true">${status ? esc(updatedAt) : '重新读取'}</span>
+      </button>
     </div>
 
     ${setupPanel}
@@ -395,7 +398,10 @@ async function loadOverview() {
   `;
 
   const heading = box.querySelector('.pane-head');
-  if (previousHero) heading?.after(previousHero);
+  if (previousHero) {
+    mountOverviewRefresh(heading, previousHero);
+    heading?.after(previousHero);
+  }
   if (previousDeck) (previousHero || heading)?.after(previousDeck);
   if (hadFocus) box.querySelector('#overview-refresh')?.focus({ preventScroll: true });
   applyIcons(box);
@@ -487,4 +493,11 @@ function animateKpiCounters(root) {
   }
 }
 
-export { loadOverview };
+// 脱离看板的基础总览仍可刷新。看板挂载后将同一按钮移进状态行，更新时先换掉旧按钮再还原焦点。
+function mountOverviewRefresh(heading, hero) {
+  const slot = hero.querySelector('.hero-refresh');
+  const button = heading?.querySelector('#overview-refresh');
+  if (slot && button) slot.replaceChildren(button);
+}
+
+export { loadOverview, mountOverviewRefresh };

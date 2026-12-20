@@ -59,7 +59,7 @@
 .plugin-tab.is-on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .plugin-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
 .plugin-tab-n { margin-left: 7px; font-family: var(--mono); font-size: var(--fs-2xs); color: var(--faint); }
-.plugin-tab.is-on .plugin-tab-n { color: var(--accent); }
+.plugin-tab.is-on .plugin-tab-n { color: var(--console-accent); }
 /* 「发布插件」：作者入口做成**右侧的强调按钮**（不是第四个页签）。
    第一版把它写成同款页签、只靠一条发丝线分开，用户反馈"不够显眼" —— 页签的语义是
    "切换视图"，读者会把它当成第四个筛选面。所以这里换一套形状：胶囊 + 描边 + 强调色，
@@ -69,16 +69,16 @@
   display: inline-flex; align-items: center; gap: 6px;
   padding: 5px 12px; border-radius: var(--r-pill); cursor: pointer; font: inherit;
   font-size: var(--fs-sm); font-weight: 600; white-space: nowrap;
-  color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--console-accent); background: color-mix(in srgb, var(--accent) 10%, transparent);
   border: 1px solid var(--accent-border);
   transition: background var(--dur-interaction) var(--ease-in-out), border-color var(--dur-interaction) var(--ease-in-out);
 }
 .plugin-publish-cta svg { flex: 0 0 auto; }
-.plugin-publish-cta.is-on { color: #fff; background: var(--accent); border-color: var(--accent); }
+.plugin-publish-cta.is-on { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); }
 .plugin-publish-cta:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
   .plugin-publish-cta:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); border-color: var(--accent); }
-  .plugin-publish-cta.is-on:hover { background: var(--accent); opacity: .92; }
+  .plugin-publish-cta.is-on:hover { background: var(--accent); border-color: var(--accent-fg); }
 }
 .plugin-pane-head { margin-bottom: 12px; }
 
@@ -94,7 +94,7 @@
 .plugin-filter-toggle { display: none; }
 @media (max-width: 900px) {
   .plugin-filter-toggle { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; }
-  .plugin-filter-toggle.is-on { border-color: var(--accent-border); color: var(--accent); }
+  .plugin-filter-toggle.is-on { border-color: var(--accent-border); color: var(--console-accent); }
   /* ⚠️ 选择器要带 `.plugin-layout`：基础规则 `.plugin-facets { display: flex }` 写在本块**后面**，
      同权重下后出现的赢 —— 只用 `.plugin-facets` 会被它顶回来，窄屏照样堆在卡片上方
      （2026-10-17 实测：railHidden=false、gridTop=988）。 */
@@ -115,11 +115,11 @@
   transition: background-color var(--dur-interaction) var(--ease-in-out), color var(--dur-interaction) var(--ease-in-out);
 }
 .plugin-facet:hover { background: var(--bg-3); color: var(--text); }
-.plugin-facet.is-on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.plugin-facet.is-on { background: var(--accent-soft); color: var(--console-accent); font-weight: 600; }
 .plugin-facet:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .plugin-facet-n { font-family: var(--mono); font-size: var(--fs-2xs); color: var(--faint); }
-.plugin-facet.is-on .plugin-facet-n { color: var(--accent); }
-.plugin-facet-clear { justify-content: flex-start; color: var(--accent); }
+.plugin-facet.is-on .plugin-facet-n { color: var(--console-accent); }
+.plugin-facet-clear { justify-content: flex-start; color: var(--console-accent); }
 
 /* ── 主区工具栏：搜索（左）+ 视图切换 + 排序（右）── */
 .plugin-main { min-width: 0; }
@@ -133,7 +133,7 @@
 }
 .plugin-view + .plugin-view { border-left: 1px solid var(--border); }
 .plugin-view:hover { background: var(--bg-3); color: var(--text); }
-.plugin-view.is-on { background: var(--bg-3); color: var(--accent); }
+.plugin-view.is-on { background: var(--bg-3); color: var(--console-accent); }
 .plugin-sort { max-width: 150px; }
 /* 索引的两块（原来是压在卡片上方的灰色提示行，用户反馈"在上面很难受"）：
    · 顶部只留"这份目录不可信"的告警（拉取失败、正在用缓存）—— 它必须第一眼看见；
@@ -236,7 +236,7 @@
   background: color-mix(in srgb, var(--green) 10%, transparent);
 }
 .plugin-state-text.idle {
-  color: var(--accent);
+  color: var(--console-accent);
   border-color: var(--accent-border);
   background: var(--accent-soft);
 }
@@ -284,7 +284,7 @@
 .plugin-pagination { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 5px; margin: 16px 0 2px; }
 .plugin-page { min-width: 32px; height: 32px; padding: 0 9px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--bg-2); color: var(--muted); font-size: var(--fs-sm); cursor: pointer; }
 .plugin-page:hover:not(:disabled) { color: var(--text); border-color: color-mix(in srgb, var(--accent) 32%, var(--border)); }
-.plugin-page.is-on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.plugin-page.is-on { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .plugin-page:disabled { opacity: .4; cursor: not-allowed; }
 .plugin-page-summary { margin-left: 6px; color: var(--faint); font-size: var(--fs-2xs); }
 
@@ -305,7 +305,7 @@
 }
 .plugin-crumb-back {
   display: inline-flex; align-items: center; padding: 0; background: none; border: 0;
-  font: inherit; font-size: var(--fs-sm); color: var(--accent); cursor: pointer;
+  font: inherit; font-size: var(--fs-sm); color: var(--console-accent); cursor: pointer;
 }
 .plugin-crumb-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: var(--r-sm); }
 .plugin-crumb-sep { color: var(--faint); }
@@ -421,7 +421,7 @@
 /* 段落：空行分段（段内换行由作者自己敲的 <br> 保留）。首段不留上边距 —— 它紧跟在分节标题下 */
 .pd-readme .md-p { margin: 0 0 10px; }
 .pd-readme .md-p:last-child { margin-bottom: 0; }
-.pd-readme a { color: var(--accent); text-decoration: none; }
+.pd-readme a { color: var(--console-accent); text-decoration: none; }
 @media (hover: hover) and (pointer: fine) { .pd-readme a:hover { text-decoration: underline; } }
 .pd-readme strong { font-weight: 650; }
 .pd-readme .md-pre {
@@ -443,7 +443,7 @@
 .pd-side-label { font-size: var(--fs-2xs); font-weight: 600; letter-spacing: .09em; text-transform: uppercase; color: var(--faint); margin-bottom: 8px; }
 .plugin-detail-tags { display: flex; gap: 6px; flex-wrap: wrap; }
 .pd-side-links { display: flex; flex-direction: column; gap: 7px; font-size: var(--fs-sm); }
-.pd-side-links a { color: var(--accent); text-decoration: none; }
+.pd-side-links a { color: var(--console-accent); text-decoration: none; }
 @media (hover: hover) and (pointer: fine) { .pd-side-links a:hover { text-decoration: underline; } }
 .plugin-fp code { font-family: var(--mono); font-size: var(--fs-2xs); color: var(--faint); overflow-wrap: anywhere; line-height: 1.5; }
 .plugin-note { margin-top: 7px; font-size: var(--fs-xs); color: var(--muted); line-height: 1.6; }
@@ -474,14 +474,14 @@
 .plugin-publish-hero { display: flex; gap: 14px; align-items: flex-start; padding-bottom: 18px; margin-bottom: 20px; border-bottom: 1px solid var(--border); }
 .plugin-publish-ico {
   flex: 0 0 auto; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center;
-  border-radius: var(--r-md); color: var(--accent);
+  border-radius: var(--r-md); color: var(--console-accent);
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   border: 1px solid var(--accent-border);
 }
 .plugin-publish-hero-txt { min-width: 0; }
 .plugin-publish-hero-txt h3 { margin: 0 0 6px; font-size: var(--fs-xl); font-weight: 650; letter-spacing: .01em; }
 .plugin-publish-hero-txt p { margin: 0; font-size: var(--fs-sm); line-height: 1.8; color: var(--muted); max-width: 74ch; }
-.plugin-publish-hero-txt a, .plugin-channel a, .plugin-publish-foot a { color: var(--accent); text-decoration: none; }
+.plugin-publish-hero-txt a, .plugin-channel a, .plugin-publish-foot a { color: var(--console-accent); text-decoration: none; }
 @media (hover: hover) and (pointer: fine) {
   .plugin-publish-hero-txt a:hover, .plugin-channel a:hover, .plugin-publish-foot a:hover { text-decoration: underline; }
 }
@@ -500,14 +500,14 @@
 .plugin-publish-side-list { margin: 0; padding-left: 1.1em; font-size: var(--fs-xs); line-height: 1.7; color: var(--muted); }
 .plugin-publish-side-list li { margin: 2px 0; }
 .plugin-publish-side-list code { font-family: var(--mono); font-size: var(--fs-2xs); color: var(--text); }
-.plugin-publish-side-link { margin-top: 2px; font-size: var(--fs-xs); color: var(--accent); text-decoration: none; }
+.plugin-publish-side-link { margin-top: 2px; font-size: var(--fs-xs); color: var(--console-accent); text-decoration: none; }
 @media (hover: hover) and (pointer: fine) { .plugin-publish-side-link:hover { text-decoration: underline; } }
 .plugin-steps { list-style: none; margin: 0 0 26px; padding: 0; display: flex; flex-direction: column; gap: 18px; }
 .plugin-step { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 12px; }
 .plugin-step-n {
   width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center;
   border-radius: 50%; font-family: var(--mono); font-size: var(--fs-2xs); font-weight: 600;
-  color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--console-accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
   border: 1px solid var(--accent-border);
 }
 .plugin-step-body { min-width: 0; }
@@ -532,7 +532,7 @@
   background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-md);
 }
 .plugin-channel-head { display: flex; align-items: center; gap: 7px; }
-.plugin-channel-ico { display: inline-flex; color: var(--accent); }
+.plugin-channel-ico { display: inline-flex; color: var(--console-accent); }
 .plugin-channel-head b { font-size: var(--fs-sm); font-weight: 600; }
 .plugin-channel-badge {
   margin-left: auto; padding: 1px 7px; border-radius: var(--r-pill);
@@ -549,7 +549,7 @@
 .plugin-publish-foot code { font-family: var(--mono); font-size: var(--fs-2xs); color: var(--text); }
 /* 「手动安装」页脚的一句桥接：作者做出包之后最自然的下一步就是看怎么上架 */
 .plugin-publish-bridge { margin-top: 16px; padding-top: 12px; border-top: 1px dashed var(--border); font-size: var(--fs-sm); color: var(--muted); }
-.plugin-linkbtn { background: none; border: 0; padding: 0; font: inherit; font-size: var(--fs-sm); color: var(--accent); cursor: pointer; }
+.plugin-linkbtn { background: none; border: 0; padding: 0; font: inherit; font-size: var(--fs-sm); color: var(--console-accent); cursor: pointer; }
 @media (hover: hover) and (pointer: fine) { .plugin-linkbtn:hover { text-decoration: underline; } }
 .plugin-linkbtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
 
@@ -646,7 +646,7 @@ html[data-side-rail='1'] .tab .pending-badge { top: 3px; right: 4px; min-width: 
 .ppb-open span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--fs-xs); }
 .ppb-open em { margin-left: auto; flex-shrink: 0; color: var(--muted); font-size: var(--fs-xs); font-style: normal; }
 .ppb-act { flex-shrink: 0; padding: 2px 8px; border: 1px solid var(--border); border-radius: var(--r-pill); background: var(--bg-2); color: var(--text); font-size: var(--fs-xs); cursor: pointer; }
-.ppb-act:hover { border-color: var(--accent); color: var(--accent); }
+.ppb-act:hover { border-color: var(--accent); color: var(--console-accent); }
 .ppb-act-danger { margin-left: auto; color: var(--red); }
 .ppb-status { color: var(--muted); font-size: var(--fs-xs); }
 .ppb-warn { color: var(--red); font-size: var(--fs-xs); font-style: normal; flex-shrink: 0; }

@@ -56,7 +56,7 @@
 .price-card.locked { opacity: .82; border-style: dashed; }
 .pc-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
 .pc-title { font-size: var(--fs-sm); color: var(--muted); }
-.pc-model { font-size: var(--fs-md); font-family: var(--mono); color: var(--accent); word-break: break-all; }
+.pc-model { font-size: var(--fs-md); font-family: var(--mono); color: var(--console-accent); word-break: break-all; }
 .pc-rows { display: flex; gap: 16px; flex-wrap: wrap; }
 .pc-row { display: flex; align-items: center; gap: 6px; }
 .pc-label { font-size: var(--fs-sm); color: var(--muted); width: 52px; }
@@ -128,7 +128,7 @@
 }
 .tier-btn:hover { background: var(--hover); }
 .tier-btn.on {
-  background: var(--accent); color: #fff;
+  background: var(--accent); color: var(--accent-fg);
 }
 .tier-num { font-size: var(--fs-lg); font-weight: 700; line-height: 1; }
 .tier-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
@@ -316,7 +316,7 @@ body, .btn, .tab, .model-modal, .price-card, .tier-btn, .icon-btn {
 /* "明细 ›" 提示：默认很淡，悬浮才显现，避免干扰读数 */
 .uc-more {
   font-size: var(--fs-2xs);
-  color: var(--accent);
+  color: var(--console-accent);
   opacity: .55;
   transition: opacity var(--dur-base) var(--ease-in-out);
 }
@@ -395,7 +395,7 @@ body, .btn, .tab, .model-modal, .price-card, .tier-btn, .icon-btn {
 button.uu-chip { cursor: pointer; font-family: inherit; }
 button.uu-chip:hover { border-color: var(--accent); color: var(--text); }
 .uu-chip b { margin-left: 5px; color: var(--orange, #f7b955); font-weight: 600; }
-.uu-chip i { margin-left: 6px; font-style: normal; color: var(--accent); }
+.uu-chip i { margin-left: 6px; font-style: normal; color: var(--console-accent); }
 .uu-chip.muted { color: var(--muted); }
 .uu-hint { margin-top: 7px; font-size: var(--fs-xs); color: var(--muted); }
 .uu-hint b { color: var(--text); }

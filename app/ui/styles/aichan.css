@@ -8,84 +8,21 @@
      4) AI 娘领航横幅、外观主题工坊、右下角情绪看板娘与全站 GPU 微动效（全遵守 data-motion）。
    ══════════════════════════════════════════════════════════════════════════════ */
 
-/* ── 1. 触感多层次按钮与按钮簇 ── */
-#shell .btn,
-.aichan-popover .btn,
-.aichan-cmdk-panel .btn {
-  font-weight: 550;
-  letter-spacing: 0.01em;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12), 0 1px 2px rgba(15, 23, 42, .08);
-}
-[data-theme='light'] #shell .btn,
-[data-theme='light'] .aichan-popover .btn {
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .82), 0 1px 2px rgba(15, 23, 42, .06);
-}
-#shell .btn:not(.btn-primary):not(.btn-danger):hover:not(:disabled),
-.aichan-popover .btn:not(.btn-primary):hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 8%, var(--bg-3));
-  border-color: var(--accent-border);
-}
-#shell .btn-primary,
-.aichan-popover .btn-primary {
-  background: linear-gradient(180deg, color-mix(in srgb, #ffffff 14%, var(--accent)) 0%, var(--accent) 100%);
-  border-color: color-mix(in srgb, #000000 10%, var(--accent));
-  color: var(--accent-fg);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 4px 12px -3px color-mix(in srgb, var(--accent) 44%, transparent);
-}
-#shell .btn-primary:hover:not(:disabled),
-.aichan-popover .btn-primary:hover:not(:disabled) {
-  opacity: 1;
-  filter: brightness(1.05);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .34), 0 6px 16px -3px color-mix(in srgb, var(--accent) 52%, transparent);
-}
-.btn-soft {
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-  color: var(--accent);
-}
-.btn-soft:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.btn-quiet {
-  background: transparent;
-  border-color: color-mix(in srgb, var(--border) 70%, transparent);
-  color: var(--muted);
-  box-shadow: none;
-}
-.btn-quiet:hover:not(:disabled) {
-  background: var(--hover);
-  border-color: var(--ctl-line);
-  color: var(--text);
-}
+/* ── 1. 操作组与附属图标。按钮外观统一在 controls.css。 ── */
 .btn-cluster {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
 }
-.btn:active:not(:disabled) {
-  transform: translateY(.5px) scale(.97);
-}
-#overview-refresh .ico-svg,
-#control-refresh .ico-svg,
-[id$='-refresh'] .ico-svg {
-  transition: transform 360ms var(--ease-side-spring);
-}
-@media (hover: hover) and (pointer: fine) {
-  #shell .btn:not(:disabled):hover,
-  .aichan-popover .btn:not(:disabled):hover {
-    transform: translateY(-1px);
+@media (prefers-reduced-motion: no-preference) and (hover: hover) and (pointer: fine) {
+  html:not([data-motion]) :is([id$='-refresh'], #theme-btn) .ico-svg {
+    transition: transform 290ms var(--ease-out-quart);
   }
-  #overview-refresh:hover .ico-svg,
-  #control-refresh:hover .ico-svg,
-  [id$='-refresh']:hover .ico-svg {
-    transform: rotate(180deg);
+  html:not([data-motion]) [id$='-refresh']:hover:not(:disabled, [aria-disabled='true']) .ico-svg {
+    transform: rotate(55deg);
   }
-  #theme-btn:hover .ico-svg {
-    transform: rotate(15deg) scale(1.06);
-  }
+  html:not([data-motion]) #theme-btn:hover .ico-svg { transform: rotate(15deg); }
 }
 
 /* ── 2. 侧栏星喵徽章与统一 34px 底栏控件轴 ── */
@@ -157,7 +94,7 @@
   color: var(--muted);
 }
 .aichan-star-glyph {
-  color: var(--accent);
+  color: var(--console-accent);
   font-size: var(--fs-md);
   line-height: 1;
 }
@@ -283,7 +220,7 @@
   gap: 6px;
   font-size: var(--fs-xs);
   font-weight: 600;
-  color: var(--accent);
+  color: var(--console-accent);
 }
 .aichan-star-img {
   width: 16px;
@@ -312,7 +249,7 @@
 }
 .aichan-hero-model em {
   font-style: normal;
-  color: var(--accent);
+  color: var(--console-accent);
   font-size: var(--fs-xs);
 }
 .aichan-model-avatar {
@@ -359,7 +296,7 @@
   justify-content: center;
   border-radius: calc(8px * var(--r-scale));
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--console-accent);
 }
 #kpi-bot .kpi-ico {
   background: color-mix(in srgb, var(--voice) 16%, transparent);
@@ -428,7 +365,7 @@
 }
 .aichan-pop-head strong { display: block; font-size: var(--fs-md); }
 .aichan-pop-head span { font-size: var(--fs-xs); color: var(--muted); }
-.aichan-pop-dot { color: var(--accent); font-size: var(--fs-lg); }
+.aichan-pop-dot { color: var(--console-accent); font-size: var(--fs-lg); }
 .aichan-pick-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -607,7 +544,7 @@
   border-radius: var(--r-pill);
   border: 1px solid var(--accent-border);
   background: var(--glass-modal-fill, var(--bg-2));
-  color: var(--accent);
+  color: var(--console-accent);
   font-size: var(--fs-xs);
   font-weight: 600;
   box-shadow: var(--shadow-sm);
@@ -637,7 +574,7 @@
   opacity: 1;
 }
 .aichan-dock-close:hover {
-  color: var(--accent);
+  color: var(--console-accent);
   border-color: var(--accent);
 }
 .aichan-dock.is-minimized .aichan-bubble,
@@ -760,7 +697,7 @@
   font-size: var(--fs-xs);
   font-weight: 600;
   background: var(--bg-3);
-  color: var(--accent);
+  color: var(--console-accent);
 }
 .aichan-cmdk-copy { display: flex; flex-direction: column; min-width: 0; }
 .aichan-cmdk-copy strong { font-size: var(--fs-sm); font-weight: 600; }

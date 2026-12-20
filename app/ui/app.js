@@ -402,7 +402,7 @@ function renderControlHub(data = {}) {
       ${CORE_SERVICE_LINKS.map((service) => {
         const tile = serviceTileState(service.id, statuses.get(service.id));
         return `<a class="control-service" data-hub-service="${esc(service.id)}" href="${esc(serviceUrl(service.port))}" target="_blank" rel="noreferrer">
-          <span class="control-service-mark">${esc(service.mark)}</span>
+          <span class="control-service-mark">${iconSvg(service.icon, { size: 20 })}</span>
           <span class="control-service-copy"><strong>${esc(service.name)}</strong><small>${esc(service.detail)} · :${service.port}</small></span>
           <span class="control-service-state ${tile.cls}">${tile.text}</span>
         </a>`;

@@ -44,7 +44,7 @@
   gap: 6px;
   font-size: var(--fs-sm);
   font-weight: 600;
-  color: var(--accent);
+  color: var(--console-accent);
   letter-spacing: 0.04em;
   margin-bottom: 4px;
 }
@@ -633,7 +633,7 @@
   padding: 6px 10px;
   border-radius: var(--r-card);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
+  color: var(--console-accent);
 }
 
 .st6-score-badge b {

@@ -108,11 +108,11 @@ const TRIGGER_KIND_LABEL = {
 const LOADING_REVEAL_MS = 5000;
 
 const CORE_SERVICE_LINKS = [
-  { id: 'agent', name: 'QQ Agent', detail: '当前控制台', port: 3210, mark: 'AG' },
-  { id: 'dsh', name: 'DeepSeek Harness', detail: '模型与会话', port: 3080, mark: 'DS' },
-  { id: 'bridge', name: 'Bridge Console', detail: '旧架构运维', port: 3100, mark: 'BR' },
-  { id: 'snowluma', name: 'SnowLuma', detail: 'QQ 网关', port: 5099, mark: 'SL' },
-  { id: 'novnc', name: 'QQ 远程桌面', detail: '登录与客户端维护', port: 6081, mark: 'QQ' }
+  { id: 'agent', name: 'QQ Agent', detail: '当前控制台', port: 3210, icon: 'gauge' },
+  { id: 'dsh', name: 'DeepSeek Harness', detail: '模型与会话', port: 3080, icon: 'cpu' },
+  { id: 'bridge', name: 'Bridge Console', detail: '旧架构运维', port: 3100, icon: 'link' },
+  { id: 'snowluma', name: 'SnowLuma', detail: 'QQ 网关', port: 5099, icon: 'signal' },
+  { id: 'novnc', name: 'QQ 远程桌面', detail: '登录与客户端维护', port: 6081, icon: 'monitor' }
 ];
 
 // ── 更新进度：更新器把当前阶段写进状态文件（phase），排队阶段只有 status。

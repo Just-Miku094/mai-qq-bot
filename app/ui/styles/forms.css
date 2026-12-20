@@ -21,22 +21,7 @@ body {
 [data-theme='light'] body { background-image: none; }
 ::selection { background: var(--accent-border); }
 
-/* ── 按钮 ── */
-.btn {
-  border-radius: var(--r-input); padding: 6px 14px; border: 1px solid var(--border);
-  background: var(--bg-3); color: var(--text); font-weight: 550;
-  transition: background var(--dur-interaction) var(--ease-in-out), border-color var(--dur-interaction) var(--ease-in-out), transform var(--dur-fast) var(--ease-out-quart), box-shadow var(--dur-interaction) var(--ease-in-out);
-}
-.btn:hover { border-color: var(--accent-border); color: var(--text); background: var(--hover); }
-.btn:active { transform: translateY(1px); }
-.btn-primary {
-  background: linear-gradient(180deg, #5590ff, #3f7ef0); border-color: rgba(255, 255, 255, .14);
-  color: #fff; box-shadow: 0 2px 10px rgba(63, 126, 240, .28);
-}
-.btn-primary:hover { filter: brightness(1.06); }
-.btn-danger { background: rgba(255, 107, 107, .12); border-color: rgba(255, 107, 107, .45); color: var(--red); }
-.btn-small { padding: 4px 10px; border-radius: var(--r-input); font-size: var(--fs-sm); }
-.btn:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
+/* ── 图标按钮 ── */
 .icon-btn {
   border-radius: var(--r-input); border: 1px solid transparent; background: transparent; color: var(--muted);
   transition: background var(--dur-interaction) var(--ease-in-out), color var(--dur-interaction) var(--ease-in-out);
@@ -308,7 +293,7 @@ input[type=checkbox], input[type=radio] {
 .session-picker-btn:hover { border-color: var(--accent); }
 .session-picker-count { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-picker-count.is-empty { color: var(--muted); }
-.session-picker-cta { flex: 0 0 auto; font-size: var(--fs-sm); color: var(--accent); }
+.session-picker-cta { flex: 0 0 auto; font-size: var(--fs-sm); color: var(--console-accent); }
 .session-picker-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .session-picker-chip {
   max-width: 100%; padding: 1px 8px; border: 1px solid var(--border); border-radius: var(--r-pill);
@@ -326,7 +311,7 @@ input[type=checkbox], input[type=radio] {
   height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--r-sm);
   background: var(--bg-2); color: var(--muted); font-size: var(--fs-sm); cursor: pointer;
 }
-.session-picker-tab.is-on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.session-picker-tab.is-on { border-color: var(--accent); background: var(--accent-soft); color: var(--console-accent); }
 .session-picker-only { display: flex; align-items: center; gap: 6px; margin: 0; font-size: var(--fs-sm); }
 .session-picker-bulk { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .session-picker-bulk .btn { height: 30px; }
@@ -442,7 +427,7 @@ input[type=checkbox], input[type=radio] {
 .feed-badge--bilibili { color: #fb7299; background: color-mix(in srgb, #fb7299 14%, transparent); }
 /* 亮色下 B 站粉直接做正文只有 2 点几的对比度，换成同色相深色。 */
 [data-theme='light'] .feed-badge--bilibili { color: #b3234c; background: color-mix(in srgb, #fb7299 18%, transparent); }
-.feed-badge--plugin { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.feed-badge--plugin { color: var(--console-accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .feed-badge--rss { color: var(--orange); background: color-mix(in srgb, var(--orange) 16%, transparent); }
 .feed-badge--muted { color: var(--muted); background: color-mix(in srgb, var(--muted) 14%, transparent); }
 .feed-card-score { margin-left: auto; color: var(--faint); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
@@ -452,7 +437,7 @@ input[type=checkbox], input[type=radio] {
   color: var(--text); font-size: var(--fs-md); font-weight: 600; line-height: 1.45;
   text-decoration: none;
 }
-.feed-card-title:hover { color: var(--accent); text-decoration: underline; }
+.feed-card-title:hover { color: var(--console-accent); text-decoration: underline; }
 .feed-card-meta { color: var(--muted); font-size: var(--fs-xs); line-height: 1.5; }
 .feed-card-desc {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;

@@ -73,7 +73,7 @@
 .ico svg, .ico-svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .tab .ico { opacity: .85; transition: transform 220ms var(--ease-spring), opacity var(--dur-base) var(--ease-in-out); }
 .tab:hover .ico { opacity: 1; }
-.tab.active .ico { opacity: 1; color: var(--accent); transform: scale(1.08); }
+.tab.active .ico { opacity: 1; color: var(--console-accent); transform: scale(1.08); }
 .tab:active .ico { transform: scale(.94); }
 .tab:not(.active):hover { background: var(--hover); color: var(--text); }
 /* 选中态的底色/左缘条现在归 .side-pill（会滑动，见「一级导航」区块），这里不再重复定义 ——

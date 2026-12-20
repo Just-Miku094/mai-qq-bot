@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 260" preserveAspectRatio="xMidYMid slice" fill="none">
+  <defs>
+    <linearGradient id="rim" x1=".1" y1=".68" x2=".9" y2=".22">
+      <stop stop-color="#fff" stop-opacity="0"/>
+      <stop offset=".52" stop-color="#fff" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".12"/>
+    </linearGradient>
+    <linearGradient id="light" x1=".27" y1=".02" x2=".75" y2=".84">
+      <stop stop-color="#fff" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <path id="shine" d="M0-8C1-2 2-1 7 0 2 1 1 2 0 8-1 2-2 1-7 0-2-1-1-2 0-8" fill="#fff"/>
+  </defs>
+  <circle cx="678" cy="136" r="117" fill="url(#light)" stroke="url(#rim)" stroke-width="1.4"/>
+  <circle cx="678" cy="136" r="158" stroke="url(#rim)"/>
+  <circle cx="678" cy="136" r="207" stroke="url(#rim)" stroke-opacity=".58"/>
+  <path d="M45 216C231 319 569 117 882 73V317H40Z" fill="url(#light)" opacity=".53"/>
+  <path d="M-3 211C344 332 463 27 871 67" stroke="url(#rim)" stroke-width="1.3"/>
+  <ellipse cx="678" cy="136" rx="303" ry="69" transform="rotate(-18 678 136)" stroke="url(#rim)" stroke-width="1.4"/>
+  <circle cx="534" cy="70" r="5.6" fill="#fff" opacity=".92"/>
+  <circle cx="492" cy="164" r="3" fill="#fff"/>
+  <circle cx="791" cy="188" r="4" fill="#fff"/>
+  <circle cx="341" cy="91" r="2.3" fill="#fff"/>
+  <use href="#shine" x="405" y="123"/>
+  <use href="#shine" x="820" y="83"/>
+  <use href="#shine" transform="translate(461 50) scale(.54)"/>
+  <use href="#shine" transform="translate(545 199) scale(.74)"/>
+</svg>

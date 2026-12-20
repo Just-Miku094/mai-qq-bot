@@ -51,7 +51,7 @@ test('侧栏覆盖展开，选页后让出设置栏。连点只保留最后一�
   expect(errors).toEqual([]);
 });
 
-test('刷新总览保留原有海景和内容，慢响应不会覆盖新结果', async ({ page }) => {
+test('刷新总览保留原有星轨和内容，慢响应不会覆盖新结果', async ({ page }) => {
   await openConsole(page);
   const panel = page.locator('#overview-page');
   const hero = await panel.locator('.aichan-hero').elementHandle();

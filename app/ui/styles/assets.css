@@ -45,26 +45,22 @@
   color: var(--text);
   text-decoration: none;
 }
-.control-service:hover { border-color: var(--accent); background: var(--bg-3); }
+.control-service:hover { border-color: var(--accent-border); background: var(--console-haze); }
 .control-service-mark {
   display: grid;
   width: 36px;
   height: 36px;
   place-items: center;
-  border: 1px solid var(--border);
-  border-radius: var(--r-sm);
-  background: var(--bg-3);
-  color: var(--accent);
-  font-family: var(--mono);
-  font-size: var(--fs-xs);
-  font-weight: 700;
+  border-radius: var(--r-card);
+  background: var(--accent-soft);
+  color: var(--console-accent);
 }
 .control-service-copy { display: grid; min-width: 0; }
 .control-service-copy strong,
 .control-service-copy small { overflow-wrap: anywhere; }
 .control-service-copy strong { font-size: var(--fs-md); }
-.control-service-copy small { margin-top: 3px; color: var(--muted); font-size: var(--fs-2xs); }
-.control-service-state { font-size: var(--fs-2xs); white-space: nowrap; }
+.control-service-copy small { margin-top: 3px; color: var(--muted); font-size: var(--fs-xs); }
+.control-service-state { font-size: var(--fs-xs); white-space: nowrap; }
 .control-service-state.online { color: var(--green); }
 .control-service-state.offline { color: var(--red); }
 /* 旧架构服务没部署（不是故障）：走灰色，不再报警色 */
@@ -113,7 +109,7 @@
 .control-key-row > span { display: grid; min-width: 0; }
 .control-key-row strong { font-size: var(--fs-sm); }
 .control-key-row small { margin-top: 2px; color: var(--muted); font-size: var(--fs-2xs); }
-.control-key-row b { color: var(--accent); font-size: var(--fs-xs); font-weight: 500; }
+.control-key-row b { color: var(--console-accent); font-size: var(--fs-xs); font-weight: 500; }
 .control-password-form {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
@@ -269,7 +265,7 @@
   padding: 6px 11px;
   cursor: pointer;
 }
-.asset-kinds button.active { background: var(--active); color: var(--accent); }
+.asset-kinds button.active { background: var(--active); color: var(--console-accent); }
 .asset-search { display: flex; gap: 6px; min-width: 0; }
 .asset-search input { width: min(240px, 32vw); }
 .sticker-batch-list { display: grid; gap: 12px; max-height: 58vh; overflow: auto; margin-top: 12px; }

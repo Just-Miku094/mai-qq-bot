@@ -10,6 +10,7 @@ import { bindSheetDrag, dismissSurface, presentSurface } from './core/surfaces.j
 import { iconSvg } from './core/icons.js';
 import { $, esc } from './core/dom.js';
 import { state } from './core/state.js';
+import { mountOverviewRefresh } from './pages/overview.js';
 
 const STORAGE_KEY = 'qqa-aichan';
 const STORAGE_DOCK = 'qqa-aichan-dock';
@@ -22,7 +23,7 @@ const AICHAN_ROSTER = [
     role: '四角星猫耳 · 哈基米领航',
     badge: '主看板娘',
     avatar: '/assets/ai-chan/gemini-smile.png',
-    swatch: '#6366f1',
+    swatch: '#087571',
     moods: {
       smile: '/assets/ai-chan/gemini-smile.png',
       wink: '/assets/ai-chan/gemini-wink.png',
@@ -30,8 +31,8 @@ const AICHAN_ROSTER = [
       pout: '/assets/ai-chan/gemini-pout.png',
       sad: '/assets/ai-chan/gemini-sad.png'
     },
-    lightPatch: { accentPreset: 'indigo', accent: '#6366f1', scheme: 'default', glass: 'liquid' },
-    darkPatch: { accentPreset: 'indigo', accent: '#6366f1', scheme: 'rose', glass: 'liquid' },
+    lightPatch: { accentPreset: 'lagoon', accent: '', scheme: 'default', glass: 'liquid' },
+    darkPatch: { accentPreset: 'lagoon', accent: '', scheme: 'default', glass: 'liquid' },
     quotes: [
       '星芒校准完毕，02 正在线上乖乖值勤哦 ✦',
       '按 Ctrl+K 可以随时召唤我快速跳到任意页面',
@@ -273,7 +274,7 @@ function syncTopbarControls() {
         <span class="aichan-cmdk-label">快速跳转</span>
         <kbd>Ctrl K</kbd>
       </button>
-      <button type="button" class="btn btn-small aichan-switcher-btn" id="aichan-switcher-btn" aria-haspopup="dialog" aria-expanded="false" title="切换 AI 娘主题与看板娘">
+      <button type="button" class="btn btn-small aichan-switcher-btn" id="aichan-switcher-btn" aria-label="切换 AI 娘主题与看板娘" aria-haspopup="dialog" aria-expanded="false" title="切换 AI 娘主题与看板娘">
         <img class="aichan-chip-avatar" id="aichan-switcher-img" src="" alt="" />
         <span id="aichan-switcher-name"></span>
       </button>`;
@@ -500,12 +501,12 @@ function syncOverviewHero() {
     });
   }
 
-  // 状态与表情会独立刷新，保留按钮、焦点和已经完成入场的海景。
+  // 状态与表情会独立刷新，保留按钮、焦点和已入场的背景。
   hero.dataset.connection = mode;
   if (!hero.firstElementChild) hero.innerHTML = `
     <div class="horizon" aria-hidden="true">
       <span class="horizon-sky"></span>
-      <span class="horizon-coast"></span>
+      <span class="horizon-orbit"></span>
       <span class="horizon-star"></span>
     </div>
     <div class="aichan-hero-main">
@@ -514,6 +515,7 @@ function syncOverviewHero() {
         <span data-hero-connection></span>
         <span class="hero-separator" aria-hidden="true"></span>
         <span data-hero-name></span>
+        <span class="hero-refresh"></span>
       </div>
       <h3 class="aichan-hero-title"></h3>
       <div class="aichan-hero-model">
@@ -523,13 +525,14 @@ function syncOverviewHero() {
         <button type="button" class="btn btn-primary" data-hero-tab="sessions">${iconSvg('chat', { size: 16 })}查看会话</button>
         <button type="button" class="btn" data-hero-tab="people-memory">${iconSvg('users', { size: 16 })}人物记忆</button>
         <button type="button" class="btn" data-open-settings="persona">${iconSvg('sliders', { size: 16 })}调整人设</button>
-        <button type="button" class="btn" data-hero-switch-theme="1" title="切换主题" aria-label="切换主题">${iconSvg('palette', { size: 17 })}</button>
+        <button type="button" class="btn" data-hero-switch-theme="1" title="切换主题" aria-label="切换主题">${iconSvg('palette', { size: 17 })}<span>切换主题</span></button>
       </div>
     </div>
     <button type="button" class="aichan-hero-art" data-hero-poke="1">
       <span class="aichan-hero-aura"></span>
       <img class="aichan-hero-portrait" alt="" />
     </button>`;
+  mountOverviewRefresh(head, hero);
   const label = (selector, text, title = false) => {
     const node = hero.querySelector(selector);
     if (node.textContent !== text) node.textContent = text;

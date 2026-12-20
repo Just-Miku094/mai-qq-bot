@@ -115,10 +115,15 @@
   border-radius: var(--r-pill);
   transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.pc7-bar-fill.is-gemini, [data-tank="gemini"] { background: linear-gradient(90deg, #38bdf8, #6366f1); }
-.pc7-bar-fill.is-cyan, [data-tank="gemini-week"] { background: linear-gradient(90deg, #06b6d4, #38bdf8); }
-.pc7-bar-fill.is-claude, [data-tank="claude"] { background: linear-gradient(90deg, #c084fc, #ec4899); }
-.pc7-bar-fill.is-violet, [data-tank="claude-week"] { background: linear-gradient(90deg, #a855f7, #6366f1); }
+/* 同一厂商的两种周期用同色，周期由标题说明，阈值标记另用暖色。 */
+.pc7-bar-fill:is(.is-gemini, .is-cyan),
+[data-tank='gemini'], [data-tank='gemini-week'] {
+  background: linear-gradient(90deg, #12877f, #48b7a6);
+}
+.pc7-bar-fill:is(.is-claude, .is-violet),
+[data-tank='claude'], [data-tank='claude-week'] {
+  background: linear-gradient(90deg, #5778af, #80a7d7);
+}
 .pc7-bar-shield {
   position: absolute;
   top: 0;
@@ -230,6 +235,7 @@
   background: color-mix(in srgb, var(--hover) 80%, transparent);
 }
 .pc7-hub-btn {
+  min-height: 34px;
   padding: 5px 12px;
   border-radius: var(--r-sm);
   border: 1px solid transparent;
@@ -240,10 +246,11 @@
   cursor: pointer;
   transition: background 0.16s ease, color 0.16s ease;
 }
-.pc7-hub-btn.is-on {
-  background: color-mix(in srgb, var(--accent, #6366f1) 16%, transparent);
-  border-color: color-mix(in srgb, var(--accent, #6366f1) 34%, transparent);
-  color: var(--accent, #6366f1);
+/* 当前项在内凹轨道上抬起，和设置页的分段选项使用同一层级。 */
+.pc7-hub-btn.is-on, .pc7-sf-btn.is-on {
+  background: var(--bg-2);
+  color: var(--console-accent);
+  box-shadow: 0 1px 4px #17374a19;
 }
 
 #tabs > .tab.pc7-tab-folded { display: none !important; }
@@ -281,8 +288,8 @@ html[data-side-rail="1"] #sidebar:not(:hover):not(:focus-within) .pc7-nav-fold-b
   margin: 0 0 10px;
   padding: 3px;
   border-radius: var(--r-md);
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--hover) 85%, transparent);
+  border: 1px solid transparent;
+  background: var(--bg-3);
 }
 .pc7-sf-btn {
   padding: 5px 6px;
@@ -293,11 +300,6 @@ html[data-side-rail="1"] #sidebar:not(:hover):not(:focus-within) .pc7-nav-fold-b
   font-size: var(--fs-xs);
   font-weight: 600;
   cursor: pointer;
-}
-.pc7-sf-btn.is-on {
-  background: var(--bg, #fff);
-  color: var(--accent, #6366f1);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
 }
 .pc7-adv-hidden { display: none !important; }
 
@@ -366,12 +368,15 @@ html[data-motion="off"] .pc7-pill-btn {
 :root .maibot-column { min-width: min(100%, 300px); flex: 1; }
 :root .pc7-bar-reserve { left: 22%; }
 :root .quota-fill { height: 100%; border-radius: var(--r-pill); }
-:root .quota-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 210px), 1fr)); gap: 8px; margin-bottom: 8px; }
+:root .quota-grid { display: grid; grid-template-columns: repeat(2,minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
 :root .quota-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
-:root .quota-label { display: flex; justify-content: space-between; font-size: var(--fs-sm); margin-bottom: 5px; }
+:root .quota-label { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 3px 8px; font-size: var(--fs-sm); margin-bottom: 6px; }
 :root .quota-name { font-size: var(--fs-md); }
 :root .quota-note { line-height: 1.6; }
-:root .quota-overview { margin-top: 10px; padding: 11px 12px; border: 1px solid var(--border); border-radius: var(--r-card); background: var(--hover); }
+:root .quota-overview { margin-block: 12px; padding: 14px; border: 1px solid var(--console-line); border-radius: var(--r-xl); background: var(--console-paper); container-type: inline-size; }
 :root .quota-reserve { position: absolute; left: 22%; top: 0; bottom: 0; width: 2px; background: rgba(245,158,11,0.85); }
-:root .quota-tank { flex: 1; min-width: min(100%, 190px); padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-md); }
+:root .quota-tank { min-width: 0; padding: 12px; background: var(--bg-3); border-radius: var(--r-card); }
+@container (max-width: 462px) {
+  :root .quota-grid { grid-template-columns: minmax(0, 1fr); }
+}
 :root .quota-track { position: relative; height: 6px; border-radius: var(--r-pill); background: rgba(148,163,184,0.22); overflow: hidden; }

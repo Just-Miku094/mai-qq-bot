@@ -96,7 +96,7 @@
   .mh-search select { flex: 1 1 130px; }
   .mh-stats > div { padding: 7px; }
 }
-.mh-selected { color: var(--accent); font-size: var(--fs-sm); }
+.mh-selected { color: var(--console-accent); font-size: var(--fs-sm); }
 
 .mh-track {
   list-style: none;
@@ -117,4 +117,4 @@
 }
 .mh-milestone .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .mh-milestone blockquote { margin: 6px 0; padding: 8px 12px; background: var(--hover); border-radius: var(--r-md); }
-.mh-change { color: var(--accent); font-size: var(--fs-sm); margin-top: 6px; }
+.mh-change { color: var(--console-accent); font-size: var(--fs-sm); margin-top: 6px; }

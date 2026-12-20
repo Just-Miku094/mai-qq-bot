@@ -132,13 +132,11 @@ html[data-glass='liquid'] .panel,
 html[data-glass='liquid'] .opt-card,
 html[data-glass='liquid'] .list-pane,
 html[data-glass='liquid'] .settings-sidebar { border-radius: var(--r-sheet); }
-/* 参考实现的按钮是胶囊：液态玻璃档把按钮/图标按钮统一成 pill（输入框仍是圆角矩形 ——
-   Coolapk 的输入框也不是胶囊，两者混用才像"控件"而不是"一堆药丸"）。 */
-html[data-glass='liquid'] .btn,
+/* 文字按钮统一圆角，纯图标保留圆形触点。 */
+html[data-glass='liquid'] .btn { border-radius: var(--r-card); }
 html[data-glass='liquid'] .icon-btn { border-radius: var(--r-pill); }
 /* 按压回弹：参考实现的按钮按下会缩到 ~0.94 再弹回（spring）。只给"真有鼠标"的设备。 */
 @media (hover: hover) and (pointer: fine) {
-  .btn:active:not(:disabled),
   .icon-btn:active:not(:disabled),
   .settings-menu-item:active,
   .seg button:active:not(:disabled) { transform: scale(.96); }

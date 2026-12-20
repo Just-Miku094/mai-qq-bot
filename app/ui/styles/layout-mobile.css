@@ -162,7 +162,7 @@
   }
   .ac6-dock-item.is-on {
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--console-accent);
   }
   .ac6-dock-ico {
     display: inline-flex;
@@ -235,15 +235,15 @@
     min-height: 36px;
     padding: 6px 13px;
     border-radius: var(--r-pill);
-    border: 1px solid var(--border);
-    background: color-mix(in srgb, var(--bg-3) 58%, transparent);
+    border: 1px solid transparent;
+    background: transparent;
     font-size: var(--fs-sm);
     white-space: nowrap;
   }
   #view-settings .settings-menu-item.active {
-    border-color: var(--accent);
+    border-color: transparent;
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--console-accent);
   }
   #view-settings .settings-pane {
     flex: 1 1 auto;
@@ -353,29 +353,31 @@
   .ac6-peer-switch {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border);
-    background: color-mix(in srgb, var(--bg-2) 72%, transparent);
+    gap: 4px;
+    padding: 4px;
+    margin: 10px 12px;
+    border-radius: var(--r-xl);
+    background: var(--bg-3);
   }
   .ac6-peer-btn {
-    min-height: 36px;
+    min-height: 44px;
     border-radius: var(--r-card);
-    border: 1px solid var(--border);
-    background: color-mix(in srgb, var(--bg-3) 60%, transparent);
+    border: 1px solid transparent;
+    background: transparent;
     color: var(--muted);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-md);
     font-weight: 600;
     font-family: inherit;
     cursor: pointer;
+    touch-action: manipulation;
     transition: background-color var(--dur-interaction) var(--ease-in-out),
-                border-color var(--dur-interaction) var(--ease-in-out),
-                color var(--dur-interaction) var(--ease-in-out);
+                color var(--dur-interaction) var(--ease-in-out),
+                box-shadow var(--dur-interaction) var(--ease-in-out);
   }
   .ac6-peer-btn.is-on {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--accent);
+    background: var(--bg-2);
+    box-shadow: 0 1px 5px #1638441f;
+    color: var(--console-accent);
   }
 
   /* 列表项增大触控面积与留白 */
@@ -567,15 +569,6 @@
   }
 }
 
-/* 触屏窄屏下输入框 16px 保底，杜绝 iOS Safari 点击聚焦自动放大视口 */
-@media (pointer: coarse) and (max-width: 760px) {
-  input:not([type='checkbox']):not([type='radio']):not([type='range']),
-  select,
-  textarea {
-    font-size: var(--fs-lg);
-  }
-}
-
 /* ── 6. 仅桌面鼠标悬停门控 ── */
 @media (hover: hover) and (pointer: fine) {
   #topbar .ac6-telemetry-link:hover {
@@ -585,7 +578,7 @@
   }
   .ac6-zen-btn:hover {
     border-color: var(--accent-border);
-    color: var(--accent);
+    color: var(--console-accent);
   }
   button.aichan-hero-art:hover .aichan-hero-portrait {
     transform: translateY(-3px) scale(1.03);

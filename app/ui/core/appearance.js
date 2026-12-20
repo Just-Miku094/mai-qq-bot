@@ -39,7 +39,7 @@ const DARK_INTENSITIES = [
 
 /** 表面色板：只给"底/卡/边框/文字"四组值，符合"配色方案"的直觉。每套在两种明暗下各一份。 */
 const SCHEMES = [
-  { id: 'default', label: '默认', hint: '中性蓝灰 · 最深' },
+  { id: 'default', label: '默认', hint: '浅瓷白 · 深海青' },
   { id: 'slate', label: '石板', hint: '中性冷灰 · 无彩度' },
   { id: 'rose', label: '玫瑰', hint: '紫调夜蓝' },
   { id: 'forest', label: '青林', hint: '墨绿' },
@@ -48,6 +48,8 @@ const SCHEMES = [
 
 /** 强调色预设（原来叫"主题配色"，只有五个且和明暗混在一起 —— 现在拆干净）。 */
 const ACCENTS = [
+  { id: 'lagoon', label: '湖青', hex: '#087571' },
+  { id: 'iris', label: '星紫', hex: '#6366f1' },
   { id: 'sky', label: '天蓝', hex: '#38bdf8' },
   { id: 'indigo', label: '靛蓝', hex: DEFAULT_ACCENT },
   { id: 'violet', label: '紫罗兰', hex: '#a78bfa' },
@@ -210,25 +212,21 @@ function accentShades(hex, alphaSoft = 0.12, alphaBorder = 0.36, alphaRing = 0.4
 }
 
 /**
- * 压在强调色上的文字该用黑还是白。
- * 参照实现把"深色底配白字"写死，换成琥珀/翡翠这种亮强调色就会白字贴亮底看不清 ——
- * 这里按相对亮度选：深底白字、亮底深字。
- *
- * 阈值取 0.54 而不是数学上"黑字开始更易读"的 0.179：后者会把我们默认那个靛蓝
- * （#4c8dff，亮度约 .53）也判成黑字，全站主按钮的文字颜色一夜变色，这不是这次要改的东西。
- * 0.54 的分界线落在"白字确实糊了"的浅色上：七个预设里只有琥珀（#f7b955）判黑字，
- * 其余（含默认靛蓝）保持白字，所以默认外观一个像素都不动。自定义色同样按这条走。
+ * 按相对亮度给纯色按钮选字色，含自定义色。0.18 左右黑白对比相当；
+ * 过渡区用纯黑，等深墨色也有 4.5 倍对比再切到深墨色。
+ * 首屏脚本同步这两个分界值，避免启动时闪字。
  */
-function readableOn(rgb, dark = '#0b1220', light = '#ffffff', threshold = 0.54) {
+function readableOn(rgb) {
   const lin = (c) => {
     const s = c / 255;
     // 用 Math.pow 而不是 `**` 运算符：仓库有条守卫会扫 ui/ 里所有行的 `**`
     // （文字里的 markdown 加粗漏进界面就会原样显示给用户），它不区分代码与文案 ——
     // 与其去放宽那条守卫（放宽就会漏检），不如按它的口径写。
-    return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
   };
   const lum = 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
-  return lum > threshold ? dark : light;
+  if (lum <= 0.18) return '#ffffff';
+  return lum < 0.21 ? '#000000' : '#0b1220';
 }
 
 /** 保存值 → 生效值（坏值一律回默认，绝不让一个手改坏的数字把界面搞花）。 */

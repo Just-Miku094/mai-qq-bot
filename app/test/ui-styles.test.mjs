@@ -31,3 +31,9 @@ test('控制台样式使用统一变量，未声明的运行时变量必须有�
   }
   assert.doesNotMatch(css, /var\(\s*--(?:line|surface(?:-2)?|fg|bg-1|success|warning|danger|bg-soft|border-color|hover-bg|radius-lg)\s*[,)]/);
 });
+
+test('样式引用的站内静态资源均随控制台打包', () => {
+  for (const [, path] of css.matchAll(/url\(\s*['"]?\/(?!\/)([^\s'"?#)]+)/g)) {
+    assert.ok(files.includes(path), '缺少控制台资源 ' + path);
+  }
+});
