@@ -12,7 +12,6 @@ import { state } from './core/state.js';
 import { quotaSyncInfo } from './core/pro-quota.js';
 import { bindSheetDrag, dismissSurface, presentSurface } from './core/surfaces.js';
 import { setHtmlIfChanged } from './core/dom-util.js';
-import { getPersona } from './aichan-theme.js';
 
 const AC6_ZEN_KEY = 'qqa-ac6-zen';
 
@@ -21,7 +20,7 @@ const AC6_DOCK_TABS = [
   { id: 'sessions', label: '对话', icon: 'chat', match: ['sessions', 'chats'] },
   { id: 'people-memory', label: '记忆', icon: 'users', match: ['people-memory', 'memory', 'living-memory', 'identity', 'social'] },
   { id: 'settings', label: '设置', icon: 'gear', match: ['settings', 'control'] },
-  { id: '__more__', label: '星喵舱', icon: 'sparkles', match: [] }
+  { id: '__more__', label: '更多', icon: 'sparkles', match: [] }
 ];
 
 const AC6_NAV_GROUPS = [
@@ -151,16 +150,6 @@ function ac6DotClass() {
   if (dot.classList.contains('dot-on')) return 'dot-on';
   if (dot.classList.contains('dot-off')) return 'dot-off';
   return 'dot-wait';
-}
-
-function ac6CurrentAvatar() {
-  try {
-    const p = typeof getPersona === 'function' ? getPersona() : null;
-    if (p && p.avatar) return p;
-  } catch {
-    /* 兜底使用默认星喵立绘 */
-  }
-  return { id: 'gemini', name: 'Gemini 星喵', shortName: '星喵', avatar: '/assets/ai-chan/gemini-smile.png', swatch: '#6366f1' };
 }
 
 function ac6ApplyZen(next, persist = true) {
@@ -345,22 +334,14 @@ function ac6SyncBottomDock() {
   if (!document.body) return;
   const dock = ac6EnsureBottomDock();
   const activeTab = ac6ActiveTabMeta().id;
-  const persona = ac6CurrentAvatar();
   const index = ac6ActiveSheet === 'nav' ? -1 : AC6_DOCK_TABS.findIndex(item => item.match.includes(activeTab));
   const activeIndex = index < 0 ? AC6_DOCK_TABS.length - 1 : index;
   // 轮询和焦点切换只移动滑块，保留触屏按下的按钮和读屏的焦点。
   if (!dock.childElementCount) {
-    dock.innerHTML = AC6_DOCK_TABS.map(item => {
-      const glyph = item.id === '__more__'
-        ? '<span class="ac6-dock-avatar"><img alt="" /></span>'
-        : `<span class="ac6-dock-ico">${iconSvg(item.icon, { size: 20 })}</span>`;
-      return `<button type="button" class="ac6-dock-item" data-ac6-dock="${esc(item.id)}">
-        ${glyph}<span class="ac6-dock-label">${esc(item.label)}</span></button>`;
-    }).join('');
+    dock.innerHTML = AC6_DOCK_TABS.map(item => `<button type="button" class="ac6-dock-item" data-ac6-dock="${esc(item.id)}">
+        <span class="ac6-dock-ico">${iconSvg(item.icon, { size: 20 })}</span><span class="ac6-dock-label">${esc(item.label)}</span></button>`).join('');
   }
   dock.dataset.selected = String(activeIndex);
-  const img = dock.querySelector('img');
-  if (img && img.getAttribute('src') !== persona.avatar) img.setAttribute('src', persona.avatar);
   dock.querySelectorAll('[data-ac6-dock]').forEach((button, i) => {
     button.classList.toggle('is-on', i === activeIndex);
     button.setAttribute('aria-current', i === activeIndex ? 'page' : 'false');
@@ -427,7 +408,7 @@ function ac6EnsureNavSheet() {
   sheet.id = 'ac6-nav-sheet';
   sheet.className = 'ac6-sheet hidden';
   sheet.setAttribute('role', 'dialog');
-  sheet.setAttribute('aria-label', '星喵全模块领航舱');
+  sheet.setAttribute('aria-label', '全部功能导航');
   bindSheetDrag(sheet, ac6CloseSheets);
   document.body.appendChild(sheet);
 
@@ -461,7 +442,6 @@ function ac6RenderNavSheet() {
   const sheet = ac6EnsureNavSheet();
   const metaMap = ac6ReadTabsMeta();
   const activeTab = ac6ActiveTabMeta().id;
-  const persona = ac6CurrentAvatar();
   const dotCls = ac6DotClass();
   const onebotText = $('#onebot-label')?.textContent?.trim() || '连接状态读取中';
 
@@ -507,12 +487,9 @@ function ac6RenderNavSheet() {
   ac6RenderSheetContent(sheet, `
     <div class="aichan-sheet-grabber" aria-hidden="true"><span></span></div>
     <div class="ac6-sheet-head">
-      <div class="ac6-sheet-persona">
-        <img src="${esc(persona.avatar)}" alt="${esc(persona.name)}" />
-        <div>
-          <strong>${esc(persona.name)} · 星喵领航舱</strong>
-          <small><span class="dot ${esc(dotCls)}"></span> ${esc(onebotText)}</small>
-        </div>
+      <div class="ac6-sheet-title-wrap">
+        <strong>全部功能导航</strong>
+        <small><span class="dot ${esc(dotCls)}"></span> ${esc(onebotText)}</small>
       </div>
       <button type="button" class="btn btn-small btn-quiet" data-ac6-close-sheet="1" aria-label="关闭抽屉">关闭</button>
     </div>

@@ -393,7 +393,7 @@ html[data-hide-theme-btn='1'] #aichan-daynight-btn { display: none; }
 }
 /* 容器断点改变时直接排版，按钮仍有各自的悬停、按压反馈。 */
 #shell .aichan-hero, #shell .aichan-hero-main, #shell .aichan-hero-actions { transition-property: none; }
-#shell .aichan-hero-main { gap: 9px; width: 65%; }
+#shell .aichan-hero-main { gap: 9px; width: 100%; }
 #shell .aichan-hero-kicker {
   font-size: var(--fs-sm);
   letter-spacing: .04em;
@@ -750,7 +750,7 @@ dialog[aria-labelledby='remote-title'] [data-signout='/logout-all'] { color: var
   #shell #save-cfg-btn { min-height: var(--touch-min); }
   #shell .aichan-hero { min-height: 193px; padding: 20px; }
   #shell .aichan-hero-main { width: 100%; gap: 7px; }
-  #shell .aichan-hero-kicker, #shell .aichan-hero-title, #shell .aichan-hero-model { padding: 0; max-width: 64%; }
+  #shell .aichan-hero-kicker, #shell .aichan-hero-title, #shell .aichan-hero-model { padding: 0; max-width: 100%; }
   #shell .aichan-hero-model { font-size: var(--fs-sm); }
   #shell .aichan-hero-actions { position: relative; z-index: 1; margin-top: 11px; display: flex; flex-flow: row nowrap; gap: 7px; width: fit-content; }
   #shell .aichan-hero-actions .btn { height: var(--touch-min); padding: 0 11px; width: auto; }
@@ -780,7 +780,7 @@ dialog[aria-labelledby='remote-title'] [data-signout='/logout-all'] { color: var
   .horizon-sky { mask-image: linear-gradient(90deg, transparent 15%, black 68%); }
   #shell button.aichan-hero-art { inset: 5px 1% 59px auto; width: 35%; height: auto; }
   #shell .aichan-hero-art .aichan-hero-portrait { height: 100%; mask-image: linear-gradient(black 80%, transparent); }
-  #shell .aichan-hero-kicker { font-size: var(--fs-xs); gap: 7px; letter-spacing: 0; max-width: 72%; }
+  #shell .aichan-hero-kicker { font-size: var(--fs-xs); gap: 7px; letter-spacing: 0; max-width: 100%; }
   #shell #overview-refresh {
     position: relative;
     isolation: isolate;
@@ -836,7 +836,7 @@ dialog[aria-labelledby='remote-title'] [data-signout='/logout-all'] { color: var
   #shell .pc7-deck-actions .btn { font-size: var(--fs-xs); padding-inline: 5px; }
   #shell .pc7-deck-title h3 span { display: block; }
   #shell .pc7-gauge-name small { display: block; }
-  #shell .aichan-hero-kicker { max-width: 74%; gap: 5px; }
+  #shell .aichan-hero-kicker { max-width: 100%; gap: 5px; }
   #shell .pc7-pill-btn { font-size: var(--fs-xs); gap: 4px; padding-inline: 3px; }
   #shell #settings-sidebar .pc7-sf-btn { padding-inline: 4px; }
   .ac6-sheet-body .ac6-nav-tile-ico { display: none; }
@@ -851,10 +851,10 @@ dialog[aria-labelledby='remote-title'] [data-signout='/logout-all'] { color: var
 @container hero (404px < width <= 645px) {
   #shell .aichan-hero-main { width: 100%; }
   #shell .aichan-hero-actions { gap: 6px; flex-wrap: nowrap; }
-  #shell .aichan-hero-kicker { max-width: 80%; }
+  #shell .aichan-hero-kicker { max-width: 100%; }
   #shell .aichan-hero-actions .btn:not([data-hero-switch-theme]) { padding-inline: 8px; }
   #shell .aichan-hero-actions .btn:not([data-hero-switch-theme]) svg { display: none; }
-  #shell .aichan-hero-title, #shell .aichan-hero-model { max-width: 65%; }
+  #shell .aichan-hero-title, #shell .aichan-hero-model { max-width: 100%; }
 }
 @container hero (max-width: 404px) {
   #shell .aichan-hero-main { width: 100%; }
@@ -867,7 +867,7 @@ dialog[aria-labelledby='remote-title'] [data-signout='/logout-all'] { color: var
   #shell .aichan-hero-actions .btn { min-width: 0; padding: 0 2px; font-size: var(--fs-sm); border-radius: var(--r-card); }
   #shell .aichan-hero-actions .btn:not([data-hero-switch-theme]) svg { display: none; }
   #shell .aichan-hero-kicker :is(.hero-separator, [data-hero-name]) { display: none; }
-  #shell .aichan-hero-title, #shell .aichan-hero-model { max-width: 64%; }
+  #shell .aichan-hero-title, #shell .aichan-hero-model { max-width: 100%; }
   /* 给连接状态、完整时间和刷新按钮留出空间，透明图边也不会截走点击。 */
   #shell button.aichan-hero-art {
     inset: 5px 1% calc(var(--touch-min) + 15px) auto;
@@ -935,4 +935,24 @@ html[data-motion='off'] .vt-pour-canvas { display: none; }
 @container toolbar (max-width: 340px) {
   #topbar #aichan-switcher-name { display: none; }
   #topbar #aichan-switcher-btn { padding-inline: 5px; }
+}
+
+/* ── 纯净无立绘总览横幅与纯色快捷色板 ── */
+#shell .aichan-hero {
+  display: block;
+}
+.aichan-swatch-dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--swatch-color, var(--accent));
+  box-shadow: inset 0 1.5px 2px rgba(255, 255, 255, .58), 0 2px 8px -2px rgba(15, 23, 42, .25);
+}
+.aichan-cmdk-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  flex: none;
 }

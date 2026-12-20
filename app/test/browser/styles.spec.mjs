@@ -84,18 +84,13 @@ test('窄屏下保留预算框宽度，转写模式切换同步显隐，强调�
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
-test('桌面总览的运行模式按钮不会被看板娘盖住', async ({ page }) => {
+test('桌面总览无悬浮看板娘遮挡，运行模式按钮可直接跳转', async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 860 });
   await login(page);
   await page.goto('/');
-  const figure = page.locator('#aichan-dock .aichan-figure-wrap');
+  await expect(page.locator('#aichan-dock, .aichan-hero-art, .aichan-hero-portrait, #aichan-appearance-card, img[src*="ai-chan"]')).toHaveCount(0);
   const action = page.getByRole('button', { name: '去切换', exact: true });
-  await expect(figure).toBeVisible();
   await expect(action).toBeVisible();
-  await expect.poll(async () => {
-    const [button, dock] = await Promise.all([action.boundingBox(), figure.boundingBox()]);
-    return button && dock && button.x + button.width <= dock.x;
-  }).toBe(true);
   await action.click();
   await expect(page.locator('#view-control')).toHaveClass(/active/);
 });
@@ -140,9 +135,8 @@ test('总览按钮在手机、窄桌面和放大字体下完整可点', async ({
       expect(Math.min(...metrics.heights), label).toBeGreaterThanOrEqual(44);
       const refresh = page.locator('#overview-refresh');
       await expect.poll(() => refresh.evaluate((button) => {
-        const time = button.getBoundingClientRect();
-        const art = document.querySelector('.aichan-hero-art').getBoundingClientRect();
-        return time.right <= art.left || time.bottom <= art.top;
+        const box = button.getBoundingClientRect();
+        return box.width > 0 && box.height > 0 && button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
       }), { message: label }).toBe(true);
     }
   }
@@ -207,7 +201,8 @@ test('手机可切换星喵配色、往返会话与归档，登录后总览只�
   await expect(refresh).toBeFocused();
   await expect(page.locator('.hero-refresh #overview-refresh')).toHaveCount(1);
   await page.locator('[data-hero-switch-theme]').click();
-  await page.locator('#aichan-popover [data-aichan-pick="gemini"]').click();
+  await expect(page.locator('#aichan-popover img')).toHaveCount(0);
+  await page.locator('#aichan-popover [data-aichan-pick="lagoon"]').click();
   await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue('--accent'))).toBe('#087571');
   await page.locator('[data-hero-tab="sessions"]').click();
   await expect(page.locator('#session-list [data-ac6-peer-tab="sessions"]')).toHaveAttribute('aria-selected', 'true');
@@ -247,7 +242,7 @@ test.describe('触屏控制台', () => {
   });
 });
 
-test('顶栏黑白切换按钮可即时切换明暗，星喵立绘正常加载且 320px 无横向溢出', async ({ page }) => {
+test('顶栏黑白切换按钮可即时切换明暗，页面零 AI 娘立绘且 320px 无横向溢出', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 820 });
   await login(page);
   await page.goto('/');
@@ -259,8 +254,7 @@ test('顶栏黑白切换按钮可即时切换明暗，星喵立绘正常加载�
   await dn.click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', before);
 
-  const portraitOk = await page.locator('.aichan-hero-portrait').evaluate((img) => img.complete && img.naturalWidth > 200 && img.naturalHeight > 300);
-  expect(portraitOk).toBe(true);
+  await expect(page.locator('img[src*="ai-chan"], #aichan-dock, .aichan-hero-art, .aichan-hero-portrait, #aichan-appearance-card')).toHaveCount(0);
 
   await page.setViewportSize({ width: 320, height: 740 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);

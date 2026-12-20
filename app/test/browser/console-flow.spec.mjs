@@ -55,9 +55,9 @@ test('刷新总览保留原有星轨和内容，慢响应不会覆盖新结果',
   await openConsole(page);
   const panel = page.locator('#overview-page');
   const hero = await panel.locator('.aichan-hero').elementHandle();
-  const portrait = await panel.locator('[data-hero-poke]').elementHandle();
-  await portrait.click();
-  expect(await portrait.evaluate(el => el.isConnected && document.activeElement === el)).toBe(true);
+  const themeBtn = await panel.locator('[data-hero-switch-theme]').elementHandle();
+  await themeBtn.focus();
+  expect(await themeBtn.evaluate(el => el.isConnected && document.activeElement === el)).toBe(true);
   let release;
   const wait = new Promise(resolve => { release = resolve; });
   await page.route('**/api/health', async route => {
