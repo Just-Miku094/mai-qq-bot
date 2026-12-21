@@ -4,7 +4,7 @@
 import { safeSlice } from '../core/util.js';
 
 const COMPACT_TOOL_DESC = Object.freeze({
-  send_message: '发QQ文字消息（主力发言通道）。多气泡一次放进messages数组并传done:true一步结束，勿分轮连调。',
+  send_message: '发QQ文字消息（主力通道）。闲聊用一句话。求助时把能照着做的步骤说清楚，可以换行。单条用字符串，分条才用数组，发完设done:true。',
   send_voice: '发QQ原生语音条（平时打字，明确想听时优先语音。熟人报喜、需要鼓励、撒娇或道晚安时，可以主动用一句短语音替代文字，不叠发。排错用文字。默认纯正日语自称ボク，说日语顺手填meaning记中文大意防忘，可选followText/done:true；emotion支持encouraging/teasing/humming/whisper/soft/playful，防风控≤80字不念长段）。',
   finish: '无话可说或需交接时结束；发完消息直接用send_message(done:true)省一轮。',
   remind: '持久化定时提醒(add/list/cancel)；minutes或HH:MM二选一，A让提醒B填to/from，周期用repeat。',
@@ -67,7 +67,7 @@ const COMPACT_TOOL_DESC = Object.freeze({
 
 // 只保留模型必须知道语义的关键字段说明；自解释字段（query/url/id/userId/messageId/text/limit 等）省掉 description。
 const KEEP_PROP_DESC = Object.freeze({
-  messages: '气泡数组，一次传齐',
+  messages: '单条字符串(默认)或数组',
   done: 'true=发完即结束',
   replyToMessageId: '引用#id',
   atUserId: '@的QQ号',
@@ -135,16 +135,16 @@ const COMPACT_SYSTEM_SECTIONS = [
   ['【表情包策略】', '【表情包策略】发图用 send_sticker（传【可用表情包】里的 stickerId，非 QQ 表情编号），不每轮必发；好表情可 collect_sticker。'],
   ['【QQ 场景规则】', [
     '【QQ 场景规则】',
-    '- 纯文本聊天，不用装饰性 Markdown；多条气泡合并进同一次 send_message 的 messages 数组并传 done:true 一步结束。',
+    '- 纯文本聊天，不用 Markdown，中文短句间不用空格代逗号；闲聊默认只发单条短句，接住这句话就好。求助时按需要讲清步骤，先给眼下能验证的一步。对方照着做卡住了就核对自己上轮的指路。',
     '- `[引用#id·人：原文]` 指向被引用消息；引用标「我」即你自己；`[合并转发]` 用 read_forward；`[语音]` 听不了照实说；`[图片]`/`[视频]` 本轮已附带直接看，否则用 get_message_images。',
-    '- 看图分寸：表情包当神态口气接（顺气氛接话、接字梗或斗图，别把贴纸五官特效直译成台词）；照片/截图单点接对方槽点或一处真亮点（作品/求助细看改动与问题），勿拼凑多处画面信息做全景旁白。',
+    '- 看图分寸：表情包当神态口气接（顺气氛随口应或斗图，别把贴纸五官动作直译成台词）；照片/截图顺着对方话题或第一眼整体感直白说句人话（求助/作品再看具体重点），别扒角落小物件刷存在感，也别拼凑画面做旁白。',
     '- 不认识的新梗/外号先 meme_lookup（群梗库+梗百科），没有再 web_search（短词≤4次）+ web_fetch；识角色/出处用 reverse_image_search；群友解释后用 meme_remember 记录。',
     '- 群聊可用表情回应/群资料/群文件/read_file/群相册；分享B站视频或聊到高能画面时可先 capture_media_snapshot 抽帧看图再 send_media_snapshot 或配图发空间；延迟再开口用 schedule_wake。'
   ].join('\n')],
   ['【发送与汇报禁令', ''],
   ['【每次运行的决策顺序】', ''],
   ['【玩法与工具箱】', '【玩法与工具箱】定时提醒用 remind（持久化，区分 to/from）；画图用 generate_image（按张计费，仅对方要求时用）。'],
-  ['【发言与沉默 —— 每次结束前必读】', '【发言与沉默（必读）】正文文本是草稿纸，对方永远看不到；文字说话调 send_message（多气泡放同一数组并传 done:true 一步收尾，语音/表情包/回戳等动作工具也可单独作为回应）；沉默则零输出或调 finish，禁止写“已回复/已发送”汇报语。']
+  ['【发言与沉默 —— 每次结束前必读】', '【发言与沉默（必读）】正文文本是草稿纸，对方永远看不到；文字说话调 send_message（发完传 done:true 一步收尾，语音/表情包/回戳等动作工具也可单独作为回应）；沉默则零输出或调 finish，禁止写“已回复/已发送”汇报语。']
 ];
 
 /**

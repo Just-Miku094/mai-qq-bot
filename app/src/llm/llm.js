@@ -660,6 +660,7 @@ export async function chatCompletion({
   sessionKey = '',
   maxTokens = null,
   purpose = '',
+  ambientGroup = false,
   configSnapshot = null
 }) {
   assertTimeAllowed();
@@ -770,6 +771,7 @@ export async function chatCompletion({
         tools: body.tools || null,
         thinking,
         purpose,
+        ambientGroup,
         signal: controller.signal,
         sessionKey: sessionKey || cacheKey || ''
       });

@@ -12,6 +12,7 @@ const routerStats = {
   chatHydrogen: 0,
   writeHydrogen: 0,
   qzoneCarbon: 0,
+  ambientGroupHelium: 0,
   weeklyConserveHelium: 0,
   judgeClaudeTank: 0,
   judgeNeon: 0,
@@ -24,6 +25,7 @@ export function resetCognitiveRouterStats() {
   routerStats.chatHydrogen = 0;
   routerStats.writeHydrogen = 0;
   routerStats.qzoneCarbon = 0;
+  routerStats.ambientGroupHelium = 0;
   routerStats.weeklyConserveHelium = 0;
   routerStats.judgeClaudeTank = 0;
   routerStats.judgeNeon = 0;
@@ -159,9 +161,31 @@ export function routeAcpCognitiveCall({
     };
   }
 
+  // 2.4 奶氦双猫动态分流：开启 ambientGroupHelium 时，私聊与被 @/引用/点名的直呼对话走旗舰主模型（如 Neon Low），
+  //     非直呼群聊日常插话常驻轻快 Helium (low)，兼顾硬核细节理解与日常水群松弛省额。
+  const ambientModel = String(cfg.conserveModel || 'gemini-helium').trim() || 'gemini-helium';
+  if (
+    cfg.ambientGroupHelium === true
+    && primaryModel.startsWith('gemini-')
+    && primaryModel !== ambientModel
+    && normPurpose === 'chat'
+    && ambientGroup === true
+  ) {
+    if (record) {
+      routerStats.ambientGroupHelium += 1;
+      routerStats.lastRoute = { tier: 'ambient-group-helium', purpose: normPurpose, model: ambientModel, at: Date.now() };
+    }
+    return {
+      api: cloneApiWithModel(api, ambientModel, { freshSession: false }),
+      model: ambientModel,
+      effortOverride: 'low',
+      tier: 'ambient-group-helium'
+    };
+  }
+
   // 2.5 周池水位自适应软换挡：Gemini 周池进入低水位（< 25% 或超速且 < 40%）时，
   //     将空间互动与非直呼群聊环境插话自动平顺下切至轻快 Helium (low)，保住私聊与被 @ 主对话的旗舰体验。
-  const conserveModel = String(cfg.conserveModel || 'gemini-4-helium').trim() || 'gemini-4-helium';
+  const conserveModel = String(cfg.conserveModel || 'gemini-helium').trim() || 'gemini-helium';
   const weeklySoftFloor = Number.isFinite(Number(cfg.weeklySoftFloor)) ? Number(cfg.weeklySoftFloor) : 0.25;
   const weeklyTight = geminiWeeklyRem !== null && geminiWeeklyRem >= 0.04
     && (geminiWeeklyRem < weeklySoftFloor || (Number(geminiWeeklyObj?.paceRatio) > 1.65 && geminiWeeklyRem < 0.40));

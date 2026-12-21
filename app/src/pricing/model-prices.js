@@ -263,6 +263,7 @@ export const OFFICIAL_PRICES = {
   'gemini-4-neon': { in: 18, out: 108, cached: 1.8, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Gemini 4 旗舰推理', src: 'derived' },
   'gemini-4-hydrogen': { in: 14.4, out: 86.4, cached: 1.44, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Gemini 4 主力推理', src: 'derived' },
   'gemini-4-carbon': { in: 14.4, out: 86.4, cached: 1.44, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Gemini 4 Carbon 均衡旗舰', src: 'derived' },
+  'gemini-helium': { in: 5.4, out: 27, cached: 0.54, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Gemini Helium 轻快高刷', src: 'derived' },
   'gemini-4-helium': { in: 5.4, out: 27, cached: 0.54, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Gemini 4 Helium 轻快高刷', src: 'derived' },
   'gemini-4-argon': { in: 14.4, out: 86.4, cached: 1.44, image: { mode: 'unknown', note: '支持图片输入' }, note: 'Gemini 4 Pro 档', src: 'derived' },
   // 3.6/3.7/3.8 Flash 三档同价，属促销价，2027-01-01 起翻倍

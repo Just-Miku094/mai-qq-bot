@@ -974,7 +974,7 @@ export const DEFAULT_CONFIG = {
   maibot: {
     heartflow: {
       enabled: true,
-      driftEnabled: true,
+      driftEnabled: false,
       driftLevel: 'active',
       anchorPolicy: 'balanced',
       reactionStyle: 'natural'

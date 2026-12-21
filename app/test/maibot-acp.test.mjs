@@ -15,7 +15,7 @@ import {
 } from '../src/maibot/acp-client.js';
 import { chatCompletion } from '../src/llm/llm.js';
 
-function writeFakeAcpAgent(dir, { httpMcp = true } = {}) {
+function writeFakeAcpAgent(dir, { httpMcp = true, helium = null } = {}) {
   const scriptPath = path.join(dir, `fake-acp-${httpMcp ? 'http' : 'stdio'}.mjs`);
   const code = `
 import readline from 'node:readline';
@@ -28,6 +28,8 @@ let resumedSessions = [];
 let lastClientCaps = null;
 let lastPrompt = null;
 let selectedModel = null;
+let selectedEffort = null;
+const helium = ${JSON.stringify(helium)};
 
 async function callHttpMcp(mount, body) {
   const headers = { 'content-type': 'application/json' };
@@ -82,7 +84,9 @@ rl.on('line', async (line) => {
       id,
       result: {
         sessionId: 'sess_' + createdCount,
-        configOptions: [{ id: 'model', currentValue: 'default' }]
+        configOptions: helium
+          ? [{ id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon' }, { value: helium }] }]
+          : [{ id: 'model', currentValue: 'default' }]
       }
     }) + '\\n');
     return;
@@ -98,8 +102,12 @@ rl.on('line', async (line) => {
     return;
   }
   if (method === 'session/set_config_option') {
-    selectedModel = params.value;
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: {} }) + '\\n');
+    if (params.configId === 'model') selectedModel = params.value;
+    if (params.configId === 'thought_level') selectedEffort = params.value;
+    const result = helium && selectedModel === helium ? {
+      configOptions: [{ id: 'thought_level', currentValue: 'high', options: [{ value: 'low' }, { value: 'medium' }, { value: 'high' }] }]
+    } : {};
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
     return;
   }
   if (method === 'session/prompt') {
@@ -144,6 +152,7 @@ rl.on('line', async (line) => {
             type: 'text',
             text: JSON.stringify({
               model: selectedModel,
+              effort: selectedEffort,
               fsCap: lastClientCaps?.fs?.readTextFile,
               termCap: lastClientCaps?.terminal,
               hasImageBlock: lastPrompt.some((b) => b.type === 'image'),
@@ -284,6 +293,33 @@ test('isAllowedAcpToolPermission approves eager and lazy qq-agent-tools MCP call
   assert.equal(isAllowedAcpToolPermission({ name: 'run_command', args: { CommandLine: 'id' } }, srv), false);
   assert.equal(isAllowedAcpToolPermission({ name: 'write_file', args: { Path: '/tmp/x' } }, srv), false);
   assert.equal(isAllowedAcpToolPermission({ name: 'edit_file', args: { Path: '/tmp/x' } }, srv), false);
+});
+
+test('ACP resolves both Helium aliases and uses the effort choices returned after switching models', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-acp-helium-'));
+  try {
+    for (const [requested, helium, expected] of [
+      ['gemini-4-helium-low', 'gemini-helium', 'low'],
+      ['gemini-helium', 'gemini-4-helium', 'medium'],
+      ['gemini-helium', 'gemini-helium', 'medium']
+    ]) {
+      const fake = writeFakeAcpAgent(tmpDir, { helium });
+      const result = await acpChatCompletion({
+        api: {
+          apiFormat: 'acp',
+          model: requested,
+          acp: { command: process.execPath, args: [fake], cwd: tmpDir, freshSession: true }
+        },
+        messages: [{ role: 'user', content: 'test' }],
+        thinking: { mode: 'medium' }
+      });
+      const meta = JSON.parse(result.choices[0].message.content);
+      assert.equal(meta.model, helium);
+      assert.equal(meta.effort, expected);
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('ACP v1 works over HTTP MCP, stdio MCP shim, native images, and llm.js chatCompletion', async () => {

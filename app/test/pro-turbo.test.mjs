@@ -624,12 +624,12 @@ test('ProQuotaRadar.getRoutingHint preserves weekly-anchored Claude & Gemini rou
   // while keeping direct chat on primary Carbon.
   const rQzoneTight = routeAcpCognitiveCall({ api: carbonApi, purpose: 'qzone', hasTools: true, quota: hint });
   assert.equal(rQzoneTight.tier, 'weekly-conserve-helium');
-  assert.equal(rQzoneTight.model, 'gemini-4-helium');
+  assert.equal(rQzoneTight.model, 'gemini-helium');
   assert.equal(rQzoneTight.effortOverride, 'low');
 
   const rAmbientTight = routeAcpCognitiveCall({ api: carbonApi, purpose: 'chat', ambientGroup: true, hasTools: true, quota: hint });
   assert.equal(rAmbientTight.tier, 'weekly-conserve-helium');
-  assert.equal(rAmbientTight.model, 'gemini-4-helium');
+  assert.equal(rAmbientTight.model, 'gemini-helium');
 
   const rDirectChat = routeAcpCognitiveCall({ api: carbonApi, purpose: 'chat', hasTools: true, quota: hint });
   assert.equal(rDirectChat.model, 'gemini-4-carbon');
@@ -643,4 +643,27 @@ test('ProQuotaRadar.getRoutingHint preserves weekly-anchored Claude & Gemini rou
   const rQzoneRich = routeAcpCognitiveCall({ api: carbonApi, purpose: 'qzone', hasTools: true, quota: richWeekly });
   assert.equal(rQzoneRich.tier, 'qzone-carbon');
   assert.equal(rQzoneRich.model, 'gemini-4-carbon');
+});
+
+test('ambientGroupHelium routes ambient group chat to gemini-helium (low) while keeping private & directed chat on gemini-4-neon', () => {
+  resetCognitiveRouterStats();
+  const neonApi = {
+    apiFormat: 'acp',
+    model: 'gemini-4-neon',
+    acp: {
+      model: 'gemini-4-neon',
+      freshSession: false,
+      cognitiveRouter: { enabled: true, ambientGroupHelium: true }
+    }
+  };
+  const rDirected = routeAcpCognitiveCall({ api: neonApi, purpose: 'chat', ambientGroup: false, hasTools: true });
+  assert.equal(rDirected.model, 'gemini-4-neon');
+  assert.equal(rDirected.effortOverride, null);
+
+  const rAmbient = routeAcpCognitiveCall({ api: neonApi, purpose: 'chat', ambientGroup: true, hasTools: true });
+  assert.equal(rAmbient.tier, 'ambient-group-helium');
+  assert.equal(rAmbient.model, 'gemini-helium');
+  assert.equal(rAmbient.effortOverride, 'low');
+  assert.equal(rAmbient.api.acp.freshSession, false);
+  assert.equal(getCognitiveRouterStats().ambientGroupHelium, 1);
 });

@@ -375,26 +375,29 @@ function resolveRequestedEffort(model = '', thinking = null) {
 async function applySessionConfigOptions(conn, session, sessionId, cfg, thinking, signal) {
   if (!cfg.model || !Array.isArray(session?.configOptions)) return;
   const requestedEffort = resolveRequestedEffort(cfg.model, thinking);
-  const modelOpt = session.configOptions.find((o) => o?.id === 'model');
+  let activeOptions = session.configOptions;
+  const modelOpt = activeOptions.find((o) => o?.id === 'model');
   if (modelOpt) {
     const opts = Array.isArray(modelOpt.options) ? modelOpt.options.map((x) => String(x?.value || '')) : [];
     const baseSlug = cfg.model.replace(/-(?:low|medium|high|xhigh|max)$/i, '');
+    const altSlug = baseSlug === 'gemini-4-helium' ? 'gemini-helium' : (baseSlug === 'gemini-helium' ? 'gemini-4-helium' : '');
     const resolvedModel = !opts.length || opts.includes(cfg.model)
       ? cfg.model
-      : (opts.includes(baseSlug) ? baseSlug : '');
+      : (opts.includes(baseSlug) ? baseSlug : (altSlug && opts.includes(altSlug) ? altSlug : ''));
     const currentModel = String(modelOpt.currentValue ?? '').trim().toLowerCase();
     const wantFull = (requestedEffort ? `${baseSlug}-${requestedEffort}` : resolvedModel).toLowerCase();
     const alreadyOnModel = Boolean(currentModel && currentModel !== 'default'
       && (currentModel === resolvedModel.toLowerCase() || currentModel === wantFull));
     if (resolvedModel && !alreadyOnModel) {
-      await conn.request('session/set_config_option', {
+      const setModelRes = await conn.request('session/set_config_option', {
         sessionId,
         configId: 'model',
         value: resolvedModel
       }, Math.min(15000, cfg.timeoutMs), signal);
+      if (Array.isArray(setModelRes?.configOptions)) activeOptions = setModelRes.configOptions;
     }
   }
-  const effortOpt = session.configOptions.find(
+  const effortOpt = activeOptions.find(
     (o) => o?.id === 'thought_level' || o?.category === 'thought_level' || o?.id === 'effort' || o?.id === 'reasoning_effort'
   );
   if (requestedEffort && effortOpt) {
@@ -509,9 +512,14 @@ export async function acpChatCompletion(opts = {}) {
     ambientGroup: Boolean(opts.ambientGroup),
     quota
   });
+  const primaryModel = String(opts.api?.acp?.model || opts.api?.model || '').trim();
+  const routedSessionKey = opts.sessionKey && routed.model && primaryModel && routed.model !== primaryModel
+    ? `${opts.sessionKey}::${routed.model}`
+    : (opts.sessionKey || '');
   const baseOpts = {
     ...opts,
     api: routed.api,
+    sessionKey: routedSessionKey,
     ...(routed.effortOverride ? { thinking: { ...(opts.thinking || {}), mode: routed.effortOverride } } : {})
   };
 

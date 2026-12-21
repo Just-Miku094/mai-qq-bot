@@ -719,6 +719,14 @@ async function runAgent(agent, session, {
     agent.sessions.update(session.id);
     agent.emit('session-update', session.id);
   };
+  const directedTurn = manual || isDirectedAtBot({
+    kind,
+    triggerEntries,
+    persona,
+    selfId: cfg.onebot?.selfId || agent.onebot.selfId || '',
+    accountNickname: agent.onebot.selfNickname || ''
+  });
+  const ambientGroup = kind === 'group' && !directedTurn;
   const toolsJsonLength = JSON.stringify(openAiTools).length;
   let sharedDrains = 0;
   for (let round = 0; round < maxRounds && !finish; round++) {
@@ -768,7 +776,8 @@ async function runAgent(agent, session, {
       signal,
       cacheKey: `qq-agent:${promptPrefixHash.slice(0, 32)}`,
       sessionKey: `qq-agent:${chatKey}:${promptPrefixHash.slice(0, 16)}`,
-      purpose: 'chat'
+      purpose: 'chat',
+      ambientGroup
     });
     signal.throwIfAborted();
     session.model = response.model || session.model;

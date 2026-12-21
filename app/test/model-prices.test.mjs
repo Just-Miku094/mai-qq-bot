@@ -468,7 +468,7 @@ test('别名的时间边界写错：整条别名叫它失效，不按"没有边�
 });
 
 test('agy 1.6.1 主力模型（Carbon / Helium / Claude 5.5 连字符别名）精确命中官方价表', () => {
-  for (const id of ['gemini-4-carbon', 'gemini-4-helium']) {
+  for (const id of ['gemini-4-carbon', 'gemini-4-helium', 'gemini-helium']) {
     const p = priceOf(id);
     assert.equal(p.source, 'official', id + ' 应命中官方价表');
     assert.equal(p.confidence, 'exact', id + ' 应精确匹配');

@@ -28,7 +28,7 @@ export const REACTION_STYLE_RULES = Object.freeze({
 export const HEARTFLOW_DEFAULTS = Object.freeze({
   enabled: true,
   vitalityEnabled: true,
-  driftEnabled: true,
+  driftEnabled: false,
   driftLevel: 'active',
   anchorPolicy: 'balanced',
   reactionStyle: 'natural',
@@ -69,7 +69,7 @@ export function normalizeHeartFlowConfig(raw = {}) {
   return {
     enabled: src.enabled !== false,
     vitalityEnabled: src.vitalityEnabled !== false,
-    driftEnabled: src.driftEnabled !== false,
+    driftEnabled: typeof src.driftEnabled === 'boolean' ? src.driftEnabled : HEARTFLOW_DEFAULTS.driftEnabled,
     driftLevel: pickEnum(src.driftLevel, DRIFT_LEVEL_RULES, HEARTFLOW_DEFAULTS.driftLevel),
     anchorPolicy: pickEnum(src.anchorPolicy, ANCHOR_POLICY_RULES, HEARTFLOW_DEFAULTS.anchorPolicy),
     reactionStyle: pickEnum(src.reactionStyle, REACTION_STYLE_RULES, HEARTFLOW_DEFAULTS.reactionStyle),
@@ -437,15 +437,16 @@ export class MaiBotHeartFlow {
 
   formatForPrompt(chatKey, { now = this.now() } = {}) {
     const cfg = this.#cfg();
-    if (!cfg.enabled || !cfg.driftEnabled) return '';
+    if (!cfg.enabled) return '';
     const st = chatKey ? this.#decayedState(chatKey, now) : null;
-    const basePrompt = buildAttentionDriftPrompt(cfg, st);
-    if (!basePrompt || !cfg.vitalityEnabled) return basePrompt;
+    const basePrompt = cfg.driftEnabled ? buildAttentionDriftPrompt(cfg, st) : '';
+    if (!cfg.vitalityEnabled) return basePrompt;
     const vitalityLine = this.vitality.buildVitalityPromptLine(chatKey, {
       lastBotReplyAt: st?.lastBotReplyAt || 0,
       consecutiveReplies: st?.consecutiveReplies || 0,
       now
     });
+    if (!basePrompt) return vitalityLine || '';
     return vitalityLine ? `${basePrompt}\n${vitalityLine}` : basePrompt;
   }
 

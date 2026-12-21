@@ -156,7 +156,8 @@ test('视觉 LRU 缓存与 Round-0 首轮触发图/引用图自动内联', async
   assert.ok(Array.isArray(rich.content));
   assert.equal(rich.content.filter((p) => p.type === 'image_url').length, 2);
   assert.match(rich.content[0].text, /无需再调 get_message_images/);
-  assert.match(rich.content[0].text, /勿拼凑全图做旁白解说/);
+  assert.match(rich.content[0].text, /拼凑全图做旁白解说/);
+  assert.match(rich.content[0].text, /看图排障/);
   const stickerInline = await buildMultimodalInitialContent({
     baseText: '发个贴纸',
     triggerEntries: [{
@@ -282,4 +283,15 @@ test('Qzone 动态视觉内联与 session 审计脱敏', async () => {
   const serialized = JSON.stringify(sanitized);
   assert.doesNotMatch(serialized, /data:image\/png;base64,/);
   assert.match(serialized, /omitted from session snapshot/);
+});
+
+test('Both Helium IDs expose vision in the built-in list and at runtime', async () => {
+  const { builtinVisionResults } = await import('../src/llm/model-vision-docs.js');
+  const { modelImageVerdict } = await import('../src/llm/vision-scan.js');
+  const models = ['gemini-helium', 'gemini-4-helium'];
+  const results = builtinVisionResults([{ id: 'test-acp', models }]);
+  for (const id of models) {
+    assert.equal(results['test-acp|||' + id].verdict, 'vision');
+    assert.equal(modelImageVerdict('test-acp', id), 'vision');
+  }
 });

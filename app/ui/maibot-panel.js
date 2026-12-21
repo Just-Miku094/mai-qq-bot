@@ -14,7 +14,7 @@ import { esc } from './core/dom.js';
   const DRIFT_LEVELS = [['subtle', '轻微'], ['active', '活跃联想'], ['scattered', '明显发散'], ['wild', '强烈跳跃']];
   const ANCHOR_POLICIES = [['strict', '严格回钩'], ['balanced', '自然回钩'], ['loose', '宽松关联']];
   const REACTION_STYLES = [['reserved', '少量短反应'], ['natural', '自然短反应'], ['snappy', '干脆接梗']];
-  const ACP_MODELS = ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-4-helium', 'gemini-4-neon', 'claude-sonnet-5-5', 'claude-opus-5-5'];
+  const ACP_MODELS = ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-helium', 'gemini-4-neon', 'claude-sonnet-5-5', 'claude-opus-5-5'];
   const ACP_ARGS = ['acp', '--include-default-customizations=false', '--disable-telemetry'];
 
   let timer = null;
@@ -315,7 +315,7 @@ import { esc } from './core/dom.js';
     if (editing(row)) return;
     const set = (sel, fn) => { const el = row.querySelector(sel); if (el) fn(el); };
     set('#cfg-maibot-hf-enabled', (el) => { el.checked = cfg.enabled !== false; });
-    set('#cfg-maibot-hf-drift', (el) => { el.checked = cfg.driftEnabled !== false; });
+    set('#cfg-maibot-hf-drift', (el) => { el.checked = cfg.driftEnabled === true; });
     set('#cfg-maibot-hf-level', (el) => { el.value = cfg.driftLevel || 'active'; });
     set('#cfg-maibot-hf-anchor', (el) => { el.value = cfg.anchorPolicy || 'balanced'; });
     set('#cfg-maibot-hf-reaction', (el) => { el.value = cfg.reactionStyle || 'natural'; });

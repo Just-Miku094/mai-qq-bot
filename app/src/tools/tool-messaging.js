@@ -19,11 +19,11 @@ function messagingToolDefs() {
   return [
     {
       name: 'send_message',
-      description: '发送消息到当前聊天（本工具只能发到本次会话对应的群/私聊）。messages 传字符串=发一条；传字符串数组=分多条发送（推荐）。要明确"我回的是哪条"时传 replyToMessageId（#数字）；点名传 atUserId。若发完消息即可结束本轮处理，直接传 done: true（可选 summary），一步收尾不必再多跑一轮调 finish。',
+      description: '发送消息到当前聊天（本工具只能发到本次会话对应的群/私聊）。messages 默认传单条字符串，闲聊接住话就好。排障按需要讲清步骤，确需分条才传数组。要明确"我回的是哪条"时传 replyToMessageId（#数字）；点名传 atUserId。若发完消息即可结束本轮处理，直接传 done: true（可选 summary），一步收尾不必再多跑一轮调 finish。',
       parameters: {
         type: 'object',
         properties: {
-          messages: { description: '要发送的内容：字符串=一条；数组=分多条', oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
+          messages: { description: '默认传单条字符串；确需分条才传数组', oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
           replyToMessageId: { type: ['integer', 'string'], description: '要引用/回复的消息 id（聊天记录里每条消息前的 #数字，可选）' },
           atUserId: { type: ['integer', 'string'], description: '要 @ 的群成员 QQ 号（可选；和引用同时给时保留引用、忽略 @；不要滥用）' },
           done: { type: 'boolean', description: '设为 true 时发送成功后直接结束本轮（省一次 finish 往返）' },
@@ -34,7 +34,7 @@ function messagingToolDefs() {
       },
       async execute(ctx, args) {
         try {
-          const messages = normalizeMessageList(args.messages);
+          const messages = normalizeMessageList(args.messages ?? args.message);
           if (!messages.length) return err('消息内容为空');
           // 正文优先：非法引用/@ 只降级目标，不让整条回复消失。
           const target = resolveMessageTarget(ctx, args);

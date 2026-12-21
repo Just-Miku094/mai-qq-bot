@@ -358,7 +358,7 @@ export async function buildMultimodalInitialContent({
   if (visualHint) appendix.push(visualHint);
   if (manifest.length) {
     appendix.push(
-      '【已随本轮自动附带的多模态内容（可直接看懂回应，无需再调 get_message_images；表情包接神态气氛或字梗、勿直译贴纸五官特效，截图/照片单点接槽点或真亮点、作品求助细看重点，勿拼凑全图做旁白解说）】',
+      '【已随本轮自动附带的多模态内容（可直接看懂回应，无需再调 get_message_images；表情包当神态口气随口接、勿直译贴纸五官特效，闲聊顺着对方的话接，别拼凑全图做旁白解说。看图排障先核对报错和当前选中项。开关看对应图标的开合，别靠亮暗或数字猜。菜单看它连着哪个按钮。看不清就保留原设置，先给一个能撤回的验证动作，说清看到什么再继续）】',
       ...manifest
     );
   }
