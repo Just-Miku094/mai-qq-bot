@@ -212,6 +212,8 @@ async function resolveEntryMedia(entry, { chatKey, store, onebot, stickers }) {
       }
     } catch { /* 沿用旧存档 */ }
   }
+  const entryTextTrim = String(entry?.text || '').trim();
+  const pureStickerText = entryTextTrim === '[动画表情]' || entryTextTrim === '[表情包]';
   const out = [];
   for (const item of media) {
     if (!item || (item.kind !== 'image' && item.kind !== 'video')) continue;
@@ -224,7 +226,13 @@ async function resolveEntryMedia(entry, { chatKey, store, onebot, stickers }) {
       url = '';
     }
     if (/^(https?:\/\/|base64:\/\/)/i.test(url)) {
-      out.push({ kind: item.kind, url, file: String(item.file || '') });
+      const isSticker = item.kind === 'image' && Boolean(
+        item.isSticker === true
+        || item.stickerId
+        || /表情/.test(String(item.summary || ''))
+        || (pureStickerText && media.length === 1)
+      );
+      out.push({ kind: item.kind, url, file: String(item.file || ''), isSticker });
     }
   }
   return out;
@@ -268,7 +276,8 @@ export async function buildMultimodalInitialContent({
         mid: String(entry?.mid ?? entry?.id ?? ''),
         label: labelPrefix,
         kind: item.kind,
-        url: item.url
+        url: item.url,
+        isSticker: Boolean(item.isSticker)
       });
       if (visualCandidates.length >= INLINE_MAX_VISUAL_ITEMS) return true;
     }
@@ -333,8 +342,12 @@ export async function buildMultimodalInitialContent({
     if (item.kind === 'video') {
       videoCount += 1;
       manifest.push(`- 附图 ${i + 1}（${item.label} 视频）：${formatVideoMetaHint(item.videoMeta)}`);
+    } else if (item.isSticker && item.isGif) {
+      manifest.push(`- 附图 ${i + 1}（${item.label} 动画表情帧条）：多格按时间展开神态情绪，顺气氛接话、接字梗或斗图，勿直译贴纸五官特效。`);
     } else if (item.isGif) {
       manifest.push(`- 附图 ${i + 1}（${item.label} 动图帧条）：多格按时间顺序展开动作，可直接读懂表情/情绪。`);
+    } else if (item.isSticker) {
+      manifest.push(`- 附图 ${i + 1}（${item.label} 表情包/动画表情）：当当下神态口气接（可接字梗或斗图），勿把贴纸五官特效直译成台词。`);
     } else {
       manifest.push(`- 附图 ${i + 1}（${item.label} 图片）`);
     }
@@ -345,7 +358,7 @@ export async function buildMultimodalInitialContent({
   if (visualHint) appendix.push(visualHint);
   if (manifest.length) {
     appendix.push(
-      '【已随本轮自动附带的多模态内容（可直接看懂回应，无需再调 get_message_images 重复拉取）】',
+      '【已随本轮自动附带的多模态内容（可直接看懂回应，无需再调 get_message_images；表情包接神态气氛或字梗、勿直译贴纸五官特效，截图/照片单点接槽点或真亮点、作品求助细看重点，勿拼凑全图做旁白解说）】',
       ...manifest
     );
   }

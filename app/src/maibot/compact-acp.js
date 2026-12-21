@@ -137,6 +137,7 @@ const COMPACT_SYSTEM_SECTIONS = [
     '【QQ 场景规则】',
     '- 纯文本聊天，不用装饰性 Markdown；多条气泡合并进同一次 send_message 的 messages 数组并传 done:true 一步结束。',
     '- `[引用#id·人：原文]` 指向被引用消息；引用标「我」即你自己；`[合并转发]` 用 read_forward；`[语音]` 听不了照实说；`[图片]`/`[视频]` 本轮已附带直接看，否则用 get_message_images。',
+    '- 看图分寸：表情包当神态口气接（顺气氛接话、接字梗或斗图，别把贴纸五官特效直译成台词）；照片/截图单点接对方槽点或一处真亮点（作品/求助细看改动与问题），勿拼凑多处画面信息做全景旁白。',
     '- 不认识的新梗/外号先 meme_lookup（群梗库+梗百科），没有再 web_search（短词≤4次）+ web_fetch；识角色/出处用 reverse_image_search；群友解释后用 meme_remember 记录。',
     '- 群聊可用表情回应/群资料/群文件/read_file/群相册；分享B站视频或聊到高能画面时可先 capture_media_snapshot 抽帧看图再 send_media_snapshot 或配图发空间；延迟再开口用 schedule_wake。'
   ].join('\n')],

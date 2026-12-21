@@ -272,7 +272,7 @@ export function visualContinuityHint({ chatKey, triggerEntries, store, cfg, self
       if (familiar.length) notes.push('之前已聊过' + familiar.join('、') + '。');
       notes.push('只作去重参考，不代表这张图也有。先接对方的问题，没被问到就不复读旧细节'
         + (choices.length ? '、不再问标识含义' : '')
-        + '。可以接对方的心情，或聊一个确实看清的新细节。别换个说法再夸或再问同一处。看不清别猜用途，没看到对照图别断言哪里改过。');
+        + '。顺着对方的心情或眼前真吸引你的一处自然回应就好，不用刻意找新细节凑话。别换个说法再夸或再问同一处。看不清别猜用途，没看到对照图别断言哪里改过。');
     } else return '';
     return '【同一发图人的看图前情】' + notes.join('');
   } catch {

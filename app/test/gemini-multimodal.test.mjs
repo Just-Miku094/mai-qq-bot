@@ -156,6 +156,22 @@ test('视觉 LRU 缓存与 Round-0 首轮触发图/引用图自动内联', async
   assert.ok(Array.isArray(rich.content));
   assert.equal(rich.content.filter((p) => p.type === 'image_url').length, 2);
   assert.match(rich.content[0].text, /无需再调 get_message_images/);
+  assert.match(rich.content[0].text, /勿拼凑全图做旁白解说/);
+  const stickerInline = await buildMultimodalInitialContent({
+    baseText: '发个贴纸',
+    triggerEntries: [{
+      mid: 904,
+      text: '[动画表情]',
+      media: [{ kind: 'image', isSticker: true, summary: '[动画表情]', url: `http://127.0.0.1:${port}/trig.png` }]
+    }],
+    chatKey: 'private:1',
+    store,
+    cfg,
+    canSeeImages: true
+  });
+  assert.equal(stickerInline.attachedCount, 1);
+  assert.match(stickerInline.content[0].text, /消息 #904 表情包\/动画表情/);
+  assert.match(stickerInline.content[0].text, /勿把贴纸五官特效直译成台词/);
 });
 
 test('extractMediaFromSegments 提取图片文件与 PDF/文本文件，classifyAndReadFileBuffer 与 read_file 正确读取', async () => {

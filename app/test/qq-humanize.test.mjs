@@ -264,6 +264,7 @@ it('梗密度：四档各有明确口径；关闭拟人化时不注入；坏值�
   assert.match(at('light'), /不主动抛新梗/);
   assert.match(at('normal'), /话题贴合时可以主动用一次/);
   assert.match(at('heavy'), /可以更主动地带梗/);
+  assert.match(at('heavy'), /已抖完的包袱不重复总结扩写/);
   assert.equal(at('heavy', false), '', '拟人化总开关关闭时不注入梗密度');
   assert.equal(normalizeMemeUseLevel('weird'), 'normal');
   assert.equal(normalizeMemeUseLevel('HEAVY'), 'heavy');
