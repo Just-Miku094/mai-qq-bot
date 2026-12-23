@@ -43,6 +43,12 @@
   --shadow-md: 0 6px 20px rgba(0, 0, 0, .35);
   --shadow-lg: 0 12px 40px rgba(0, 0, 0, .45);
 
+  /* 三阶光学材质 token（平整面板 / 凹陷仪器槽 / 浮层棱镜切边） */
+  --well-bg: color-mix(in srgb, #000000 32%, var(--bg));
+  --well-shadow: inset 0 1.5px 3px rgba(0, 0, 0, .48);
+  --surface-hairline: inset 0 1px 0 rgba(255, 255, 255, .07);
+  --prism-bevel: linear-gradient(90deg, transparent 4%, color-mix(in srgb, var(--accent) 56%, var(--voice)) 36%, rgba(255, 255, 255, .62) 56%, color-mix(in srgb, var(--voice) 52%, transparent) 92%, transparent 96%);
+
   --mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
 
   /* 强调色的派生态（柔和底 / 描边 / 焦点环）不在这里写：它们由「外观 v3」那节的 :root
@@ -81,6 +87,11 @@
   --shadow-sm: 0 1px 3px rgba(16, 24, 40, .08);
   --shadow-md: 0 6px 20px rgba(16, 24, 40, .1);
   --shadow-lg: 0 12px 40px rgba(16, 24, 40, .14);
+
+  --well-bg: color-mix(in srgb, var(--text) 4.5%, var(--bg-3));
+  --well-shadow: inset 0 1px 2.5px rgba(15, 23, 42, .08);
+  --surface-hairline: inset 0 1px 0 rgba(255, 255, 255, .82);
+  --prism-bevel: linear-gradient(90deg, transparent 4%, color-mix(in srgb, var(--accent) 52%, var(--voice)) 36%, rgba(255, 255, 255, .92) 56%, color-mix(in srgb, var(--voice) 46%, transparent) 92%, transparent 96%);
 
   --mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
 }

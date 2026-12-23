@@ -15,7 +15,7 @@ import './vision-scan.js';
 import {
   MODEL_SERVICES_UI, THEME_VALUES, TIME_DAYS, TIME_RULE_LABELS
 } from '../core/constants.js';
-import { askForConfirmation, extraBodyText, splitRowsHtml } from '../core/dom-util.js';
+import { askForConfirmation, extraBodyText, splitRowsHtml, syncSettingsSaveBar } from '../core/dom-util.js';
 import { $, $$, esc } from '../core/dom.js';
 import {
   effectivePriceFor, hostOfUrl, initialServiceNote, onebotIssueText, onebotStatusLineHtml, parseList,
@@ -30,7 +30,7 @@ import { renderPersonaSection } from './persona.js';
 import { renderLifeFeedSection } from './life-feed.js';
 import { hydratePlatformGates, hydratePlatformVoiceSelect, renderPlatformSection } from './platform.js';
 import { bindSnowlumaActions, hydrateSnowlumaPanel } from './snowluma.js';
-import { applyIcons } from '../core/icons.js';
+import { applyIcons, iconSvg } from '../core/icons.js';
 // 分区菜单的"选中块滑过去"与主导航共用同一份实现（2026-10-08）
 import { positionNavPill } from '../core/nav-pill.js';
 import { enhanceSeg } from '../core/segment.js';
@@ -298,10 +298,9 @@ function bindDirtyTracking() {
   if (!box || box.dataset.dirtyBound === '1') return;
   box.dataset.dirtyBound = '1';
   const mark = (event) => {
-    if (event.target.closest('#model-replacement-editor')) return;
+    if (event.target.closest('#model-replacement-editor, #maibot-patchbay, #cfg-poursound, #cfg-pourvolume')) return;
     state.settingsDirty = true;
-    const note = $('#cfg-dirty-note');
-    if (note) note.textContent = '有未保存改动';
+    syncSettingsSaveBar();
   };
   box.addEventListener('input', mark);
   box.addEventListener('change', mark);
@@ -371,10 +370,11 @@ function renderSettingsSection(c) {
   // 和分区里自己的保存按钮撞车（人设页就多过一个"保存人设修改"，其实调的是同一个保存）。
   return `
     ${render()}
-    <div class="save-bar">
+    <div class="save-bar" data-dirty="${state.settingsDirty ? '1' : '0'}">
+      <span id="cfg-sync-pill" class="save-bar-sync">${state.settingsDirty ? '' : '已同步生效配置'}</span><span id="cfg-dirty-note" class="muted">${state.settingsDirty ? '有未保存改动' : ''}</span><span id="cfg-save-result" class="muted"></span>
+      <button type="button" class="btn btn-small" id="reload-cfg-btn" title="从服务器重新读取磁盘生效配置">${iconSvg('refresh', { size: 14 })}<span>重读配置</span></button>
+      <button type="button" class="btn btn-small" id="discard-cfg-btn" ${state.settingsDirty ? '' : 'disabled'} title="放弃本页未保存的编辑">${iconSvg('undo', { size: 14 })}<span>放弃改动</span></button>
       <button class="btn btn-primary" id="save-cfg-btn">保存设置</button>
-      <span id="cfg-dirty-note" class="muted">${state.settingsDirty ? '有未保存改动' : ''}</span>
-      <span id="cfg-save-result" class="muted"></span>
     </div>`;
 }
 

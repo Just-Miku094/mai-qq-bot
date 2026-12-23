@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-const { applyWithReveal, buildLiquidPourPath, motionDisabled, revealOrigin } = await import('../ui/core/theme-transition.js');
+const { applyWithReveal, buildLiquidPourPath, getPourSoundPrefs, motionDisabled, revealOrigin, setPourSoundPrefs } = await import('../ui/core/theme-transition.js');
 
 /** 装一个假的浏览器环境（只提供这段代码真正用到的那几样）。 */
 function fakeBrowser({ motion = '', reduceMedia = false, withVT = true, viewport = [1000, 500], skipUpdate = false, deferUpdate = true } = {}) {
@@ -198,4 +198,35 @@ test('buildLiquidPourPath：自按钮处向下倾泻并铺满视口，终点退�
 
   const end = buildLiquidPourPath(1, { x: 920, y: 28 }, 1280, 800);
   assert.equal(end.clipPath, 'none', '终点 100% 铺满后释放裁剪路径');
+});
+
+test('buildLiquidPourPath：保持细长液柱并生成分离下落液滴与触底飞溅子路径', () => {
+  const dropStage = buildLiquidPourPath(0.14, { x: 1120, y: 44 }, 1440, 900);
+  assert.ok(dropStage.streamEdges, '下落阶段应生成水柱边缘');
+  const midIdx = Math.floor(dropStage.streamEdges.leftPts.length / 2);
+  const colWidth = dropStage.streamEdges.rightPts[midIdx][0] - dropStage.streamEdges.leftPts[midIdx][0];
+  assert.ok(colWidth > 8 && colWidth < 44, `水柱应保持细长（实测 ${colWidth.toFixed(1)}px）`);
+  assert.ok(dropStage.droplets.length >= 1, '下落阶段应包含分离液滴子路径');
+
+  const splashStage = buildLiquidPourPath(0.28, { x: 1120, y: 44 }, 1440, 900);
+  assert.equal(splashStage.streamHit, true, '触底阶段 streamHit 应为 true');
+  assert.ok(splashStage.splashDroplets.length >= 2, '触底阶段应包含抛物线飞溅小液滴');
+});
+
+test('倒水转场音效：默认关闭，写入后可记忆且范围夹紧在 0..1', () => {
+  const store = new Map();
+  const prev = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v))
+  };
+  try {
+    assert.deepEqual(getPourSoundPrefs(), { enabled: false, volume: 0.45 });
+    const updated = setPourSoundPrefs({ enabled: true, volume: 1.8 });
+    assert.deepEqual(updated, { enabled: true, volume: 1 });
+    assert.deepEqual(getPourSoundPrefs(), { enabled: true, volume: 1 });
+  } finally {
+    if (prev === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prev;
+  }
 });

@@ -5,6 +5,7 @@
 'use strict';
 
 import { currentAppearance, setAppearance } from '../app.js';
+import { getPourSoundPrefs, previewPourSound, setPourSoundPrefs } from '../core/theme-transition.js';
 import {
   ACCENTS, ACCENT_SCOPES, BACKGROUNDS, DARK_INTENSITIES, DENSITIES, FONTS, GLASS, MODES, RADII, SCHEMES,
   SIDEBAR_STYLES, TWEAK_VARS, radiusTier, resolveAppearance
@@ -264,6 +265,23 @@ function renderAppearanceBlock(c) {
         </div>
         <div class="opt-row-ctrl"><input type="checkbox" id="cfg-contrast" ${cur.contrast === 'high' ? 'checked' : ''} /></div>
       </div>
+      <div class="opt-row">
+        <div class="opt-row-main">
+          <div class="opt-row-title">倒水转场音效</div>
+          <div class="opt-row-sub">明暗主题切换时按液柱流出、触底水花与上涨阶段本地合成轻柔水声（默认关闭）。</div>
+        </div>
+        <div class="opt-row-ctrl"><input type="checkbox" id="cfg-poursound" ${getPourSoundPrefs().enabled ? 'checked' : ''} /></div>
+      </div>
+      <div class="opt-row">
+        <div class="opt-row-main">
+          <div class="opt-row-title">水声音量</div>
+          <div class="opt-row-sub">仅保存在本机浏览器，不占用服务器带宽。</div>
+        </div>
+        <div class="opt-row-ctrl">
+          <span class="range-row"><input type="range" id="cfg-pourvolume" min="0" max="1" step="0.05" value="${getPourSoundPrefs().volume}" ${getPourSoundPrefs().enabled ? '' : 'disabled'} />
+            <span class="range-value" id="appearance-pourvolume-now">${Math.round(getPourSoundPrefs().volume * 100)}%</span></span>
+        </div>
+      </div>
     </div>`;
 }
 
@@ -490,6 +508,29 @@ function bindAppearanceControls() {
   });
 
   // ⑧ 开关（顶栏 / 无障碍）：开关自己就是 checkbox，直接读值
+  // ⑧-b 倒水转场音效（纯本机 Web Audio 偏好，即时记忆并可轻声试听）
+  const pourToggle = el('cfg-poursound');
+  const pourVol = el('cfg-pourvolume');
+  const pourVolLabel = el('appearance-pourvolume-now');
+  const syncPourSoundUi = () => {
+    const p = getPourSoundPrefs();
+    if (pourToggle) pourToggle.checked = p.enabled;
+    if (pourVol) { pourVol.value = String(p.volume); pourVol.disabled = !p.enabled; }
+    if (pourVolLabel) pourVolLabel.textContent = `${Math.round(p.volume * 100)}%`;
+  };
+  pourToggle?.addEventListener('change', () => {
+    const next = setPourSoundPrefs({ enabled: Boolean(pourToggle.checked) });
+    syncPourSoundUi();
+    if (next.enabled) previewPourSound(document.documentElement.getAttribute('data-theme') === 'dark');
+  });
+  pourVol?.addEventListener('input', () => {
+    setPourSoundPrefs({ volume: Number(pourVol.value) });
+    syncPourSoundUi();
+  });
+  pourVol?.addEventListener('change', () => {
+    previewPourSound(document.documentElement.getAttribute('data-theme') === 'dark');
+  });
+
   for (const id of ['cfg-showbadges', 'cfg-showtopbartheme', 'cfg-reducemotion', 'cfg-nomotion', 'cfg-contrast', 'cfg-sidebar-pinned', 'cfg-refract']) {
     el(id)?.addEventListener('change', (ev) => apply(ev, false));
   }

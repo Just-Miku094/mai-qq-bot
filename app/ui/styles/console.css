@@ -828,9 +828,16 @@ dialog[aria-labelledby='remote-title'] [data-signout='/logout-all'] { color: var
 }
 
 /* ── 流体倒水主题切换转场（自按钮处倾泻并铺满全屏） ── */
+@keyframes vt-pour-hold {
+  from { opacity: 1; }
+  to { opacity: 1; }
+}
+html[data-vt-pour='1']::view-transition-group(root) {
+  animation-duration: 1.15s !important;
+}
 html[data-vt-pour='1']::view-transition-old(root),
 html[data-vt-pour='1']::view-transition-new(root) {
-  animation: none !important;
+  animation: vt-pour-hold 1.15s linear both !important;
   mix-blend-mode: normal;
 }
 html[data-vt-pour='1']::view-transition-old(root) { z-index: 1; }
@@ -875,4 +882,76 @@ html[data-motion='off'] .vt-pour-canvas { display: none; }
   justify-content: center;
   color: var(--muted);
   flex: none;
+}
+
+/* ── 三阶光学材质纪律（2026-12-22：平卡微高光 / 凹陷仪器槽 / 悬浮棱镜切边 + 开关按压微扁） ── */
+.settings-card,
+.quota-overview {
+  box-shadow: var(--surface-hairline), 0 1px 2px rgba(15, 23, 42, .05);
+}
+.seg,
+.quota-track,
+#settings-search,
+.archive-filter input[type='text'] {
+  background: var(--well-bg);
+  box-shadow: var(--well-shadow);
+}
+.quota-label b,
+.pc7-gauge-val,
+.range-value,
+#usage-label,
+#search-count-label {
+  font-variant-numeric: tabular-nums;
+}
+#aichan-popover,
+#aichan-cmdk-modal .aichan-cmdk-panel,
+.model-modal {
+  position: relative;
+}
+#aichan-popover { position: fixed; }
+#aichan-popover::before,
+#aichan-cmdk-modal .aichan-cmdk-panel::before,
+.model-modal::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 10%;
+  right: 10%;
+  height: 1.5px;
+  background: var(--prism-bevel);
+  pointer-events: none;
+  z-index: 2;
+}
+.aichan-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#aichan-pour-sound-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+#aichan-pour-sound-btn.is-on {
+  color: var(--console-accent, var(--accent));
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion]) .checkbox-row > input[type='checkbox']:active:not(:disabled)::after,
+  html:not([data-motion]) .plat-row > input[type='checkbox']:active:not(:disabled)::after,
+  html:not([data-motion]) .opt-row-ctrl > input[type='checkbox']:active:not(:disabled)::after,
+  html:not([data-motion]) input.sw[type='checkbox']:active:not(:disabled)::after {
+    transform-origin: left center;
+    transform: scaleX(1.16) scaleY(.92);
+  }
+  html:not([data-motion]) .checkbox-row > input[type='checkbox']:checked:active:not(:disabled)::after,
+  html:not([data-motion]) .plat-row > input[type='checkbox']:checked:active:not(:disabled)::after,
+  html:not([data-motion]) .opt-row-ctrl > input[type='checkbox']:checked:active:not(:disabled)::after,
+  html:not([data-motion]) input.sw[type='checkbox']:checked:active:not(:disabled)::after {
+    transform-origin: right center;
+    transform: translateX(var(--switch-travel)) scaleX(1.16) scaleY(.92);
+  }
 }

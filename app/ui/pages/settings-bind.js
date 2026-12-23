@@ -5,7 +5,7 @@ import { currentThinkingRaw, loadSettings, refreshStatus, renderSettings, switch
 import { api } from '../core/api.js';
 import { bindModelReplacementControls } from './model-replacement.js';
 import { ASR_SERVICES, MODEL_SERVICES_UI, QZONE_RUN_LABELS } from '../core/constants.js';
-import { askForConfirmation, bindPeekToggle, requestExperimentOwnerUin, syncClampedInputs } from '../core/dom-util.js';
+import { askForConfirmation, bindSettingsSaveBarExtra, syncSettingsSaveBar, bindPeekToggle, requestExperimentOwnerUin, syncClampedInputs } from '../core/dom-util.js';
 import { bindKeyToggles, fetchRealKey } from './key-toggles.js';
 import { $, $$, esc } from '../core/dom.js';
 import {
@@ -31,10 +31,8 @@ import { bindImageGenPreset, bindTtsControls } from './settings-voice.js';
 import { bindHumanizePreset, bindHumanizeRecommend, bindProactiveWindowEditor, loadHumanizeState } from './chat.js';
 import { bindSearchTest } from './search-test.js';
 import { hydrateExtensionStatus } from './settings-extensions.js';
-import {
-  openBlocklistModal, openModelAddModal, openModelDeleteModal, openModelPicker, openPriceDialog,
-  openWhitelistPicker, renderTimeRuleEditor, startListPoller, syncThinkingUi
-} from './settings.js';
+import {openBlocklistModal, openModelAddModal, openModelDeleteModal, openModelPicker, openPriceDialog,
+  openWhitelistPicker, renderTimeRuleEditor, startListPoller, syncThinkingUi} from './settings.js';
 import { loadTimeControlStatus, updateTimeControlLiveState } from './status.js';
 import {
   addChannelFeed, onChannelFeedAction, openBatchPriceModal, refreshModelPriceCard, renderChannelFeeds,
@@ -222,7 +220,7 @@ function bindSettingsSaveAndSections() {
       syncClampedInputs();
       // 回填会补发 input 事件，清"未保存"必须放在它之后。
       state.settingsDirty = false;
-      const dirty = $('#cfg-dirty-note'); if (dirty) dirty.textContent = '';
+      syncSettingsSaveBar();
       // 保存成功后，人设页那条"还没生效"的提示就没意义了，清掉它
       if (state.settingsSection === 'persona') {
         state.personaEditNote = '';
@@ -253,6 +251,8 @@ function bindSettingsSaveAndSections() {
       res.title = res.textContent;
     }
   });
+
+  bindSettingsSaveBarExtra(renderSettings);
 
   if ((state.settingsSection || 'api') === 'experiments') {
     loadExperimentalFeatureStatuses();

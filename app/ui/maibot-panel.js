@@ -9,6 +9,7 @@ import { acceptQuota, quotaResetLabel, quotaSyncInfo, refreshProQuota } from './
 import { QARegistry } from './core/registry.js';
 import { state } from './core/state.js';
 import { esc } from './core/dom.js';
+import { bindInlineConfirm, setStatusLabel } from './core/dom-util.js';
 
 (function maibotPanel() {
   const DRIFT_LEVELS = [['subtle', '轻微'], ['active', '活跃联想'], ['scattered', '明显发散'], ['wild', '强烈跳跃']];
@@ -115,6 +116,443 @@ import { esc } from './core/dom.js';
       </div>`;
   }
 
+
+  // ─────────────── 心智分流配线台（Cognitive Patch Bay） ───────────────
+
+  const PB_MODEL_META = {
+    'gemini-helium': { label: '氦猫 Helium', tone: 'helium' },
+    'gemini-4-neon': { label: '奶猫 Neon', tone: 'neon' },
+    'gemini-4-carbon': { label: '碳猫 Carbon', tone: 'carbon' },
+    'gemini-4-hydrogen': { label: '氢猫 Hydrogen', tone: 'hydrogen' },
+    'claude-sonnet-5-5': { label: 'Claude 5.5 副油箱', tone: 'claude' },
+    'claude-opus-5-5': { label: 'Claude Opus 副油箱', tone: 'claude' }
+  };
+
+  const PB_PRESETS = [
+    {
+      id: 'helium-only',
+      label: '纯氦续航',
+      desc: '全链路 Helium Low，拉长周额度',
+      primary: 'gemini-helium',
+      ambientGroupHelium: false,
+      conserveModel: 'gemini-helium',
+      qzoneModel: 'gemini-helium',
+      judgeClaudeModel: 'claude-sonnet-5-5',
+      judgeNeonModel: 'gemini-helium',
+      thinking: { default: 'low', chat: 'low', write: 'low', judge: 'low' }
+    },
+    {
+      id: 'neon-helium-duo',
+      label: '奶氦双擎',
+      desc: '私聊直呼 Neon Low · 群水群自动切 Helium',
+      primary: 'gemini-4-neon',
+      ambientGroupHelium: true,
+      conserveModel: 'gemini-helium',
+      qzoneModel: 'gemini-helium',
+      judgeClaudeModel: 'claude-sonnet-5-5',
+      judgeNeonModel: 'gemini-4-neon',
+      thinking: { default: 'low', chat: 'low', write: 'low', judge: 'low' }
+    },
+    {
+      id: 'hydrogen-full',
+      label: '氢猫满血',
+      desc: 'Hydrogen Medium 主聊 · Carbon 空间 · Claude 后台',
+      primary: 'gemini-4-hydrogen',
+      ambientGroupHelium: false,
+      conserveModel: 'gemini-helium',
+      qzoneModel: 'gemini-4-carbon',
+      judgeClaudeModel: 'claude-sonnet-5-5',
+      judgeNeonModel: 'gemini-4-neon',
+      thinking: { default: 'medium', chat: 'medium', write: 'medium', judge: 'low' }
+    }
+  ];
+
+  function pbModelInfo(id) {
+    const key = String(id || '').trim() || 'gemini-4-hydrogen';
+    return PB_MODEL_META[key] || { label: key, tone: 'default' };
+  }
+
+  function pbReadSnapshot(status) {
+    const apiCfg = state.config?.api || {};
+    const acpCfg = apiCfg.acp && typeof apiCfg.acp === 'object' ? apiCfg.acp : {};
+    const cr = acpCfg.cognitiveRouter && typeof acpCfg.cognitiveRouter === 'object' ? acpCfg.cognitiveRouter : {};
+    const thinking = apiCfg.thinking && typeof apiCfg.thinking === 'object' ? apiCfg.thinking : {};
+    const primary = String(acpCfg.model || status?.acp?.model || apiCfg.model || 'gemini-4-hydrogen').trim() || 'gemini-4-hydrogen';
+    const ambientOn = cr.ambientGroupHelium === true;
+    const conserveModel = String(cr.conserveModel || 'gemini-helium').trim() || 'gemini-helium';
+    const qzoneModel = String(cr.qzoneModel || 'gemini-4-carbon').trim() || 'gemini-4-carbon';
+    const judgeClaudeModel = String(cr.judgeClaudeModel || 'claude-sonnet-5-5').trim() || 'claude-sonnet-5-5';
+    const judgeNeonModel = String(cr.judgeNeonModel || 'gemini-4-neon').trim() || 'gemini-4-neon';
+    const r = status?.proTurbo?.router || {};
+    const tasks = [
+      {
+        id: 'chat',
+        name: '私聊与直呼主对话',
+        target: primary,
+        fallback: '',
+        inherited: false,
+        effort: String(thinking.chat || thinking.default || 'medium'),
+        hits: Number(r.chatHydrogen || 0) + Number(r.directPassthrough || 0)
+      },
+      {
+        id: 'ambient',
+        name: '群聊水群旁听分流',
+        target: ambientOn ? conserveModel : primary,
+        fallback: '',
+        inherited: !ambientOn,
+        effort: ambientOn ? '自动降档' : '跟随主对话',
+        hits: Number(r.ambientGroupHelium || 0)
+      },
+      {
+        id: 'write',
+        name: '每日说说与长文',
+        target: primary,
+        fallback: conserveModel !== primary ? conserveModel : '',
+        inherited: false,
+        effort: String(thinking.write || thinking.default || 'medium'),
+        hits: Number(r.writeHydrogen || 0)
+      },
+      {
+        id: 'qzone',
+        name: 'QQ 空间互动决策',
+        target: qzoneModel,
+        fallback: '',
+        inherited: qzoneModel === primary,
+        effort: 'low',
+        hits: Number(r.qzoneCarbon || 0)
+      },
+      {
+        id: 'judge',
+        name: '记忆与语感后台提炼',
+        target: judgeClaudeModel,
+        fallback: judgeNeonModel !== judgeClaudeModel ? judgeNeonModel : '',
+        inherited: false,
+        effort: String(thinking.judge || 'low'),
+        hits: Number(r.judgeClaudeTank || 0) + Number(r.judgeNeon || 0)
+      }
+    ];
+    const poolOrder = ['gemini-4-neon', 'gemini-helium', 'gemini-4-carbon', 'gemini-4-hydrogen', 'claude-sonnet-5-5'];
+    const used = new Set();
+    for (const t of tasks) {
+      if (t.target) used.add(t.target);
+      if (t.fallback) used.add(t.fallback);
+    }
+    const poolIds = [...poolOrder.filter((id) => used.has(id)), ...[...used].filter((id) => !poolOrder.includes(id))];
+    const pools = poolIds.map((id) => {
+      const info = pbModelInfo(id);
+      const linked = tasks.filter((t) => t.target === id || t.fallback === id).length;
+      return { id, label: info.label, tone: info.tone, linked };
+    });
+    const activePreset = PB_PRESETS.find((p) =>
+      p.primary === primary
+      && p.ambientGroupHelium === ambientOn
+      && p.qzoneModel === qzoneModel
+      && p.conserveModel === conserveModel
+    )?.id || '';
+    return { primary, ambientOn, conserveModel, qzoneModel, judgeClaudeModel, judgeNeonModel, thinking, tasks, pools, activePreset };
+  }
+
+  function patchBayHtml(status, selectedTaskId = '') {
+    const snap = pbReadSnapshot(status);
+    const presetBtns = PB_PRESETS.map((p) => `
+      <button type="button" class="btn btn-small pb-preset-btn${snap.activePreset === p.id ? ' is-on' : ''}" data-pb-preset="${esc(p.id)}" title="${esc(p.desc)}">${esc(p.label)}</button>`).join('');
+    const taskRows = snap.tasks.map((t) => {
+      const info = pbModelInfo(t.target);
+      const selected = selectedTaskId === t.id;
+      return `
+        <button type="button" class="pb-jack pb-task${selected ? ' is-selected' : ''}" data-pb-task="${esc(t.id)}" data-pb-target="${esc(t.target)}" data-pb-fallback="${esc(t.fallback)}" data-pb-inherited="${t.inherited ? '1' : '0'}" data-pb-tone="${esc(info.tone)}" aria-pressed="${selected}">
+          <span class="pb-jack-main">
+            <strong>${esc(t.name)}</strong>
+            <small>${esc(info.label)} · ${esc(t.effort)}${t.hits ? ` · 命中 ${t.hits}` : ''}</small>
+          </span>
+          <span class="pb-socket" aria-hidden="true"></span>
+        </button>`;
+    }).join('');
+    const poolRows = snap.pools.map((p) => `
+      <div class="pb-jack pb-pool" data-pb-pool="${esc(p.id)}" data-pb-tone="${esc(p.tone)}" tabindex="0">
+        <span class="pb-socket" aria-hidden="true"></span>
+        <span class="pb-jack-main">
+          <strong>${esc(p.label)}</strong>
+          <small>${esc(p.id)} · ${p.linked} 路接入</small>
+        </span>
+      </div>`).join('');
+
+    let quickBar = '';
+    if (selectedTaskId) {
+      const modelOptions = (val) => ACP_MODELS.map((m) => `<option value="${esc(m)}" ${m === val ? 'selected' : ''}>${esc(m)}</option>`).join('');
+      const effortOptions = (val) => ['low', 'medium', 'high'].map((e) => `<option value="${e}" ${e === val ? 'selected' : ''}>${e}</option>`).join('');
+      if (selectedTaskId === 'chat' || selectedTaskId === 'write') {
+        const effKey = selectedTaskId === 'chat' ? 'chat' : 'write';
+        const curEff = String(snap.thinking[effKey] || snap.thinking.default || 'medium');
+        quickBar = `
+          <div class="pb-quick-fields">
+            <label class="field"><span>主对话模型</span><select id="pb-edit-primary">${modelOptions(snap.primary)}</select></label>
+            <label class="field"><span>${selectedTaskId === 'chat' ? '对话思考档位' : '说说思考档位'}</span><select id="pb-edit-effort" data-effort-key="${effKey}">${effortOptions(curEff)}</select></label>
+          </div>`;
+      } else if (selectedTaskId === 'ambient') {
+        quickBar = `
+          <div class="pb-quick-fields">
+            <label class="checkbox-row pb-inline-check"><input type="checkbox" id="pb-edit-ambient" ${snap.ambientOn ? 'checked' : ''} /><span>群聊水群自动切至省流模型（直呼/@/私聊仍走主模型）</span></label>
+            <label class="field"><span>省流分流模型</span><select id="pb-edit-conserve">${modelOptions(snap.conserveModel)}</select></label>
+          </div>`;
+      } else if (selectedTaskId === 'qzone') {
+        quickBar = `
+          <div class="pb-quick-fields">
+            <label class="field"><span>QQ 空间互动模型</span><select id="pb-edit-qzone">${modelOptions(snap.qzoneModel)}</select></label>
+          </div>`;
+      } else if (selectedTaskId === 'judge') {
+        const curEff = String(snap.thinking.judge || 'low');
+        quickBar = `
+          <div class="pb-quick-fields">
+            <label class="field"><span>优先副油箱模型</span><select id="pb-edit-judge-claude">${modelOptions(snap.judgeClaudeModel)}</select></label>
+            <label class="field"><span>副油箱不足回落</span><select id="pb-edit-judge-neon">${modelOptions(snap.judgeNeonModel)}</select></label>
+            <label class="field"><span>提炼思考档位</span><select id="pb-edit-effort" data-effort-key="judge">${effortOptions(curEff)}</select></label>
+          </div>`;
+      }
+    }
+
+    return `
+      <div id="maibot-patchbay" class="maibot-patchbay" data-selected-task="${esc(selectedTaskId)}">
+        <div class="pb-head">
+          <div class="pb-title">
+            <strong>心智分流配线台</strong>
+            <span class="pb-meta">${snap.tasks.length} 路任务 · ${snap.pools.length} 个模型池 · 实线为独立分流 / 虚线为默认继承或兜底</span>
+          </div>
+          <div class="pb-presets">${presetBtns}</div>
+        </div>
+        <div class="pb-matrix">
+          <div class="pb-tasks">${taskRows}</div>
+          <div class="pb-cables-wrap" aria-hidden="true"><svg class="pb-cables" preserveAspectRatio="none"></svg></div>
+          <div class="pb-pools">${poolRows}</div>
+        </div>
+        <div class="pb-quick-bar"${selectedTaskId ? '' : ' hidden'}>
+          ${quickBar}
+          <div class="pb-quick-actions">
+            <button type="button" class="btn btn-small btn-primary" id="pb-apply-route">应用此路分流</button>
+            <button type="button" class="btn btn-small" id="pb-close-route">收起</button>
+          </div>
+        </div>
+        <div class="hint pb-note" id="maibot-patch-note" role="status" aria-live="polite"></div>
+      </div>`;
+  }
+
+  function pbDrawCables(bay) {
+    const matrix = bay?.querySelector('.pb-matrix');
+    const svg = bay?.querySelector('svg.pb-cables');
+    const wrap = bay?.querySelector('.pb-cables-wrap');
+    if (!matrix || !svg || !wrap) return;
+    const wRect = wrap.getBoundingClientRect();
+    if (!wRect || wRect.width < 12 || wRect.height < 12) {
+      svg.innerHTML = '';
+      return;
+    }
+    const W = Math.round(wRect.width);
+    const H = Math.round(wRect.height);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    const ns = 'http://www.w3.org/2000/svg';
+    const frag = document.createDocumentFragment();
+    const poolRects = new Map();
+    bay.querySelectorAll('.pb-pool').forEach((el) => {
+      const sock = el.querySelector('.pb-socket') || el;
+      const r = sock.getBoundingClientRect();
+      poolRects.set(el.dataset.pbPool || '', {
+        x: W,
+        y: r.top + r.height / 2 - wRect.top
+      });
+    });
+
+    const addCurve = (taskId, poolId, tone, y1, y2, dashed) => {
+      const midY = (y1 + y2) / 2;
+      const sag = Math.abs(y1 - y2) < 18 ? 10 : 4;
+      const cx1 = Math.round(W * 0.34);
+      const cx2 = Math.round(W * 0.66);
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', `M 0 ${y1.toFixed(1)} C ${cx1} ${y1.toFixed(1)}, ${cx2} ${(midY + sag).toFixed(1)}, ${W} ${y2.toFixed(1)}`);
+      path.setAttribute('class', `pb-cable pb-tone-${tone}${dashed ? ' pb-cable--dashed' : ''}`);
+      path.dataset.pbTask = taskId;
+      path.dataset.pbPool = poolId;
+      frag.appendChild(path);
+    };
+
+    bay.querySelectorAll('.pb-task').forEach((el) => {
+      const taskId = el.dataset.pbTask || '';
+      const target = el.dataset.pbTarget || '';
+      const fallback = el.dataset.pbFallback || '';
+      const inherited = el.dataset.pbInherited === '1';
+      const tone = el.dataset.pbTone || 'default';
+      const sock = el.querySelector('.pb-socket') || el;
+      const r = sock.getBoundingClientRect();
+      const y1 = r.top + r.height / 2 - wRect.top;
+      const dst = poolRects.get(target);
+      if (dst) addCurve(taskId, target, tone, y1, dst.y, inherited);
+      if (fallback && fallback !== target) {
+        const fbDst = poolRects.get(fallback);
+        if (fbDst) addCurve(taskId, fallback, pbModelInfo(fallback).tone, y1, fbDst.y, true);
+      }
+    });
+    svg.replaceChildren(frag);
+  }
+
+  function pbSetHighlight(bay, { taskId = '', poolId = '' } = {}) {
+    const matrix = bay?.querySelector('.pb-matrix');
+    if (!matrix) return;
+    const active = Boolean(taskId || poolId);
+    matrix.dataset.pbHover = active ? '1' : '0';
+    const litTasks = new Set();
+    const litPools = new Set();
+    bay.querySelectorAll('.pb-cable').forEach((c) => {
+      const hit = (taskId && c.dataset.pbTask === taskId) || (poolId && c.dataset.pbPool === poolId);
+      c.classList.toggle('is-lit', Boolean(hit));
+      if (hit) {
+        litTasks.add(c.dataset.pbTask);
+        litPools.add(c.dataset.pbPool);
+      }
+    });
+    bay.querySelectorAll('.pb-task').forEach((el) => {
+      el.classList.toggle('is-lit', litTasks.has(el.dataset.pbTask));
+    });
+    bay.querySelectorAll('.pb-pool').forEach((el) => {
+      el.classList.toggle('is-lit', litPools.has(el.dataset.pbPool));
+    });
+  }
+
+  function bindPatchBay(card, statusRef) {
+    let ro = null;
+    let raf = 0;
+    const scheduleDraw = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        const bay = card.querySelector('#maibot-patchbay');
+        if (bay) pbDrawCables(bay);
+      });
+    };
+
+    const setBayNote = (text) => {
+      const n = card.querySelector('#maibot-patch-note');
+      if (n) n.textContent = text;
+    };
+
+    const persistRouterPatch = async (apiPatch, successMsg) => {
+      setBayNote('热更新分流配置中…');
+      try {
+        const freshCfg = await api('/api/config');
+        const curApi = freshCfg?.api || state.config?.api || {};
+        const curAcp = curApi.acp && typeof curApi.acp === 'object' ? curApi.acp : {};
+        const curCr = curAcp.cognitiveRouter && typeof curAcp.cognitiveRouter === 'object' ? curAcp.cognitiveRouter : {};
+        const curThinking = curApi.thinking && typeof curApi.thinking === 'object' ? curApi.thinking : {};
+        const nextModel = apiPatch.primary || curAcp.model || curApi.model || 'gemini-4-hydrogen';
+        const nextPatch = {
+          api: {
+            model: nextModel,
+            ...(apiPatch.thinking ? { thinking: { ...curThinking, ...apiPatch.thinking } } : {}),
+            acp: {
+              ...curAcp,
+              model: nextModel,
+              cognitiveRouter: { ...curCr, enabled: true, ...(apiPatch.cognitiveRouter || {}) }
+            }
+          }
+        };
+        const saved = await api('/api/config', { method: 'POST', body: JSON.stringify(nextPatch) });
+        if (saved?.config) state.config = saved.config;
+        const modelInput = card.querySelector('#cfg-acp-model');
+        if (modelInput) modelInput.value = nextModel;
+        setStatusLabel('#model-label', `模型：${nextModel}`);
+        mount('');
+        setBayNote(successMsg);
+      } catch (error) {
+        setBayNote(`保存失败：${error?.message || error}`);
+      }
+    };
+
+    const mount = (selectedTaskId = '') => {
+      if (ro) { ro.disconnect(); ro = null; }
+      const oldBay = card.querySelector('#maibot-patchbay');
+      const html = patchBayHtml(statusRef.current, selectedTaskId);
+      if (oldBay) {
+        oldBay.outerHTML = html;
+      }
+      const bay = card.querySelector('#maibot-patchbay');
+      if (!bay) return;
+
+      // 预设按钮采用 2.8s 行内两步确认，防止误触切换线上主力路由
+      bay.querySelectorAll('[data-pb-preset]').forEach((btn) => {
+        const preset = PB_PRESETS.find((p) => p.id === btn.dataset.pbPreset);
+        if (!preset) return;
+        bindInlineConfirm(btn, {
+          confirmLabel: `再点切至${preset.label}`,
+          timeoutMs: 2800,
+          shouldConfirm: () => !btn.classList.contains('is-on'),
+          onConfirm: () => persistRouterPatch({
+            primary: preset.primary,
+            thinking: preset.thinking,
+            cognitiveRouter: {
+              ambientGroupHelium: preset.ambientGroupHelium,
+              conserveModel: preset.conserveModel,
+              qzoneModel: preset.qzoneModel,
+              judgeClaudeModel: preset.judgeClaudeModel,
+              judgeNeonModel: preset.judgeNeonModel
+            }
+          }, `已热切换为「${preset.label}」方案 ✓（无需重启）`)
+        });
+      });
+
+      bay.querySelectorAll('.pb-task').forEach((el) => {
+        el.addEventListener('pointerenter', () => pbSetHighlight(bay, { taskId: el.dataset.pbTask }));
+        el.addEventListener('pointerleave', () => pbSetHighlight(bay, {}));
+        el.addEventListener('focus', () => pbSetHighlight(bay, { taskId: el.dataset.pbTask }));
+        el.addEventListener('blur', () => pbSetHighlight(bay, {}));
+        el.addEventListener('click', () => {
+          const id = el.dataset.pbTask || '';
+          mount(selectedTaskId === id ? '' : id);
+        });
+      });
+
+      bay.querySelectorAll('.pb-pool').forEach((el) => {
+        el.addEventListener('pointerenter', () => pbSetHighlight(bay, { poolId: el.dataset.pbPool }));
+        el.addEventListener('pointerleave', () => pbSetHighlight(bay, {}));
+        el.addEventListener('focus', () => pbSetHighlight(bay, { poolId: el.dataset.pbPool }));
+        el.addEventListener('blur', () => pbSetHighlight(bay, {}));
+      });
+
+      bay.querySelector('#pb-close-route')?.addEventListener('click', () => mount(''));
+      bay.querySelector('#pb-apply-route')?.addEventListener('click', async () => {
+        const curTask = bay.dataset.selectedTask || '';
+        const effEl = bay.querySelector('#pb-edit-effort');
+        const effKey = effEl?.dataset?.effortKey || '';
+        const effVal = effEl?.value || '';
+        const thinkingPatch = (effKey && effVal) ? { [effKey]: effVal } : null;
+        if (curTask === 'chat' || curTask === 'write') {
+          const primary = bay.querySelector('#pb-edit-primary')?.value || '';
+          await persistRouterPatch({ primary, thinking: thinkingPatch }, '已热更新主对话模型与思考档位 ✓');
+        } else if (curTask === 'ambient') {
+          const ambientGroupHelium = bay.querySelector('#pb-edit-ambient')?.checked === true;
+          const conserveModel = bay.querySelector('#pb-edit-conserve')?.value || 'gemini-helium';
+          await persistRouterPatch({ cognitiveRouter: { ambientGroupHelium, conserveModel } }, '已热更新群水群分流策略 ✓');
+        } else if (curTask === 'qzone') {
+          const qzoneModel = bay.querySelector('#pb-edit-qzone')?.value || 'gemini-4-carbon';
+          await persistRouterPatch({ cognitiveRouter: { qzoneModel } }, '已热更新 QQ 空间互动模型 ✓');
+        } else if (curTask === 'judge') {
+          const judgeClaudeModel = bay.querySelector('#pb-edit-judge-claude')?.value || 'claude-sonnet-5-5';
+          const judgeNeonModel = bay.querySelector('#pb-edit-judge-neon')?.value || 'gemini-4-neon';
+          await persistRouterPatch({
+            thinking: thinkingPatch,
+            cognitiveRouter: { judgeClaudeModel, judgeNeonModel }
+          }, '已热更新后台记忆提炼路由 ✓');
+        }
+      });
+
+      const matrix = bay.querySelector('.pb-matrix');
+      if (matrix && typeof ResizeObserver === 'function') {
+        ro = new ResizeObserver(scheduleDraw);
+        ro.observe(matrix);
+      }
+      scheduleDraw();
+    };
+
+    mount('');
+  }
+
   function acpHtml(status) {
     const s = status?.acp || {};
     const channel = s.active ? 'ACP（官方 agy 直连）' : 'HTTP（OpenAI / Anthropic 兼容）';
@@ -124,6 +562,7 @@ import { esc } from './core/dom.js';
         <label>MaiBot ACP 通道（官方 agy acp · 双擎星涡调度）</label>
         <div class="hint" id="maibot-acp-state">当前通道：${esc(channel)} · ${login} · agy ${s.commandExists ? '存在' : '未找到'}${!s.freshSession && s.sessionPool ? ` · 活跃专属会话 ${Number(s.sessionPool.activeSessions) || 0} 个（续聊 ${Number(s.sessionPool.totalResumes) || 0} 次${Number(s.sessionPool.coldHeavyRollovers) ? `，冷场减负 ${Number(s.sessionPool.coldHeavyRollovers)} 次` : ''}）` : ''}</div>
         ${proTurboBoxHtml(status)}
+        ${patchBayHtml(status, '')}
         <div class="field-row u-mt-8">
           <label class="field"><span>agy 路径</span><input id="cfg-acp-command" type="text" value="${esc(s.command || '')}" /></label>
           <label class="field"><span>模型</span><input id="cfg-acp-model" type="text" list="cfg-acp-model-list" value="${esc(s.model || 'gemini-4-hydrogen')}" />
@@ -165,6 +604,8 @@ import { esc } from './core/dom.js';
     if (status && current && status.proTurbo?.isAcp === current.isAcp) status.proTurbo = { ...status.proTurbo, ...current };
     card.innerHTML = acpHtml(status);
     heading.insertAdjacentElement('afterend', card);
+    const statusRef = { current: status };
+    bindPatchBay(card, statusRef);
     const result = card.querySelector('#maibot-acp-result');
     const say = (text) => { if (result) result.textContent = text; };
 
@@ -263,31 +704,37 @@ import { esc } from './core/dom.js';
         say(`保存失败：${error?.message || error}`);
       }
     });
-    card.querySelector('#maibot-acp-http')?.addEventListener('click', async () => {
-      try {
-        const data = await api('/api/providers');
-        const list = (Array.isArray(data) ? data : (data?.providers || []))
-          .filter((p) => p && p.id !== 'magpie' && p.baseURL && Array.isArray(p.models) && p.models.length);
-        if (!list.length) { say('没有可切换的 HTTP 提供商，请先在下方添加。'); return; }
-        const pick = list.find((p) => p.hasKey) || list[0];
-        if (!window.confirm(`切回 HTTP 通道：${pick.displayName || pick.id}（${pick.baseURL}）？`)) return;
-        await api('/api/config', {
-          method: 'POST',
-          body: JSON.stringify({
-            api: {
-              apiFormat: pick.anthropicOrigin ? 'anthropic' : 'openai',
-              provider: pick.id,
-              baseUrl: pick.baseURL,
-              model: pick.models[0]
-            }
-          })
-        });
-        say('已切回 HTTP，正在刷新页面…');
-        setTimeout(() => location.reload(), 600);
-      } catch (error) {
-        say(`切换失败：${error?.message || error}`);
-      }
-    });
+    const httpBtn = card.querySelector('#maibot-acp-http');
+    if (httpBtn) {
+      bindInlineConfirm(httpBtn, {
+        confirmLabel: '再点切回 HTTP',
+        timeoutMs: 2800,
+        onConfirm: async () => {
+          try {
+            const data = await api('/api/providers');
+            const list = (Array.isArray(data) ? data : (data?.providers || []))
+              .filter((p) => p && p.id !== 'magpie' && p.baseURL && Array.isArray(p.models) && p.models.length);
+            if (!list.length) { say('没有可切换的 HTTP 提供商，请先在下方添加。'); return; }
+            const pick = list.find((p) => p.hasKey) || list[0];
+            await api('/api/config', {
+              method: 'POST',
+              body: JSON.stringify({
+                api: {
+                  apiFormat: pick.anthropicOrigin ? 'anthropic' : 'openai',
+                  provider: pick.id,
+                  baseUrl: pick.baseURL,
+                  model: pick.models[0]
+                }
+              })
+            });
+            say(`已切回 HTTP（${pick.displayName || pick.id}），正在刷新页面…`);
+            setTimeout(() => location.reload(), 600);
+          } catch (error) {
+            say(`切换失败：${error?.message || error}`);
+          }
+        }
+      });
+    }
   }
 
   // ─────────────── 实验功能：心流 ───────────────
@@ -539,16 +986,22 @@ import { esc } from './core/dom.js';
           if (result) result.textContent = `失败：${error?.message || error}`;
         }
       });
-      row.querySelector('#maibot-ln-reset')?.addEventListener('click', async () => {
-        if (!window.confirm('确定清空已学到的全部表达与黑话？此操作不可撤销。')) return;
-        try {
-          await api('/api/style-distill/reset', { method: 'POST', body: JSON.stringify({ confirm: true }) });
-          if (result) result.textContent = '已清空';
-          await refreshRow(row, fillLearners);
-        } catch (error) {
-          if (result) result.textContent = `失败：${error?.message || error}`;
-        }
-      });
+      const resetBtn = row.querySelector('#maibot-ln-reset');
+      if (resetBtn) {
+        bindInlineConfirm(resetBtn, {
+          confirmLabel: '再点确认清空',
+          timeoutMs: 2800,
+          onConfirm: async () => {
+            try {
+              await api('/api/style-distill/reset', { method: 'POST', body: JSON.stringify({ confirm: true }) });
+              if (result) result.textContent = '已清空';
+              await refreshRow(row, fillLearners);
+            } catch (error) {
+              if (result) result.textContent = `失败：${error?.message || error}`;
+            }
+          }
+        });
+      }
       await refreshRow(row, fillLearners);
     }
 

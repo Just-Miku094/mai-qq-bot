@@ -51,3 +51,14 @@ test('控制台面板源码：ACP 卡片 / 三个实验行 / 脚本注册都在'
     assert.ok(save.includes(id), `保存没读 ${id}`);
   }
 });
+
+test('控制台面板源码：心智分流配线台与 2.8s 行内确认契约完整', () => {
+  const panel = fs.readFileSync('ui/maibot-panel.js', 'utf8');
+  for (const token of ['maibot-patchbay', 'helium-only', 'neon-helium-duo', 'hydrogen-full', 'bindInlineConfirm', 'pb-cables']) {
+    assert.ok(panel.includes(token), `maibot-panel.js 缺少 ${token}`);
+  }
+  const settings = fs.readFileSync('ui/pages/settings.js', 'utf8');
+  for (const id of ['discard-cfg-btn', 'reload-cfg-btn', 'cfg-sync-pill', 'syncSettingsSaveBar']) {
+    assert.ok(settings.includes(id), `settings.js 缺少 ${id}`);
+  }
+});

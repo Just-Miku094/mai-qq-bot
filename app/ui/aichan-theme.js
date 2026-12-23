@@ -2,6 +2,7 @@
 'use strict';
 
 import { currentAppearance, cycleTheme, setAppearance, showSettingsSection, switchTab } from './app.js';
+import { getPourSoundPrefs, previewPourSound, setPourSoundPrefs } from './core/theme-transition.js';
 import { bindSheetDrag, dismissSurface, presentSurface } from './core/surfaces.js';
 import { iconSvg } from './core/icons.js';
 import { $, esc } from './core/dom.js';
@@ -225,6 +226,13 @@ function ensurePopover() {
       closePopover();
       return;
     }
+    if (target?.closest('#aichan-pour-sound-btn')) {
+      const cur = getPourSoundPrefs();
+      const next = setPourSoundPrefs({ enabled: !cur.enabled });
+      if (next.enabled) previewPourSound(document.documentElement.getAttribute('data-theme') === 'dark');
+      renderPopover();
+      return;
+    }
     if (target?.closest('[data-open-settings], [data-theme-close]')) closePopover();
   });
   return pop;
@@ -254,6 +262,7 @@ function renderPopover() {
     </div>
     <div class="aichan-pick-grid">${cards}</div>
     <div class="aichan-pop-foot">
+      <button type="button" class="btn btn-small${getPourSoundPrefs().enabled ? ' is-on' : ''}" id="aichan-pour-sound-btn" aria-pressed="${getPourSoundPrefs().enabled}">${iconSvg('volume', { size: 15 })}<span>倒水音效：${getPourSoundPrefs().enabled ? '开' : '关'}</span></button>
       <button type="button" class="btn btn-small" data-open-settings="appearance">更多外观设置</button>
     </div>`;
 }

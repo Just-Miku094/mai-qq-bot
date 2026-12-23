@@ -794,6 +794,19 @@ function ac6ObserveDom() {
         ac6ApplyZen(!ac6ZenOn);
       }
     }
+    if (ev.altKey && !ev.ctrlKey && !ev.metaKey && /^[1-5]$/.test(String(ev.key || ''))) {
+      const active = document.activeElement;
+      const inInput = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable);
+      const modalOpen = Boolean(document.querySelector('dialog[open], .model-modal-overlay:not(.closing), #aichan-cmdk-modal:not(.hidden)'));
+      if (!inInput && !modalOpen) {
+        const AC6_ALT_TABS = ['overview', 'sessions', 'chats', 'people-memory', 'settings'];
+        const targetTab = AC6_ALT_TABS[Number(ev.key) - 1];
+        if (targetTab) {
+          ev.preventDefault();
+          switchTab(targetTab);
+        }
+      }
+    }
   });
 
   if (typeof window !== 'undefined') {

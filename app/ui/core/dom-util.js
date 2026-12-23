@@ -805,11 +805,129 @@ function bindPeekToggle(buttonId, inputId) {
   });
 }
 
+
+/**
+ * 2.8 秒行内两步确认装饰器（替代阻塞式 window.confirm）：
+ *   第一次点击进入警示确认态；timeoutMs 内再点才真正执行 onConfirm，超时或失焦自动复位。
+ *   支持传入 shouldConfirm() 动态决定本次是否需要二次确认（例如仅在脏数据时拦一次）。
+ */
+function bindInlineConfirm(btn, {
+  confirmLabel = '再点确认',
+  timeoutMs = 2800,
+  shouldConfirm = () => true,
+  onConfirm
+} = {}) {
+  if (!btn || typeof onConfirm !== 'function') return;
+  if (btn.dataset.inlineConfirmBound === '1') return;
+  btn.dataset.inlineConfirmBound = '1';
+  let timer = 0;
+  let savedHtml = '';
+  let hadDanger = false;
+
+  const disarm = () => {
+    if (timer) { clearTimeout(timer); timer = 0; }
+    if (btn.dataset.inlineConfirm === 'armed') {
+      btn.dataset.inlineConfirm = '';
+      if (savedHtml) btn.innerHTML = savedHtml;
+      if (!hadDanger) btn.classList.remove('btn-danger');
+      btn.removeAttribute('data-confirm-armed');
+    }
+  };
+
+  btn.addEventListener('blur', disarm);
+  btn.addEventListener('click', async (ev) => {
+    if (btn.disabled) return;
+    const needArm = typeof shouldConfirm === 'function' ? Boolean(shouldConfirm(ev)) : true;
+    if (needArm && btn.dataset.inlineConfirm !== 'armed') {
+      ev.preventDefault();
+      savedHtml = btn.innerHTML;
+      hadDanger = btn.classList.contains('btn-danger');
+      btn.dataset.inlineConfirm = 'armed';
+      btn.setAttribute('data-confirm-armed', '1');
+      btn.classList.add('btn-danger');
+      btn.textContent = typeof confirmLabel === 'function' ? confirmLabel(ev) : confirmLabel;
+      timer = setTimeout(disarm, Math.max(800, Number(timeoutMs) || 2800));
+      return;
+    }
+    disarm();
+    await onConfirm(ev);
+  });
+}
+
+
+/** 同步设置页底部粘性保存条的干净/未保存状态与「放弃改动」按钮可用性。 */
+function syncSettingsSaveBar() {
+  const dirty = Boolean(state.settingsDirty);
+  const bar = document.querySelector('#settings-form .save-bar');
+  if (bar) bar.dataset.dirty = dirty ? '1' : '0';
+  const note = $('#cfg-dirty-note');
+  if (note) note.textContent = dirty ? '有未保存改动' : '';
+  const syncPill = $('#cfg-sync-pill');
+  if (syncPill) syncPill.textContent = dirty ? '' : '已同步生效配置';
+  const discard = $('#discard-cfg-btn');
+  if (discard) discard.disabled = !dirty;
+}
+
+/** 绑定设置页底部粘性保存条的「放弃改动」「重读配置」与 Ctrl+S 快捷保存。 */
+function bindSettingsSaveBarExtra(renderSettingsFn) {
+  const discardCfgBtn = $('#discard-cfg-btn');
+  if (discardCfgBtn) discardCfgBtn.addEventListener('click', () => {
+    state.settingsDirty = false;
+    state.platformPerGroupDraft = undefined;
+    state.thinkingTouched = false;
+    state.thinkingTouchedHost = '';
+    renderSettingsFn();
+    const res = $('#cfg-save-result');
+    if (res) { res.textContent = '已放弃未保存改动'; res.title = res.textContent; }
+  });
+
+  const reloadCfgBtn = $('#reload-cfg-btn');
+  if (reloadCfgBtn) {
+    bindInlineConfirm(reloadCfgBtn, {
+      confirmLabel: '再点丢弃并重读',
+      timeoutMs: 2800,
+      shouldConfirm: () => Boolean(state.settingsDirty),
+      onConfirm: async () => {
+        reloadCfgBtn.disabled = true;
+        try {
+          const data = await api('/api/config/reload', { method: 'POST', body: '{}' });
+          if (data?.config) state.config = data.config;
+          state.settingsDirty = false;
+          state.platformPerGroupDraft = undefined;
+          state.thinkingTouched = false;
+          state.thinkingTouchedHost = '';
+          renderSettingsFn();
+          const res = $('#cfg-save-result');
+          if (res) { res.textContent = '已重读生效配置 ✓'; res.title = res.textContent; }
+        } catch (err) {
+          reloadCfgBtn.disabled = false;
+          const res = $('#cfg-save-result');
+          if (res) { res.textContent = `重读失败：${err?.message || err}`; res.title = res.textContent; }
+        }
+      }
+    });
+  }
+
+  if (document.documentElement && document.documentElement.dataset.settingsCtrlSBound !== '1') {
+    document.documentElement.dataset.settingsCtrlSBound = '1';
+    document.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || String(ev.key || '').toLowerCase() !== 's') return;
+      if (!document.getElementById('view-settings')?.classList.contains('active')) return;
+      if (document.querySelector('dialog[open], .model-modal-overlay:not(.closing), #aichan-cmdk-modal:not(.hidden)')) return;
+      const btn = $('#save-cfg-btn');
+      if (!btn || btn.disabled) return;
+      ev.preventDefault();
+      btn.click();
+    });
+  }
+}
+
 export {
-  afterRender, askConfigConflict, askForConfirmation, bindPeekToggle, experimentalFeatureLaunchPatch, extraBodyText, hideLoading,
+  afterRender, askConfigConflict, askForConfirmation, bindInlineConfirm, bindPeekToggle, bindSettingsSaveBarExtra, experimentalFeatureLaunchPatch, extraBodyText, hideLoading,
   identityPilotSettingsPatch, impressionMetaLabel, initChatScrollLoader, initSessionScrollLoader,
   patchKeyedList, pollUntilReady, readAssetImage, requestExperimentOwnerUin, revealLoadingIfSlow,
   scheduleChatsRefresh, scheduleSessionRender, setBoxError, setHtmlIfChanged, setLoadingStatus,
-  closeDialog, setStatusLabel, splitRowsHtml, syncClampedInputs, syncGraduatedFeatureNavigation,
+  closeDialog, setStatusLabel, splitRowsHtml, syncClampedInputs, syncSettingsSaveBar, syncGraduatedFeatureNavigation,
   updateOnebotStatusLine
 };

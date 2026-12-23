@@ -6,7 +6,7 @@
   border: 1px solid color-mix(in srgb, var(--accent, #6366f1) 24%, var(--border, #22304d));
   background:
     radial-gradient(circle at 8% 0%, color-mix(in srgb, var(--accent, #6366f1) 12%, transparent), transparent 48%),
-    radial-gradient(circle at 96% 100%, rgba(168, 85, 247, 0.10), transparent 44%),
+    radial-gradient(circle at 96% 100%, color-mix(in srgb, var(--voice) 10%, transparent), transparent 44%),
     color-mix(in srgb, var(--bg-2, #111b2d) 78%, transparent);
   backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
@@ -76,11 +76,11 @@
   border-radius: var(--r-card);
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg, #fff) 66%, transparent);
-  transition: transform 0.2s ease, border-color 0.2s ease;
+  box-shadow: var(--surface-hairline);
+  transition: border-color var(--dur-interaction) var(--ease-in-out), background-color var(--dur-interaction) var(--ease-in-out);
 }
 .pc7-gauge-card:hover {
-  transform: translateY(-1px);
-  border-color: color-mix(in srgb, var(--accent, #6366f1) 40%, var(--border));
+  border-color: color-mix(in srgb, var(--accent, #087571) 42%, var(--border));
 }
 .pc7-gauge-top {
   display: flex;
@@ -107,7 +107,8 @@
   position: relative;
   height: 7px;
   border-radius: var(--r-pill);
-  background: rgba(148, 163, 184, 0.22);
+  background: var(--well-bg);
+  box-shadow: var(--well-shadow);
   overflow: hidden;
 }
 .pc7-bar-fill {
