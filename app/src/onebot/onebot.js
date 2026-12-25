@@ -1032,9 +1032,9 @@ export function extractMediaFromSegments(segments) {
       const url = String(d.url ?? '');
       const fileId = String(d.file_id ?? d.id ?? '');
       if (/\.(m4a|mp3|wav|amr|aac|ogg|flac|wma|mp4|mov|avi|mkv|webm)$/i.test(name)) {
-        media.push({ kind: 'audio', file: name, url });
+        media.push({ kind: 'audio', file: name, url, ...(fileId ? { fileId } : {}) });
         if (/\.(mp4|mov|avi|mkv|webm)$/i.test(name)) {
-          media.push({ kind: 'video', file: name, url });
+          media.push({ kind: 'video', file: name, url, ...(fileId ? { fileId } : {}), fromFile: true });
         }
       } else if (/\.(png|jpe?g|webp|gif|bmp|avif|heic)$/i.test(name)) {
         media.push({ kind: 'image', file: name, url, ...(fileId ? { fileId } : {}), fromFile: true });

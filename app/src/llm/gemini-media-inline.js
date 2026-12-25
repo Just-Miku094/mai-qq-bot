@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { imageType } from '../core/image-type.js';
 import { sanitizeUserText } from '../core/util.js';
 import { extractMediaFromSegments } from '../onebot/onebot.js';
+import { resolveFileSegmentUrl } from '../tools/audio-transcribe.js';
 import { safeFetchBinary, validateImageUrl } from './safe-fetch.js';
 import { canReadQuotedImage, quotedImageId, visualContinuityHint } from './visual-continuity.js';
 import {
@@ -20,6 +21,7 @@ const IMAGE_FILE_RE = /\.(png|jpe?g|webp|gif|bmp|avif|heic)$/i;
 const VISUAL_PLACEHOLDER_RE = /\[(?:图片|表情包|动画表情|视频)\]|\[文件[^\]]*\.(?:png|jpe?g|webp|gif|bmp|avif|heic|mp4|mov|avi|mkv|webm)\]/i;
 const INLINE_MAX_VISUAL_ITEMS = 4;
 const INLINE_ITEM_TIMEOUT_MS = 10000;
+const INLINE_VIDEO_TIMEOUT_MS = 35000;
 
 const visualCache = new Map();
 let cacheTotalBytes = 0;
@@ -197,7 +199,7 @@ function hasUsableVisual(media = []) {
   return media.some((m) => (m?.kind === 'image' || m?.kind === 'video') && /^(https?:\/\/|base64:\/\/)/i.test(String(m?.url || '')));
 }
 
-async function resolveEntryMedia(entry, { chatKey, store, onebot, stickers }) {
+async function resolveEntryMedia(entry, { chatKey, store, onebot, stickers, signal = null }) {
   let media = Array.isArray(entry?.media) ? entry.media : [];
   const needRefresh = !hasUsableVisual(media) && VISUAL_PLACEHOLDER_RE.test(String(entry?.text || ''));
   if (needRefresh && entry?.mid != null && typeof onebot?.getMsg === 'function') {
@@ -205,7 +207,7 @@ async function resolveEntryMedia(entry, { chatKey, store, onebot, stickers }) {
       const data = await onebot.getMsg(entry.mid);
       const segments = Array.isArray(data?.message) ? data.message : [];
       const fresh = extractMediaFromSegments(segments)
-        .filter((item) => ['image', 'video'].includes(item.kind) && /^(https?:\/\/|base64:\/\/)/i.test(String(item.url || '')));
+        .filter((item) => ['image', 'video'].includes(item.kind) && (/^(https?:\/\/|base64:\/\/)/i.test(String(item.url || '')) || item.fileId));
       if (fresh.length) {
         media = fresh;
         store?.updateByMid?.(chatKey, entry.mid, { appendMedia: fresh });
@@ -220,6 +222,9 @@ async function resolveEntryMedia(entry, { chatKey, store, onebot, stickers }) {
     let url = String(item.url || '').trim();
     if (!url && item.stickerId && typeof stickers?.findForSend === 'function') {
       try { url = String((await stickers.findForSend(item.stickerId))?.url || '').trim(); } catch { /* 忽略 */ }
+    }
+    if (!url && item.fileId && onebot) {
+      url = await resolveFileSegmentUrl({ chatKey, onebot }, { fileSegId: item.fileId }, { signal });
     }
     if (!url && !IMAGE_FILE_RE.test(String(item.file || '')) && item.kind === 'image' && item.file) {
       // 裸文件名不直接请求，交由 getMsg/工具兜底
@@ -286,14 +291,14 @@ export async function buildMultimodalInitialContent({
 
   if (allowImages) {
     for (const entry of [...entries].reverse()) {
-      const items = await resolveEntryMedia(entry, { chatKey, store, onebot, stickers });
+      const items = await resolveEntryMedia(entry, { chatKey, store, onebot, stickers, signal });
       const midLabel = entry?.mid != null ? `#${entry.mid}` : '本条';
       if (pushCandidates(entry, `消息 ${midLabel}`, items)) break;
       const replyMid = quoteReplyMid(entry);
       if (replyMid && store?.findByMid) {
         const refEntry = store.findByMid(chatKey, replyMid);
         if (canReadQuotedImage(refEntry, chatKey, cfg)) {
-          const refItems = await resolveEntryMedia(refEntry, { chatKey, store, onebot, stickers });
+          const refItems = await resolveEntryMedia(refEntry, { chatKey, store, onebot, stickers, signal });
           if (pushCandidates(refEntry, `被引用消息 #${replyMid}`, refItems)) break;
         }
       }
@@ -301,7 +306,8 @@ export async function buildMultimodalInitialContent({
   }
 
   const fetchedVisuals = await Promise.all(visualCandidates.map(async (cand) => {
-    const itemSignal = linkedAbortSignal(signal, INLINE_ITEM_TIMEOUT_MS);
+    const timeoutMs = cand.kind === 'video' ? INLINE_VIDEO_TIMEOUT_MS : INLINE_ITEM_TIMEOUT_MS;
+    const itemSignal = linkedAbortSignal(signal, timeoutMs);
     try {
       if (cand.kind === 'video') {
         const res = await downloadVideoWithMeta(cand.url, itemSignal);

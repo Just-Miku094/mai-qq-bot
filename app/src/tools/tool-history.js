@@ -5,7 +5,7 @@ import { displayNameOf } from '../core/display-name.js';
 import { historyAllowsSourceTime } from '../core/history-exclusions.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { safeSlice, sanitizeUserText, stripQuoteMessageId, textWithQuote } from '../core/util.js';
-import { downloadImageWithMeta } from '../llm/gemini-media-inline.js';
+import { downloadImageWithMeta, downloadVideoWithMeta, formatVideoMetaHint } from '../llm/gemini-media-inline.js';
 import { visionEnabled } from '../llm/vision-scan.js';
 import { readForwardMessages, readForwardNodesById } from '../onebot/forward-reader.js';
 import { expandForwardNodes } from '../onebot/onebot.js';
@@ -96,17 +96,44 @@ function historyToolDefs() {
           }
           const cfgNow = getConfig();
           const canAttachForwardImages = visionEnabled(cfgNow) && cfgNow.messageTypes?.images !== false;
+          const canAttachForwardVideos = canAttachForwardImages && cfgNow.messageTypes?.videoFrames !== false;
           const attachForwardImages = async (mediaList, payload) => {
             if (!canAttachForwardImages) return ok(payload);
-            const urls = [...new Set((mediaList || []).filter((m) => m?.kind === 'image' && /^https?:\/\//i.test(String(m.url || ''))).map((m) => String(m.url)))].slice(0, 4);
-            if (!urls.length) return ok(payload);
-            const imgs = (await Promise.all(urls.map(async (u) => {
+            const seen = new Set();
+            const items = [];
+            for (const m of mediaList || []) {
+              const kind = m?.kind === 'video' ? 'video' : (m?.kind === 'image' ? 'image' : '');
+              if (!kind || (kind === 'video' && !canAttachForwardVideos)) continue;
+              const u = String(m?.url || '').trim();
+              if (!/^https?:\/\//i.test(u) || seen.has(`${kind}:${u}`)) continue;
+              seen.add(`${kind}:${u}`);
+              items.push({ kind, url: u });
+              if (items.length >= 4) break;
+            }
+            if (!items.length) return ok(payload);
+            const fetched = (await Promise.all(items.map(async (item) => {
+              const timeoutMs = item.kind === 'video' ? 35000 : 8000;
               const sig = typeof AbortSignal.any === 'function' && ctx.signal
-                ? AbortSignal.any([ctx.signal, AbortSignal.timeout(8000)])
-                : AbortSignal.timeout(8000);
-              try { return (await downloadImageWithMeta(u, sig)).dataUrl; } catch { return null; }
+                ? AbortSignal.any([ctx.signal, AbortSignal.timeout(timeoutMs)])
+                : AbortSignal.timeout(timeoutMs);
+              try {
+                if (item.kind === 'video') {
+                  const v = await downloadVideoWithMeta(item.url, sig);
+                  return { kind: 'video', dataUrl: v.dataUrl, meta: v.meta };
+                }
+                const img = await downloadImageWithMeta(item.url, sig);
+                return { kind: 'image', dataUrl: img.dataUrl, meta: null };
+              } catch { return null; }
             }))).filter(Boolean);
-            return imgs.length ? { content: imageParts(JSON.stringify({ ...payload, attachedImages: imgs.length }, null, 1), imgs) } : ok(payload);
+            if (!fetched.length) return ok(payload);
+            const imgs = fetched.map((x) => x.dataUrl);
+            const videoHints = fetched.filter((x) => x.kind === 'video').map((x) => formatVideoMetaHint(x.meta));
+            const outPayload = {
+              ...payload,
+              attachedImages: imgs.length,
+              ...(videoHints.length ? { attachedVideos: videoHints.length, videoHints } : {})
+            };
+            return { content: imageParts(JSON.stringify(outPayload, null, 1), imgs) };
           };
           if (String(entry.text || '').startsWith('[合并转发 共')) {
             return attachForwardImages(entry.media, { messageId: entry.mid, text: entry.text, note: '该转发已展开（读的是存档）' });

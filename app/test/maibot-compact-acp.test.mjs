@@ -84,15 +84,18 @@ test('compactAcpSystemPrompt preserves participation level (活跃型 vs 安静�
   assert.match(cMedium, /不抢最后一句话垫底/);
 });
 
-test('compactAcpSystemPrompt 保留非一刀切看图分寸（区分贴纸五官特效、截图单点亮点与全景旁白）', () => {
+test('compactAcpSystemPrompt 保留非一刀切看图分寸、反百科腔与自然媒体失败规则', () => {
   const raw = [
     '你在群里的名字是「Zero Two」。' + 'x'.repeat(4200),
     '【QQ 场景规则】\n- 【看图先读情绪，别描述画面】原长段说明'
   ].join('\n\n');
   const compact = compactAcpSystemPrompt(raw);
   assert.match(compact, /看图分寸：表情包当神态口气接/);
-  assert.match(compact, /顺着对方话题或第一眼整体感直白说句人话/);
+  assert.match(compact, /顺着眼前人的话或最勾起你反应的那一点开口/);
   assert.match(compact, /别扒角落小物件刷存在感/);
   assert.match(compact, /闲聊默认只发单条短句/);
-  assert.match(compact, /求助时按需要讲清步骤/);
+  assert.match(compact, /别当站在旁边打分的礼貌评委/);
+  assert.match(compact, /别切回百科词条或报书单腔/);
+  assert.match(compact, /把眼下能照着验证的步骤讲清/);
+  assert.match(compact, /不解释发文件\/协议格式/);
 });

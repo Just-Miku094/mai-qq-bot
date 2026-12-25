@@ -155,3 +155,87 @@ test('关掉视频画面：视频不下载不抽帧，图片照常，并说明�
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('extractMediaFromSegments 保留文件型视频的 fileId，且 get_message_images 缺 url 时可补链抽帧', async (t) => {
+  const mp4 = hasFfmpeg ? makeTestVideo() : null;
+  if (!mp4) { t.skip('本机没有 ffmpeg，跳过 mp4 文件补链抽帧用例'); return; }
+  const { updateConfig } = await import('../src/core/config.js');
+  const extracted = extractMediaFromSegments([
+    { type: 'file', data: { name: 'demo.mp4', file_id: '/fid-123', url: '' } }
+  ]);
+  const vidItem = extracted.find((x) => x.kind === 'video');
+  assert.ok(vidItem, '文件型 mp4 应提取为 video');
+  assert.equal(vidItem.fileId, '/fid-123');
+  assert.equal(vidItem.fromFile, true);
+
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'video/mp4' });
+    res.end(mp4);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const freshUrl = `http://127.0.0.1:${server.address().port}/demo.mp4`;
+  let calledAction = '';
+  const entry = { mid: 'm-file-vid', text: '[文件demo.mp4]', media: [vidItem] };
+  const tool = buildToolDefs().find((item) => item.name === 'get_message_images');
+  updateConfig({ security: { allowPrivateImageHosts: true }, messageTypes: { videoFrames: true } });
+  try {
+    const res = await tool.execute({
+      chatKey: 'group:123',
+      signal: AbortSignal.timeout(20000),
+      store: { findByMid: () => entry, updateByMid: () => {} },
+      stickers: { find: async () => null },
+      onebot: {
+        call: async (action, params) => {
+          calledAction = action;
+          assert.equal(params.file_id, '/fid-123');
+          return { url: freshUrl };
+        }
+      }
+    }, { messageId: 'm-file-vid' });
+    assert.equal(calledAction, 'get_group_file_url');
+    assert.ok(Array.isArray(res.content), '应返回带故事板图片的多模态结果');
+    assert.match(JSON.stringify(res.content), /data:image\/jpeg;base64,/);
+  } finally {
+    updateConfig({ security: { allowPrivateImageHosts: true } });
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('read_forward 展开合并转发时同时为转发内的 mp4 视频生成故事板附图', async (t) => {
+  const mp4 = hasFfmpeg ? makeTestVideo() : null;
+  if (!mp4) { t.skip('本机没有 ffmpeg，跳过合并转发视频抽帧用例'); return; }
+  const { updateConfig } = await import('../src/core/config.js');
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'video/mp4' });
+    res.end(mp4);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const videoUrl = `http://127.0.0.1:${server.address().port}/fwd.mp4`;
+  const tool = buildToolDefs().find((item) => item.name === 'read_forward');
+  const entry = {
+    mid: 'm-fwd-vid',
+    text: '[合并转发 共1条]\nA: [文件fwd.mp4]',
+    media: [{ kind: 'video', file: 'fwd.mp4', url: videoUrl }]
+  };
+  updateConfig({
+    api: { model: 'gemini-4-neon', acp: { model: 'gemini-4-neon' } },
+    security: { allowPrivateImageHosts: true },
+    messageTypes: { images: true, videoFrames: true }
+  });
+  try {
+    const res = await tool.execute({
+      chatKey: 'private:10001',
+      signal: AbortSignal.timeout(25000),
+      store: { findByMid: () => entry, updateByMid: () => {} }
+    }, { messageId: 'm-fwd-vid' });
+    assert.ok(Array.isArray(res.content), '合并转发视频应返回带故事板图片的多模态内容');
+    const metaText = res.content[0]?.text || '';
+    const parsedMeta = JSON.parse(metaText);
+    assert.equal(parsedMeta.attachedVideos, 1);
+    assert.equal(parsedMeta.attachedImages, 1);
+    assert.match(res.content[1]?.image_url?.url || '', /^data:image\/jpeg;base64,/);
+  } finally {
+    updateConfig({ security: { allowPrivateImageHosts: true } });
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

@@ -6,6 +6,7 @@ import { sanitizeUserText } from '../core/util.js';
 import { faceIdByName, faceNameList } from '../onebot/face-catalog.js';
 import { extractMediaFromSegments } from '../onebot/onebot.js';
 import { classifyTransportFailure } from '../onebot/sender.js';
+import { resolveFileSegmentUrl } from './audio-transcribe.js';
 import { visibleEntry } from './message-visibility.js';
 
 /** 印象条目去掉"来自哪个会话"：工具契约写明不泄露其他群/私聊的来源。 */
@@ -284,7 +285,7 @@ async function currentMessageImageUrls(ctx, entry) {
       const segments = Array.isArray(data?.message) ? data.message : [];
       const fresh = extractMediaFromSegments(segments)
         // file-only 会顶掉 stickerId 兜底，validateImageUrl 也不接受裸文件名（Issue #99）。
-        .filter((item) => ['image', 'video'].includes(item.kind) && /^(https?:\/\/|base64:\/\/)/i.test(String(item.url || '')));
+        .filter((item) => ['image', 'video'].includes(item.kind) && (/^(https?:\/\/|base64:\/\/)/i.test(String(item.url || '')) || item.fileId));
       if (fresh.length) {
         media = fresh;
         ctx.store?.updateByMid?.(ctx.chatKey, entry.mid, { appendMedia: fresh });
@@ -296,9 +297,15 @@ async function currentMessageImageUrls(ctx, entry) {
   const viewable = [];
   for (const item of media) {
     if (item?.kind !== 'image' && item?.kind !== 'video') continue;
-    let url = String(item.url || item.file || '').trim();   // 自发图只存 stickerId（Issue #99）
+    let url = String(item.url || '').trim();   // 自发图只存 stickerId（Issue #99）
+    if (!url && item.fileId && ctx.onebot) {
+      url = await resolveFileSegmentUrl(ctx, { fileSegId: item.fileId }, { signal: ctx.signal });
+    }
     if (!url && item.stickerId && typeof ctx.stickers?.findForSend === 'function') {
       try { url = String((await ctx.stickers.findForSend(item.stickerId))?.url || '').trim(); } catch { /* 无图 */ }
+    }
+    if (!url && item.file && /^(https?:\/\/|base64:\/\/)/i.test(String(item.file))) {
+      url = String(item.file).trim();
     }
     if (url && viewable.push({ kind: item.kind, url, source: item }) >= 4) break;
   }
