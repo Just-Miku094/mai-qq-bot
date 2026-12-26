@@ -214,7 +214,7 @@ export class LivingMemoryService {
     }
   }
 
-  async recall({ scopeKeys, query, limit = 6, deadlineMs = 0, semantic = true, rrfK = 60, recentMemoryCount = 0 } = {}) {
+  async recall({ scopeKeys, query, limit = 6, deadlineMs = 0, semantic = true, rrfK = 60, recentMemoryCount = 0, corroborate = null } = {}) {
     const maxItems = clampInt(limit, 1, 20, 6);
     const lexical = this.store.lexicalCandidates({ scopeKeys, query, limit: 800 });
     const ranked = new Map();
@@ -298,7 +298,14 @@ export class LivingMemoryService {
           recency: Math.round(recencyScore(item.memory) * 1000) / 1000
         }
       };
-    }).sort((a, b) => b.retrieval.score - a.retrieval.score || b.updatedAt - a.updatedAt).slice(0, maxItems);
+    }).sort((a, b) => b.retrieval.score - a.retrieval.score || b.updatedAt - a.updatedAt);
+    const evidence = corroborate?.(entries);
+    const match = evidence ? entries.findIndex(item => item.id === evidence.id) : -1;
+    if (match >= 0) {
+      const [hit] = entries.splice(match, 1);
+      entries.unshift({ ...hit, retrieval: { ...hit.retrieval, corroborated: true } });
+    }
+    entries.length = Math.min(entries.length, maxItems);
 
     const mode = !semantic || !this.embedder.ready()
       ? 'lexical'
@@ -316,7 +323,7 @@ export class LivingMemoryService {
         .slice(0, recentCount);
       entries.push(...recent.map((item) => ({ ...item, retrieval: { score: 0, semantic: 0, lexical: 0, rrf: 0, recency: 1, recentFallback: true } })));
     }
-    return { entries: entries.slice(0, maxItems + recentCount), vectorError, mode };
+    return { entries: entries.slice(0, maxItems + recentCount), vectorError, mode, ...(match >= 0 ? { evidence } : {}) };
   }
 
   /**

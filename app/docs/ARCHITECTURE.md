@@ -268,3 +268,9 @@ A specific visual follow-up can reuse one acknowledged image or video from the s
 When a download fails, keep its original position separate from the list of successful images. On resumed ACP turns, distinguish earlier images from newly attached blocks. File locator refresh preserves unique identifiers and avoids pairing ambiguous names. Audio uses a separate read and transcription budget.
 
 An accepted recall changes the session key for that chat before its next turn. A late result from the earlier turn cannot restore the old key. Both recall placeholders are distinct from the original message in the incremental history, so a replacement session can resume normally.
+
+### Corroborated numerical details
+
+For one directed or explicit group question, active living memory can promote one already ranked, unexpired fact before the candidate limit. Check the same account, room, name, capture window, authored topic and whole value. A verified quote of a bot answer may supply the value. An explicit lookup can also match a distinctive object named in the question, card and source. Do not use the number alone or assume the current object is identical. Skip ambiguous matches, excluded history and unsafe material. The prompt can include one matching sentence from the active card within the existing limit. Do not append raw history or start additional model calls. Send the supporting message ids through the delivery guard for recall checks.
+
+Run the isolated regression with `node --test test/living-memory-evidence.test.mjs`.

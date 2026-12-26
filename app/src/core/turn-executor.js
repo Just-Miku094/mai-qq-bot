@@ -454,7 +454,9 @@ async function runAgent(agent, session, {
   let livingRecall = { text: '', entries: [], mode: 'disabled' };
   try {
     const recentContext = agent.livingMemory ? recentContextFor(agent.store, chatKey, triggerEntries) : [];
-    livingRecall = await agent.livingMemory?.recall?.({ chatKey, triggerEntries, recentContext, signal }) || livingRecall;
+    livingRecall = await agent.livingMemory?.recall?.({
+      chatKey, triggerEntries, recentContext, signal, messageStore: proactive ? null : agent.store
+    }) || livingRecall;
   } catch (error) {
     log.warn(`[living-memory] ${chatKey} 召回异常，已跳过：`, error?.message ?? error);
   }
@@ -571,6 +573,7 @@ async function runAgent(agent, session, {
   session.chatName = chatName;
   session.livingMemory = {
     mode: livingRecall.mode || 'disabled',
+    corroborated: Boolean(livingRecall.evidenceMids?.length),
     recalled: Array.isArray(livingRecall.entries) ? livingRecall.entries.length : 0,
     ids: (livingRecall.entries || []).map((entry) => String(entry?.id || '')).filter(Boolean).slice(0, 12)
   };
@@ -640,7 +643,8 @@ async function runAgent(agent, session, {
         ? `${userPrompt}\n\n【本次唤醒】${manualNote}`
           + (String(wakeNote).startsWith('【系统提醒】') ? `\n${wakeTail}` : '')
         : userPrompt)));
-  const mediaSources = new Set();
+  // 同一撤回保护也覆盖本轮核验记忆所用的旧消息。
+  const mediaSources = new Set(livingRecall.evidenceMids || []);
   const mmInitial = await buildMultimodalInitialContent({
     mediaSources,
     allowFollowup: !proactive,
