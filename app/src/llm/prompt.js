@@ -13,7 +13,8 @@
 import { turnContinuity } from './turn-continuity.js';
 import { briefReplyHint } from './brief-reply.js';
 import { readFileSync } from 'node:fs';
-import { asrAvailable, getConfig, imageGenAvailable } from '../core/config.js';
+import { privatePromptClue } from '../memory/private-focus.js';
+import { asrAvailable, DATA_DIR, getConfig, imageGenAvailable } from '../core/config.js';
 import { platformGateAllowed, platformQuotaLimit, privateFileMaxKiB } from '../core/platform-gates.js';
 import { visionEnabled, stickerVisionEnabled } from './vision-scan.js';
 import { groupMessageBursts, hasBurst } from '../core/message-burst.js';
@@ -1256,9 +1257,18 @@ export function buildUserPrompt(ctx) {
   for (const m of (past?.messages || [])) {
     if (m.senderId && !m.self) relevantUserIds.add(String(m.senderId));
   }
-  const memText = ctx.memory.formatForPrompt(ctx.chatKey, { userIds: [...relevantUserIds] });
+  const opts = { userIds: [...relevantUserIds] };
+  if (ctx.chatKey?.startsWith('private:')) {
+    const memCfg = getConfig().memory;
+    if (!memCfg?.crossScopeSharedContext && !memCfg?.privateSharedContext) {
+      opts.userIds = opts.userIds.filter(id => ctx.chatKey === 'private:' + id);
+    }
+    const clue = privatePromptClue(ctx, past?.messages, getConfig(), DATA_DIR);
+    if (clue) opts.privateClue = clue;
+  }
+  const memText = ctx.memory.formatForPrompt(ctx.chatKey, opts);
   const socialDigest = (() => {
-    try { return getActiveSocialTopology()?.buildChatSocialDigest({ chatKey: ctx.chatKey, userIds: [...relevantUserIds] }) || ''; } catch { return ''; }
+    try { return getActiveSocialTopology()?.buildChatSocialDigest({ chatKey: ctx.chatKey, userIds: opts.userIds }) || ''; } catch { return ''; }
   })();
   const fullMemText = [memText, socialDigest].filter(Boolean).join('\n\n');
   if (fullMemText) parts.push(`【记忆】\n${fullMemText}`);

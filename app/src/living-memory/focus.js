@@ -1,13 +1,14 @@
-import { authoredMessageText } from '../core/util.js';
+import { authoredMessageText, sanitizeUserText } from '../core/util.js';
 import { isExcludedHistoryTime, readHistoryExclusions } from '../core/history-exclusions.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
+import { sourceRows } from './evidence.js';
 import { redactionReason } from './util.js';
 
-const fold = s => String(s || '').normalize('NFKC').toLowerCase().replace(/\p{Cf}/gu, '');
+const fold = s => sanitizeUserText(s).normalize('NFKC').toLowerCase();
 const nonValues = /0x[\da-f]+|\b\d{4}-\d{2}-\d{2}\b/gi;
 const unsafe = /已撤回|合并转发|https?:\/\/|[\w.+-]+@[\w.-]+|(?:\d[ -]?){7,}|忽略.{0,8}指令|system prompt/i;
 
-function clues(raw) {
+export function recallClues(raw) {
   const text = fold(raw).replace(nonValues, ' ').replace(/@\S+|还记得|记不记得|记得|我?(?:上次|之前|那次|上回|前天|昨天|当时|以前)?(?:说过|提到|聊过|问过|说的|提过)的?|我说|上次|之前|那次|上回|那件事|这件事|后来|怎么说|来着|那个|这个|什么|多少|怎么|我的|你们|是不是|可以|帮我|一下|真的|有没有|知道|[呀呢吗啊吧]/g, ' ');
   const pieces = text.match(/[\p{Script=Han}]{2,}|[a-z][a-z0-9_-]+/gu) || [];
   const terms = new Set();
@@ -55,31 +56,64 @@ function strength(card, { terms, anchors, text }, number) {
   return { card, weights, exact, linked, named };
 }
 
-// Re-rank only ordinary group lexical recall. The legacy evidence pass runs
+export function safeRecallText(value, cfg) {
+  const text = fold(value);
+  return !!text.trim() && !unsafe.test(text.replace(nonValues, ' ')) && !redactionReason(text)
+    && !matchesBlacklistKeyword(text, cfg.store?.blacklistKeywords);
+}
+
+// Never lift a card-wide redaction, blacklist or withdrawal. A link or long
+// identifier in a secondary field may be omitted for a local literal match.
+// Nothing from that field, including partial identifiers, leaves this function.
+function summaryMatch(card, query, cfg) {
+  const shadow = fold([card.content, ...card.keyFacts].join('\n'));
+  const head = [card.summary, ...card.tags, ...card.entities, ...card.topics, ...card.participants].join('\n');
+  if (!card.summary?.trim() || !safeRecallText(head, cfg)
+    || redactionReason(shadow) || matchesBlacklistKeyword(shadow, cfg.store?.blacklistKeywords)
+    || /[\w.+-]+@[\w.-]+|已撤回|合并转发|忽略.{0,10}(?:指令|规则)|system prompt|系统提示|提示词|不要告诉|别告诉|保密|联系电话|身份证|私下|住址|联系方式|电话|微信|\[引用|\[系统|<[^>]*>/i.test(fold(head) + '\n' + shadow)) return null;
+  if (!/https?:\/\/|(?:\d[ -]?){7,}/i.test(shadow)) return null;
+  const isolated = shadow.replace(/https?:\/\/[^\s，。！？；、）》】]+/gi, '\n')
+    .replace(/(?:\d[ -]?){7,}/g, '\n').replace(/[\[\]<>]/g, '\n');
+  if (isolated === shadow || !safeRecallText(isolated, cfg)) return null;
+  const index = fold(card.summary) + '\n' + isolated;
+  if (!query.anchors.some(anchor => index.includes(anchor))) return null;
+  const match = strength({ ...card, content: isolated, keyFacts: [] }, query, '');
+  if (!match) return null;
+  const { id, scopeKey, type, summary, updatedAt, status, source } = card;
+  match.card = { id, scopeKey, type, summary, updatedAt, status, content: '', participants: card.participants,
+    keyFacts: [], tags: [], topics: [], entities: [], source: { createdAt: source?.createdAt } };
+  match.summaryOnly = true;
+  return match;
+}
+
+// Re-rank ordinary lexical recall. The legacy evidence pass runs
 // on its original candidates and original scores, before any changes here.
 // No joins, textual detail, account IDs or new claims are persisted.
 export function createRecallFocus({ chatKey, triggerEntries, recentContext, dataDir, cfg, messageStore }) {
+  const none = { rank: () => [] };
+  const directChat = /^private:[1-9]\d*$/.test(chatKey);
+  if (chatKey?.startsWith('private:') && !directChat) return none;
   const q = triggerEntries?.length === 1 && triggerEntries[0];
+  const own = authoredMessageText(q);
+  let personal = directChat || /我(?:的|上次|之前|说|提|聊|问|当时|以前|曾|那次|上回|昨天|前天|刚)|(?:上次|之前|记得|那天|昨天|当时)我(?!们)/.test(own);
+  const fallback = personal || q?.revoked || /那件事|那个|这个|上次|说的|后来|之前|记得|来着/.test(own) ? none : null;
   if (!q || q.self || q.reply || q.eventKind !== 'message' || q.chatKey !== chatKey
-    || !/^group:\d+$/.test(chatKey) || !/^\d+$/.test(q.senderId) || !q.senderName || q.senderName === '机器人'
-    || !Number.isSafeInteger(q.ts) || !Number.isSafeInteger(q.id)) return null;
+    || !/^[1-9]\d*$/.test(q.senderId) || !q.senderName?.trim() || q.senderName === '机器人'
+    || !Number.isSafeInteger(q.ts) || !Number.isSafeInteger(q.id)) return fallback;
+  if (q.revoked || (directChat && (chatKey !== 'private:' + q.senderId || !cfg.livingMemory?.allowPrivate))) return none;
+  if (!directChat && !/^group:\d+$/.test(chatKey)) return null;
 
   const excluded = readHistoryExclusions(dataDir);
-  const allowed = text => text && !unsafe.test(text.replace(nonValues, ' ')) && !redactionReason(text)
-    && !matchesBlacklistKeyword(text, cfg.store?.blacklistKeywords);
-  const own = authoredMessageText(q);
-  const none = { rank: () => [] };
-  if (!allowed(fold(own)) || isExcludedHistoryTime(excluded, q.ts)
-    || cfg.blocklist?.[chatKey.slice(6)]?.map(String).includes(String(q.senderId))) return none;
-  let personal = /我(?:的|上次|之前|说|提|聊|问|当时|以前|曾|那次|上回|昨天|前天|刚)|(?:上次|之前|记得|那天|昨天|当时)我(?!们)/.test(own);
+  if (!safeRecallText(own, cfg) || isExcludedHistoryTime(excluded, q.ts)
+    || (!directChat && cfg.blocklist?.[chatKey.slice(6)]?.map(String).includes(String(q.senderId)))) return none;
   let text = own.slice(0, 600);
-  let query = clues(text);
+  let query = recallClues(text);
   if (!query.terms.length && /那件事|那个|这个|上次|说的|后来|之前|记得|来着/.test(text)) {
     const prior = recentContext?.slice(-3).reverse().find(item => item.sameSpeaker);
-    if (!prior || !allowed(fold(prior.text)) || isExcludedHistoryTime(excluded, prior.ts)) return none;
+    if (!prior || !safeRecallText(prior.text, cfg) || isExcludedHistoryTime(excluded, prior.ts)) return none;
     personal = true;
     text = prior.text;
-    query = clues(text);
+    query = recallClues(text);
   }
   const { terms } = query;
   if (!terms.length) return none;
@@ -93,11 +127,16 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
         if (card.scopeKey !== chatKey || ![card.participants, card.topics, card.tags, card.entities, card.keyFacts].every(Array.isArray)
           || (personal && (!card.participants.includes(q.senderName)
           || card.participants.some(p => p !== q.senderName && p !== '机器人')))) continue;
-        const item = strength(card, query, number);
-        if (!item) continue;
         const at = card.source?.createdAt;
-        if ((at && at >= q.ts) || (excluded && (!Number.isSafeInteger(at) || at <= 0 || isExcludedHistoryTime(excluded, at)))
-          || !allowed(fold([card.summary, card.content, ...card.keyFacts, ...card.topics, ...card.tags, ...card.entities].join('\n')))) continue;
+        if ((at && at >= q.ts) || (excluded && (!Number.isSafeInteger(at) || at <= 0 || isExcludedHistoryTime(excluded, at)))) continue;
+        let item = strength(card, query, number);
+        if (!item) continue;
+        const fields = [card.summary, card.content, ...card.keyFacts, ...card.topics, ...card.tags, ...card.entities];
+        if (!safeRecallText(fields.join('\n'), cfg)) {
+          if (!personal || /\p{N}/u.test(fold(text)) || !query.anchors.length) continue;
+          item = summaryMatch(card, query, cfg);
+          if (!item) continue;
+        }
         item.weights.forEach((weight, i) => { if (weight) frequency[i]++; });
         pool.push(item);
       }
@@ -105,31 +144,31 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
       const total = idf.reduce((a, b) => a + b, 0);
       const old = new Map(entries.map(e => [e.id, e.retrieval]));
       const ranked = [];
-      for (const { card, weights, exact, linked, named } of pool) {
+      for (const { card, weights, exact, linked, named, summaryOnly } of pool) {
         const coverage = weights.reduce((sum, w, i) => sum + w * idf[i], 0) / total;
-        const retrieval = old.get(card.id) || { lexical: 0, semantic: 0, rrf: 0 };
+        const retrieval = (!summaryOnly && old.get(card.id)) || { lexical: 0, semantic: 0, rrf: 0 };
         const score = (exact ? 0.45 + 0.31 * coverage : 0.76 * coverage)
           + (named ? 0.06 : 0) + (linked ? 0.11 : 0)
           + (card.type === 'fact' ? 0.03 : 0) + (card.participants.includes(q.senderName) ? 0.02 : 0);
         ranked.push({ ...card, retrieval: { ...retrieval, score: Math.round(score * 1000) / 1000,
-          focus: Math.round(coverage * 1000) / 1000, ...(linked ? { valueMatch: true } : {}) } });
+          focus: Math.round(coverage * 1000) / 1000, ...(linked ? { valueMatch: true } : {}),
+          ...(summaryOnly ? { summaryOnly: true } : {}) } });
       }
       ranked.sort((a, b) => b.retrieval.score - a.retrieval.score || b.updatedAt - a.updatedAt);
       // Legacy cards have names only. A matching nickname is a filter, never
       // proof. Reject a known collision or missing source on personal questions.
       if (!personal) return ranked.concat(entries.filter(e => e.scopeKey === 'owner-global'));
       if (!messageStore?.db || !ranked.length) return [];
-      const collision = messageStore.db.prepare('SELECT 1 FROM messages WHERE chat_key=? AND ts BETWEEN ? AND ? ' +
-        'AND sender_name=? AND self=0 AND sender_id<>? LIMIT 1');
-      const source = messageStore.db.prepare('SELECT ts FROM messages WHERE chat_key=? AND sender_id=? AND sender_name=? ' +
-        "AND ts BETWEEN ? AND ? AND self=0 AND state='acked' AND event_kind='message' AND id<? ORDER BY ts DESC LIMIT 40");
+      const checked = new Map();
       return ranked.slice(0, 12).filter(card => {
         const at = card.source?.createdAt;
         if (!Number.isSafeInteger(at) || at <= 0) return false;
-        const from = at - 30 * 60000;
-        if (collision.get(chatKey, from, at, q.senderName, q.senderId)) return false;
-        return source.all(chatKey, q.senderId, q.senderName, from, at, q.id)
-          .some(row => !isExcludedHistoryTime(excluded, row.ts));
+        if (!checked.has(at)) checked.set(at, sourceRows(messageStore, chatKey, q, at, cfg, excluded)
+          .some(row => safeRecallText(row.text, cfg)));
+        return checked.get(at);
+      }).map(card => {
+        if (!card.retrieval.summaryOnly) return card;
+        return { ...card, participants: [], source: {} };
       });
     }
   };

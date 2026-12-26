@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { privateImpressions } from './private-focus.js';
 import path from 'node:path';
 import { DATA_DIR, getConfig, updateConfig } from '../core/config.js';
 import { todayKey, sanitizeUserText, ZONE_OFFSET_MS } from '../core/util.js';
@@ -331,7 +332,7 @@ export class MemoryStore {
   }
   /** 整份清空某个会话的记忆（印象 + 会话交接 + 整理计时）。注意：memory_remove 的"删印象"不走这里。 */
   clear(chatKey) { this.people.clearSource(chatKey); this.clearHandoff(chatKey); writeJson(metaFile(chatKey), { lastConsolidatedAt: Date.now() }); }
-  formatForPrompt(chatKey, { userIds = null } = {}) {
+  formatForPrompt(chatKey, { userIds = null, privateClue = '' } = {}) {
     const cfg = getConfig();
     const notes = cfg.memberNotes || {};
     const ownerUin = String(cfg?.admin?.ownerUin || '').trim();
@@ -373,7 +374,8 @@ export class MemoryStore {
             : age < 30 * 86400000 ? '，有一阵没聊了' : '';
         who += `（关系：${relationshipLabel(m.relationship.interactions)}${recent}）`;
       }
-      const recent = [...m.impressions].sort((a, b) => (b.lastObservedAt || b.createdAt) - (a.lastObservedAt || a.createdAt)).slice(0, 3).reverse();
+      const ordered = [...m.impressions].sort((a, b) => (b.lastObservedAt || b.createdAt) - (a.lastObservedAt || a.createdAt));
+      const recent = privateImpressions(chatKey, m.userId, ordered, privateClue, cfg).reverse();
       // 带上日期：模型才能判断"这是昨天还是两周前"，别把过期印象当现状用。
       // 今年的省掉年份（[09-20]），往年的必须带年份（[2025-12-20]）——
       // 只有 MM-DD 时跨年无法判断，甚至会被读成"还没到的那天"。

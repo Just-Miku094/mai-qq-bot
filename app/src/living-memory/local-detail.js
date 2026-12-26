@@ -45,7 +45,7 @@ function clue(text, participant, numbers) {
   const clean = normalize(text).replace(/@\S+/g, ' ').replaceAll(normalize(participant), ' ');
   const title = clean.match(/《([^》]+)》/)?.[1];
   const body = clean.replace(/(?<![a-z0-9])\d{2,4}(?![a-z0-9])/g, n => numbers.includes(n) ? ' ' : n)
-    .replace(/还记得|还记|记得|之前|上回|上次|那次|来着|选了|用了|我说过|我说|请问|能不能|什么|哪个|哪种|那个|这个|怎么|我的|你的|到底|是不是|帮我|说过|多少|吗|呢|的|是/g, ' ');
+    .replace(/还记得|还记|记得|之前|上回|上次|那次|来着|选了|用了|我说过|我说|提到|提过|聊过|具体|请问|能不能|什么|哪个|哪种|那个|这个|怎么|我的|你的|到底|是不是|帮我|说过|多少|吗|呢|的|是/g, ' ');
   if (/\p{N}/u.test(body) || body.length > 240) return null;
   const terms = [...similarityTokens(body)];
   if (!terms.length || terms.length > 48) return null;

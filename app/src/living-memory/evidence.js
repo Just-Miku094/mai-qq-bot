@@ -37,7 +37,7 @@ function references(text) {
 }
 
 function eligible(text, cfg) {
-  text = String(text || '').normalize('NFKC').replace(/\p{Cf}/gu, '');
+  text = sanitizeUserText(text).normalize('NFKC');
   return text && !redactionReason(text) && !/已撤回|合并转发|https?:\/\/|[\w.+-]+@[\w.-]+|(?:\d[ -]?){7,}/i.test(text.replace(/0x[\da-f]+|\b\d{4}-\d{2}-\d{2}\b/gi, ' '))
     && !matchesBlacklistKeyword(text, cfg.store?.blacklistKeywords);
 }
@@ -75,12 +75,12 @@ export function localQuotedValue({ chatKey, triggerEntries, messageStore, cfg, d
 
 // Search only around a short-listed card's capture time via messages_chat_sender_time.
 // Chat rows corroborate an existing, visible fact. Never inject chat text as a new memory.
-function sourceRows(store, key, q, at, cfg, excluded) {
+export function sourceRows(store, key, q, at, cfg, excluded) {
   // A legacy card names its participants without an account id. A name collision in
   // the capture window makes the attribution ambiguous even if the value also matches.
   if (store.db.prepare(
     'SELECT 1 FROM messages WHERE chat_key=? AND ts BETWEEN ? AND ? AND self=0 ' +
-    'AND sender_name=? AND sender_id<>? LIMIT 1'
+    'AND sender_name=? AND sender_id IS NOT ? LIMIT 1'
   ).get(key, at - 30 * minute, at, q.senderName, q.senderId)) return [];
   const rows = store.db.prepare(
     'SELECT text,reply,mid,ts FROM messages WHERE chat_key=? AND sender_id=? AND sender_name=? ' +
@@ -95,7 +95,7 @@ function sourceRows(store, key, q, at, cfg, excluded) {
     const own = authoredMessageText({ text: row.text, reply });
     if (!eligible(own, cfg)) continue;
     const text = fold(own).replace(/@\S+/g, ' ');
-    if (text) result.push({ mid: String(row.mid), text, ts: row.ts, numbers: values(text) });
+    if (text.trim()) result.push({ mid: String(row.mid), text, ts: row.ts, numbers: values(text) });
   }
   return result;
 }
@@ -158,11 +158,14 @@ function matchFact({ card, refs, rows, explicit, quotedNumbers, quote, nearby = 
 
 // Run after semantic retrieval, before truncation. No extra provider call and no persisted joins.
 export function corroborateFact({ entries, chatKey, triggerEntries, messageStore, memoryStore, dataDir, cfg, minScore }) {
-  if (!messageStore?.db || triggerEntries.length !== 1 || !/^group:\d+$/.test(chatKey)) return null;
+  if (!messageStore?.db || triggerEntries.length !== 1) return null;
   const q = triggerEntries[0];
-  if (!q || q.self || q.eventKind !== 'message' || q.chatKey !== chatKey || !Number.isSafeInteger(q.id)
-    || !Number.isSafeInteger(q.ts) || !/^\d+$/.test(q.senderId) || !q.senderName
-    || cfg.blocklist?.[chatKey.slice(6)]?.map(String).includes(String(q.senderId))
+  const directChat = cfg.livingMemory?.allowPrivate === true && /^private:[1-9]\d*$/.test(chatKey)
+    && chatKey === 'private:' + q?.senderId && !q?.reply && !q?.revoked;
+  if (!directChat && !/^group:\d+$/.test(chatKey)) return null;
+  if (!q || q.self || q.revoked || q.eventKind !== 'message' || q.chatKey !== chatKey || !Number.isSafeInteger(q.id)
+    || !Number.isSafeInteger(q.ts) || !/^[1-9]\d*$/.test(q.senderId) || !q.senderName?.trim()
+    || (!directChat && cfg.blocklist?.[chatKey.slice(6)]?.map(String).includes(String(q.senderId)))
     || !eligible(authoredMessageText(q), cfg) || q.text.length > 800 || q.senderName === '机器人') return null;
   const own = authoredMessageText(q);
   const explicit = /上回|上次|之前|记得|还记|来着|那次|帮我算/.test(own);
@@ -190,7 +193,9 @@ export function corroborateFact({ entries, chatKey, triggerEntries, messageStore
   const readRows = at => sourceRows(messageStore, chatKey, q, at, cfg, excluded);
   const found = [];
   let checked = 0;
-  for (const card of entries) {
+  // A private detail requires a literal authored clause, even when the
+  // question already contains a number. Do not use the group quote path.
+  for (const card of directChat ? [] : entries) {
     const at = card.source?.createdAt;
     if (card.retrieval.score < minScore || !valid(card)) continue;
     const nums = values(card.content);

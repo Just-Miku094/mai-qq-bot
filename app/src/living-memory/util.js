@@ -104,7 +104,7 @@ export function recentContextFor(store, chatKey, triggerEntries = [], { limit = 
     .map((entry) => {
       const q = triggerEntries?.length === 1 && triggerEntries[0];
       const item = { text: String(entry.text).slice(0, 360) };
-      if (q && /^group:\d+$/.test(chatKey) && q.chatKey === chatKey && entry.chatKey === chatKey
+      if (q && (/^group:\d+$/.test(chatKey) || chatKey === 'private:' + q.senderId) && q.chatKey === chatKey && entry.chatKey === chatKey
         && !entry.self && !entry.reply && entry.eventKind === 'message' && entry.read && !entry.revoked
         && !String(entry.text).includes('[引用') && String(entry.text).length <= 360
         && entry.senderId === q.senderId && entry.senderName === q.senderName && entry.id < q.id

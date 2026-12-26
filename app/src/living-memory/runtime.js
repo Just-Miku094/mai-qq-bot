@@ -258,9 +258,13 @@ export class LivingMemoryRuntime {
     try {
       // 影子模式默认只跑关键词：语义召回要付远程 Embedding 延迟，不能每条消息都跑。
       // 手动“召回测试”与转正后的 active 模式才走语义（forceSemantic）。
-      const semantic = !localOnly && (cfg.mode === 'active' || cfg.shadowSemantic === true || forceSemantic === true);
+      // Automatic one-to-one lookup never crosses scope or sends its query
+      // to an embedding provider, even when group vectors are available.
+      const privateLookup = !forceSemantic && chatKey.startsWith('private:');
+      const semantic = !privateLookup && !localOnly && (cfg.mode === 'active' || cfg.shadowSemantic === true || forceSemantic === true);
       const corroborate = entries => {
         if (!messageStore || forceSemantic || cfg.mode !== 'active' || signal?.aborted) return null;
+        if (privateLookup && (evidenceTrigger || localOnly)) return null;
         try {
           const hit = corroborateFact({ entries, chatKey, triggerEntries: evidenceTrigger ? [evidenceTrigger] : triggerEntries,
             messageStore, memoryStore: service.store, dataDir: this.dataDir,
@@ -285,10 +289,10 @@ export class LivingMemoryRuntime {
       });
       const result = await service.recall({
         focus: !localOnly && !forceSemantic && cfg.mode === 'active'
-          ? createRecallFocus({ chatKey, triggerEntries: evidenceTrigger ? [evidenceTrigger] : triggerEntries,
+          ? createRecallFocus({ chatKey, triggerEntries: !privateLookup && evidenceTrigger ? [evidenceTrigger] : triggerEntries,
             recentContext: cfg.autoInjectRecentContext === false ? [] : recentContext,
             cfg: this.getConfig(), messageStore, dataDir: this.dataDir }) : null,
-        corroborate, scopeKeys: localOnly ? [chatKey] : this.scopesFor(chatKey),
+        corroborate, scopeKeys: localOnly || privateLookup ? [chatKey] : this.scopesFor(chatKey),
         query: quoted ? query + ' ' + quoted : query,
         limit: forceSemantic ? cfg.maxRecallItems : Math.max(cfg.maxRecallItems * 3, cfg.autoInjectMaxItems * 4),
         deadlineMs: cfg.recallTimeoutMs, semantic, rrfK: cfg.rrfK, recentMemoryCount: localOnly ? 0 : cfg.recentMemoryCount
