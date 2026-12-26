@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createApp } from './console/app.js';
 import { installManualFriendReviewRoute } from './console/manual-friend-review-route.js';
 import { installExperimentalMultimodalContextPilot } from './pilots/experimental-multimodal-context.js';
-import { DATA_DIR } from './core/config.js';
+import { DATA_DIR } from './core/paths.js';
 import { assertSqliteAvailable } from './core/sqlite.js';
 import { createLogger } from './core/logger.js';
 import { createDailyRetentionScheduler } from './core/ledger-retention.js';

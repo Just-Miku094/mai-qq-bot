@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR } from '../core/config.js';
+import { DATA_DIR } from '../core/paths.js';
 import { cleanMemory, normalizeUin } from './identity-views.js';
 
 function readJson(file) {

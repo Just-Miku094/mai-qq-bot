@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { openDatabase } from './sqlite.js';
 import { ensurePictureNotes } from './picture-notes.js';
 import { mergeMedia } from './store-media.js';
-import { DATA_DIR } from './config.js';
+import { DATA_DIR } from './paths.js';
 import { safeSlice } from './util.js';
 import {
   listUnknownOperations as listUnknownRows,

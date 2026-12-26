@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { CONFIG_FILE, DATA_DIR } from './paths.js';
 import { normalizeMomentWindows } from '../features/moment-schedule.js';
 import { normalizeLivingMemoryConfig } from '../living-memory/config.js';
 import { applyPersonaPerChatTemplates, applyPersonaTemplate, normalizeBehaviorProfile } from '../personas.js';
@@ -19,6 +19,7 @@ import {
 import { normalizeTimeControl } from './time-control.js';
 import { normalizeTokenSaverMode } from './token-saver.js';
 
+export { ROOT, DATA_DIR, CONFIG_FILE } from './paths.js';
 export { WHISPER_BIN_CANDIDATES } from './asr-local-paths.js';
 export { DEFAULT_CONFIG } from './config-defaults.js';
 export {
@@ -35,7 +36,7 @@ export { migratePluginIndexUrl, migrateMetasoBaseUrl, normalizePersonaPerChat } 
 export function asrLocalModel(cfg = getConfig()) { return asrLocalModelFor(cfg); }
 export function asrLocalBin(cfg = getConfig()) { return asrLocalBinFor(cfg); }
 export function findWhisperBinSync(cfg = getConfig()) { return findWhisperBinSyncFor(cfg); }
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 // 控制台把 updateConfig 的校验失败映射成 400：用显式标记，不靠匹配错误文案
 //（英文校验信息会被当成 500，文件系统错误也可能反而被误判成用户输入）。
 function invalidConfig(message) {
@@ -48,11 +49,6 @@ function configConflict(message, conflict) {
     configConflict: conflict || null
   });
 }
-// 本文件在 src/core/ 下：仓库根要多退一层（挪目录时最容易漏的就是这里）
-export const ROOT = path.resolve(__dirname, '..', '..');
-// 测试/便携场景可重定向数据目录
-export const DATA_DIR = process.env.QQ_AGENT_DATA_DIR || path.join(ROOT, 'data');
-export const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 
 // 最近一次读盘看到的原文，用于识别"进程运行期间 config.json 被外部改过"。
 let lastDiskText = null;
@@ -772,8 +768,8 @@ export function storeConfigForChat(chatKey) {
 }
 
 /** 获取某个会话实际生效的对话引擎配置。私聊始终使用全局模式。 */
-export function conversationConfigForChat(chatKey) {
-  const conversation = getConfig().conversation || {};
+export function conversationConfigForChat(chatKey, cfg = getConfig()) {
+  const conversation = cfg.conversation || {};
   if (conversation.unifiedMode !== false) return conversation;
   const [kind, id] = String(chatKey || '').split(':');
   if (kind !== 'group' || !id) return conversation;

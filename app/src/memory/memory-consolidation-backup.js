@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DATA_DIR } from '../core/config.js';
+import { DATA_DIR } from '../core/paths.js';
 
 const MEMORY_BACKUP_ROOT = path.join(DATA_DIR, 'memory', 'backups');
 const BACKUP_ROOT = path.join(MEMORY_BACKUP_ROOT, 'consolidation');

@@ -1,14 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { ROOT } from '../core/config.js';
+import { ROOT } from '../core/paths.js';
 
 // /healthz 用：只暴露名称、版本与运行状态，不含任何配置内容
 const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const UI_DIR = path.resolve(__dirname, '..', '..', 'ui');
+const UI_DIR = path.join(ROOT, 'ui');
 
 // 前端构建戳：按 ui/ 关键文件的体积+修改时间算，**每次请求现算**（不缓存在模块常量里）。
 // 用途：/api/status 带上它，前端轮询发现戳变了就提示"控制台已更新，点此刷新"

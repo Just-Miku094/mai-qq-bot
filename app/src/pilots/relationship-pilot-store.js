@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { openDatabase } from '../core/sqlite.js';
-import { DATA_DIR } from '../core/config.js';
+import { DATA_DIR } from '../core/paths.js';
 
 export const RELATIONSHIP_EVALUATOR_VERSION = 'relationship-evaluator-v1';
 export const RELATIONSHIP_REDUCER_VERSION = 'relationship-reducer-v1';

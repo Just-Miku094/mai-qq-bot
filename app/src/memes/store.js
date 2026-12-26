@@ -3,7 +3,7 @@
 // 单写者假设：同一个 DATA_DIR 只由一个 bot 进程写；多实例共享目录需要再加文件锁。
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR } from '../core/config.js';
+import { DATA_DIR } from '../core/paths.js';
 import { sanitizeUserText } from '../core/util.js';
 
 const FILE = path.join(DATA_DIR, 'memes.json');

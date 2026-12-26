@@ -138,3 +138,19 @@ test('多行 import 也能被解析（守卫自身有效）', () => {
   ].join('\n'));
   assert.deepEqual(specs, [p('multi'), p('single'), p('side-effect'), p('re-export')]);
 });
+
+test('基础路径只依赖 Node 内建模块，存储、审计和静态资源不传递加载运行配置', () => {
+  const paths = path.resolve('src/core/paths.js');
+  const imports = staticSpecifiers(fs.readFileSync(paths, 'utf8'));
+  assert.deepEqual(imports.filter((spec) => !spec.startsWith('node:')), []);
+  for (const rel of ['src/core/store.js', 'src/core/audit-log.js', 'src/console/static-assets.js']) {
+    const reachable = new Set([path.resolve(rel)]);
+    for (const file of reachable) {
+      for (const dep of nodes.get(file).deps) reachable.add(dep);
+    }
+    assert.ok(reachable.has(paths), rel);
+    for (const name of ['config.js', 'config-legacy.js']) {
+      assert.ok(!reachable.has(path.resolve('src/core', name)), `${rel} 不应间接依赖 ${name}`);
+    }
+  }
+});

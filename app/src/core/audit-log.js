@@ -10,7 +10,7 @@
 // tokenFp：调用方传入（= sha256(控制台令牌) 前 8 位）；本模块不碰明文令牌。
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR } from './config.js';
+import { DATA_DIR } from './paths.js';
 import { redactSecretFields, sanitizeConfigSecrets } from './secret-keys.js';
 import { maskPluginSettings } from './diagnose.js';
 import { redactText } from './redact.js';

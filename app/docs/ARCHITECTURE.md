@@ -64,6 +64,43 @@ stays on HTTP/1.1 so a request that already reached the peer is never replayed.
 classes are separate, but they run in one process and share the configured data
 directory.
 
+## Console configuration changes
+
+The console uses one write queue for form saves, disk reloads and model
+replacement edits. The model replacement endpoint accepts one channel at a time.
+The general settings form cannot change its cursor or the runtime mode.
+
+| Module | Responsibility |
+| --- | --- |
+| `src/console/routes/config.js` | Read the request, capture the previous configuration, validate the remote binding, commit, audit and return a sanitized response. |
+| `src/console/config/prepare-patch.js` | Prepare the submitted body without modifying the previous configuration. Keep persona timestamps under server control. |
+| `src/console/config/form-fields.js` | Resolve section replacements and restore masked fields for JSON editors, search providers and process settings. |
+| `src/console/config/provider-keys.js` | Preserve the server-owned ASR, TTS and image provider mappings and bind new values to the selected provider. |
+| `src/console/config/runtime.js` | Apply committed changes to active components on both save and reload. |
+
+A change to the active hours reschedules the proactive loop, daily moments,
+life feed, Qzone interactions, group digest and admin briefing. Changing the
+administrator alone only reschedules the briefing. Storage setters run for
+their own fields. When conversation routing changes, compare the effective
+mode for each chat using the old and new snapshots. Close affected threads
+before the first asynchronous wait so that a chat arriving during a slow
+reconnect keeps its new thread.
+
+The write queue covers these console routes. Other configuration writers can
+still run during an asynchronous operation. Read the latest generation after
+waiting. Only the generation that committed the form can request a compensating
+write on startup failure. A failed component refresh does not undo unrelated
+committed fields. Reload reports warnings instead of writing back over the
+operator's edits.
+
+Import directory constants directly from `src/core/paths.js` for modules that
+only need paths. The configuration facades still export the same names for
+existing callers. Set `QQ_AGENT_DATA_DIR` before importing modules that use it.
+
+The runtime route tests use a temporary configuration and simulated services.
+Run them with the form and dependency tests using
+`node --test test/config-runtime-routes.test.mjs test/config-form-fields.test.mjs test/core-paths.test.mjs test/src-imports.test.mjs`.
+
 ## Message State Machine
 
 Incoming messages are deduplicated by `(chat_key, platform_message_id)` and use

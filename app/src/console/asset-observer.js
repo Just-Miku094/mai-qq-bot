@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { openDatabase } from '../core/sqlite.js';
-import { DATA_DIR } from '../core/config.js';
+import { DATA_DIR } from '../core/paths.js';
 import { IdentityStore, identityDatabasePath } from '../identity/identity-store.js';
 import { normalizeStickerEntry } from '../onebot/stickers.js';
 

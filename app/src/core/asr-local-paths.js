@@ -4,11 +4,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-// 与 config-legacy 同一目录，路径口径逐字一致。
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const DATA_DIR = process.env.QQ_AGENT_DATA_DIR || path.join(ROOT, 'data');
+import { DATA_DIR, ROOT } from './paths.js';
 
 /** PATH 里按顺序尝试的候选名（安装脚本构建出来的名字是 whisper-cli）。 */
 export const WHISPER_BIN_CANDIDATES = ['whisper-cli', 'whisper-cpp', 'main'];

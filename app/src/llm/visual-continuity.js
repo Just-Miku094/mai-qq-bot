@@ -1,4 +1,4 @@
-import { DATA_DIR } from '../core/config.js';
+import { DATA_DIR } from '../core/paths.js';
 import { isExcludedHistoryTime, readHistoryExclusions } from '../core/history-exclusions.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { livingMemoryScopeAllowed } from '../living-memory/config.js';

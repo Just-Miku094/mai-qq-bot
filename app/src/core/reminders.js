@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DATA_DIR } from './config.js';
+import { DATA_DIR } from './paths.js';
 import { minuteOfDayInZone, sanitizeUserText } from './util.js';
 
 const FILE = path.join(DATA_DIR, 'reminders.json');

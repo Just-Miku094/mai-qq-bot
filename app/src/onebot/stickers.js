@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import { relevantStickers } from './sticker-reactions.js';
 import path from 'node:path';
-import { DATA_DIR } from '../core/config.js';
+import { DATA_DIR } from '../core/paths.js';
 import { traceStickerCandidates } from '../core/decision-trace.js';
 import { sanitizeUserText } from '../core/util.js';
 

@@ -6,7 +6,7 @@
 // 参数喂给外壳，不会约束真正跑起来的 server，所以这里 fail-closed 而不是假装隔离。
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR } from '../core/config.js';
+import { DATA_DIR } from '../core/paths.js';
 import {
   permissionFlagSupported, pluginNodeArgs, probeIsolation
 } from '../plugins/isolation.js';

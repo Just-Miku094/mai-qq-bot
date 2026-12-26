@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { DATA_DIR, ROOT } from '../../core/config.js';
+import { DATA_DIR, ROOT } from '../../core/paths.js';
 
 export function registerBackupRoutes(router, deps = {}) {
   const json = deps.json;

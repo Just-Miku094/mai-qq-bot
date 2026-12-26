@@ -1,7 +1,7 @@
 // Fish Audio REST v1 语音合成适配器（POST https://api.fish.audio/v1/tts）。
 // 默认走官方免费开发者档 s3-pro-free（$0，无需绑卡，latency 固定 normal）；
 // 内置 S3-Pro 情绪声线导演（[chuckle]、<whisper>...</whisper>、[shy] 等）与多音字/口语清洗器。
-import { DATA_DIR } from '../core/config.js';
+import { DATA_DIR } from '../core/paths.js';
 import { watchTimeWindow } from '../core/time-gate.js';
 import { FISH_DEFAULT_MODEL, requestFishAudio } from './fish-request.js';
 

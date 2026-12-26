@@ -3,7 +3,7 @@
 // 单次时长/同人冷却/每日次数都有上限，默认 dry-run。
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR } from '../core/config-legacy.js';
+import { DATA_DIR } from '../core/paths.js';
 import { getConfig } from '../core/config.js';
 import { displayNameOf } from '../core/display-name.js';
 import { sanitizeUserText, todayKey } from '../core/util.js';

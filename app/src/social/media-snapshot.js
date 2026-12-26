@@ -11,7 +11,7 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import WebSocket from 'ws';
-import { DATA_DIR } from '../core/config.js';
+import { DATA_DIR } from '../core/paths.js';
 import { sanitizeUserText } from '../core/util.js';
 import { safeFetch, safeFetchBinary, validateFetchUrl } from '../llm/safe-fetch.js';
 
