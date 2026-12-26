@@ -1,10 +1,11 @@
+import { fileVisualKind } from '../core/media-file.js';
+import { isVisual as visual, refreshMedia } from '../core/media-locator.js';
 import { readMediaSource } from '../core/media-reads.js';
 import { extractMediaFromSegments } from '../onebot/onebot.js';
 import { resolveFileSegmentUrl } from '../tools/audio-transcribe.js';
 
 const placeholder = /\[(?:图片|表情包|动画表情|视频)\]|\[文件[^\]]*\.(?:png|jpe?g|webp|gif|bmp|avif|heic|heif|tiff?|mp4|m4v|mov|avi|mkv|webm|3gp|flv)\]/i;
 const direct = value => /^(?:https?:\/\/|base64:\/\/)/i.test(String(value || '').trim());
-const visual = item => item?.kind === 'image' || item?.kind === 'video';
 
 async function fileUrl(ctx, item, signal) {
   return resolveFileSegmentUrl(ctx, { fileSegId: item.fileId, busid: item.busid }, { signal });
@@ -16,17 +17,21 @@ export async function messageVisuals(ctx, entry, { refresh = false, videoFrames 
   signal?.throwIfAborted();
   if (entry?.eventKind === 'recalled') return [];
   let media = Array.isArray(entry?.media) ? entry.media : [];
+  const fileOnly = !media.some(visual) && /^\[文件([^\]]+)\]$/.exec(String(entry?.text || '').trim());
+  const fileKind = fileOnly && fileVisualKind(fileOnly[1]);
+  if (!videoFrames && fileKind === 'video') return [];
   const needRefresh = refresh || (placeholder.test(entry?.text || '')
-    && !media.some(m => visual(m) && (direct(m.url) || m.fileId)));
+    && (!media.some(visual) || media.some(m => visual(m) && (videoFrames || m.kind !== 'video')
+      && !direct(m.url) && !m.fileId && !m.stickerId)));
   if (needRefresh && entry?.mid != null && typeof onebot?.getMsg === 'function') {
     try {
       const data = await readMediaSource(signal, () => onebot.getMsg(entry.mid, signal));
       signal?.throwIfAborted();
       const fresh = extractMediaFromSegments(Array.isArray(data?.message) ? data.message : [])
-        .filter(m => visual(m) && (direct(m.url) || m.fileId));
+        .filter(visual);
       if (fresh.length) {
-        media = fresh;
-        store?.updateByMid?.(chatKey, entry.mid, { appendMedia: fresh });
+        media = refreshMedia(media, fresh);
+        store?.updateByMid?.(chatKey, entry.mid, { appendMedia: fresh, refreshVisuals: true });
       }
     } catch { signal?.throwIfAborted(); }
   }
@@ -56,8 +61,8 @@ export async function messageVisuals(ctx, entry, { refresh = false, videoFrames 
     if (!url && !item.fromFile && direct(item.file)) url = String(item.file).trim();
     const key = item.kind + ':' + url;
     if (!direct(url)) {
-      // 按需查看需保留失败项的序号。首轮自动附图只接纳实际可读的地址。
-      if (keepSkipped && (item.url || item.fileId)) out.push({ kind: item.kind, source: item, missing: true });
+      // 保留失败项的序号，避免后续附图错配。
+      if (keepSkipped) out.push({ kind: item.kind, source: item, missing: true });
       continue;
     }
     if (!keepSkipped && seen.has(key)) continue;
@@ -65,6 +70,7 @@ export async function messageVisuals(ctx, entry, { refresh = false, videoFrames 
     const isSticker = item.kind === 'image' && Boolean(item.isSticker || item.stickerId || /表情/.test(item.summary || '') || pureSticker);
     out.push({ kind: item.kind, url, source: item, isSticker, renewed });
   }
+  if (keepSkipped && fileKind && !media.some(visual)) out.push({ kind: fileKind, source: { fromFile: true }, missing: true });
   return out;
 }
 

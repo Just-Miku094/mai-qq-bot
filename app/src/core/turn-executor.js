@@ -26,6 +26,7 @@ import { parseInlineToolCalls } from '../tools/inline-tools.js';
 import { checkVoiceQuota } from '../tools/tool-quotas.js';
 import { buildToolDefs, executeTool as invokeTool, platformToolAllowed, toOpenAiTools } from '../tools/tools.js';
 import { canRun } from './access.js';
+import { recallRevision } from './media-reads.js';
 import { createDeliveryGuard } from './delivery-guard.js';
 import {
   asrAvailable, conversationConfigForChat, friendProposalEnabled, getConfig, identityPilotEnabled,
@@ -245,6 +246,8 @@ async function runAgent(agent, session, {
   signal
 }) {
   const cfg = getConfig();
+  // 固定本轮的撤回版本。异步取图或模型请求返回后，旧响应只能落入旧会话。
+  const revision = recallRevision(agent.store, chatKey);
   // 本轮生效的人设：全局 persona + 这个群的覆盖（见 personas.resolvePersona）。
   // 一次解析、多处共用 —— 提示词、群内显示名、运行记录必须是同一份，
   // 否则会出现"提示词是猫娘、落款还是小鲸鱼"。
@@ -464,6 +467,7 @@ async function runAgent(agent, session, {
   ].filter(Boolean).join('\n\n');
   const systemPrompt = baseSystemPrompt;
   const promptPrefixHash = crypto.createHash('sha256')
+    .update(revision)
     .update(String(cfg.api.provider || ''))
     .update('\0')
     .update(String(cfg.api.baseUrl || ''))
@@ -636,7 +640,10 @@ async function runAgent(agent, session, {
         ? `${userPrompt}\n\n【本次唤醒】${manualNote}`
           + (String(wakeNote).startsWith('【系统提醒】') ? `\n${wakeTail}` : '')
         : userPrompt)));
+  const mediaSources = new Set();
   const mmInitial = await buildMultimodalInitialContent({
+    mediaSources,
+    allowFollowup: !proactive,
     baseText: rawInitialText,
     triggerEntries,
     chatKey,
@@ -689,7 +696,7 @@ async function runAgent(agent, session, {
     identityPilot,
     stickers: agent.stickers,
     sender: agent.sender,
-    mediaSources: new Set(),
+    mediaSources,
     session,
     // 自主节奏（paced）也会带 manual:true 派发；工具侧必须能区分“管理员手动”与“到点自动”。
     paced,

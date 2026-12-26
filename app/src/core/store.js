@@ -1514,10 +1514,10 @@ export class ChatStore {
     return entry(this.db.prepare('SELECT * FROM messages WHERE chat_key=? AND id=?').get(chatKey, Number(localId)));
   }
 
-  updateByMid(chatKey, mid, { text, appendMedia = [] } = {}) {
+  updateByMid(chatKey, mid, { text, appendMedia = [], refreshVisuals = false } = {}) {
     const m = this.findByMid(chatKey, mid);
     if (!m || m.eventKind === 'recalled') return false;
-    const media = mergeMedia(m.media, appendMedia);
+    const media = mergeMedia(m.media, appendMedia, { refreshVisuals });
     // 查找用的是归一化后的 mid，更新也必须用同一个值，
     // 否则传 "#123" 时会"找到条目、更新 0 行、却返回 true"。
     return this.db.prepare("UPDATE messages SET text=?,media=? WHERE chat_key=? AND mid=? AND event_kind!='recalled'")

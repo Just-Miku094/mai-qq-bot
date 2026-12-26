@@ -1,7 +1,24 @@
 // 按消息库、会话和 QQ 消息号隔离。仅在读附件时持有取消监听，避免误中断在途发送。
+import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 
 const readers = new WeakMap();
+const revisions = new WeakMap();
+
+// A completed or in-flight request can still hold the previous image in an
+// upstream session. Change the key before the next turn, even if no reader
+// is active. Only opaque revisions live here, never message or file content.
+export function recallRevision(store, chatKey) {
+  return revisions.get(store?.db ?? store)?.get(chatKey) ?? '';
+}
+
+export function rotateRecallRevision(store, chatKey) {
+  const db = store?.db ?? store;
+  if (!db || !chatKey) return;
+  if (!revisions.has(db)) revisions.set(db, new Map());
+  revisions.get(db).set(chatKey, randomUUID());
+}
+
 const midOf = value => String(value ?? '').trim().replace(/^#+/, '');
 
 export function quotedMediaMid(entry) {

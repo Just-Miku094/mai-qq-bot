@@ -16,6 +16,7 @@ export const ACP_POOL_DEFAULTS = Object.freeze({
 });
 
 const DATA_URL_RE = /^data:([^;]+);base64,(.+)$/i;
+const RECALLED_LINE = /\[(?:消息)?已撤回\]/;
 const MSG_LINE_RE = /^\[[\d-]+\s+[\d:]+\]\s+#(-?\d+)\s+.*$/gm;
 
 const MEMORY_SECTION_PREFIXES = [
@@ -101,7 +102,10 @@ function extractMessageLines(text) {
   MSG_LINE_RE.lastIndex = 0;
   let match;
   while ((match = MSG_LINE_RE.exec(src)) !== null) {
-    out.push({ id: match[1], line: match[0] });
+    // 占位与原文使用不同的去重键。重建后不要为同一条撤回反复清空上下文。
+    const mid = match[1];
+    const id = RECALLED_LINE.test(match[0]) ? 'recalled:' + mid : mid;
+    out.push({ id, mid, line: match[0] });
   }
   return out;
 }
@@ -128,9 +132,9 @@ function computeMemoryFingerprint(sections) {
 function hasRetractionInvalidation(userText, seenMessageIds) {
   const src = String(userText || '');
   if (src.includes('撤回了一条消息')) return true;
-  if (!src.includes('[已撤回]') || !seenMessageIds?.size) return false;
-  for (const { id, line } of extractMessageLines(src)) {
-    if (line.includes('[已撤回]') && seenMessageIds.has(id)) return true;
+  if (!RECALLED_LINE.test(src) || !seenMessageIds?.size) return false;
+  for (const { id, mid } of extractMessageLines(src)) {
+    if (id !== mid && seenMessageIds.has(mid)) return true;
   }
   return false;
 }
@@ -202,6 +206,26 @@ function sliceStructuredUserSections(text, entry, addedMessageIds) {
   return { out, lastMemoryFingerprint: currentMemFp || entry.lastMemoryFingerprint };
 }
 
+// 附图号按当前消息中的实际图片排列。ACP 把本次请求的所有新图放在同一个文本块后面，
+// 所以跨消息累计图块号，但每条消息重新计算附图号。仅混排时需要两者的对应关系。
+function appendSessionImages(images, seen, attached, addedHashes) {
+  let reused = 0;
+  const positions = [];
+  for (const [index, img] of images.entries()) {
+    const label = `附图 ${index + 1}`;
+    if (seen.has(img.hash)) {
+      reused += 1;
+      positions.push(`${label} 复用本会话之前的画面`);
+    } else {
+      addedHashes.push(img.hash);
+      attached.push({ type: 'image', mimeType: img.mimeType, data: img.data });
+      positions.push(`${label} 对应本次第 ${attached.length} 个图块`);
+    }
+  }
+  const mapping = reused && reused < images.length ? `本条附图顺序：${positions.join('，')}。` : '';
+  return { reused, mapping };
+}
+
 function buildIncrementalTurnBlocks(userMsg, entry, { imagesSupported = true, maxTurns = 0 } = {}) {
   const { text, images } = extractTextAndImages(userMsg?.content, { imagesSupported });
   const nextTurn = entry.turns + 1;
@@ -215,18 +239,9 @@ function buildIncrementalTurnBlocks(userMsg, entry, { imagesSupported = true, ma
   const textOut = [header, ...sliced.out];
 
   const attachedImages = [];
-  let skippedImages = 0;
-  for (const img of images) {
-    if (entry.seenImageHashes.has(img.hash)) {
-      skippedImages += 1;
-      continue;
-    }
-    addedImageHashes.push(img.hash);
-    attachedImages.push({ type: 'image', mimeType: img.mimeType, data: img.data });
-  }
-  if (skippedImages > 0) {
-    textOut.push(`[Image already shown earlier in session x${skippedImages}]`);
-  }
+  const { reused, mapping } = appendSessionImages(images, entry.seenImageHashes, attachedImages, addedImageHashes);
+  if (mapping) textOut.push(mapping);
+  else if (reused) textOut.push(`[Image already shown earlier in session x${reused}]`);
 
   blocks.push({ type: 'text', text: textOut.join('\n\n') });
   for (const imgBlock of attachedImages) blocks.push(imgBlock);
@@ -286,15 +301,10 @@ function buildIntraTurnBlocks(tailMessages, entry, { imagesSupported = true } = 
         }
       }
     }
-    for (const img of images) {
-      if (entry.seenImageHashes.has(img.hash)) {
-        textOut.push('[Image already shown earlier in session]');
-        continue;
-      }
-      addedImageHashes.push(img.hash);
-      attachedImages.push({ type: 'image', mimeType: img.mimeType, data: img.data });
-      usefulCount += 1;
-    }
+    const { reused, mapping } = appendSessionImages(images, entry.seenImageHashes, attachedImages, addedImageHashes);
+    if (mapping) textOut.push(mapping);
+    else if (reused) textOut.push('[Image already shown earlier in session]');
+    usefulCount += images.length - reused;
   }
 
   if (!usefulCount) return null;

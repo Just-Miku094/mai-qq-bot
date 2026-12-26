@@ -262,3 +262,9 @@ restored Agent.
 Use temporary data and loopback fixtures. The browser test server replaces its own OneBot connection and permits connections only to its local test market. The production client has no test mode.
 The first turn and `get_message_images` accept up to four visuals including uploads and quoted messages. Video downloads are limited to 64 MiB. For `read_file` use the message ID in either kind of chat or a listed file ID in a group. This tool keeps its 32 MiB limit.
 Run `node --test test/media-*.test.mjs test/e2e-isolation.test.mjs` for cancellation, media and browser isolation checks.
+
+A specific visual follow-up can reuse one acknowledged image or video from the same sender in the same chat for up to 90 seconds. At most one text reply from the bot to that sender may intervene. An explicit quote takes precedence. Ambiguous requests, mixed senders, disabled media, excluded history and withdrawn messages do not qualify. The source stays subject to recall through delivery.
+
+When a download fails, keep its original position separate from the list of successful images. On resumed ACP turns, distinguish earlier images from newly attached blocks. File locator refresh preserves unique identifiers and avoids pairing ambiguous names. Audio uses a separate read and transcription budget.
+
+An accepted recall changes the session key for that chat before its next turn. A late result from the earlier turn cannot restore the old key. Both recall placeholders are distinct from the original message in the incremental history, so a replacement session can resume normally.

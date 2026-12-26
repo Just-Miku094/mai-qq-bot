@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { safeFetchBinary } from '../llm/safe-fetch.js';
 import { seedAsrTranscribe } from '../llm/seed-asr.js';
 import {
-  asrApiKey, asrConfigured, asrLocalBin, asrLocalModel, asrMaxPerHour, asrMaxPerHourPerChat, asrProvider, getConfig
+  asrApiKey, asrAvailable, asrConfigured, asrLocalBin, asrLocalModel, asrMaxPerHour, asrMaxPerHourPerChat, asrProvider, getConfig
 } from '../core/config.js';
 import { openAiCompatibleTranscribe, openAiProviderOptions, pcmToWav } from '../llm/asr-openai.js';
 import { localWhisperTranscribe, resolveWhisperBin } from '../llm/asr-local.js';
@@ -53,12 +53,13 @@ export function resetAsrQuota() { asrQuota.reset(); }
 
 /** ffmpeg 转 16k mono s16le PCM（文件路径输入，导出仅供测试）。 */
 export function ffmpegToPcm(inputPath, { timeoutMs = 10 * 60 * 1000, signal } = {}) {
+  if (signal?.aborted) return Promise.reject(signal.reason);
   // ⚠️ 必须用文件路径而不是 pipe:0：m4a/mp4 的 moov atom 常在文件尾部，
   // 管道输入无法 seek，demux 直接失败（moov atom not found / partial file）。
   return new Promise((resolve, reject) => {
     const child = spawn('ffmpeg', [
       '-v', 'error',
-      '-i', inputPath,
+      '-protocol_whitelist', 'file', '-i', inputPath,
       '-vn',                    // 视频：丢画面只留音轨
       '-ar', '16000', '-ac', '1', '-f', 's16le', 'pipe:1'
     ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
@@ -106,8 +107,26 @@ export function ffmpegToPcm(inputPath, { timeoutMs = 10 * 60 * 1000, signal } = 
 /** 只有 http(s) 才是能下载的地址；协议端有时只给本地文件名/路径，那种要去换地址。 */
 const isFetchableUrl = (value) => /^https?:\/\//i.test(String(value || '').trim());
 
+// 只补齐同一条消息的定位信息。普通视频的画面与音轨会成对归档，优先采用音轨。
+function restoreFileLocator(item, media) {
+  if (item.segment !== 'file') return item;
+  const matches = media.filter(part => (part?.kind === 'audio' || (part?.kind === 'video' && part.fromFile))
+    && part.fileId && (item.fileSegId ? part.fileId === item.fileSegId
+      : item.name && item.name === (part.name || part.file)));
+  if (!matches.length || new Set(matches.map(m => m.fileId)).size !== 1) return item;
+  const ids = new Set(matches.map(m => m.busid).filter(id => id != null));
+  if (ids.size > 1 || (item.busid != null && ids.size && !ids.has(item.busid))) return item;
+  const old = matches.find(m => isFetchableUrl(m.url));
+  const busid = item.busid ?? [...ids][0];
+  return { ...item, fileSegId: matches[0].fileId, url: item.url || old?.url || '',
+    name: item.name || matches[0].name || matches[0].file || '',
+    ...(busid != null ? { busid } : {}) };
+}
+
 export async function currentMessageAudioUrl(ctx, entry) {
-  const media = entry.media || [];
+  ctx.signal?.throwIfAborted();
+  if (entry?.eventKind === 'recalled') return null;
+  const media = Array.isArray(entry.media) ? entry.media : [];
   if (entry.mid != null && typeof ctx.onebot?.getMsg === 'function') {
     try {
       const data = await readMediaSource(ctx.signal, () => ctx.onebot.getMsg(entry.mid, ctx.signal));
@@ -132,16 +151,17 @@ export async function currentMessageAudioUrl(ctx, entry) {
           }
         }
       }
-      const usable = fresh.find((x) => x.url) || fresh[0];
-      if (usable) return usable;
+      const usable = fresh.find(x => x.url) || fresh.find(x => x.fileSegId) || fresh[0];
+      if (usable) {
+        if (!usable.fileSegId && fresh.filter(x => x.name === usable.name).length > 1) return usable;
+        return restoreFileLocator(usable, media);
+      }
       // 兜底：任意 file 段（名字认不出扩展名也想试试，反正有 file_id 能换地址）
       const fileSeg = segments.find(s => s?.type === 'file' && !fileDetails(s.data || {}).kind);
       if (fileSeg) {
-        return {
-          kind: 'audio', url: '',
-          fileSegId: String(fileSeg.data?.file_id || fileSeg.data?.id || ''),
-          name: String(fileSeg.data?.name || fileSeg.data?.file || '')
-        };
+        const { file: name, fileId, busid } = fileDetails(fileSeg.data || {});
+        return restoreFileLocator({ kind: 'audio', url: '', segment: 'file', fileSegId: fileId || '', name,
+          ...(busid != null ? { busid } : {}) }, media);
       }
     } catch { ctx.signal?.throwIfAborted(); }
   }
@@ -422,10 +442,13 @@ export async function localTranscribe(cfg, pcm, signal) {
  * m4a/mp4 的 moov atom 常在尾部，ffmpeg 管道输入无法 seek —— 所以必须落盘成临时文件。
  */
 export async function audioBufferToPcm(buffer, { name = '', signal } = {}) {
+  signal?.throwIfAborted();
   if (!buffer?.length) throw new Error('音频内容为空（下载到 0 字节）：这条语音/音频可能已过期，让对方重发一次');
   // 文件头优先：缺依赖时也能认出 SILK，进而拿到"跑一次 npm ci"的可照做报错
   if (hasSilkMagic(buffer) || await looksLikeSilk(buffer)) {
+    signal?.throwIfAborted();
     const { pcm, durationMs } = await silkToPcm(buffer);
+    signal?.throwIfAborted();
     if (durationMs > 0) {
       // 一致性自检：SILK 头里的时长与解出来的字节数应当对得上（差太多说明解码中途出错了）
       const expected = Math.round(durationMs / 1000 * 32000);
@@ -435,6 +458,7 @@ export async function audioBufferToPcm(buffer, { name = '', signal } = {}) {
     }
     return pcm;
   }
+  signal?.throwIfAborted();
   const ext = /\.(m4a|mp3|wav|amr|aac|ogg|flac|wma|mp4|mov|avi|mkv|webm|silk)$/i.exec(String(name || ''))?.[1] || 'bin';
   const tmpFile = join(tmpdir(), `qa-audio-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`);
   writeFileSync(tmpFile, buffer, { mode: 0o600 });
@@ -445,11 +469,33 @@ export async function audioBufferToPcm(buffer, { name = '', signal } = {}) {
   }
 }
 
+// 一次转写只预留一次配额。已换过地址、超限或校验失败时不再换址。
+async function downloadAudio(ctx, target, canRefresh) {
+  const { signal } = ctx;
+  try {
+    return await safeFetchBinary(target.url, AUDIO_MAX_BYTES, signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (!canRefresh || !target.fileSegId || !/^HTTP (401|403|404|410)$/.test(error.message)
+      || !asrAvailable(getConfig())) throw error;
+    const url = await resolveFileSegmentUrl(ctx, target);
+    signal?.throwIfAborted();
+    if (!url || url === target.url || !asrAvailable(getConfig())) throw error;
+    return safeFetchBinary(url, AUDIO_MAX_BYTES, signal);
+  }
+}
+
+function disabled() {
+  return { ok: false, error: '语音识别已关闭，停止读取音频' };
+}
+
 /** 主入口：给 tools-core 的 get_message_audio 工具用，返回转写文本。 */
 export async function transcribeMessageAudio(ctx, entry) {
   ctx.signal?.throwIfAborted();
+  if (getConfig().asr?.enabled === false) return disabled();
   const target = await currentMessageAudioUrl(ctx, entry);
   ctx.signal?.throwIfAborted();
+  if (getConfig().asr?.enabled === false) return disabled();
   if (!target) return { ok: false, error: '这条消息里没有可识别的音频/视频内容' };
   // QQ 自带转写（协议端 fetch_ptt_text）：拿得到就直接用 —— 不用配外部 ASR、不占转写额度，
   // 也没有下载/转码开销（没配 ASR 的部署第一次也能读语音）。拿不到（QQ 没转写这条/协议端
@@ -462,7 +508,10 @@ export async function transcribeMessageAudio(ctx, entry) {
     const mid = Number(String(entry.mid).replace(/^#+/, ''));
     if (Number.isFinite(mid) && mid !== 0) {
       try {
-        const res = await ctx.onebot?.call?.('fetch_ptt_text', { message_id: mid }, 10000, ctx.signal);
+        const res = await readMediaSource(ctx.signal,
+          () => ctx.onebot?.call?.('fetch_ptt_text', { message_id: mid }, 10000, ctx.signal));
+        ctx.signal?.throwIfAborted();
+        if (getConfig().asr?.enabled === false) return disabled();
         const qqText = String(res?.text ?? '').trim();
         if (qqText) return { ok: true, text: qqText };
       } catch { /* 无现成结果时再尝试外部识别 */ }
@@ -470,6 +519,8 @@ export async function transcribeMessageAudio(ctx, entry) {
     }
   }
   {
+    const canRefresh = Boolean(target.url);
+    if (getConfig().asr?.enabled === false) return disabled();
     if (!target.url && !target.fileSegId && target.name
       && (target.segment === 'record' || target.segment === 'voice')) {
       // 语音只存在协议端本地缓存时（段里只有文件名）：试着用 get_record 换地址
@@ -482,6 +533,8 @@ export async function transcribeMessageAudio(ctx, entry) {
       const resolved = await resolveFileSegmentUrl(ctx, target, { signal: ctx.signal });
       if (resolved) target.url = resolved;
     }
+    ctx.signal?.throwIfAborted();
+    if (getConfig().asr?.enabled === false) return disabled();
     if (!target.url) {
       const what = target.segment === 'file' ? '文件' : '这条视频/语音';
       return {
@@ -510,20 +563,30 @@ export async function transcribeMessageAudio(ctx, entry) {
     }
     let buffer;
     try {
-      ({ buffer } = await safeFetchBinary(target.url, AUDIO_MAX_BYTES, ctx.signal));
+      ({ buffer } = await downloadAudio(ctx, target, canRefresh));
+      ctx.signal?.throwIfAborted();
     } catch (e) {
       refundAsrQuota(ctx.chatKey, quota.at);
+      ctx.signal?.throwIfAborted();
       return { ok: false, error: `音频下载失败：${String(e?.message ?? e)}` };
+    }
+    if (getConfig().asr?.enabled === false) {
+      refundAsrQuota(ctx.chatKey, quota.at);
+      return disabled();
     }
     let pcm;
     try {
       pcm = await audioBufferToPcm(buffer, { name: target.name, signal: ctx.signal });
+      ctx.signal?.throwIfAborted();
     } catch (e) {
       refundAsrQuota(ctx.chatKey, quota.at);
+      ctx.signal?.throwIfAborted();
       return { ok: false, error: String(e?.message ?? e) };
     }
     const cfg = getConfig();
-    if (!asrConfigured(cfg)) {
+    if (!asrAvailable(cfg)) {
+      refundAsrQuota(ctx.chatKey, quota.at);
+      if (cfg.asr?.enabled === false) return disabled();
       return { ok: false, error: '语音识别还没配好，无法转写音频。请管理员在控制台「设置 → 语音转文字」里把当前供应商填齐（或设环境变量 ASR_API_KEY）' };
     }
     // 按真实时长推流的供应商转不完长音频：提前说清，别让用户等两分钟才拿到一句超时
@@ -537,6 +600,8 @@ export async function transcribeMessageAudio(ctx, entry) {
     }
     try {
       const text = await runProvider(cfg, pcm, { signal: ctx.signal });
+      ctx.signal?.throwIfAborted();
+      if (getConfig().asr?.enabled === false) return disabled();
       // 非语音（音乐/音效）时 ASR 会编内容：把"这段几乎没有停顿"的信号一并交给模型，
       // 由它决定是否照实说"没听到有人说话"（2026-09-26 用户反馈"打花火视频"）
       const caveat = speechCaveat(analyzeSpeechiness(pcm));
@@ -545,6 +610,7 @@ export async function transcribeMessageAudio(ctx, entry) {
       }
       return { ok: true, text: text.trim(), caveat };
     } catch (e) {
+      ctx.signal?.throwIfAborted();
       return { ok: false, error: `语音识别失败：${String(e?.message ?? e)}` };
     }
   }

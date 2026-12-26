@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { detectFileImageMime, detectVideoContainer } from '../core/media-file.js';
 import { quotedMediaMid, withMediaSources } from '../core/media-reads.js';
 import { sanitizeUserText } from '../core/util.js';
+import { recentVisualForQuestion } from './visual-followup.js';
 import { messageVisuals, readVisualUrl } from './message-visuals.js';
 import { safeFetchBinary, validateImageUrl } from './safe-fetch.js';
 import { canReadQuotedImage, visualContinuityHint } from './visual-continuity.js';
@@ -200,11 +201,18 @@ function linkedAbortSignal(parentSignal, timeoutMs) {
  */
 export async function buildMultimodalInitialContent(options = {}) {
   const entries = Array.isArray(options.triggerEntries) ? options.triggerEntries : [];
-  return withMediaSources(options, entries, signal => prepareInitialContent({ ...options, signal }));
+  options.signal?.throwIfAborted();
+  const prior = recentVisualForQuestion(options, entries);
+  // 旧附件只参与撤回保护，不领取旧消息，也不把旧正文当成新的请求。
+  const watched = prior ? [...entries, { mid: prior.mid }] : entries;
+  const result = await withMediaSources(options, watched, signal => prepareInitialContent({ ...options, signal, prior }));
+  if (prior) options.mediaSources?.add(String(prior.mid));
+  return result;
 }
 
 async function prepareInitialContent({
   baseText,
+  prior,
   triggerEntries = [],
   chatKey = '',
   store = null,
@@ -225,16 +233,19 @@ async function prepareInitialContent({
 
   const visualCandidates = [];
   const seenKey = new Set();
+  const missed = [];
   const pushCandidates = (entry, labelPrefix, items) => {
-    for (const item of items) {
+    for (const [index, item] of items.entries()) {
       if (item.kind === 'video' && !allowVideos) continue;
       if (item.kind === 'image' && !allowImages) continue;
       const dedup = `${item.kind}:${item.url}`;
-      if (seenKey.has(dedup)) continue;
-      seenKey.add(dedup);
+      if (item.url && seenKey.has(dedup)) continue;
+      if (item.url) seenKey.add(dedup);
+      const label = items.length > 1 ? labelPrefix + ' 第' + (index + 1) + '项' : labelPrefix;
       visualCandidates.push({
         mid: String(entry?.mid ?? entry?.id ?? ''),
-        label: labelPrefix,
+        label,
+        multiple: items.length > 1,
         ...item
       });
       if (visualCandidates.length >= INLINE_MAX_VISUAL_ITEMS) return true;
@@ -244,16 +255,17 @@ async function prepareInitialContent({
 
   const ctx = { chatKey, store, onebot, stickers, signal };
   if (allowImages) {
-    for (const entry of [...entries].reverse()) {
+    const lookup = { videoFrames: allowVideos, keepSkipped: true };
+    for (const entry of prior ? [prior] : [...entries].reverse()) {
       signal?.throwIfAborted();
-      const items = await messageVisuals(ctx, entry, { videoFrames: allowVideos });
+      const items = await messageVisuals(ctx, entry, lookup);
       const midLabel = entry?.mid != null ? `#${entry.mid}` : '本条';
-      if (pushCandidates(entry, `消息 ${midLabel}`, items)) break;
-      const replyMid = quotedMediaMid(entry);
+      if (pushCandidates(entry, (prior ? '追问的上一条消息 ' : '消息 ') + midLabel, items)) break;
+      const replyMid = prior ? '' : quotedMediaMid(entry);
       if (replyMid && store?.findByMid) {
         const refEntry = store.findByMid(chatKey, replyMid);
         if (canReadQuotedImage(refEntry, chatKey, cfg)) {
-          const refItems = await messageVisuals(ctx, refEntry, { videoFrames: allowVideos });
+          const refItems = await messageVisuals(ctx, refEntry, lookup);
           if (pushCandidates(refEntry, `被引用消息 #${replyMid}`, refItems)) break;
         }
       }
@@ -277,6 +289,11 @@ async function prepareInitialContent({
 
   signal?.throwIfAborted();
   const attached = fetchedVisuals.filter(Boolean);
+  for (const [i, item] of visualCandidates.entries()) {
+    if (!fetchedVisuals[i] && (item.source?.fromFile || item.multiple || prior || visualCandidates.length > 1 || item.kind === 'video')) {
+      missed.push(item.label + (item.kind === 'video' ? '视频' : '图片'));
+    }
+  }
   const audioNotes = [];
   if (asrEnabled && typeof transcribeFn === 'function') {
     const audioEntry = [...entries].reverse().find((e) =>
@@ -317,10 +334,13 @@ async function prepareInitialContent({
     }
   }
   const appendix = [];
-  const visualHint = allowImages && !videoCount && !attached.some(item => item.isGif)
+  const visualHint = !missed.length && !prior && allowImages && !videoCount && !attached.some(item => item.isGif)
     ? visualContinuityHint({ chatKey, triggerEntries: entries, store, cfg, selfId: onebot?.selfId, attachedMids: [...attachedMids] }) : '';
   if (visualHint) appendix.push(visualHint);
-  if (manifest.length) {
+  if (missed.length) {
+    if (manifest.length) appendix.push('【已随本轮自动附带的多模态内容】仅以下附图读取成功，按原消息中的位置区分。', ...manifest);
+    appendix.push('【系统提醒】' + missed.join('、') + '未看到画面，不要猜测或拿其他图替代。确实需要时只补查缺失项，仍看不到再请对方重发。');
+  } else if (manifest.length) {
     appendix.push(
       '【已随本轮自动附带的多模态内容（可直接看懂回应，无需再调 get_message_images；表情包当神态口气随口接、勿直译贴纸五官特效，闲聊顺着对方的话接，别拼凑全图做旁白解说。看图排障先核对报错和当前选中项。开关看对应图标的开合，别靠亮暗或数字猜。菜单看它连着哪个按钮。看不清就保留原设置，先给一个能撤回的验证动作，说清看到什么再继续）】',
       ...manifest

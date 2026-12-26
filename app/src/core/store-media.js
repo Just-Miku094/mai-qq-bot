@@ -1,3 +1,5 @@
+import { refreshMedia } from './media-locator.js';
+
 // A video and its audio track can share a locator. A late receipt may
 // supply a sticker ID instead of the URL used by the original echo.
 function mediaKey(item) {
@@ -6,8 +8,9 @@ function mediaKey(item) {
   return locator ? (item.kind || 'media') + ':' + locator : '';
 }
 
-export function mergeMedia(current, incoming) {
+export function mergeMedia(current, incoming, { refreshVisuals = false } = {}) {
   if (!Array.isArray(incoming) || !incoming.length) return current;
+  if (refreshVisuals) return refreshMedia(current, incoming);
   const seen = new Set(current.map(mediaKey));
   const added = [];
   for (const part of incoming) {

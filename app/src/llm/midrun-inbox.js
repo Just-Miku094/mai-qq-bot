@@ -88,7 +88,7 @@ async function prepareInbox(deps, absorbed) {
       return row;
     },
     updateByMid(key, mid, patch) {
-      if (key === chatKey && patch?.appendMedia) mediaUpdates.push({ mid, appendMedia: patch.appendMedia });
+      if (key === chatKey && patch?.appendMedia) mediaUpdates.push({ mid, appendMedia: patch.appendMedia, refreshVisuals: patch.refreshVisuals });
     }
   };
   const mm = await buildMultimodalInitialContent({
@@ -135,8 +135,8 @@ function claimSnapshot(deps, prepared) {
     expectedMessages: entries
   });
   if (claimed.length !== entries.length) return false;
-  for (const { mid, appendMedia } of mediaUpdates) {
-    try { deps.store.updateByMid?.(deps.chatKey, mid, { appendMedia }); }
+  for (const { mid, appendMedia, refreshVisuals } of mediaUpdates) {
+    try { deps.store.updateByMid?.(deps.chatKey, mid, { appendMedia, refreshVisuals }); }
     catch { /* 媒体缓存写回失败不影响消息处理 */ }
   }
   return true;
