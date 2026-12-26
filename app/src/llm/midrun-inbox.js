@@ -76,7 +76,12 @@ async function prepareInbox(deps, absorbed) {
     const text = sanitizeUserText(String(m.text || ''));
     return `- [${idTag}] ${sender} (${m.senderId || ''}): ${text}`;
   });
-  const baseText = `[系统：在你刚才思考/查工具期间，聊天里又新来了 ${absorbed.length} 条未读消息，请先结合最新消息再决定回复内容（若对方补充了问题/已纠偏或话题已翻篇，优先回应最新消息）]\n${lines.join('\n')}`;
+  let baseText = `[系统：在你刚才思考/查工具期间，聊天里又新来了 ${absorbed.length} 条未读消息，请先结合最新消息再决定回复内容（若对方补充了问题/已纠偏或话题已翻篇，优先回应最新消息）]\n${lines.join('\n')}`;
+  if (deps.briefHintFor) {
+    const updated = deps.briefHintFor([...(deps.triggerEntries || []), ...absorbed]);
+    if (updated) baseText += '\n' + updated;
+    else if (deps.briefHintFor()) baseText += '\n先前的短答要求只针对当时那个人的问题，改口时按现在的意思回应。';
+  }
   // 补图会回写附件，若直接修改原行会让自己的快照失效。先暂存，成功领取后再回写。
   const mediaUpdates = [];
   const references = new Map();

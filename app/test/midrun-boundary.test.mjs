@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 
 const root = mkdtempSync(join(tmpdir(), 'qq-inbox-'));
 process.env.QQ_AGENT_DATA_DIR = root;
-after(() => rmSync(root, { recursive: true, force: true }));
+// Let outstanding session writes settle before removing the isolated store.
+process.once('exit', () => rmSync(root, { recursive: true, force: true }));
 const { DEFAULT_CONFIG, setRuntimeConfig } = await import('../src/core/config.js');
 const { Orchestrator } = await import('../src/core/orchestrator.js');
 const { SessionRegistry } = await import('../src/core/sessions.js');
@@ -15,7 +16,7 @@ const key = 'group:1';
 
 const { createMidRunGuard } = await import('../src/llm/midrun-inbox.js');
 
-function fixture(t) {
+function fixture(t, text = '@bot 在吗', past = 0) {
   const cfg = structuredClone(DEFAULT_CONFIG);
   cfg.runtime = { ...cfg.runtime, mode: 'active', paused: false };
   cfg.allow.groups = ['1'];
@@ -38,7 +39,10 @@ function fixture(t) {
     stickers: {}
   });
   t.after(async () => { await runner.abortAll(); store.close(); });
-  store.appendIncoming(key, { mid: 1, text: '@bot 在吗', senderId: '42', senderName: 'test', mentionsSelf: true });
+  for (let i = 0; i < past; i++) {
+    store.appendIncoming(key, { mid: i + 10, text: '历史片段' + i, senderName: 'test', senderId: '42' }, { recordOnly: true });
+  }
+  store.appendIncoming(key, { mid: 1, text, senderId: '42', senderName: 'test', mentionsSelf: true });
   return { cfg, runner, store, sessions, send, dataDir };
 }
 
@@ -404,3 +408,69 @@ test('请求返回前撤回补充时，作废该响应并保留后来到达的�
   assert.equal(send.mock.callCount(), 0);
   assert.equal(store.findByMid(key, 3).state, 'pending');
 });
+
+function lookup(offset = 0) {
+  return Response.json({
+    choices: [{ message: { content: null, tool_calls: [{
+      id: 'read-' + offset, type: 'function',
+      function: { name: 'get_recent_messages', arguments: JSON.stringify({ limit: 3, offset }) }
+    }] } }], usage: { total_tokens: 20 }
+  });
+}
+
+test('只读查证后另附短答提示，真实回执保留 JSON，仍可继续翻页', async t => {
+  const { store, runner, send, cfg } = fixture(t, '@bot 帮我查查手帐，只回四个字。', 150);
+  cfg.api.maxRounds = 3;
+  cfg.api.maxRunTokens = 100000;
+  setRuntimeConfig(cfg);
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    requests.push(JSON.parse(init.body).messages);
+    if (requests.length <= 2) return lookup((requests.length - 1) * 3);
+    return reply();
+  });
+  await runner.wake(key);
+  assert.equal(requests.length, 3);
+  const [initial, next, last] = requests;
+  assert.match(initial.at(-1).content, /本轮回复：.*四个字/);
+  assert.equal(next.at(-1).role, 'user');
+  assert.match(next.at(-1).content, /本轮查证.*\n本轮回复：.*四个字/);
+  assert.doesNotMatch(next.at(-1).content, /历史片段/);
+  const pages = last.filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
+  assert.deepEqual(pages.map(p => p.count), [3, 3]);
+  assert.equal(new Set(pages.flatMap(p => p.messages.map(m => m.messageId))).size, 6);
+  assert.match(last.at(-1).content, /轮次即将用尽.*\n本轮回复：.*四个字/);
+  assert.doesNotMatch(last.at(-1).content, /重试|本轮查证/);
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(store.unreadCount(key), 0);
+});
+
+for (const [intent, initial, update, sender, expected] of [
+  ['补充', '@bot 记得我的相册吗', '只回名字。', '42', /本轮回复：.*名字/],
+  ['改口', '@bot 只回名字。', '算了，展开讲讲理由。', '42', /按现在的意思/],
+  ['插话', '@bot 记得我的相册吗', '只回名字。', '43', /只回名字/]
+]) {
+  test('短答要求随未读输入更新，不强加给其他人或越过领取边界：' + intent, async t => {
+    const { runner, store, send } = fixture(t, initial, 150);
+    const requests = [];
+    t.mock.method(globalThis, 'fetch', async (_, init) => {
+      requests.push({ messages: JSON.parse(init.body).messages, state: store.findByMid(key, 2)?.state });
+      if (requests.length === 1) {
+        add(store, 2, update, sender);
+        return lookup();
+      }
+      return reply();
+    });
+    await runner.wake(key);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].state, 'pending');
+    const after = requests[1].messages.slice(requests[0].messages.length);
+    assert.equal(after.filter(m => m.role === 'user').length, 1);
+    assert.equal(JSON.parse(after.find(m => m.role === 'tool').content).count, 3);
+    assert.match(after.at(-1).content, expected);
+    assert.doesNotMatch(after.at(-1).content, /本轮查证/);
+    if (intent !== '补充') assert.doesNotMatch(after.at(-1).content, /本轮回复：/);
+    assert.equal(store.findByMid(key, 2).state, 'acked');
+    assert.equal(send.mock.callCount(), 0);
+  });
+}

@@ -11,6 +11,7 @@
 // 沉睡/唤醒/等待机制（由编排器的"已读/未读驱动"取代）。
 
 import { turnContinuity } from './turn-continuity.js';
+import { briefReplyHint } from './brief-reply.js';
 import { readFileSync } from 'node:fs';
 import { asrAvailable, getConfig, imageGenAvailable } from '../core/config.js';
 import { platformGateAllowed, platformQuotaLimit, privateFileMaxKiB } from '../core/platform-gates.js';
@@ -1352,6 +1353,8 @@ export function buildUserPrompt(ctx) {
   });
   if (ctx.voiceHint) parts.push(String(ctx.voiceHint));
   if (continuity) parts.push(continuity);
+  const briefHint = briefReplyHint(ctx);
+  if (briefHint) parts.push(briefHint);
 
   // 最新消息始终位于动态输入末端，兼顾注意力与前缀缓存。
   const triggerBlock = buildTriggerBlock(ctx.triggerEntries, ctx);

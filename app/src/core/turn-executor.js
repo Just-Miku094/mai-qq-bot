@@ -10,6 +10,8 @@ import {
   addUsage, buildCallUsageEntry, chatCompletionWithRetry as completeChat, effectiveRunBudgetTokens, estimateNextBudgetIncrement,
   isSharedGenerationDrainUsage
 } from '../llm/llm.js';
+import { briefReplyHint } from '../llm/brief-reply.js';
+import { readEvidenceHint } from '../llm/read-evidence.js';
 import { burstEvidence } from '../llm/supplemental-recall.js';
 import { createMidRunGuard } from '../llm/midrun-inbox.js';
 import { buildSystemPrompt, buildUserPrompt } from '../llm/prompt.js';
@@ -76,7 +78,7 @@ function safeParse(text) {
  */
 async function ensureDirectedReply(agent, {
   session, messages, ctx, toolDefs, persona, kind, triggerEntries,
-  proactive, manual, signal, runLimits, midRunGuard, roundsExhausted
+  proactive, manual, signal, runLimits, midRunGuard, roundsExhausted, briefHint
 }) {
   if (getConfig().conversation?.replyGuardEnabled === false) {
     session.replyCorrection = 'skipped';
@@ -140,6 +142,7 @@ async function ensureDirectedReply(agent, {
           content: '你上一轮把回答写成了正文，没有调用 send_message —— 用户在 QQ 里收不到这段文字。'
             + '请用 send_message 重新回答：能答就直接答；做不了（功能没启用、没有权限、没有这个工具）就简短说明原因。'
             + '不要重复执行其它工具，也不要解释这条系统提示。'
+            + (briefHint ? '\n' + briefHint : '')
         }],
         tools: toOpenAiTools([sendTool]),
         signal,
@@ -739,7 +742,14 @@ async function runAgent(agent, session, {
   let unsentDeliveryFailure = false;
   let webSearchCount = 0;
   session.activity = ''; session.webSearchCount = 0;
+  // Read the current lease, not ctx.triggerEntries (truncated for tool authorization).
+  // Incoming rows are only previewed here. The guard still owns their validation and commit.
+  const briefHintFor = (entries = triggerEntries) => briefReplyHint({
+    chatKey, selfId: cfg.onebot?.selfId || ctx.selfId, selfNickname, botName: persona.botName,
+    proactive, manual, paced, triggerEntries: entries
+  });
   const midRunGuard = createMidRunGuard({
+    briefHintFor,
     livingMemory: agent.livingMemory, initialRecall: livingRecall,
     queryAvailable: builtinToolDefs.some(tool => tool.name === 'memory_query'),
     store: agent.store, chatKey, leaseId: session.leaseId, nextIncomingId, proactive,
@@ -1044,11 +1054,10 @@ async function runAgent(agent, session, {
       if (name === 'finish' && !result.isError) finish = true;
     }
     if (autoFinishRequested && !priorFailure && !unsentDeliveryFailure) finish = true;
+    const lastChance = maxRounds >= 3 && round === maxRounds - 2;
     if (sharedDrain && sharedDrains < maxRounds) {
       sharedDrains += 1;
       round -= 1;
-    } else if (!finish && maxRounds >= 3 && round === maxRounds - 2 && session.sent.length === 0 && session.visibleReply !== true && toolResults.length > 0) {
-      toolResults[toolResults.length - 1].content += '\n\n[系统提示：工具查询轮次即将用尽，下一轮请直接基于已有信息调用 send_message 回复并调用 finish，不要再继续查询。]';
     }
     messages.push(...toolResults.map(({ role, tool_call_id, name, content }) => ({ role, tool_call_id, content, name })));
     // 图片消息跟随在全部 tool 结果之后（OpenAI 校验要求每个 tool_call 都有对应 tool 消息）
@@ -1056,6 +1065,17 @@ async function runAgent(agent, session, {
     if (midRunGuard.deferAfterDelivery()) {
       completed = true;
       break;
+    }
+    // A separate note keeps receipts parseable and never changes tool permissions or
+    // delivery. A later message takes priority over advice for the previous question.
+    if (!finish && !sharedDrain && round + 1 < maxRounds && toolResults.length
+      && !session.sent.length && !session.visibleReply) {
+      const hint = lastChance
+        ? '[系统提示：工具查询轮次即将用尽，下一轮请直接基于已有信息调用 send_message 回复并调用 finish，不要再继续查询。]'
+        : (!proactive && !manual && !paced ? readEvidenceHint(toolResults) : '');
+      if (hint && !midRunGuard.hasNewInput()) {
+        messages.push({ role: 'user', content: [hint, briefHintFor()].filter(Boolean).join('\n') });
+      }
     }
     if (round + 1 < maxRounds) await midRunGuard.flushBatch(finish, messages);
     // 给 UI 的简化消息流（跳过纯 tool 结果的重复展示）
@@ -1070,7 +1090,7 @@ async function runAgent(agent, session, {
     await ensureDirectedReply(agent, {
       session, messages, ctx, toolDefs, persona, kind, triggerEntries,
       proactive, manual, signal, runLimits, midRunGuard,
-      roundsExhausted: !finish && !completed
+      briefHint: briefHintFor(), roundsExhausted: !finish && !completed
     });
   }
   delivery.assertCurrent();
