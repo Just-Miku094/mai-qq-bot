@@ -6,6 +6,7 @@ import { canRun } from './access.js';
 import { filterBlockedHistory } from './blocklist.js';
 import { budgetStatus } from './budget.js';
 import { getConfig } from './config.js';
+import { assertConsolidationActive } from './consolidation-jobs.js';
 import { MAGPIE_PROVIDER_ID, normalizeMagpieConfig, resolveMagpieApiKey } from './magpie-provider.js';
 import { memoryVisibilityOf, visibleImpressions } from './memory-visibility.js';
 import { currentProviders } from './providers.js';
@@ -185,11 +186,9 @@ function maybeConsolidateMemory(agent, chatKey) {
     if (!isWithinActiveHours({ start: '09:30', end: '23:00' }).active) return;
     const minInterval = Math.max(30 * 60 * 1000, Number(cfg.memory?.consolidateMinIntervalMs) || 6 * 60 * 60 * 1000);
     if (Date.now() - (st.lastConsolidatedAt || 0) < minInterval) return;
-    agent.consolidating.add(chatKey);
-    const task = agent.consolidateMemoryForChat(chatKey)
-      .catch((error) => log.error(`[memory] 整理 ${chatKey} 失败:`, error?.message ?? error))
-      .finally(() => { agent.consolidating.delete(chatKey); agent.runTasks.delete(task); });
-    agent.runTasks.add(task);
+    agent.consolidateMemoryForChat(chatKey).catch((error) => {
+      if (!agent.aborted) log.error(`[memory] 整理 ${chatKey} 失败:`, error?.message ?? error);
+    });
   } catch { /* 整理是锦上添花，绝不影响聊天主流程 */ }
 }
 
@@ -350,7 +349,7 @@ async function performConsolidation(agent, chatKey, { userIds = null, force = fa
   let changed = 0;
 
   for (const mem of targets) {
-    if (agent.aborted) break;
+    assertConsolidationActive(agent);
     assertTimeAllowed();
     const before = mem.impressions.map((e) => e.content);
     try {
@@ -368,15 +367,21 @@ async function performConsolidation(agent, chatKey, { userIds = null, force = fa
         isNew: !!mem.isNew
       });
     } catch (error) {
+      // 停机和时间窗关闭中断整轮，不能把未处理的成员也记上冷却。
+      assertConsolidationActive(agent);
+      if (error?.code === 'TIME_CONTROL_INACTIVE') throw error;
       failed.push({ userId: mem.userId, name: mem.name, reason: String(error?.message ?? error) });
     }
   }
 
+  assertConsolidationActive(agent);
+  assertTimeAllowed();
   const discoveredCount = targets.filter((t) => t.isNew).length;
   const note = buildConsolidateNote({
     total: targets.length, changed, failed, skipped, only, discoveredCount
   });
-  markConsolidated(agent, chatKey, targets.map((t) => t.userId).filter(Boolean));
+  // 会话即使全部失败也要冷却，避免每条消息都重试；跨会话共享的成员只标成功者。
+  markConsolidated(agent, chatKey, results.map((t) => t.userId).filter(Boolean));
   return { ok: true, note, changed, results, skipped, failed };
 }
 
@@ -513,6 +518,7 @@ async function consolidateOneMember(agent, chatKey, mem, { force = false, stats 
     { role: 'system', content: system },
     { role: 'user', content: user }
   ], agent.memoryAbort.signal);
+  assertConsolidationActive(agent);
   assertTimeAllowed();
 
   const parsed = extractJsonObject(String(res?.message?.content ?? ''));

@@ -211,3 +211,74 @@ test('手工印象达到存储上限 50 条时跳过整理，不截断用户内�
   assert.equal(impressions.filter((e) => e.origin === 'manual').length, 50);
   runner.store.close();
 });
+
+test('手动整理纳入停机等待，忽略取消的迟到结果不能改印象或刷新会话和成员冷却', { timeout: 10000 }, async (t) => {
+  const chatKey = 'group:71';
+  const userId = '7101';
+  writeMemberFile(userId, '小冬', [{ content: '喜欢早起', createdAt: 2000, lastObservedAt: 2000 }], [chatKey], 2000);
+  const { runner, store, memory } = makeRunner(['71']);
+  t.after(() => store.close());
+  seedChat(store, chatKey, [[userId, '小冬', 4]]);
+  const before = memory.consolidationState(chatKey);
+  const entered = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  t.after(() => gate.resolve());
+  const oldFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = oldFetch; });
+  globalThis.fetch = async () => {
+    entered.resolve();
+    await gate.promise;
+    return Response.json({
+      choices: [{ message: { content: JSON.stringify({ impressions: ['喜欢晚睡'] }) } }],
+      usage: { total_tokens: 10 }
+    });
+  };
+
+  const task = runner.consolidateMemoryForChat(chatKey, { userIds: [userId], force: true });
+  const settled = Promise.allSettled([task]);
+  await entered.promise;
+  const tracked = runner.runTasks.has(task);
+  const busy = runner.consolidating.has(chatKey);
+  let closed = false;
+  const shutdown = runner.abortAll().then(() => { closed = true; });
+  await new Promise((resolve) => setImmediate(resolve));
+  const earlyClose = closed;
+  gate.resolve();
+  const [result] = await settled;
+  await shutdown;
+  assert.deepEqual(memory.consolidationState(chatKey), before);
+  assert.deepEqual(memory.getMember(chatKey, userId).impressions.map((x) => x.content), ['喜欢早起']);
+  assert.equal(result.reason?.name, 'AbortError');
+  assert.ok(tracked && busy);
+  assert.equal(earlyClose, false);
+  assert.equal(runner.runTasks.size, 0);
+  assert.equal(runner.consolidating.size, 0);
+});
+
+test('普通失败保留会话尝试冷却，只有成功的成员会刷新个人冷却', async (t) => {
+  const chatKey = 'group:72';
+  const ids = ['7201', '7202'];
+  for (const id of ids) {
+    writeMemberFile(id, id, [{ content: '喜欢晨跑', createdAt: 2000, lastObservedAt: 2000 }], [chatKey], 2000);
+  }
+  const { runner, store, memory } = makeRunner(['72']);
+  t.after(() => store.close());
+  const oldFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = oldFetch; });
+  const responses = ['无法解析', '无法解析', JSON.stringify({ impressions: ['喜欢晨跑'] }), '无法解析'];
+  globalThis.fetch = async () => Response.json({
+    choices: [{ message: { content: responses.shift() } }], usage: { total_tokens: 10 }
+  });
+  const attempt = () => runner.consolidateMemoryForChat(chatKey, { userIds: ids, force: true });
+  const failed = await attempt();
+  assert.equal(failed.failed.length, 2);
+  const state = memory.consolidationState(chatKey);
+  assert.ok(state.lastConsolidatedAt > 0);
+  assert.deepEqual(state.members.map((m) => m.lastConsolidatedAt), [0, 0]);
+
+  const mixed = await attempt();
+  assert.deepEqual(mixed.results.map((m) => m.userId), [ids[0]]);
+  assert.deepEqual(mixed.failed.map((m) => m.userId), [ids[1]]);
+  const { members } = memory.consolidationState(chatKey);
+  assert.deepEqual(members.filter((m) => m.lastConsolidatedAt > 0).map((m) => m.userId), [ids[0]]);
+});

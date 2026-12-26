@@ -44,7 +44,9 @@ stays on HTTP/1.1 so a request that already reached the peer is never replayed.
 | Bootstrap and HTTP | `src/server.js`, `src/console/app.js` | Dependency assembly, lifecycle, event ingestion, console API and SSE |
 | Protocol adapter | `src/onebot/onebot.js` | OneBot WebSocket reconnect, HTTP calls and QQ message normalization |
 | Durable state | `src/core/store.js` | Message deduplication, leases, outbox, lifecycle transcripts and checkpoints |
-| Agent control | `src/core/orchestrator.js` | Debounce, trigger policy, concurrency, model/tool loop and recovery |
+| Agent control | `src/core/orchestrator.js` | Trigger policy, concurrency, model/tool loop and recovery |
+| Incoming batches | `src/core/wake-scheduler.js`, `src/core/waiting-session.js` | Debounce, ownership transfer, preview and session promotion |
+| Memory jobs | `src/core/consolidation-jobs.js`, `src/core/memory-consolidation.js` | Admission, cancellation, impression updates and cooldowns |
 | Prompt and tools | `src/llm/prompt.js`, `src/tools/` | Persona context and tools restricted to the current chat |
 | Persona runtime | `src/personas.js`, `src/llm/bubble-shape.js`, `roles/voice-profiles.json`, `roles/dialogs/` | Card voice profiles, few-shot examples and bubble shaping (code/URL/emoticon-safe) for persona replies only |
 | Delivery | `src/onebot/sender.js` | Per-chat serialization, rate limits, message splitting and outbox completion |
@@ -63,6 +65,26 @@ stays on HTTP/1.1 so a request that already reached the peer is never replayed.
 `app.js` is the composition root. The protocol, persistence and orchestration
 classes are separate, but they run in one process and share the configured data
 directory.
+
+## Wake batches and background jobs
+
+A chat has at most one pending batch. Its first arrival bounds the total wait,
+and ordinary traffic cannot extend a direct interaction's shorter window.
+The latest preview and dispatch use the same probability roll. A timer or a
+manual wake takes ownership exactly once. A failed manual precheck leaves the
+timer intact. Blocking a chat or pausing removes the preview and timer.
+The existing resume policy decides what happens to unread messages.
+
+A waiting session is registered with its batch before any further store reads
+or updates. Promotion reuses its live object and ID. Discarding a preview
+cannot erase a running or finished session.
+
+Automatic and console consolidation share one per-chat reservation and one
+tracked promise. A duplicate console request returns 409, and a stopping
+runtime returns 503. Shutdown signals cancellation before waiting for work.
+Late results cannot replace impressions or mark unprocessed people. Normal
+attempts retain a chat-level cooldown even on failure to bound retries.
+Only successful results update individual cooldowns.
 
 ## Console configuration changes
 

@@ -16,6 +16,7 @@ import { buildDecisionSnapshot, createDecisionLog } from './decision-explanation
 import { mentionsOrPokesBot } from './directed-at-bot.js';
 import { closeOpenHistoryExclusions } from './history-exclusions.js';
 import { newTraceId, withTrace } from './logger.js';
+import { trackConsolidation } from './consolidation-jobs.js';
 import { maybeConsolidateMemory, performConsolidation } from './memory-consolidation.js';
 import { directWakeDelayFor } from './message-burst.js';
 import { readOwnerUin } from './notify-owner.js';
@@ -34,7 +35,9 @@ import {
   markBatchRead, pacingApplies, predictTier, unreadScanLimit
 } from './turn-decision.js';
 import { lookupChatName, runAgent } from './turn-executor.js';
-import { log, randomWakeDelay } from './turn-policy.js';
+import { log } from './turn-policy.js';
+import { abortWaiting, discardWaiting, previewWaiting, promoteWaiting } from './waiting-session.js';
+import { WakeScheduler } from './wake-scheduler.js';
 import { createEventBus, todayKey } from './util.js';
 
 export {
@@ -47,6 +50,18 @@ export { shouldAutoConsolidate, consolidationRejectionReason } from './memory-co
 export { finishBarrierBlock } from './turn-executor.js';
 export { isDirectedAtBot } from './directed-at-bot.js';
 export { parseInlineToolCalls } from '../tools/inline-tools.js';
+
+// 先撤下全部定时器。单个会话的存储或广播失败不能阻止其他会话收尾。
+function clearPendingWakes(agent, finish) {
+  for (const { waitingSessionId } of agent.wakeQueue.drain()) {
+    if (!waitingSessionId) continue;
+    try {
+      finish(agent, waitingSessionId);
+    } catch (error) {
+      log.warn('[orchestrator] 清理等待会话失败：', error);
+    }
+  }
+}
 
 // 编排器：事件驱动的"无状态运行"核心。
 //
@@ -110,12 +125,8 @@ export class Orchestrator {
     this.toolDefs = buildToolDefs();
 
     this.chatNameCache = new Map();    // groupId -> name
-    this.wakeTimers = new Map();       // chatKey -> timer
-    this.pendingWake = new Set();      // 防抖中等待聚批的 chatKey
-    this.directPending = new Set();    // 这批等待来自 @/私聊/引用：普通消息不能把它延长回 8-12 秒
+    this.wakeQueue = new WakeScheduler();
     this.lastDecisions = createDecisionLog({ file: path.join(DATA_DIR, 'decision-log.json') });
-    this.pendingSessions = new Map();  // chatKey -> waiting sessionId（防抖期可见的“等待中”会话）
-    this.firstPendingAt = new Map();
     this.controllers = new Map();
     this.runTasks = new Set();
     this.memoryAbort = new AbortController();   // 记忆整理的后台模型调用也要随停机中止
@@ -129,10 +140,6 @@ export class Orchestrator {
     this.activeRuns = new Map();       // chatKey -> sessionId
     this.actionMemory = new Map();     // chatKey -> { at: { kind: ts } }（动作冷却跨轮）
     this.runSeq = new Map();           // chatKey -> 第几次处理（跨重启清零即可）
-    // 预判时掷出的随机骰子：{ chatKey -> { roll, at } }。
-    // 概率档下"要不要回"是随机的，预判（建等待会话）与实跑（真跑）必须用同一次，
-    // 否则界面会自相矛盾（2026-09-22 审查发现）。
-    this.pendingRolls = new Map();
     this.paused = getConfig().runtime?.paused === true;
     this.pauseReason = null;
     this.proactiveTimers = new Map();   // scope(group/private) -> timer：两个范围各自排程
@@ -153,14 +160,7 @@ export class Orchestrator {
   enforceChatControl(chatKey) {
     const decision = chatRuntimeDecision(this, chatKey);
     if (decision.allowed) return decision;
-    clearTimeout(this.wakeTimers.get(chatKey));
-    this.wakeTimers.delete(chatKey);
-    this.pendingWake.delete(chatKey);
-    this.directPending.delete(chatKey);
-    this.firstPendingAt.delete(chatKey);
-    const waiting = this.pendingSessions.get(chatKey);
-    if (waiting) this.#discardWaiting(waiting);
-    this.pendingSessions.delete(chatKey);
+    discardWaiting(this, this.wakeQueue.take(chatKey)?.waitingSessionId);
     this.controllers.get(chatKey)?.abort(Object.assign(
       new Error(decision.reason || '会话已被管理员阻塞'),
       { code: 'CHAT_BLOCKED' }
@@ -172,14 +172,7 @@ export class Orchestrator {
     if (getConfig().timeControl?.enabled !== true) return;
     for (const chatKey of this.store.listChats()) {
       if (isTimeActive(chatKey)) continue;
-      clearTimeout(this.wakeTimers.get(chatKey));
-      this.wakeTimers.delete(chatKey);
-      this.pendingWake.delete(chatKey);
-      this.directPending.delete(chatKey);
-      this.firstPendingAt.delete(chatKey);
-      const waiting = this.pendingSessions.get(chatKey);
-      if (waiting) this.#discardWaiting(waiting);
-      this.pendingSessions.delete(chatKey);
+      discardWaiting(this, this.wakeQueue.take(chatKey)?.waitingSessionId);
       this.controllers.get(chatKey)?.abort(new TimeControlError(chatKey));
       // Only pending inputs are retired; held/leased deliveries retain their audit state.
       if (this.store.markAllRead(chatKey)) this.emit('chat-update', chatKey);
@@ -283,7 +276,7 @@ export class Orchestrator {
         for (const key of this.store.listChats()) {
           // ⚠️ hasLeasedRun：硬崩溃后 runs 表会留下未过期的 leased 残行，此时排唤醒 →
           // claimUnread 返回 null → 静默中止，每 5 秒建一个空会话（详见 store.recoverExpired）。
-          if (!canRun(key) || this.runningChats.has(key) || this.pendingWake.has(key)
+          if (!canRun(key) || this.runningChats.has(key) || this.wakeQueue.has(key)
             || this.store.unreadCount(key) <= 0
             || this.store.hasLeasedRun(key)
             || !chatRuntimeDecision(this, key).allowed) continue;
@@ -346,118 +339,41 @@ export class Orchestrator {
     return this.lastDecisions?.list?.(String(chatKey), limit) || [];
   }
 
+  // 保留旧诊断入口；调度状态只存于 WakeScheduler。
+  get pendingWake() { return this.wakeQueue; }
+  get firstPendingAt() { return this.wakeQueue.firstPendingAt; }
+
   scheduleWake(chatKey, delay = null, { direct = false, skipWaitingSession = false } = {}) {
     if (this.paused || this.aborted || !canRun(chatKey)) return;
     if (!chatRuntimeDecision(this, chatKey).allowed) return;
-    const now = Date.now();
-    // 已经排了直接互动的短聚批：后面的普通消息不能把它顶回 8-12 秒随机窗口。
-    if (this.pendingWake.has(chatKey) && !direct && this.directPending.has(chatKey)) return;
-    if (!this.firstPendingAt.has(chatKey)) this.firstPendingAt.set(chatKey, now);
-    if (direct) this.directPending.add(chatKey);
-    const hardLimit = Math.min(20000, Math.max(100, Number(getConfig().maxBatchWaitMs) || 20000));
-    const desired = delay ?? randomWakeDelay(getConfig(), this.random);
-    const ms = Math.max(0, Math.min(desired, this.firstPendingAt.get(chatKey) + hardLimit - now));
-    if (this.pendingWake.has(chatKey)) clearTimeout(this.wakeTimers.get(chatKey));
-    this.pendingWake.add(chatKey);
-
-    // 等待窗口 > 0：在会话页立刻创建“等待中”会话，并随新消息重置倒计时
-    //
-    // ⚠️ 先预判再创建：档位非 4 时，若这批消息确定不会响应，
-    //    就**不创建**"等待中"会话 —— 否则用户会在会话页看到一堆
-    //    等半天最后变成"中止"的条目，既干扰又让人以为出了错。
-    //    窗口结束前若来了新消息且命中，届时再创建（见下面 pendingSessions 分支）。
-    // 因全局并发已满而 3 秒后重试时不建等待会话：preflight 每次都会把它丢弃再
-    // 重排，等于每个被阻塞的会话每 3 秒创建+落盘+删除一次（2026-11-04 复核 P2）。
-    if (ms > 0 && !skipWaitingSession && !this.runningChats.has(chatKey)) {
-      // 概率档下"要不要回"是随机的：预判与实跑必须是同一次掷骰，
-      // 否则会出现"会话页显示等待中、随后又干净消失"或者反过来的自相矛盾
-      // （2026-09-22 审查发现）。这里掷一次存起来，wake 时取走。
-      const roll = this.random() * 100;
-      this.pendingRolls.set(chatKey, { roll, at: Date.now() });
-      // 这一段里有 store 读（#predictTier 的档位判定、#applyWaitingConversation 的写回）：
-      // 中间抛出去就会留下上面 #abortSchedule 注释里那两笔烂账，所以整体兜住（2026-10-08 审查）。
-      try {
-      const predicted = predictTier(this, chatKey, { roll });
-      if (predicted.shouldRespond === false) {
-        // 不响应：把已存在的等待会话撤掉（例如刚被艾特、随后判定又不成立的情况）
-        const stale = this.pendingSessions.get(chatKey);
-        if (stale) {
-          this.#discardWaiting(stale);   // 干净消失，不留"中止"
-          this.pendingSessions.delete(chatKey);
+    // 全局并发已满时只重排，不反复创建、落盘、丢弃等待会话。
+    const preview = skipWaitingSession || this.runningChats.has(chatKey) ? null : (batch, ms) => {
+      const predicted = predictTier(this, chatKey, { roll: batch.pendingRoll.roll });
+      previewWaiting(this, chatKey, batch, predicted, ms);
+    };
+    try {
+      return this.wakeQueue.schedule(chatKey, {
+        config: getConfig(), random: this.random, delay, direct, preview,
+        dispatch: (options) => {
+          if (this.paused || this.aborted || this.runningChats.has(chatKey)) {
+            abortWaiting(this, options.waitingSessionId);
+            return;
+          }
+          // wake 本身已登记到 runTasks，停机只需等待这一份。
+          this.wake(chatKey, options).catch((error) => log.error(`[orchestrator] wake ${chatKey} 出错:`, error));
         }
-        this.emit('chat-update', chatKey);
-        // 定时器仍然保留：窗口内可能来新消息，届时重新预判
-      } else {
-      const unread = this.store.peekUnread(chatKey, 3);
-      const first = unread[0];
-      const summary = first ? `${first.senderName || first.senderId}：${String(first.text || '').slice(0, 40)}` : '等待新消息聚批';
-      const waitUntil = Date.now() + ms;
-      const existing = this.pendingSessions.get(chatKey);
-      if (existing) {
-        const s = this.sessions.current.get(existing);
-        if (s && s.status === 'waiting') {
-          s.waitUntil = waitUntil;
-          s.triggerSummary = summary;
-          s.trigger = unread;
-          s.triggerText = unread.map((m) => `${m.senderName || m.senderId}: ${String(m.text || '').slice(0, 80)}`).join(' | ').slice(0, 500);
-          applyWaitingConversation(this, s, predicted, chatKey);
-          this.sessions.update(s.id);
-          this.emit('session-update', s.id);
-        } else {
-          this.pendingSessions.delete(chatKey);
-        }
-      }
-      if (!this.pendingSessions.has(chatKey)) {
-        const session = this.sessions.create({
-          chatKey,
-          trigger: unread,
-          triggerSummary: summary,
-          status: 'waiting',
-          waitUntil
-        });
-        applyWaitingConversation(this, session, predicted, chatKey);
-        this.sessions.update(session.id);
-        this.pendingSessions.set(chatKey, session.id);
-        this.emit('session-start', { sessionId: session.id, chatKey, status: 'waiting', triggerSummary: summary });
-      }
-      this.emit('chat-update', chatKey);
-      }
-      } catch (error) {
-        // 预测/创建"等待中"会话途中失败：把排程痕迹与会话一起收掉，别留下半成品。
-        // 收完必须返回 —— 否则下面照常安装定时器，把刚收掉的排程原样装回去（2026-10-10 审查 A3）。
-        this.#abortSchedule(chatKey, error);
-        return;
-      }
+      });
+    } catch (error) {
+      this.#abortSchedule(chatKey, error);
+      return;
     }
-
-    const timer = setTimeout(() => {
-      this.pendingWake.delete(chatKey);
-      this.directPending.delete(chatKey);
-      this.wakeTimers.delete(chatKey);
-      const queuedAt = this.firstPendingAt.get(chatKey);
-      this.firstPendingAt.delete(chatKey);
-      const waitingId = this.pendingSessions.get(chatKey);
-      this.pendingSessions.delete(chatKey);
-      if (this.paused || this.aborted || this.runningChats.has(chatKey)) {
-        if (waitingId) this.#finishWaiting(waitingId, 'aborted');
-        return;
-      }
-      const task = this.wake(chatKey, { waitingSessionId: waitingId ?? null, queuedAt })
-        .catch((error) => log.error(`[orchestrator] wake ${chatKey} 出错:`, error))
-        .finally(() => this.runTasks.delete(task));
-      this.runTasks.add(task);
-    }, ms);
-    this.wakeTimers.set(chatKey, timer);
-    return true;
   }
 
-  /**
-   * 丢弃一个"等待中"会话：让它从会话页**干净消失**，而不是变成"中止"。
-   *
-   * 用于档位判定"这次不响应"的场景 —— 用户看到的应该是"什么都没发生"，
-   * 而不是一条等了半天最后标着"中止"的条目（那会让人以为机器人坏了）。
-   * 只有真正运行过（消耗了 token）的会话才走 #finishWaiting 留痕。
-   */
+  #abortSchedule(chatKey, error) {
+    log.error(`[orchestrator] 排程失败（${chatKey}）：`, error);
+    abortWaiting(this, this.wakeQueue.take(chatKey)?.waitingSessionId, '排程失败');
+  }
+
   #budgetNotifiedDay = '';
 
   /** 「今天的额度用完了」这句按 chatKey × 天去重：没有它，兜底回收每 5~25s 重排一次就会在群里刷屏。 */
@@ -536,27 +452,6 @@ export class Orchestrator {
     Promise.resolve(this.sender?.sendTextBatch?.(`private:${owner}`, [text], {})).catch(() => { /* 通知失败静默 */ });
   }
 
-  #discardWaiting(sessionId) {
-    if (!sessionId) return;
-    const s = this.sessions.current.get(sessionId);
-    this.sessions.discard(sessionId);
-    this.emit('session-end', {
-      sessionId,
-      chatKey: s?.chatKey || '',
-      status: 'discarded',
-      discarded: true
-    });
-  }
-
-  #finishWaiting(sessionId, status, error = '') {
-    if (!sessionId) return;
-    const s = this.sessions.current.get(sessionId);
-    if (!s || s.status !== 'waiting') return;
-    if (error) s.error = error;
-    this.sessions.finish(sessionId, status);
-    this.emit('session-end', { sessionId, chatKey: s.chatKey, status, error: s.error || null });
-  }
-
   /** 兼容旧调用方的布尔接口。 */
   forceWake(chatKey) {
     return this.requestManualWake(chatKey).ok;
@@ -589,17 +484,10 @@ export class Orchestrator {
       return { ok: false, reason: '模型未设置' };
     }
 
-    // 如果自动防抖已经建了 waiting Session，手动唤醒应复用它并立刻开始，
-    // 否则旧定时器稍后还会再跑一次，造成重复 Session。
-    clearTimeout(this.wakeTimers.get(chatKey));
-    this.wakeTimers.delete(chatKey);
-    this.pendingWake.delete(chatKey);
-    this.directPending.delete(chatKey);
-    this.firstPendingAt.delete(chatKey);
-    const waitingSessionId = this.pendingSessions.get(chatKey) || null;
-    this.pendingSessions.delete(chatKey);
+    // 先完成会失败的读取；接管时连同等待会话及本批预判一起取走。
     const mode = this.store.unreadCount(chatKey) > 0 ? 'unread' : 'context';
-    this.wake(chatKey, { manual: true, waitingSessionId, wakeNote }).catch((error) =>
+    const batch = this.wakeQueue.take(chatKey);
+    this.wake(chatKey, { ...batch, manual: true, wakeNote }).catch((error) =>
       log.error(`[orchestrator] manual wake ${chatKey} 出错:`, error));
     return { ok: true, mode };
   }
@@ -615,74 +503,46 @@ export class Orchestrator {
     return task;
   }
 
-  /**
-   * #wake 的前置判定：能不能跑、要不要现在跑。返回 false ＝ 这一轮不跑（该收的会话已收掉）。
-   *
-   * 为什么单独成一个方法：这一段里有 **store 读写**（canRun 读配置、#chatRuntimeDecision 会
-   * getChatMeta 并把过期线程写回）。任何一步抛出都会让 waiting 会话永远停在"等待中" —— 调用方
-   * 已经把它从 pendingSessions 摘掉了，控制台清不掉、abortAll 也够不到它，直到重启。
-   * 与 2026-10-06（add 之后）、2026-10-07（claimUnread 之后）修的两处是同一类窗口，
-   * 这次把 add 之前的这一段也圈进来（2026-10-08 审查）。
-   */
+  // 从队列取出后，唤醒方负责收回未能启动的等待会话，包括前置检查读写失败。
   #wakePreflight(chatKey, waitingSessionId) {
-    if (!canRun(chatKey)) { if (waitingSessionId) this.#discardWaiting(waitingSessionId); return false; }
-    if (!chatRuntimeDecision(this, chatKey).allowed) {
-      if (waitingSessionId) this.#discardWaiting(waitingSessionId);
+    if (!canRun(chatKey) || !chatRuntimeDecision(this, chatKey).allowed) {
+      discardWaiting(this, waitingSessionId);
       return false;
     }
-    if (this.aborted) { if (waitingSessionId) this.#finishWaiting(waitingSessionId, 'aborted'); return false; }
-    if (this.paused) { if (waitingSessionId) this.#finishWaiting(waitingSessionId, 'aborted'); return false; }
-    if (this.runningChats.has(chatKey)) return false;
+    if (this.aborted || this.paused || this.runningChats.has(chatKey)) {
+      abortWaiting(this, waitingSessionId);
+      return false;
+    }
 
     // 模型未设置：不产生报错会话，消息保留为未读；设置模型后（下一条消息或手动唤醒）自动补处理
     if (!String(getConfig().api.model || '').trim()) {
-      if (waitingSessionId) this.#finishWaiting(waitingSessionId, 'aborted', '模型未设置');
+      if (waitingSessionId) abortWaiting(this, waitingSessionId, '模型未设置');
       return false;
     }
 
     // 全局并发限制：满了就稍后重试
     if (this.runningChats.size >= Math.max(1, Number(getConfig().maxConcurrentRuns) || 2)) {
-      if (waitingSessionId) this.#discardWaiting(waitingSessionId);
+      if (waitingSessionId) discardWaiting(this, waitingSessionId);
       this.scheduleWake(chatKey, 3000, { skipWaitingSession: true });
       return false;
     }
     return true;
   }
 
-  /**
-   * 排程/唤醒中途出错时把这一次的痕迹清干净。不清的话有两笔烂账：
-   *   · pendingWake 会永久占着这个会话 —— 恢复循环 `pendingWake.has(key)` 直接 continue，
-   *     这个群从此不会被自动唤醒（只有新消息能救回来）；
-   *   · 刚刚 create 出来的"等待中"会话不在 pendingSessions 里，谁也收不掉。
-   */
-  #abortSchedule(chatKey, error) {
-    log.error(`[orchestrator] 排程失败（${chatKey}）：`, error);
-    this.pendingWake.delete(chatKey);
-    this.directPending.delete(chatKey);
-    const timer = this.wakeTimers.get(chatKey);
-    if (timer) { clearTimeout(timer); this.wakeTimers.delete(chatKey); }
-    this.firstPendingAt.delete(chatKey);
-    this.pendingRolls.delete(chatKey);
-    const waitingId = this.pendingSessions.get(chatKey);
-    this.pendingSessions.delete(chatKey);
-    if (waitingId) this.#finishWaiting(waitingId, 'aborted', '排程失败');
-  }
-
-  async #wake(chatKey, { proactive = false, manual = false, waitingSessionId = null, wakeNote = '', paced = false } = {}) {
+  async #wake(chatKey, {
+    proactive = false, manual = false, waitingSessionId = null, wakeNote = '', paced = false, pendingRoll = null
+  } = {}) {
     try {
       if (!this.#wakePreflight(chatKey, waitingSessionId)) return;
     } catch (error) {
       log.error(`[orchestrator] 唤醒前置判定失败（${chatKey}）：`, error);
-      if (waitingSessionId) this.#finishWaiting(waitingSessionId, 'aborted', '前置判定失败');
+      if (waitingSessionId) abortWaiting(this, waitingSessionId, '前置判定失败');
       return;
     }
 
     // 未命中时只确认本次判定的快照；运行批次在模型处理成功后确认。
-    const cfgNow = getConfig();
-    // 2026-10-07 复审 P2：这段前置区（配置读取、预算判定、未读扫描、档位解析、claimUnread
-    // 的 sqlite 读写）任何一步抛出，都会让 waiting 会话永远停在 waiting —— 调用方已把它从
-    // pendingSessions 摘掉，控制台"等待中"清不掉、abortAll 也够不到它，直到重启。
-    // 与 10-06 修的"add 之后准备段"是同一类窗口，范围补齐 add 之前。
+    // 预判、预算和领取未读均可能失败。统一在准备阶段收回等待会话。
+    let cfgNow;
     let conversation = null;
     let pendingEntries = [];
     let claimFromId = 0;   // degrade：@ 在扫描窗之外时，从这条开始领取
@@ -691,6 +551,7 @@ export class Orchestrator {
     let lease = null;
     let triggerEntries = [];
     try {
+    cfgNow = getConfig();
     conversation = conversationConfigForChat(chatKey);
     // ── 每日预算拦截（改进方案 #8/J.3）──
     // block：本次运行不进行（active 模式下同一天同一会话只回一句固定文案）；degrade：只回应 @ ——
@@ -712,7 +573,7 @@ export class Orchestrator {
         const activeMode = String(getConfig().runtime?.mode || 'active') !== 'observe';
         // 只在"有新消息"这一路回话：主动/自主节奏唤醒没有人在等，插一句只会变成刷屏。
         if (activeMode && !proactive && !paced) await this.#maybeSayBudgetExhausted(chatKey);
-        if (waitingSessionId) this.#finishWaiting(waitingSessionId, 'aborted', '本轮额度已用完');
+        if (waitingSessionId) abortWaiting(this, waitingSessionId, '本轮额度已用完');
         return;
       }
     }
@@ -721,8 +582,6 @@ export class Orchestrator {
       // peekUnread 只看不取；limit 与 claimUnread 的 batchLimit 同窗口（见 #unreadScanLimit）。
       pendingEntries = this.store.peekUnread(chatKey, unreadScanLimit()) || [];
       // 取用预判时那颗骰子（超过 2 分钟就当过期，避免串到后面的批次）
-      const pendingRoll = this.pendingRolls.get(chatKey);
-      this.pendingRolls.delete(chatKey);
       const roll = pendingRoll && Date.now() - pendingRoll.at < 120000 ? pendingRoll.roll : undefined;
       // degrade 只拦"新消息触发"的这一路（主动唤醒不在这个分支里，上面的 block 已经先判过了）
       if (budget.enabled && budget.exceeded && budget.onExceed === 'degrade' && !budgetExempt
@@ -735,7 +594,7 @@ export class Orchestrator {
           ? this.store.findPending(chatKey, mentionMatcher)
           : (inWindow ? { id: 0 } : null);
         if (!hit && !inWindow) {
-          if (waitingSessionId) this.#discardWaiting(waitingSessionId);
+          if (waitingSessionId) discardWaiting(this, waitingSessionId);
           return;   // 保留未读：被 @ 时（或跨日重置后）自然会再进这里
         }
         // @ 不在这一批里：从 @ 那条开始领。否则闸门判"有 @"、实际领到的却是更早的
@@ -756,7 +615,7 @@ export class Orchestrator {
       )), tokenSaverCapsOf(getConfig())?.allCount);
       if (pendingEntries.length === 0) {
         if (!manual) {
-          if (waitingSessionId) this.#finishWaiting(waitingSessionId, 'aborted');
+          if (waitingSessionId) abortWaiting(this, waitingSessionId);
           return; // 自动唤醒没有未读时不空跑
         }
         // 控制台主动唤醒即使没有未读，也应基于最近存档运行一次。
@@ -789,7 +648,7 @@ export class Orchestrator {
         const marked = this.store.markRead(chatKey, pendingEntries.map((m) => m.id));
         if (marked) this.getHeartFlow?.()?.observeSkippedBatch?.(chatKey, { entries: pendingEntries, selfId: this.onebot.selfId });
         // 关键：让等待会话**干净消失**，而不是标成"中止"留在列表里
-        if (waitingSessionId) this.#discardWaiting(waitingSessionId);
+        if (waitingSessionId) discardWaiting(this, waitingSessionId);
         const decision = buildDecisionSnapshot({ chatKey, tierResult: tierResult0, pendingEntries, cfg: cfgNow, budget, selfId: this.onebot.selfId, conversationMode: conversation?.mode, outcome: 'skipped', roll });
         this.lastDecisions.set(chatKey, decision);
         this.emit('chat-update', chatKey);
@@ -808,7 +667,7 @@ export class Orchestrator {
     });
     triggerEntries = lease?.messages || [];
     if (!proactive && triggerEntries.length === 0) {
-      if (waitingSessionId) this.#finishWaiting(waitingSessionId, 'aborted');
+      if (waitingSessionId) abortWaiting(this, waitingSessionId);
       return; // 没有未读就不空跑
     }
     if (proactive && !tierResult) {
@@ -860,7 +719,7 @@ export class Orchestrator {
     }
     } catch (error) {
       // 前置区答案：会话落终态（否则永远等待中），原样上抛让调用方照旧记日志/告警。
-      if (waitingSessionId) this.#finishWaiting(waitingSessionId, 'aborted', String(error?.message ?? error));
+      if (waitingSessionId) abortWaiting(this, waitingSessionId, String(error?.message ?? error));
       throw error;
     }
 
@@ -880,7 +739,7 @@ export class Orchestrator {
     let runTimer = null;
     let releaseTimeGuard = null;
     let seq = 0;
-    let session = waitingSessionId ? this.sessions.get(waitingSessionId) : null;
+    let session = null;
     let createdSession = false;
     try {
       seq = (this.runSeq.get(chatKey) || 0) + 1;
@@ -895,14 +754,8 @@ export class Orchestrator {
         : (first ? `${first.senderName || first.senderId}：${String(first.text || '').slice(0, 40)}` : '');
 
       // 把“等待中”会话原地转成运行中；没有等待会话（主动/手动唤醒）才新建
-      if (session && session.status === 'waiting') {
-        this.sessions.current.get(waitingSessionId).status = 'running';
-        this.sessions.current.get(waitingSessionId).waitUntil = null;
-        this.sessions.current.get(waitingSessionId).trigger = triggerEntries;
-        this.sessions.current.get(waitingSessionId).triggerSummary = triggerSummary;
-        this.sessions.current.get(waitingSessionId).triggerText = triggerEntries.map((m) => `${m.senderName || m.senderId}: ${String(m.text || '').slice(0, 80)}`).join(' | ').slice(0, 500);
-        session = this.sessions.current.get(waitingSessionId);
-      } else {
+      session = promoteWaiting(this.sessions, waitingSessionId, chatKey, triggerEntries, triggerSummary);
+      if (!session) {
         session = this.sessions.create({ chatKey, trigger: triggerEntries, triggerSummary });
         createdSession = true;
       }
@@ -1170,10 +1023,10 @@ export class Orchestrator {
    *   4) 既无名也无号 → 跳过。
    */
   consolidateMemoryForChat(chatKey, options = {}) {
-    return withTimeScope(chatKey, async () => {
+    return trackConsolidation(this, chatKey, () => withTimeScope(chatKey, async () => {
       assertTimeAllowed();
       return performConsolidation(this, chatKey, options);
-    });
+    }));
   }
 
   stopProactiveLoop() {
@@ -1196,6 +1049,7 @@ export class Orchestrator {
       // 落盘失败不能只改一半内存：正在跑的 run 仍要中止、状态仍要广播，否则用户看到
       // "保存失败"但机器人已经半暂停（或恢复后积压没被处理）。
       if (this.paused) {
+        clearPendingWakes(this, discardWaiting);
         for (const controller of this.controllers.values()) controller.abort(new Error('Run cancelled'));
       }
       this.pauseReason = this.paused ? reason : null;
@@ -1207,12 +1061,7 @@ export class Orchestrator {
     this.aborted = true;
     clearInterval(this.retryTimer);
     for (const controller of [...this.controllers.values(), this.memoryAbort]) controller.abort(new Error('Run cancelled'));
-    for (const timer of this.wakeTimers.values()) clearTimeout(timer);
-    this.wakeTimers.clear();
-    this.pendingWake.clear();
-    this.firstPendingAt.clear();
-    for (const sessionId of this.pendingSessions.values()) this.#finishWaiting(sessionId, 'aborted');
-    this.pendingSessions.clear();
+    clearPendingWakes(this, abortWaiting);
     this.stopProactiveLoop();
     // 提醒循环与自安排唤醒 ticker 也是常驻 interval，不停掉会在 abortAll 之后继续跑。
     this.stopReminderLoop();

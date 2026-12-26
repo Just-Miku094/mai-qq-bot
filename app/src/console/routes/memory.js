@@ -1,6 +1,7 @@
 // 记忆搜索 / 记忆文件（群记忆、交接、成员印象）路由
 // （从 console/app.js 拆出，2026-10-31 结构整治 M3）。
 // 破坏性删除一律 confirm 门槛；整理动作异步入队，进度通过 memory-update 事件回报。
+import { consolidationUnavailable } from '../../core/consolidation-jobs.js';
 import { idList } from '../../core/list.js';
 
 export function registerMemoryRoutes(router, deps = {}) {
@@ -100,17 +101,16 @@ export function registerMemoryRoutes(router, deps = {}) {
       // 手动触发：跳过门槛/冷却检查，且对零印象的人启用"新建印象"模式
       const force = body.force !== false;
 
-      if (orchestrator.consolidating.has(chatKey)) return json(res, 409, { ok: false, error: '该群已在整理中' });
-      orchestrator.consolidating.add(chatKey);
-      emit('memory-update', { chatKey, phase: 'consolidate-start', userIds });
+      const unavailable = consolidationUnavailable(orchestrator, chatKey);
+      if (unavailable) return json(res, unavailable.statusCode, { ok: false, error: unavailable.message });
       orchestrator.consolidateMemoryForChat(chatKey, { userIds, force })
         .then((result) => {
           emit('memory-update', { chatKey, phase: 'consolidate-done', ...(result || {}) });
         })
         .catch((error) => {
           emit('memory-update', { chatKey, phase: 'consolidate-error', error: String(error?.message ?? error) });
-        })
-        .finally(() => orchestrator.consolidating.delete(chatKey));
+        });
+      emit('memory-update', { chatKey, phase: 'consolidate-start', userIds });
       return json(res, 202, { ok: true, started: true });
     } catch (error) {
       return json(res, 400, { ok: false, error: String(error?.message ?? error) });
