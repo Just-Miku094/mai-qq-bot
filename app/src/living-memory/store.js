@@ -44,19 +44,27 @@ function intersects(a, b) {
   return false;
 }
 
-/**
- * 合并前的“主体不冲突”判定（left = 来卡，right = 已有卡）。
- * - participants 双方都有：必须有交集；共享实体不能替代（张三和李四都聊 NAS 也不是同一主体）。
- * - 来卡没有 participants、已有卡有：不合并 —— 否则会用空主体覆盖已有归属。
- * - 双方都没有 participants：才退回 entities 判断；两边实体都非空且无交集则不合并。
- */
-function sameSubject(left, right) {
-  const lp = subjectSet(left?.participants), rp = subjectSet(right?.participants);
-  if (lp.size && rp.size) return intersects(lp, rp);
-  if (!lp.size && rp.size) return false;
-  if (!lp.size && !rp.size) {
-    const le = subjectSet(left?.entities), re = subjectSet(right?.entities);
-    if (le.size && re.size) return intersects(le, re);
+// Exact-summary and near-duplicate writes share the same safeguards.
+// The bot is present in unrelated conversations. Neither a shared bot,
+// a subset of people, nor an anonymous card can identify an individual.
+export function sameSubject(left, right) {
+  if (right.expiresAt && right.expiresAt <= now()) return false;
+  const names = row => new Set((Array.isArray(row.participants) ? row.participants : [])
+    .map(p => String(p).trim()).filter(p => p && p !== '机器人'));
+  const lp = names(left), rp = names(right);
+  if (lp.size !== rp.size || [...lp].some(name => !rp.has(name))) return false;
+  if (!lp.size && (left.participants?.length || right.participants?.length)) return false;
+  const le = subjectSet(left.entities), re = subjectSet(right.entities);
+  if (le.size && re.size && !intersects(le, re)) return false;
+  if (left.type === 'fact') {
+    // A correction can share the entire summary with its predecessor.
+    // Keep both sources intact if a number changes, appears or disappears.
+    const values = row => {
+      const facts = Array.isArray(row.keyFacts) ? row.keyFacts : [];
+      const text = [row.summary, row.content, ...facts].join('\n').normalize('NFKC');
+      return [...new Set(text.match(/[+-]?\d+(?:\.\d+)?%?/g))].sort().join('|');
+    };
+    if (values(left) !== values(right)) return false;
   }
   return true;
 }
@@ -308,7 +316,8 @@ export class LivingMemoryStore {
    * 不再只凭正文相同合并：不同人/不同对象的短事实可能共用同一句正文，
    * 合并会把其中一张的摘要、来源和实体整体覆盖掉。
    */
-  findDuplicate({ scopeKey, type = '', summary = '', participants = [], entities = [] } = {}) {
+  findDuplicate(input = {}) {
+    const { scopeKey, type = '', summary = '' } = input;
     const targetSummary = normalizeDuplicateText(summary);
     if (!targetSummary) return null;
     const rows = this.db.prepare(`
@@ -319,10 +328,7 @@ export class LivingMemoryStore {
     for (const row of rows) {
       const memory = rowToMemory(row);
       if (normalizeDuplicateText(memory.summary) !== targetSummary) continue;
-      if (!sameSubject(
-        { participants, entities },
-        { participants: memory.participants, entities: memory.entities }
-      )) continue;
+      if (!sameSubject(input, memory)) continue;
       return memory;
     }
     return null;
@@ -363,7 +369,7 @@ export class LivingMemoryStore {
     return { total, entries: rows.map(rowToMemory) };
   }
 
-  lexicalCandidates({ scopeKeys, query, limit = 800 }) {
+  lexicalCandidates({ scopeKeys, query, limit = 800, onRows }) {
     const scopes = scopeList(scopeKeys);
     if (!scopes.length) return [];
     const time = now();
@@ -375,6 +381,7 @@ export class LivingMemoryStore {
       ORDER BY updated_at DESC
       LIMIT ?
     `).all(...scopes, time, clampInt(limit, 1, 2000, 800)).map(rowToMemory);
+    onRows?.(rows);
     const scoreMemory = lexicalScorer(query);
     return rows.map((memory) => ({
       memory,

@@ -11,7 +11,7 @@ import {
   isSharedGenerationDrainUsage
 } from '../llm/llm.js';
 import { briefReplyHint } from '../llm/brief-reply.js';
-import { readEvidenceHint } from '../llm/read-evidence.js';
+import { createReadEvidenceHint } from '../llm/read-evidence.js';
 import { burstEvidence } from '../llm/supplemental-recall.js';
 import { createMidRunGuard } from '../llm/midrun-inbox.js';
 import { buildSystemPrompt, buildUserPrompt } from '../llm/prompt.js';
@@ -748,6 +748,7 @@ async function runAgent(agent, session, {
     chatKey, selfId: cfg.onebot?.selfId || ctx.selfId, selfNickname, botName: persona.botName,
     proactive, manual, paced, triggerEntries: entries
   });
+  const evidenceFor = createReadEvidenceHint();
   const midRunGuard = createMidRunGuard({
     briefHintFor,
     livingMemory: agent.livingMemory, initialRecall: livingRecall,
@@ -1072,7 +1073,7 @@ async function runAgent(agent, session, {
       && !session.sent.length && !session.visibleReply) {
       const hint = lastChance
         ? '[系统提示：工具查询轮次即将用尽，下一轮请直接基于已有信息调用 send_message 回复并调用 finish，不要再继续查询。]'
-        : (!proactive && !manual && !paced ? readEvidenceHint(toolResults) : '');
+        : (!proactive && !manual && !paced ? evidenceFor(imageUserMessages.length ? [] : toolResults, triggerEntries?.length) : '');
       if (hint && !midRunGuard.hasNewInput()) {
         messages.push({ role: 'user', content: [hint, briefHintFor()].filter(Boolean).join('\n') });
       }

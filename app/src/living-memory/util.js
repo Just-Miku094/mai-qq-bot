@@ -101,7 +101,19 @@ export function recentContextFor(store, chatKey, triggerEntries = [], { limit = 
     .filter((entry) => entry?.eventKind !== 'game-secret')
     .filter((entry) => !currentIds.has(String(entry?.id ?? '')) && String(entry?.text || '').trim())
     .slice(-keep)
-    .map((entry) => ({ text: String(entry.text).slice(0, 360) }));
+    .map((entry) => {
+      const q = triggerEntries?.length === 1 && triggerEntries[0];
+      const item = { text: String(entry.text).slice(0, 360) };
+      if (q && /^group:\d+$/.test(chatKey) && q.chatKey === chatKey && entry.chatKey === chatKey
+        && !entry.self && !entry.reply && entry.eventKind === 'message' && entry.read && !entry.revoked
+        && !String(entry.text).includes('[引用') && String(entry.text).length <= 360
+        && entry.senderId === q.senderId && entry.senderName === q.senderName && entry.id < q.id
+        && Number.isSafeInteger(entry.ts) && entry.ts <= q.ts && q.ts - entry.ts <= 90000) {
+        item.sameSpeaker = true;
+        item.ts = entry.ts;
+      }
+      return item;
+    });
 }
 
 export function redactionReason(value) {

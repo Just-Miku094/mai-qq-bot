@@ -7,6 +7,7 @@ import { readLivingMemoryEmbeddingConfig } from './embedding.js';
 import { livingMemoryScopeAllowed, normalizeLivingMemoryConfig } from './config.js';
 import { LivingMemoryService } from './service.js';
 import { corroborateFact, localQuotedValue } from './evidence.js';
+import { createRecallFocus } from './focus.js';
 import { explainRecall } from './explain.js';
 
 const MAX_PENDING_TURNS = 40;
@@ -283,6 +284,10 @@ export class LivingMemoryRuntime {
         chatKey, triggerEntries, messageStore, cfg: this.getConfig(), dataDir: this.dataDir
       });
       const result = await service.recall({
+        focus: !localOnly && !forceSemantic && cfg.mode === 'active'
+          ? createRecallFocus({ chatKey, triggerEntries: evidenceTrigger ? [evidenceTrigger] : triggerEntries,
+            recentContext: cfg.autoInjectRecentContext === false ? [] : recentContext,
+            cfg: this.getConfig(), messageStore, dataDir: this.dataDir }) : null,
         corroborate, scopeKeys: localOnly ? [chatKey] : this.scopesFor(chatKey),
         query: quoted ? query + ' ' + quoted : query,
         limit: forceSemantic ? cfg.maxRecallItems : Math.max(cfg.maxRecallItems * 3, cfg.autoInjectMaxItems * 4),

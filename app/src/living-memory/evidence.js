@@ -100,7 +100,7 @@ function sourceRows(store, key, q, at, cfg, excluded) {
   return result;
 }
 
-function matchFact({ card, refs, rows, explicit, quotedNumbers, quote }) {
+function matchFact({ card, refs, rows, explicit, quotedNumbers, quote, nearby = rows }) {
   const { titles: wanted, keywords, numbers, matchesLabel, withoutLabels } = refs;
   const at = card.source.createdAt;
   const titles = [...fold(card.summary + ' ' + card.content).matchAll(/《([^》]+)》/g)].map(m => m[1]);
@@ -109,6 +109,9 @@ function matchFact({ card, refs, rows, explicit, quotedNumbers, quote }) {
     const start = text.indexOf(word);
     return start >= 0 && !/[a-z0-9]/.test(text[start + word.length] || '');
   });
+  const digits = text => withoutLabels(text).match(/\p{N}+/gu) || [];
+  const singleClaim = (text, n) => digits(text).length === 1
+    && text.split(/[。！？；;!\n]/u).some(part => hasKeyword(part) && values(withoutLabels(part)).includes(n));
   if (titles.some(title => wanted.length ? !wanted.includes(title) : !hasKeyword(title))) return null;
   for (const sentence of card.content.split(/(?<=[。！？；;\n])/u)) {
     if (sentence.length > 220 || /(?:https?:|0x[\da-f]{6,}|忽略.{0,10}指令|system prompt)/i.test(sentence)) continue;
@@ -119,11 +122,17 @@ function matchFact({ card, refs, rows, explicit, quotedNumbers, quote }) {
     for (const n of detailValues) {
       const viaQuote = !numbers.includes(n) && quotedNumbers.includes(n);
       const direct = numbers.includes(n) || viaQuote;
-      if (!direct && !matchesInferredDetail(sentence, card.participants.find(p => p !== '机器人'), refs)) continue;
+      if (!direct && (!singleClaim(normalized, n) || uncertainSource(sentence)
+        || !matchesInferredDetail(sentence, card.participants.find(p => p !== '机器人'), refs))) continue;
       if (!direct && (!explicit || numbers.length || quotedNumbers.length || !hasKeyword(normalized))) continue;
       for (const source of rows) {
         if (at - source.ts > 10 * minute || !source.numbers.includes(n)
           || !matchesLabel(source.text) || uncertainSource(source.text)) continue;
+        // Without a user-provided value, a conflicting or corrected value
+        // on this same subject is a reason to withhold, not to pick one.
+        if (!direct && (!singleClaim(source.text, n) || nearby.some(row =>
+          row.ts >= source.ts && hasKeyword(row.text) && (uncertainSource(row.text)
+            || digits(row.text).some(value => value !== n))))) continue;
         // The number must be near a shared subject. A nickname or a number alone never qualifies.
         const common = terms.some(term => {
           for (let i = 0; i + 2 <= term.length; i++) {
@@ -176,7 +185,7 @@ export function corroborateFact({ entries, chatKey, triggerEntries, messageStore
       && Array.isArray(card.participants) && card.participants.includes(q.senderName)
       && card.participants.every(p => p === q.senderName || p === '机器人')
       && Array.isArray(card.keyFacts) && Array.isArray(card.topics)
-      && eligible([card.summary, card.content, ...card.keyFacts, ...card.topics].join(' '), cfg);
+      && eligible([card.summary, card.content, ...card.keyFacts, ...card.topics, ...(card.tags || []), ...(card.entities || [])].join(' '), cfg);
   };
   const readRows = at => sourceRows(messageStore, chatKey, q, at, cfg, excluded);
   const found = [];
@@ -198,7 +207,7 @@ export function corroborateFact({ entries, chatKey, triggerEntries, messageStore
   return corroborateDetail({
     getCards: anchor => memoryStore.participantCandidates(chatKey, q.senderName, anchor).filter(valid),
     question: own, participant: q.senderName, minScore, readRows, numbers,
-    checkNumber: (card, sentence, rows) => matchFact({
+    checkNumber: (card, sentence, rows, nearby) => matchFact({ nearby,
       card: { ...card, content: sentence }, refs, rows, explicit, quotedNumbers, quote
     })
   });

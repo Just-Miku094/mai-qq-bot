@@ -130,7 +130,7 @@ export function corroborateDetail({ getCards, question, participant, minScore, r
         rows = readRows(card.source.createdAt);
       }
       const source = supportedBy(sentence, rows, participant, card.source.createdAt, numeric);
-      if (!source || (numeric && !checkNumber(card, sentence, [source]))) continue;
+      if (!source || (numeric && !checkNumber(card, sentence, [source], rows))) continue;
       if (hit && claim(hit.sentence, participant) !== claim(sentence, participant)) return null;
       if (!hit) {
         const retrieval = { score, lexical: query.terms.length, semantic: 0, localSparse: score };

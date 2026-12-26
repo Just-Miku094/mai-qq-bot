@@ -1,5 +1,5 @@
 import { Embedder, readLivingMemoryEmbeddingConfig } from './embedding.js';
-import { LivingMemoryStore } from './store.js';
+import { LivingMemoryStore, sameSubject } from './store.js';
 import { asText, clampInt, now, redactionReason, similarityTokens } from './util.js';
 
 function embeddingText(memory) {
@@ -55,28 +55,6 @@ const MEMORY_TYPES = new Set(['episode', 'fact', 'profile', 'preference', 'commi
 
 function normalizeType(value) {
   return MEMORY_TYPES.has(value) ? value : 'episode';
-}
-
-function subjectSet(value) {
-  return new Set((Array.isArray(value) ? value : [])
-    .map((item) => asText(item, 120).toLowerCase().trim()).filter(Boolean));
-}
-
-function intersects(a, b) {
-  for (const item of a) if (b.has(item)) return true;
-  return false;
-}
-
-function subjectsCompatible(left, right) {
-  const lp = subjectSet(left?.participants), rp = subjectSet(right?.participants);
-  if (lp.size && rp.size) return intersects(lp, rp);
-  // 来卡没有主体、旧卡有：不能合并，否则会用空主体覆盖已有归属。
-  if (!lp.size && rp.size) return false;
-  if (!lp.size && !rp.size) {
-    const le = subjectSet(left?.entities), re = subjectSet(right?.entities);
-    if (le.size && re.size) return intersects(le, re);
-  }
-  return true;
 }
 
 function mergeSource(previous, next) {
@@ -135,10 +113,7 @@ export class LivingMemoryService {
       const similarity = textSimilarity(target, `${candidate.summary || ''}\n${candidate.content || ''}`);
       if (similarity < 0.82) continue;
       // 相似但主体不同（张三 vs 李四）不能合并，否则会把别人的事实覆盖掉。
-      if (!subjectsCompatible(
-        { participants: raw?.participants, entities: raw?.entities },
-        { participants: candidate.participants, entities: candidate.entities }
-      )) continue;
+      if (!sameSubject(raw, candidate)) continue;
       return candidate;
     }
     return null;
@@ -160,14 +135,7 @@ export class LivingMemoryService {
     ].join('\n');
     const rejected = redactionReason(redactionText);
     if (rejected) throw new Error(`拒绝保存：${rejected}`);
-    const duplicate = input.id ? null : this.store.findDuplicate({
-      scopeKey: input.scopeKey,
-      type: input.type,
-      summary: input.summary,
-      content: input.content,
-      participants: input.participants,
-      entities: input.entities
-    }) || this.#findNearDuplicate(input);
+    const duplicate = input.id ? null : this.store.findDuplicate(input) || this.#findNearDuplicate(input);
     const normalized = duplicate && !input.id
       ? {
         ...input,
@@ -214,9 +182,11 @@ export class LivingMemoryService {
     }
   }
 
-  async recall({ scopeKeys, query, limit = 6, deadlineMs = 0, semantic = true, rrfK = 60, recentMemoryCount = 0, corroborate = null } = {}) {
+  async recall({ scopeKeys, query, limit = 6, deadlineMs = 0, semantic = true, rrfK = 60, recentMemoryCount = 0, corroborate = null, focus = null } = {}) {
     const maxItems = clampInt(limit, 1, 20, 6);
-    const lexical = this.store.lexicalCandidates({ scopeKeys, query, limit: 800 });
+    let pool;
+    const lexical = this.store.lexicalCandidates({ scopeKeys, query, limit: 800,
+      onRows: focus ? rows => { pool = rows; } : undefined });
     const ranked = new Map();
     const fusionK = clampInt(rrfK, 10, 200, 60);
     for (const [index, item] of lexical.entries()) ranked.set(item.memory.id, {
@@ -278,7 +248,7 @@ export class LivingMemoryService {
       }
     }
 
-    const entries = [...ranked.values()].map((item) => {
+    let entries = [...ranked.values()].map((item) => {
       const rrf = (item.lexicalRank ? 1 / (fusionK + item.lexicalRank) : 0)
         + (item.semanticRank ? 1 / (fusionK + item.semanticRank) : 0);
       const semanticEvidence = Math.max(0, Math.min(1, (item.semantic - 0.28) / 0.42));
@@ -303,6 +273,8 @@ export class LivingMemoryService {
     const match = evidence ? entries.findIndex(item => item.id === evidence.id) : -1;
     const rankedMatch = match >= 0 ? entries.splice(match, 1)[0] : null;
     const hit = evidence?.candidate || rankedMatch;
+    const focused = focus && pool && !semanticAvailable;
+    if (focused) entries = focus.rank(entries, pool).filter(entry => entry.id !== hit?.id);
     if (hit) entries.unshift({ ...hit, retrieval: { ...hit.retrieval, corroborated: true } });
     entries.length = Math.min(entries.length, maxItems);
 
@@ -312,7 +284,7 @@ export class LivingMemoryService {
         ? 'lexical-pending-vectors'
         : vectorError ? 'hybrid-degraded' : 'hybrid';
     const recentCount = clampInt(recentMemoryCount, 0, 4, 0);
-    if (recentCount) {
+    if (!focused && recentCount) {
       const existing = new Set(entries.map((item) => item.id));
       const recent = this.store.listMemories({ scopeKeys, status: 'active', limit: recentCount * 4 }).entries
         .filter((item) => now() - item.updatedAt <= 72 * 3600000
