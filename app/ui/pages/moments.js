@@ -4,6 +4,7 @@
 'use strict';
 
 
+import { dailyWriterFields } from '../core/daily-writer.js';
 import { refreshStatus, renderSettings } from '../app.js';
 import { api } from '../core/api.js';
 import { MOMENT_STATUS_LABELS, QZONE_ACTION_LABELS, QZONE_RUN_LABELS } from '../core/constants.js';
@@ -205,6 +206,7 @@ function renderDailyMomentsSection(c) {
     <h3 id="settings-moments">QQ 空间动态</h3>
     <div class="checkbox-row"><input type="checkbox" id="cfg-moments-enabled" ${moments.enabled === true ? 'checked' : ''} />
       <label for="cfg-moments-enabled">启用 QQ 空间动态</label></div>
+    ${dailyWriterFields(c)}
     <div class="field"><label for="cfg-moments-source">内容来源</label>
       <select id="cfg-moments-source">
         <option value="self" ${String(moments.source || 'self') === 'self' ? 'selected' : ''}>人设自己的动态（不收集群聊）</option>

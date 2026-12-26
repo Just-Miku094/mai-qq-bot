@@ -1,5 +1,6 @@
 // OpenAI 兼容 Chat Completions 客户端（非流式）。
 // 支持工具调用、usage 统计和可选模型。
+import { applyDailyWriter } from '../core/daily-writer.js';
 import { getConfig } from '../core/config.js';
 import { withModelReplacement } from '../core/model-replacement.js';
 import { modelHttpError, isModelReplacementError } from './model-http-error.js';
@@ -12,7 +13,7 @@ import {
   isSharedGenerationDrainUsage
 } from './usage-accounting.js';
 import { stripLoneSurrogates } from '../core/util.js';
-import { normalizeThinkingIntent, resolveThinkingPatch, modelServiceById, modelServiceOfBaseUrl, effectiveThinkingRaw, hostOf } from '../core/provider-presets.js';
+import { normalizeThinkingIntent, resolveThinkingPatch, activeProvider, isAnthropicApi, modelServiceOfBaseUrl, effectiveThinkingRaw, hostOf } from '../core/provider-presets.js';
 import { MAGPIE_PROVIDER_ID, resolveMagpieApiKey } from '../core/magpie-provider.js';
 import { isAcpApi, acpChatCompletion } from '../maibot/acp-client.js';
 import { isAcpAccessStop } from '../maibot/acp-access.js';
@@ -185,40 +186,7 @@ const thinkingParamRejectedWarned = new Set();
 // extraBody 里写 stream:true 会被强制回 false（本端固定非流式解析），只提示一次。
 let extraBodyStreamWarned = false;
 
-/** 当前连接的地址主机（每供应商独立设置按它取）。 */
-function currentHost(snapshot = null) {
-  try {
-    const cfg = snapshot || getConfig();
-    const pid = String(cfg?.api?.provider || '').trim();
-    const provider = (cfg?.providers || []).find((p) => p && p.id === pid) || null;
-    return hostOf(provider?.baseURL || cfg?.api?.baseUrl || '');
-  } catch {
-    return '';
-  }
-}
-
-/** 当前连接命中的渠道预设 id（先看 provider 记录，再看 api.baseUrl）。 */
-function currentServiceId(snapshot = null) {
-  try {
-    const cfg = snapshot || getConfig();
-    const pid = String(cfg?.api?.provider || '').trim();
-    const provider = (cfg?.providers || []).find((p) => p && p.id === pid) || null;
-    if (provider?.preset) {
-      const byPreset = modelServiceById(provider.preset);
-      if (byPreset) return byPreset.id;
-    }
-    if (provider?.baseURL) {
-      const byProvider = modelServiceOfBaseUrl(provider.baseURL);
-      if (byProvider) return byProvider.id;
-    }
-    const byApi = modelServiceOfBaseUrl(cfg?.api?.baseUrl);
-    return byApi ? byApi.id : '';
-  } catch {
-    return '';
-  }
-}
-
-function thinkingFor(purpose, overrides = null, snapshot = null) {
+function thinkingFor(purpose, overrides = null, snapshot = null, writer = null) {
   let raw = null;
   let customParams = null;
   let serviceId = '';
@@ -234,10 +202,14 @@ function thinkingFor(purpose, overrides = null, snapshot = null) {
       serviceId = svc ? svc.id : '';
     } else {
       // 先取"当前供应商自己的条"，没有才退回全局设置（每供应商独立）。
-      raw = effectiveThinkingRaw(cfg?.api, currentHost(cfg));
-      serviceId = currentServiceId(cfg);
+      const provider = activeProvider(cfg);
+      raw = writer?.thinking ?? effectiveThinkingRaw(cfg?.api, provider.host);
+      serviceId = provider.serviceId;
     }
   } catch { /* 取不到就走默认 */ }
+  if (writer && isAcpApi((snapshot || getConfig()).api)) {
+    return { mode: writer.thinking, patch: null, approx: false, effectiveOff: false, serviceId };
+  }
   const intent = normalizeThinkingIntent(raw, purpose);
   if (intent === 'on') return { mode: 'on', patch: null, approx: false, effectiveOff: false, serviceId };
   // 自定义/表外渠道优先用用户的档位映射（api.thinkingParams）。
@@ -378,7 +350,8 @@ export async function chatCompletionWithRetry(args, retries = 2) {
   // 不能沿用会话开始时的主渠道（否则花费/预算按错价计算）。
   const initialBase = String(getConfig()?.api?.baseUrl || '');
   try {
-    response = args.overrides
+    // 独立写作失败不得推进聊天的永久替换队列。现有临时兜底仍按自己的通道执行。
+    response = args.overrides || (args.purpose === 'write' && args.dailyWriter)
       ? await runCompletionWithRetries(args, retries)
       : await withModelReplacement('chat', getConfig(), (cfg) => {
         return runCompletionWithRetries({ ...args, configSnapshot: cfg }, retries);
@@ -434,15 +407,7 @@ export async function chatCompletionWithRetry(args, retries = 2) {
 // 只服务"只认 /v1/messages 的网关"（cmdc-pak 的 Gemini 线就是）。对外语义仍是
 // OpenAI Chat Completions：调用方照旧传 OpenAI 形状的 messages/tools，拿 OpenAI 形状的
 // choices/tool_calls/usage，所以上层（工具循环、成本统计、气泡切分）一行都不用改。
-export function isAnthropicApi(api) {
-  const fmt = String(api?.apiFormat || '').trim().toLowerCase();
-  if (fmt === 'anthropic' || fmt === 'messages') return true;
-  if (fmt === 'openai' || fmt === 'chat') return false;
-  const base = String(api?.baseUrl || '');
-  if (/\/v1\/messages\/?$/i.test(base)) return true;
-  if (/cmdc-pak/i.test(base)) return true;
-  return /(^|[/]{2})(127\.0\.0\.1|localhost|0\.0\.0\.0):8787(\/|$)/.test(base);
-}
+export { isAnthropicApi };
 
 function anthropicBase(base) {
   return String(base || '').replace(/\/+$/, '').replace(/\/v1\/messages$/i, '');
@@ -661,14 +626,17 @@ export async function chatCompletion({
   maxTokens = null,
   purpose = '',
   ambientGroup = false,
-  configSnapshot = null
+  configSnapshot = null,
+  dailyWriter = null
 }) {
   assertTimeAllowed();
   llmRuntimeStats.attempts += 1;
-  const api = overrides || (configSnapshot ? { ...configSnapshot.api, apiKey: resolveApiKey(configSnapshot) } : effectiveApi());
+  const writer = !overrides && purpose === 'write' ? dailyWriter : null;
+  const primary = overrides || (configSnapshot ? { ...configSnapshot.api, apiKey: resolveApiKey(configSnapshot) } : effectiveApi());
+  const api = writer ? applyDailyWriter(primary, writer) : primary;
   // 聊天这类"随口回一句"的任务关掉思考：省一半输出 token、少 1~3 秒；
   // 判断/写作类（表情包要不要收、说说、空间互动、身份评估）不传 purpose，继续思考。
-  const thinking = thinkingFor(purpose, overrides, configSnapshot);
+  const thinking = thinkingFor(purpose, overrides, configSnapshot, writer);
   const thinkingOff = thinking.effectiveOff;
   const body = {
     model: api.model,
@@ -734,6 +702,7 @@ export async function chatCompletion({
   const extraBody = extraRaw && typeof extraRaw === 'object' && !Array.isArray(extraRaw)
     ? extraRaw : null;
   if (extraBody) Object.assign(body, extraBody);
+  if (writer) body.model = writer.model;
   if (body.stream === true) {
     // 响应解析固定走非流式（res.json()），stream:true 只会得到解析失败、还被当成可重试错误
     // 连打三次（表现为"已读不回"）——强制回 false 并提示一次（审查 2026-09-28）。
@@ -773,6 +742,7 @@ export async function chatCompletion({
         purpose,
         ambientGroup,
         signal: controller.signal,
+        requireSelection: Boolean(writer),
         sessionKey: sessionKey || cacheKey || ''
       });
       const acpChoice = acpData?.choices?.[0];

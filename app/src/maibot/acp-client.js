@@ -1,3 +1,4 @@
+import { isAcpApi } from '../core/provider-presets.js';
 import { traceCache } from '../core/decision-trace.js';
 // MaiBot-style ACP v1 external Agent / Planner bridge for qq-agent.
 // - Connects strictly via documented ACP v1 stdio JSON-RPC (local binary or SSH tunnel).
@@ -51,12 +52,7 @@ export const ACP_DEFAULTS = Object.freeze({
   env: {}
 });
 
-export function isAcpApi(api) {
-  const fmt = String(api?.apiFormat || '').trim().toLowerCase();
-  if (fmt === 'acp') return true;
-  const base = String(api?.baseUrl || '').trim().toLowerCase();
-  return base.startsWith('acp://');
-}
+export { isAcpApi };
 
 export function normalizeAcpConfig(api = {}) {
   const raw = (api?.acp && typeof api.acp === 'object' && !Array.isArray(api.acp)) ? api.acp : {};
@@ -372,7 +368,7 @@ function resolveRequestedEffort(model = '', thinking = null) {
   return /^(low|medium|high|xhigh|max)$/.test(mode) ? mode : '';
 }
 
-async function applySessionConfigOptions(conn, session, sessionId, cfg, thinking, signal) {
+async function applySessionConfigOptions(conn, session, sessionId, cfg, thinking, signal, requireSelection) {
   if (!cfg.model || !Array.isArray(session?.configOptions)) return;
   const requestedEffort = resolveRequestedEffort(cfg.model, thinking);
   let activeOptions = session.configOptions;
@@ -388,6 +384,8 @@ async function applySessionConfigOptions(conn, session, sessionId, cfg, thinking
     const wantFull = (requestedEffort ? `${baseSlug}-${requestedEffort}` : resolvedModel).toLowerCase();
     const alreadyOnModel = Boolean(currentModel && currentModel !== 'default'
       && (currentModel === resolvedModel.toLowerCase() || currentModel === wantFull));
+    // 独立写作指定了不在通道清单中的模型时，不能让默认模型代写后仍记成指定模型。
+    if (requireSelection && !resolvedModel && !alreadyOnModel) throw new Error('当前 ACP 通道不支持所选动态模型');
     if (resolvedModel && !alreadyOnModel) {
       const setModelRes = await conn.request('session/set_config_option', {
         sessionId,
@@ -403,6 +401,9 @@ async function applySessionConfigOptions(conn, session, sessionId, cfg, thinking
   if (requestedEffort && effortOpt) {
     const effOpts = Array.isArray(effortOpt.options) ? effortOpt.options.map((x) => String(x?.value || '').toLowerCase()) : [];
     const currentEffort = String(effortOpt.currentValue ?? '').trim().toLowerCase();
+    if (requireSelection && currentEffort !== requestedEffort && effOpts.length && !effOpts.includes(requestedEffort)) {
+      throw new Error('当前 ACP 模型不支持所选动态思考档位');
+    }
     if ((!effOpts.length || effOpts.includes(requestedEffort)) && currentEffort !== requestedEffort) {
       await conn.request('session/set_config_option', {
         sessionId,
@@ -410,7 +411,7 @@ async function applySessionConfigOptions(conn, session, sessionId, cfg, thinking
         value: requestedEffort
       }, Math.min(15000, cfg.timeoutMs), signal).catch(err => {
         const failure = defaultAcpAccess.capture(err);
-        if (isAcpAccessStop(failure)) throw failure;
+        if (requireSelection || isAcpAccessStop(failure)) throw failure;
       });
     }
   }
@@ -518,6 +519,7 @@ export async function acpChatCompletion(opts = {}) {
     : (opts.sessionKey || '');
   const baseOpts = {
     ...opts,
+    requireSelection: opts.requireSelection && routed.model === primaryModel,
     api: routed.api,
     sessionKey: routedSessionKey,
     ...(routed.effortOverride ? { thinking: { ...(opts.thinking || {}), mode: routed.effortOverride } } : {})
@@ -533,12 +535,13 @@ export async function acpChatCompletion(opts = {}) {
     const failoverApi = buildClaudeFailoverApi(baseOpts.api);
     recordCognitiveFailover(routed.model, failoverApi.model);
     console.warn('[acp] 上游服务暂不可用，尝试一次备用模型');
-    return acpChatCompletionOnce({ ...baseOpts, api: failoverApi });
+    return acpChatCompletionOnce({ ...baseOpts, api: failoverApi, requireSelection: false });
   }
 }
 
 async function acpChatCompletionOnce({
   api = {},
+  requireSelection = false,
   messages = [],
   tools = null,
   thinking = null,
@@ -714,7 +717,7 @@ async function acpChatCompletionOnce({
       activeSessionId = String(session?.sessionId || session?.session_id || '');
       if (!activeSessionId) throw new Error('ACP session/new returned no sessionId');
       traceCache('session', false);
-      await applySessionConfigOptions(conn, session, activeSessionId, cfg, thinking, signal);
+      await applySessionConfigOptions(conn, session, activeSessionId, cfg, thinking, signal, requireSelection);
       return await conn.request('session/prompt', {
         sessionId: activeSessionId,
         prompt: buildSeedBlocks()
@@ -731,7 +734,7 @@ async function acpChatCompletionOnce({
         activeSessionId = String(session?.sessionId || session?.session_id || plan.sessionId || '');
         if (!activeSessionId) throw new Error('ACP session/resume returned no sessionId');
         traceCache('session', true);
-        await applySessionConfigOptions(conn, session, activeSessionId, cfg, thinking, signal);
+        await applySessionConfigOptions(conn, session, activeSessionId, cfg, thinking, signal, requireSelection);
         promptResult = await conn.request('session/prompt', {
           sessionId: activeSessionId,
           prompt: plan.promptBlocks

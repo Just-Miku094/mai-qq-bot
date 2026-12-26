@@ -602,3 +602,31 @@ rl.on('line', async (line) => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('daily writer selects independent ACP model and effort without mutating the primary', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-acp-daily-'));
+  try {
+    const fake = writeFakeAcpAgent(dir, { helium: 'gemini-helium' });
+    const api = {
+      apiFormat: 'acp', model: 'gemini-4-neon', thinking: { write: 'low' },
+      acp: { command: process.execPath, args: [fake], cwd: dir, freshSession: true, model: 'gemini-4-neon' }
+    };
+    const result = await chatCompletion({
+      configSnapshot: { api }, messages: [{ role: 'user', content: 'test' }], purpose: 'write',
+      dailyWriter: { model: 'gemini-helium', thinking: 'medium', channel: 'acp' }
+    });
+    const meta = JSON.parse(result.message.content);
+    assert.equal(meta.model, 'gemini-helium');
+    assert.equal(meta.effort, 'medium');
+    assert.equal(api.acp.model, 'gemini-4-neon');
+    assert.equal(api.thinking.write, 'low');
+    const check = dailyWriter => chatCompletion({
+      configSnapshot: { api }, messages: [{ role: 'user', content: 'test' }], purpose: 'write',
+      dailyWriter: { channel: 'acp', ...dailyWriter }
+    });
+    await assert.rejects(check({ model: 'missing-model', thinking: 'low' }), /不支持所选动态模型/);
+    await assert.rejects(check({ model: 'gemini-helium', thinking: 'max' }), /不支持所选动态思考档位/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

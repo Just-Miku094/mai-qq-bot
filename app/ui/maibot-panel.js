@@ -4,6 +4,7 @@
 // 沿用 relationship-pilot.js 的做法：设置页每次重绘都会重建 DOM，这里用 MutationObserver 补插卡片；
 // 保存串行排队、先同步抓草稿再异步落盘；定时刷新不覆盖正在编辑的输入框。
 
+import { ACP_MODELS, bindDailyWriter, dailyWriterFields, dailyWriterPatch } from './core/daily-writer.js';
 import { api } from './core/api.js';
 import { acceptQuota, quotaResetLabel, quotaSyncInfo, refreshProQuota } from './core/pro-quota.js';
 import { QARegistry } from './core/registry.js';
@@ -15,7 +16,6 @@ import { bindInlineConfirm, setStatusLabel } from './core/dom-util.js';
   const DRIFT_LEVELS = [['subtle', '轻微'], ['active', '活跃联想'], ['scattered', '明显发散'], ['wild', '强烈跳跃']];
   const ANCHOR_POLICIES = [['strict', '严格回钩'], ['balanced', '自然回钩'], ['loose', '宽松关联']];
   const REACTION_STYLES = [['reserved', '少量短反应'], ['natural', '自然短反应'], ['snappy', '干脆接梗']];
-  const ACP_MODELS = ['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-helium', 'gemini-4-neon', 'claude-sonnet-5-5', 'claude-opus-5-5'];
   const ACP_ARGS = ['acp', '--include-default-customizations=false', '--disable-telemetry'];
 
   let timer = null;
@@ -184,6 +184,7 @@ import { bindInlineConfirm, setStatusLabel } from './core/dom-util.js';
     const judgeClaudeModel = String(cr.judgeClaudeModel || 'claude-sonnet-5-5').trim() || 'claude-sonnet-5-5';
     const judgeNeonModel = String(cr.judgeNeonModel || 'gemini-4-neon').trim() || 'gemini-4-neon';
     const r = status?.proTurbo?.router || {};
+    const writer = state.config?.runtime?.dailyWriter;
     const tasks = [
       {
         id: 'chat',
@@ -205,12 +206,11 @@ import { bindInlineConfirm, setStatusLabel } from './core/dom-util.js';
       },
       {
         id: 'write',
-        name: '每日说说与长文',
-        target: primary,
-        fallback: conserveModel !== primary ? conserveModel : '',
-        inherited: false,
-        effort: String(thinking.write || thinking.default || 'medium'),
-        hits: Number(r.writeHydrogen || 0)
+        name: writer?.error ? '每日动态 · 待确认' : '每日动态',
+        target: writer?.error ? '待确认' : (writer?.model || primary),
+        fallback: '',
+        inherited: writer?.mode === 'follow',
+        effort: writer?.error ? '请重新选择' : (writer?.thinking || '通道默认')
       },
       {
         id: 'qzone',
@@ -281,13 +281,15 @@ import { bindInlineConfirm, setStatusLabel } from './core/dom-util.js';
     if (selectedTaskId) {
       const modelOptions = (val) => ACP_MODELS.map((m) => `<option value="${esc(m)}" ${m === val ? 'selected' : ''}>${esc(m)}</option>`).join('');
       const effortOptions = (val) => ['low', 'medium', 'high'].map((e) => `<option value="${e}" ${e === val ? 'selected' : ''}>${e}</option>`).join('');
-      if (selectedTaskId === 'chat' || selectedTaskId === 'write') {
-        const effKey = selectedTaskId === 'chat' ? 'chat' : 'write';
+      if (selectedTaskId === 'write') {
+        quickBar = dailyWriterFields(state.config);
+      } else if (selectedTaskId === 'chat') {
+        const effKey = 'chat';
         const curEff = String(snap.thinking[effKey] || snap.thinking.default || 'medium');
         quickBar = `
           <div class="pb-quick-fields">
             <label class="field"><span>主对话模型</span><select id="pb-edit-primary">${modelOptions(snap.primary)}</select></label>
-            <label class="field"><span>${selectedTaskId === 'chat' ? '对话思考档位' : '说说思考档位'}</span><select id="pb-edit-effort" data-effort-key="${effKey}">${effortOptions(curEff)}</select></label>
+            <label class="field"><span>对话思考档位</span><select id="pb-edit-effort" data-effort-key="${effKey}">${effortOptions(curEff)}</select></label>
           </div>`;
       } else if (selectedTaskId === 'ambient') {
         quickBar = `
@@ -474,6 +476,7 @@ import { bindInlineConfirm, setStatusLabel } from './core/dom-util.js';
       }
       const bay = card.querySelector('#maibot-patchbay');
       if (!bay) return;
+      bindDailyWriter(bay);
 
       // 预设按钮采用 2.8s 行内两步确认，防止误触切换线上主力路由
       bay.querySelectorAll('[data-pb-preset]').forEach((btn) => {
@@ -522,7 +525,20 @@ import { bindInlineConfirm, setStatusLabel } from './core/dom-util.js';
         const effKey = effEl?.dataset?.effortKey || '';
         const effVal = effEl?.value || '';
         const thinkingPatch = (effKey && effVal) ? { [effKey]: effVal } : null;
-        if (curTask === 'chat' || curTask === 'write') {
+        if (curTask === 'write') {
+          const writer = dailyWriterPatch(bay, true);
+          if (!writer) return setBayNote('请刷新控制台后再设置每日动态');
+          const button = bay.querySelector('#pb-apply-route');
+          button.disabled = true;
+          try {
+            const saved = await api('/api/config', { method: 'POST', body: JSON.stringify({ dailyMoments: { writer } }) });
+            state.config = saved.config;
+            mount('');
+            setBayNote(writer.mode === 'follow' ? '每日动态已跟随主对话模型' : '每日动态已独立设置，主对话不变');
+          } catch (error) {
+            setBayNote(`保存失败：${error?.message || error}`);
+          } finally { button.disabled = false; }
+        } else if (curTask === 'chat') {
           const primary = bay.querySelector('#pb-edit-primary')?.value || '';
           await persistRouterPatch({ primary, thinking: thinkingPatch }, '已热更新主对话模型与思考档位 ✓');
         } else if (curTask === 'ambient') {

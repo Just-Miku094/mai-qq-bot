@@ -274,3 +274,15 @@ An accepted recall changes the session key for that chat before its next turn. A
 For one directed or explicit group question, active living memory can promote one already ranked, unexpired fact before the candidate limit. Check the same account, room, name, capture window, authored topic and whole value. A verified quote of a bot answer may supply the value. An explicit lookup can also match a distinctive object named in the question, card and source. Do not use the number alone or assume the current object is identical. Skip ambiguous matches, excluded history and unsafe material. The prompt can include one matching sentence from the active card within the existing limit. Do not append raw history or start additional model calls. Send the supporting message ids through the delivery guard for recall checks.
 
 Run the isolated regression with `node --test test/living-memory-evidence.test.mjs`.
+
+### Late clues and local card retrieval
+
+An explicit single-speaker follow-up may also look for a fact outside the ordinary keyword window. A bounded, per-query sparse index weights rare terms across body text and key facts. A small vocabulary of equivalent terms helps locate candidates. The original authored clause must still support the answer. A thin summary can yield one verified sentence. Delete, expiry, scope checks and recall continue to apply. There is no persisted secondary index, embedding backfill or change to the capture database.
+
+The same verifier handles bursts and newly absorbed messages. Keep the original entries intact. Supplemental lookups stay in the current group, have no remote embedding or recent-card fallback, and can add at most one verified detail to a turn within the remaining character budget. An exact repeat of a directly attached photo may supply a title from a prior caption. For new images a successful, allowed memory query can supply a search term. It cannot assert a fact. Track evidence identifiers through delivery and record the path only after the corresponding input is consumed. Mixed speakers, withdrawn sources and ambiguous evidence cannot enable this path.
+
+### Daily writing route
+
+The daily writing selection belongs to `dailyMoments.writer`. Missing settings keep the existing model and shared writing effort. A configuration update that would change those choices first stores the old effective selection, unless the operator explicitly selects follow mode. A fixed route uses the current transport, keeps credentials out of the selection, and must be confirmed again if its channel changes. Other writing tasks retain their existing resolution. Editing the writer alone does not restart the schedule or enable posting.
+
+Exercise these paths with `node --test test/living-memory-local.test.mjs test/midrun-memory.test.mjs test/daily-writer.test.mjs` and the isolated browser fixture in `test/browser/daily-writer.spec.mjs`.

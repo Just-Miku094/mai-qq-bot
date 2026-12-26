@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { dailyWriterView } from '../core/daily-writer.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -258,6 +259,7 @@ function createConsoleHttp({
     // 控制台据此禁用"立即更新"、协议端一键更新等只对 systemd 部署有意义的操作。
     safe.runtime = {
       ...(safe.runtime || {}),
+      dailyWriter: dailyWriterView(cfgNow),
       container: isContainerRuntime(),
       updateManagedBy: isContainerRuntime() ? 'docker' : 'systemd'
     };

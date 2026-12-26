@@ -5,6 +5,7 @@
 'use strict';
 
 
+import { dailyWriterPatch } from '../core/daily-writer.js';
 import { currentAppearance } from '../app.js';
 import { api } from '../core/api.js';
 import { appearancePatch } from '../core/appearance.js';
@@ -428,6 +429,9 @@ async function saveConfig({ quiet = false } = {}) {
       ),
       maxRounds: clampInt(val('#cfg-moments-rounds', c.dailyMoments?.maxRounds), 2, 16, 8)
     };
+    const writer = dailyWriterPatch();
+    if (writer) patch.dailyMoments.writer = writer;
+    else delete patch.dailyMoments.writer;
   }
 
   if (sec === 'qzone-interactions') {

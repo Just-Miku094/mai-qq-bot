@@ -1,4 +1,5 @@
 // 运行中未读消息感知与吸收：避免工具多轮耗时期间聊天已翻篇却仍发出过时回复。
+import { turnRecall } from './supplemental-recall.js';
 import { isDeepStrictEqual } from 'node:util';
 import { buildMultimodalInitialContent } from './gemini-media-inline.js';
 import { isBlockedSender } from '../core/blocklist.js';
@@ -111,6 +112,7 @@ async function prepareInbox(deps, absorbed) {
   signal?.throwIfAborted();
   return {
     absorbed, references, mediaUpdates,
+    attachedMids: mm.attachedMids, attachedCount: mm.attachedCount, videoCount: mm.videoCount,
     userMessage: { role: 'user', content: mm.content },
     mediaMeta: { attachedCount: mm.attachedCount, videoCount: mm.videoCount, audioTranscribed: mm.audioTranscribed },
     summaryText: baseText
@@ -171,6 +173,8 @@ function staleReply() {
 export function createMidRunGuard(deps) {
   const { session, ctx, triggerEntries } = deps;
   const max = String(deps.cfg?.api?.apiFormat || '').toLowerCase() === 'acp' ? 1 : DEFAULT_MAX_MIDRUN_INTERJECTIONS;
+  const recall = turnRecall(deps);
+  let initialPhoto = null;
   let stale = false;
   let pending = null;
   let withdrawn = false;
@@ -185,6 +189,13 @@ export function createMidRunGuard(deps) {
     return staleReply();
   }
   return {
+    async prepareInitialPhoto(userMessage, mm) {
+      if (!mm?.attachedCount) return;
+      initialPhoto = { absorbed: triggerEntries, userMessage, attachedCount: mm.attachedCount,
+        attachedMids: mm.attachedMids, videoCount: mm.videoCount };
+      await recall.prepare(initialPhoto, true);
+    },
+    fromImageQuery: recall.fromImageQuery,
     resetBatch(sharedDrain = false) {
       // 同一次生成拆成多段返回时，缓存的后半段也基于旧输入。
       stale = sharedDrain && (stale || Boolean(pending));
@@ -215,6 +226,7 @@ export function createMidRunGuard(deps) {
       if (!entries.length) return;
       pending = await prepareInbox(deps, entries);
       if (!pending) { withdrawn = true; return; }
+      if (currentSources(deps, pending)) await recall.prepare(pending);
       messages.push(pending.userMessage);
     },
     readyForRequest() {
@@ -226,9 +238,12 @@ export function createMidRunGuard(deps) {
       return isDeepStrictEqual(fitUnreadBatch(fresh, deps.maxChars ?? 16000), entries);
     },
     commitPending(sharedDrain = false) {
-      if (!pending || sharedDrain) return true;
+      if (sharedDrain) return true;
+      if (initialPhoto) { recall.commit(initialPhoto); initialPhoto = null; }
+      if (!pending) return true;
       if (!claimSnapshot(deps, pending)) return false;
       appendTriggerEntriesMeta(ctx, triggerEntries, pending.absorbed);
+      recall.commit(pending);
       pending = null;
       return true;
     },

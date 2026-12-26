@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { prepareDailyWriter } from './daily-writer.js';
 import path from 'node:path';
 import { CONFIG_FILE, DATA_DIR } from './paths.js';
 import { normalizeMomentWindows } from '../features/moment-schedule.js';
@@ -279,6 +280,7 @@ export function updateConfig(patch, { force = false } = {}) {
   const prevFallback = getConfig().api?.fallback || {};
   const prevFallbackHost = String(prevFallback.apiKeyHost || '').trim().toLowerCase();
   const next = migrateConfig(deepMerge(getConfig(), safePatch));
+  prepareDailyWriter(getConfig(), next, safePatch);
   // ── 兜底模型的凭据归属与可用性 ──
   // Key 只在"这次提交了新的非掩码 Key"时改绑到本次目标主机；其他保存只沿用旧绑定。
   // 换了主机却没重填 Key 时保留旧绑定，运行期会因主机不一致拒绝切兜底（见 llm.js 的 pickFallback），

@@ -1,6 +1,7 @@
 // 由 ui/app.js 机械拆出（2026-10-01，改进方案 §11「UI 结构治理」第二轮：设置域）。
 // 设置页事件绑定；跨文件引用走 import，可变状态挂 state（见 AGENTS.md）。
 'use strict';
+import { bindDailyWriter } from '../core/daily-writer.js';
 import { currentThinkingRaw, loadSettings, refreshStatus, renderSettings, switchTab } from '../app.js';
 import { api } from '../core/api.js';
 import { bindModelReplacementControls } from './model-replacement.js';
@@ -312,6 +313,7 @@ function bindSettingsSaveAndSections() {
 
   if ((state.settingsSection || 'api') === 'moments') {
     loadDailyMomentsStatus();
+    bindDailyWriter();
     $('#cfg-moments-schedule-mode')?.addEventListener('change', (event) => {
       const randomMode = event.target.value === 'windows';
       $('#moment-fixed-time').hidden = randomMode;

@@ -347,3 +347,29 @@ export function thinkingUiLevels(serviceId) {
   const service = modelServiceById(serviceId);
   return service?.thinking?.uiLevels ? [...service.thinking.uiLevels] : [];
 }
+
+export function isAnthropicApi(api) {
+  const fmt = String(api?.apiFormat || '').trim().toLowerCase();
+  if (fmt === 'anthropic' || fmt === 'messages') return true;
+  if (fmt === 'openai' || fmt === 'chat') return false;
+  const base = String(api?.baseUrl || '');
+  if (/\/v1\/messages\/?$/i.test(base)) return true;
+  if (/cmdc-pak/i.test(base)) return true;
+  return /(^|[/]{2})(127\.0\.0\.1|localhost|0\.0\.0\.0):8787(\/|$)/.test(base);
+}
+
+export function isAcpApi(api) {
+  const fmt = String(api?.apiFormat || '').trim().toLowerCase();
+  if (fmt === 'acp') return true;
+  const base = String(api?.baseUrl || '').trim().toLowerCase();
+  return base.startsWith('acp://');
+}
+
+/** 配置保存和请求发送共用同一组服务商/地址优先级。 */
+export function activeProvider(cfg) {
+  const pid = String(cfg?.api?.provider || '').trim();
+  const provider = Array.isArray(cfg?.providers) ? cfg.providers.find(p => p && p.id === pid) : null;
+  const service = modelServiceById(provider?.preset) || modelServiceOfBaseUrl(provider?.baseURL)
+    || modelServiceOfBaseUrl(cfg?.api?.baseUrl);
+  return { host: hostOf(provider?.baseURL || cfg?.api?.baseUrl), serviceId: service?.id || '' };
+}

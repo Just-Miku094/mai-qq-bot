@@ -264,3 +264,15 @@ test('the committed price setting applies even when identity refresh fails', asy
   assert.equal(priceFeedStatus().enabled, false);
   assert.deepEqual(r.body.config, { safe: true });
 });
+
+test('changing only the daily writer does not restart the scheduler or change the global model', async () => {
+  const h = harness();
+  const api = structuredClone(getConfig().api);
+  const writer = { mode: 'fixed', model: 'draft-only', thinking: 'on' };
+  assert.equal((await h.save({ dailyMoments: { writer } })).status, 200);
+  assert.deepEqual(getConfig().api, api);
+  assert.equal(getConfig().dailyMoments.writer.model, 'draft-only');
+  assert.deepEqual(h.calls, ['status']);
+  assert.equal((await h.save({ dailyMoments: { enabled: true } })).status, 200);
+  assert.ok(h.calls.includes('dailyMoments'));
+});

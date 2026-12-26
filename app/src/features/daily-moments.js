@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { dailyWriterView } from '../core/daily-writer.js';
 import path from 'node:path';
 import { chatAllowed } from '../core/access.js';
 import { DATA_DIR, getConfig } from '../core/config.js';
@@ -568,7 +569,7 @@ export class DailyMomentsManager {
       if (session) {
         record.sessionId = session.id;
         session.chatName = '每日动态';
-        session.model = getConfig().api?.model || '';
+        session.model = dailyWriterView(getConfig()).model;
         session.conversationMode = 'legacy';
       }
 

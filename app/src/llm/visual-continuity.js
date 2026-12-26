@@ -60,6 +60,10 @@ export function canReadQuotedImage(entry, chatKey, cfg, dataDir = DATA_DIR) {
   }
 }
 
+export function stillPhotoKey(media) {
+  return picture(media) ? fingerprint(media) : undefined;
+}
+
 function fingerprint(media) {
   return /^\{?([a-f0-9]{32})\}?(?:\.[a-z0-9]+)?$/i.exec(media.file || '')?.[1].toUpperCase();
 }

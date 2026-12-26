@@ -384,6 +384,21 @@ export class LivingMemoryStore {
       .sort((a, b) => b.score - a.score);
   }
 
+  // Read-only history window via idx_memories_scope_status_updated. Bound the index walk
+  // before filtering names, then load text (never vectors) only for that participant.
+  participantCandidates(scopeKey, participant, anchor = '') {
+    if (!scopeKey || !participant) return [];
+    const rows = this.db.prepare(
+      'SELECT ' + MEMORY_TEXT_COLUMNS + ' FROM memories WHERE id IN (' +
+      'SELECT id FROM (SELECT id, participants_json, type, expires_at FROM memories ' +
+      "WHERE scope_key=? AND status='active' ORDER BY updated_at DESC LIMIT 3200) " +
+      "WHERE type='fact' AND (expires_at=0 OR expires_at>?) AND instr(participants_json,?)>0) " +
+      "AND (?='' OR instr(content,?) OR instr(key_facts_json,?)) LIMIT 481"
+    ).all(scopeKey, now(), JSON.stringify(participant), anchor, anchor, anchor);
+    // A crowded subject is ambiguous. Never silently drop competing evidence.
+    return rows.length > 480 ? [] : rows.map(rowToMemory);
+  }
+
   hasReadyVectors({ scopeKeys, model = '' } = {}) {
     const scopes = scopeList(scopeKeys);
     if (!scopes.length) return false;

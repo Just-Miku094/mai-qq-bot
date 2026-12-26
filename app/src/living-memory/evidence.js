@@ -1,6 +1,7 @@
 import { authoredMessageText, safeSlice, sanitizeUserText } from '../core/util.js';
 import { isExcludedHistoryTime, readHistoryExclusions } from '../core/history-exclusions.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
+import { corroborateDetail, matchesInferredDetail, uncertainSource } from './local-detail.js';
 import { redactionReason } from './util.js';
 
 const minute = 60000;
@@ -31,7 +32,8 @@ function references(text) {
   const patterns = labels.map(label => new RegExp(label + '(?![a-z0-9])', 'gu'));
   const matchesLabel = input => !patterns.length || patterns.every(re => input.search(re) >= 0);
   const withoutLabels = input => patterns.reduce((s, re) => s.replace(re, ' '), input);
-  return { titles, keywords, matchesLabel, withoutLabels, numbers: values(withoutLabels(rest)) };
+  const attributes = rest.match(/涂装|喷涂|配色|颜色|色号|型号|外壳|武器|技能|价格|数量|配音演员|声优|解析度|分辨率/g) || [];
+  return { titles, attributes, keywords, matchesLabel, withoutLabels, numbers: values(withoutLabels(rest)) };
 }
 
 function eligible(text, cfg) {
@@ -97,9 +99,11 @@ function matchFact({ card, refs, rows, explicit, quotedNumbers, quote }) {
     for (const n of detailValues) {
       const viaQuote = !numbers.includes(n) && quotedNumbers.includes(n);
       const direct = numbers.includes(n) || viaQuote;
+      if (!direct && !matchesInferredDetail(sentence, card.participants.find(p => p !== '机器人'), refs)) continue;
       if (!direct && (!explicit || numbers.length || quotedNumbers.length || !hasKeyword(normalized))) continue;
       for (const source of rows) {
-        if (at - source.ts > 10 * minute || !source.numbers.includes(n) || !matchesLabel(source.text)) continue;
+        if (at - source.ts > 10 * minute || !source.numbers.includes(n)
+          || !matchesLabel(source.text) || uncertainSource(source.text)) continue;
         // The number must be near a shared subject. A nickname or a number alone never qualifies.
         const common = terms.some(term => {
           for (let i = 0; i + 2 <= term.length; i++) {
@@ -124,7 +128,7 @@ function matchFact({ card, refs, rows, explicit, quotedNumbers, quote }) {
 }
 
 // Run after semantic retrieval, before truncation. No extra provider call and no persisted joins.
-export function corroborateFact({ entries, chatKey, triggerEntries, messageStore, dataDir, cfg, minScore }) {
+export function corroborateFact({ entries, chatKey, triggerEntries, messageStore, memoryStore, dataDir, cfg, minScore }) {
   if (!messageStore?.db || triggerEntries.length !== 1 || !/^group:\d+$/.test(chatKey)) return null;
   const q = triggerEntries[0];
   if (!q || q.self || q.eventKind !== 'message' || q.chatKey !== chatKey || !Number.isSafeInteger(q.id)
@@ -144,24 +148,38 @@ export function corroborateFact({ entries, chatKey, triggerEntries, messageStore
   const quotedNumbers = quote ? values(refs.withoutLabels(fold(quote.text))) : [];
   if (!explicit && !numbers.length && !quotedNumbers.length) return null;
   if (q.reply && !quote) return null;
+  const valid = card => {
+    const at = card.source?.createdAt;
+    return card.type === 'fact' && card.scopeKey === chatKey && card.status === 'active'
+      && (!card.expiresAt || card.expiresAt > Date.now())
+      && Number.isSafeInteger(at) && at < q.ts && !isExcludedHistoryTime(excluded, at)
+      && Array.isArray(card.participants) && card.participants.includes(q.senderName)
+      && card.participants.every(p => p === q.senderName || p === '机器人')
+      && Array.isArray(card.keyFacts) && Array.isArray(card.topics)
+      && eligible([card.summary, card.content, ...card.keyFacts, ...card.topics].join(' '), cfg);
+  };
+  const readRows = at => sourceRows(messageStore, chatKey, q, at, cfg, excluded);
   const found = [];
   let checked = 0;
   for (const card of entries) {
     const at = card.source?.createdAt;
-    if (card.type !== 'fact' || card.scopeKey !== chatKey || card.status !== 'active'
-      || (card.expiresAt && card.expiresAt <= Date.now()) || card.retrieval.score < minScore
-      || !Number.isSafeInteger(at) || at >= q.ts || isExcludedHistoryTime(excluded, at)
-      || !Array.isArray(card.participants) || !card.participants.includes(q.senderName)
-      || card.participants.some(p => p !== q.senderName && p !== '机器人')
-      || !eligible(card.summary + ' ' + card.content, cfg)) continue;
+    if (card.retrieval.score < minScore || !valid(card)) continue;
     const nums = values(card.content);
     if (!nums.some(n => numbers.includes(n) || quotedNumbers.includes(n)) &&
       !(explicit && nums.length && keywords.some(word => fold(card.content).includes(word)))) continue;
     if (++checked > 12) return null;
-    const rows = sourceRows(messageStore, chatKey, q, at, cfg, excluded);
+    const rows = readRows(at);
     const match = matchFact({ card, refs, rows, explicit, quotedNumbers, quote });
     if (match) found.push({ ...match, id: card.id });
     if (found.length > 1) return null;
   }
-  return found[0] || null;
+  if (found.length) return found[0];
+  if (!explicit || q.reply || numbers.length > 1 || !memoryStore?.participantCandidates) return null;
+  return corroborateDetail({
+    getCards: anchor => memoryStore.participantCandidates(chatKey, q.senderName, anchor).filter(valid),
+    question: own, participant: q.senderName, minScore, readRows, numbers,
+    checkNumber: (card, sentence, rows) => matchFact({
+      card: { ...card, content: sentence }, refs, rows, explicit, quotedNumbers, quote
+    })
+  });
 }

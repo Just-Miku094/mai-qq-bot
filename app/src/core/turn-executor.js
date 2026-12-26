@@ -10,6 +10,7 @@ import {
   addUsage, buildCallUsageEntry, chatCompletionWithRetry as completeChat, effectiveRunBudgetTokens, estimateNextBudgetIncrement,
   isSharedGenerationDrainUsage
 } from '../llm/llm.js';
+import { burstEvidence } from '../llm/supplemental-recall.js';
 import { createMidRunGuard } from '../llm/midrun-inbox.js';
 import { buildSystemPrompt, buildUserPrompt } from '../llm/prompt.js';
 import { ttsConfigured } from '../llm/tts-openai.js';
@@ -455,7 +456,8 @@ async function runAgent(agent, session, {
   try {
     const recentContext = agent.livingMemory ? recentContextFor(agent.store, chatKey, triggerEntries) : [];
     livingRecall = await agent.livingMemory?.recall?.({
-      chatKey, triggerEntries, recentContext, signal, messageStore: proactive ? null : agent.store
+      chatKey, triggerEntries, recentContext, signal, messageStore: proactive ? null : agent.store,
+      evidenceTrigger: burstEvidence({ chatKey, triggerEntries, proactive, cfg, livingMemory: agent.livingMemory })
     }) || livingRecall;
   } catch (error) {
     log.warn(`[living-memory] ${chatKey} 召回异常，已跳过：`, error?.message ?? error);
@@ -738,10 +740,13 @@ async function runAgent(agent, session, {
   let webSearchCount = 0;
   session.activity = ''; session.webSearchCount = 0;
   const midRunGuard = createMidRunGuard({
+    livingMemory: agent.livingMemory, initialRecall: livingRecall,
+    queryAvailable: builtinToolDefs.some(tool => tool.name === 'memory_query'),
     store: agent.store, chatKey, leaseId: session.leaseId, nextIncomingId, proactive,
     selfId: agent.onebot.selfId || cfg.onebot?.selfId, onebot: agent.onebot, stickers: agent.stickers,
     cfg, canSeeImages, asrEnabled, transcribeFn: transcribeMessageAudio, signal, ctx, triggerEntries, session
   });
+  if (mmInitial.attachedCount) await midRunGuard.prepareInitialPhoto(currentUserMessage, mmInitial);
   const delivery = createDeliveryGuard({ store: agent.store, chatKey, triggerEntries, session, midRunGuard, mediaSources: ctx.mediaSources });
   ctx.deliveryCurrent = delivery.beforeDelivery;
   ctx.sender = agent.sender?.forTurn?.(delivery.beforeDelivery) ?? agent.sender;
@@ -1010,6 +1015,11 @@ async function runAgent(agent, session, {
           ]
         });
         session.messages.push({ toolImages: { tool: name, count: images.length } });
+      }
+      if (name === 'memory_query' && !result.isError && !sharedDrain && round + 1 < maxRounds
+        && !midRunGuard.hasNewInput() && !session.sent.length && !session.visibleReply) {
+        const note = await midRunGuard.fromImageQuery(result.parsedArgs ?? safeParse(argsRaw));
+        if (note) imageUserMessages.push({ role: 'user', content: note });
       }
       agent.sessions.update(session.id);
       agent.emit('session-update', session.id);

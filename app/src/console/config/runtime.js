@@ -43,7 +43,9 @@ function reschedule(before, after, deps) {
   }
   const ownerChanged = String(before.admin?.ownerUin || '') !== String(after.admin?.ownerUin || '');
   for (const name of scheduledTasks) {
-    if (clockChanged || !equal(before[name], after[name]) || (name === 'adminBriefing' && ownerChanged)) {
+    // 单独改动态模型只影响下一次创作，不能重抽时刻或取消正在写的草稿。
+    const schedule = (cfg) => name === 'dailyMoments' ? { ...cfg[name], writer: undefined } : cfg[name];
+    if (clockChanged || !equal(schedule(before), schedule(after)) || (name === 'adminBriefing' && ownerChanged)) {
       deps[name].reconfigure();
     }
   }

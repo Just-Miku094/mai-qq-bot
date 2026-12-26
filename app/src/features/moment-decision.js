@@ -1,3 +1,4 @@
+import { dailyWriterRequest, dailyWriterView } from '../core/daily-writer.js';
 import { getConfig } from '../core/config.js';
 import { assertTimeAllowed } from '../core/time-gate.js';
 import { formatFullTime, sanitizeUserText } from '../core/util.js';
@@ -190,6 +191,8 @@ function sanitizeDecision(raw, snapshot, cfg, { allowRecap = false } = {}) {
 
 async function decideMoment(manager, snapshot, cfg, session, signal) {
   const rootConfig = getConfig();
+  const view = dailyWriterView(rootConfig);
+  const writer = dailyWriterRequest(view);
   const mood = pickMomentMood(manager.random);
   const fmt = pickMomentFormat(manager.random);
   const systemPrompt = buildMomentSystemPrompt(rootConfig.persona, { accountNickname: manager.onebot?.selfNickname || '' });
@@ -228,7 +231,7 @@ async function decideMoment(manager, snapshot, cfg, session, signal) {
     { role: 'user', content: userPrompt }
   ];
   const usage = emptyUsage();
-  let model = rootConfig.api?.model || '';
+  let model = view.model;
   let finalDecision = null;
 
   if (session) {
@@ -262,6 +265,7 @@ async function decideMoment(manager, snapshot, cfg, session, signal) {
       tools,
       toolChoice,
       temperature: 1,
+      ...(writer ? { dailyWriter: writer } : {}),
       purpose: 'write',   // 每日动态（说说）= 写作类任务
       signal,
       cacheKey: `qq-agent:daily-moments:${personaHash.slice(0, 24)}`
