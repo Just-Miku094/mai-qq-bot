@@ -253,9 +253,18 @@ export function registerChatRoutes(router, deps = {}) {
         return json(res, 409, { error: decision.reason || '该会话当前被阻塞' });
       }
       const data = await sender.sendTextBatch(chatKey, [text]);
-      emit('chat-update', chatKey);
+      try { emit('chat-update', chatKey); } catch { /* 更新通知失败不能改判回执 */ }
+      if (data.failed?.length) {
+        const confirmed = data.sent.length;
+        const total = confirmed + data.failed.length;
+        return json(res, 409, { code: 'PARTIAL_DELIVERY', confirmed, total,
+          error: `已确认 ${confirmed}/${total} 段，请先核对聊天记录，避免重复发送。` });
+      }
       return json(res, 200, { ok: true, messageId: data.sent[0]?.messageId ?? null });
     } catch (error) {
+      if (error?.outcome === 'unknown') {
+        return json(res, 409, { code: 'DELIVERY_UNCERTAIN', error: '尚未确认送达，请先核对聊天记录，避免重复发送。' });
+      }
       return json(res, 502, { error: String(error?.message ?? error) });
     }
   });

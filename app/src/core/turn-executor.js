@@ -26,6 +26,7 @@ import { parseInlineToolCalls } from '../tools/inline-tools.js';
 import { checkVoiceQuota } from '../tools/tool-quotas.js';
 import { buildToolDefs, executeTool as invokeTool, platformToolAllowed, toOpenAiTools } from '../tools/tools.js';
 import { canRun } from './access.js';
+import { createDeliveryGuard } from './delivery-guard.js';
 import {
   asrAvailable, conversationConfigForChat, friendProposalEnabled, getConfig, identityPilotEnabled,
   imageGenAvailable, promptFriendProposalEnabled, slangPilotEnabled
@@ -105,7 +106,7 @@ async function ensureDirectedReply(agent, {
   // 纠正请求和固定兜底也不能越过晚到的补充消息。
   const superseded = () => {
     signal.throwIfAborted();
-    if (!midRunGuard.hasNewInput()) return false;
+    if (ctx.deliveryCurrent() && !midRunGuard.hasNewInput()) return false;
     session.replyCorrection = 'skipped';
     return true;
   };
@@ -170,7 +171,7 @@ async function ensureDirectedReply(agent, {
       }
       for (const call of calls) {
         if (call.name !== 'send_message') continue;
-        if (superseded()) return;
+        if (superseded() || !ctx.deliveryCurrent(safeParse(call.args)?.replyToMessageId)) return;
         // 走与主循环同一个执行器：禁言预检、限频、outbox 记账全部复用。
         // 注意 send_message 对"整批失败"仍返回 ok（失败明细在正文里），所以以
         // session.sent 是否真的增加判定，而不是看 isError。
@@ -729,6 +730,9 @@ async function runAgent(agent, session, {
     selfId: agent.onebot.selfId || cfg.onebot?.selfId, onebot: agent.onebot, stickers: agent.stickers,
     cfg, canSeeImages, asrEnabled, transcribeFn: transcribeMessageAudio, signal, ctx, triggerEntries, session
   });
+  const delivery = createDeliveryGuard({ store: agent.store, chatKey, triggerEntries, session, midRunGuard });
+  ctx.deliveryCurrent = delivery.beforeDelivery;
+  ctx.sender = agent.sender?.forTurn?.(delivery.beforeDelivery) ?? agent.sender;
   const markActivity = (activity) => {
     session.activity = String(activity ?? '');
     agent.sessions.update(session.id);
@@ -776,6 +780,7 @@ async function runAgent(agent, session, {
       completed = true;
       break;
     }
+    delivery.assertCurrent();
     if (!midRunGuard.readyForRequest()) {
       session.finishReason ||= '补充消息已变化，留给后续调度';
       completed = true;
@@ -813,6 +818,7 @@ async function runAgent(agent, session, {
     session.callUsage ||= [];
     session.callUsage.push(buildCallUsageEntry(round + 1, response.usage));
 
+    delivery.assertCurrent();
     // 缓存分片没有消费新增输入。真正的新响应到达后复核，期间撤回或改写则整批作废。
     if (!midRunGuard.commitPending(sharedDrain)) {
       session.finishReason ||= '补充消息已变化，丢弃过期响应';
@@ -940,9 +946,13 @@ async function runAgent(agent, session, {
         priorFailure,
         unsentDeliveryFailure: unsentDeliveryFailure && session.sent.length === 0 && session.visibleReply !== true
       }) || skillGate;
-      const result = midRunGuard.beforeTool(name, blocked, log) || (blocked ? { content: blocked, isError: true, reportIncident: false, skillBlocked: Boolean(skillGate) } : await executeTool(toolDefs, ctx, name, argsRaw));
+      const intercepted = midRunGuard.beforeTool(name, blocked, log);
+      if (!blocked && !intercepted) delivery.assertCurrent(safeParse(argsRaw)?.replyToMessageId);
+      const result = intercepted || (blocked ? { content: blocked, isError: true, reportIncident: false, skillBlocked: Boolean(skillGate) } : await executeTool(toolDefs, ctx, name, argsRaw));
+      const uncertain = agent.store.hasUncertainEffects(session.leaseId);
+      if (!uncertain) delivery.assertCurrent();
       if (
-        result.isError
+        result.isError && !midRunGuard.interrupted()
         && result.incidentCaptured !== true
         && result.reportIncident !== false
       ) {
@@ -991,9 +1001,9 @@ async function runAgent(agent, session, {
       }
       agent.sessions.update(session.id);
       agent.emit('session-update', session.id);
-      if (agent.store.hasUncertainEffects(session.leaseId)) {
-        throw new Error('Delivery uncertain; batch held for operator review');
-      }
+      // 在途发送结果未决时保留核对记录，不走撤回或补发分支。
+      if (uncertain) throw new Error('Delivery uncertain; batch held for operator review');
+      signal.throwIfAborted();
       // 部分发送失败（sendTextBatch 有 failed 但至少一条成功）不算 isError，
       // 但同样不能把 finish 提交掉，否则失败的那几条永远没有下一轮补发（复审 P1）。
       // 技能白名单拦截不是"工具坏了"：不让它把 finish 屏障也一起触发，否则模型被挡住一次
@@ -1008,7 +1018,7 @@ async function runAgent(agent, session, {
         // visibleReply（拍一拍/点赞/传相册等）已算"回过"，不必再逼一条文字。
         unsentDeliveryFailure = true;
       }
-      if (name === 'send_message' && result.autoFinished === true && !result.isError && !result.partialFailure) autoFinishRequested = true;
+      if ((name === 'send_message' || name === 'send_voice') && result.autoFinished === true && !result.isError && !result.partialFailure) autoFinishRequested = true;
       if (name === 'finish' && !result.isError) finish = true;
     }
     if (autoFinishRequested && !priorFailure && !unsentDeliveryFailure) finish = true;
@@ -1041,6 +1051,7 @@ async function runAgent(agent, session, {
       roundsExhausted: !finish && !completed
     });
   }
+  delivery.assertCurrent();
   // 轮次用尽是"干不完活"的护栏，不是"需要人工核对"的故障：与 token 预算同口径，
   // 当作本轮正常收尾（已经说的话照常发出、消息正常 ack），并在会话里标注原因。
   // 不能标成可重试去重跑整轮：一条跑满 maxRounds 的会话重跑同样会跑满，成本放大且无解。

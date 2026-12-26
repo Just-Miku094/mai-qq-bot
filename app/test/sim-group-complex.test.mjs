@@ -82,7 +82,12 @@ function startFakeSnowLuma({ respond = () => ({}), envelope = null, port = 0 } =
         return;
       }
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(override ?? { status: 'ok', retcode: 0, data: respond(action, params) ?? {} }));
+      const data = override == null ? respond(action, params) ?? {} : null;
+      const outgoing = action === 'send_group_msg' || action === 'send_private_msg';
+      res.end(JSON.stringify(override ?? {
+        status: 'ok', retcode: 0,
+        data: outgoing ? { message_id: 10000 + calls.length, ...data } : data
+      }));
     });
   });
   return new Promise((resolve, reject) => {

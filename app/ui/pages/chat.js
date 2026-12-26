@@ -1175,19 +1175,28 @@ function renderChatMessages() {
       alert(`结束线程失败：${error.message}`);
     }
   });
-  $('#chat-testsend-btn').addEventListener('click', async () => {
+  const sendButton = $('#chat-testsend-btn');
+  sendButton.addEventListener('click', async () => {
     const input = $('#test-send-text');
-    const text = input.value.trim();
-    if (!text) return;
+    const draft = input.value;
+    const text = draft.trim();
+    if (!text || sendButton.disabled || state.currentChatKey !== key) return;
+    sendButton.disabled = true;
+    sendButton.textContent = '发送中';
     try {
-      await api(`/api/chats/${key.replace(':', '_')}/test-send`, {
+      const receipt = await api(`/api/chats/${key.replace(':', '_')}/test-send`, {
         method: 'POST', body: JSON.stringify({ text })
       });
-      input.value = '';
-      // 同理，保持当前分页与滚动位置
-      loadChatMessages(key, { keepView: true });
+      if (!receipt.ok) throw new Error('未收到确认');
+      if (input.value === draft) input.value = '';
     } catch (error) {
-      alert(`发送失败：${error.message}`);
+      if (['PARTIAL_DELIVERY', 'DELIVERY_UNCERTAIN'].includes(error.code)) alert(error.message);
+      else if (!error.status) alert('控制台未收到确认，请先核对聊天记录，避免重复发送。');
+      else alert(`发送失败：${error.message}`);
+    } finally {
+      sendButton.disabled = false;
+      sendButton.textContent = '发送';
+      if (state.currentChatKey === key) void loadChatMessages(key, { keepView: true });
     }
   });
 

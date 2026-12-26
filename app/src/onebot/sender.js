@@ -4,9 +4,10 @@
 // - Markdown → 纯文本、QQ 硬长度切分、CQ 转义
 // - 发出的每一条记进 ChatStore（self=true，供下一次运行当"自己的发言"）
 import { getConfig, DEFAULT_CONFIG } from '../core/config.js';
-import { sleep, sleepAbortable, randInt, createSendChain, settleWithDeadline, formatClockTime, todayKey } from '../core/util.js';
+import { sleepAbortable, randInt, createSendChain, settleWithDeadline, formatClockTime, todayKey } from '../core/util.js';
 import { mdToPlain, splitForQQ } from '../llm/md-to-plain.js';
 import { shapeBubbles } from '../llm/bubble-shape.js';
+import { unavailableTarget } from '../core/delivery-guard.js';
 import { assertCanSend, chatAllowed } from '../core/access.js';
 import { isTimeActive } from '../core/time-gate.js';
 import { platformToolAllowed, privateFileMaxKiB } from '../core/platform-gates.js';
@@ -112,13 +113,14 @@ export function classifyTransportFailure(error) {
   const message = String(error?.message ?? error);
   const causeText = String(error?.cause?.code || error?.cause?.message || '');
   const evidence = causeText || message;
+  if (error?.outcome === 'unknown') return { evidence, definite: false, uncertain: true };
   // WS 帧级证据也是"确定未投递"：ws 的 send 回调报错（readyState 非 OPEN → 帧没写进 socket，
   // 文案 "WebSocket is not open: readyState …"）与发送途中连接被关（帧没写完/压缩中被打断 ——
   // 接收端只拿到残帧会被整帧丢弃；ws 8.x 的真实文案是 "The socket was closed while data was
   // being compressed" / "…blob was being read"）都意味着对方不可能收到完整帧。加进来之前
   // 这些错误既不匹配 definite 也不匹配 uncertain，结果"确定没送达"的消息既不重试、
   // 还落 unknown 挂人工核对（2026-10-07 复审）。
-  const definite = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|WebSocket is not open|WS 发送失败|socket was closed while data was being (compressed|read)/i.test(evidence);
+  const definite = /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|WebSocket is not open|socket was closed while data was being (compressed|read)/i.test(evidence);
   const uncertain = !definite
     && /timeout|timed out|ETIMEDOUT|ECONNRESET|EPIPE|socket hang up|fetch failed|network|HTTP 5\d\d|Unexpected status code: 5\d\d/i.test(evidence);
   return { evidence, definite, uncertain };
@@ -271,6 +273,26 @@ export class SendQueue {
     await settleWithDeadline(chains, timeoutMs);
   }
 
+  // 每次调用只绑定本轮的判定，共用原队列和限额。后台任务、手动发送不继承它。
+  forTurn(beforeDelivery) {
+    const scoped = {};
+    for (const name of ['sendTextBatch', 'sendForwardCard', 'sendSticker', 'sendImage', 'sendFace',
+      'voice', 'aiVoice', 'poke', 'albumPhoto', 'groupFile', 'privateTextFile', 'setCard']) {
+      scoped[name] = (key, value, options) => this[name](key, value, { ...options, beforeDelivery });
+    }
+    return scoped;
+  }
+
+  #assertCurrent(chatKey, options) {
+    options.signal?.throwIfAborted();
+    const mid = options.replyToMessageId;
+    if (options.beforeDelivery?.(mid) === false || (!options.beforeDelivery && unavailableTarget(this.store, chatKey, mid))) {
+      throw Object.assign(new Error('原消息已变化，取消尚未提交的回复'), {
+        code: 'STALE_DELIVERY', beforeWrite: true
+      });
+    }
+  }
+
   async #refreshMentionDirectory(chatKey) {
     if (this.mentionDirectoryPending.has(chatKey)) return this.mentionDirectoryPending.get(chatKey);
     const [kind, id] = String(chatKey).split(':');
@@ -365,7 +387,7 @@ export class SendQueue {
     if (entry.muted) throw mutedError(entry.untilTs);
   }
 
-  #checkRate(chatKey) {
+  #checkRate(chatKey, consume = true) {
     const now = Date.now();
     const cfg = getConfig().send;
     const minute = (this.minuteTimes.get(chatKey) || []).filter((t) => now - t < 60000);
@@ -378,6 +400,7 @@ export class SendQueue {
     if (hour.length >= Math.max(1, Number(cfg.maxPerHour) || DEFAULT_MAX_PER_HOUR)) {
       throw new Error(`发送频率超限（每小时最多 ${cfg.maxPerHour} 条）`);
     }
+    if (!consume) return;
     minute.push(now);
     hour.push(now);
     this.minuteTimes.set(chatKey, minute);
@@ -429,6 +452,8 @@ export class SendQueue {
     await this.#assertNotMuted(chatKey);
     // gameScoped：只由群游戏管理器对"本局在册玩家"设置（access.assertCanSend 里放宽 allow.private）
     assertCanSend(chatKey, options.signal, { gameScoped: options.gameScoped === true });
+    this.#assertCurrent(chatKey, options);
+    this.#checkRate(chatKey);
     const id = this.store.beginSend(chatKey, options.runId, payload);
     try {
       let data = null;
@@ -448,6 +473,8 @@ export class SendQueue {
           // 后者会被归类为 unknown，把一个可安全重试的"确定未送达"变成人工核对阻塞。
           try {
             await sleepAbortable(1500, options.signal);
+            assertCanSend(chatKey, options.signal, { gameScoped: options.gameScoped === true });
+            this.#assertCurrent(chatKey, options);
           } catch {
             throw error;
           }
@@ -472,9 +499,10 @@ export class SendQueue {
       const outcome = error?.outcome === 'failed' || error?.outcome === 'unknown'
         ? error.outcome
         : (definite && !uncertain ? 'failed' : 'unknown');
+      if (outcome === 'unknown' && options.batch) options.batch.uncertain = true;
       try {
         this.store.finishSend(id, {
-          error: error?.message ?? error,
+          error: error?.message ?? error ?? '发送异常',
           outcome
         });
       } catch (accountingError) {
@@ -540,6 +568,9 @@ export class SendQueue {
 
     const chain = this.#chain(chatKey);
     const promises = [];
+    // 手动发送没有 runId，上一条回执未知时也要停住同批后半段。
+    const batch = { uncertain: false };
+    options = { ...options, batch };
     for (let i = 0; i < parts.length; i++) {
       const text = parts[i];
       const isLast = i === parts.length - 1;
@@ -551,7 +582,9 @@ export class SendQueue {
       promises.push(chain(async () => {
         assertCanSend(chatKey, options.signal, { gameScoped: options.gameScoped === true });
         if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
-        this.#checkRate(chatKey);
+        if (batch.uncertain) throw new Error('Previous send delivery is uncertain');
+        this.#assertCurrent(chatKey, options);
+        this.#checkRate(chatKey, false);
         // 先亮"正在输入"再等间隔：对方看到的状态是"它正在打字"，而不是干等（私聊限定）。
         await this.#signalTyping(kind, id, options);
         if (gap > 0) await sleepAbortable(gap, options.signal);
@@ -606,6 +639,7 @@ export class SendQueue {
           .map((r) => r.reason.code));
         const error = new Error(detail);
         if (codes.size === 1) error.code = [...codes][0];
+        if (batch.uncertain) error.outcome = 'unknown';
         throw error;
       }
       log.warn(`[sender] 部分发送失败（${failed.length}/${parts.length}）：${detail}`);
@@ -618,8 +652,9 @@ export class SendQueue {
     const [kind, id] = String(chatKey).split(':');
     const chain = this.#chain(chatKey);
     return chain(async () => {
+      this.#assertCurrent(chatKey, options);
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
-      this.#checkRate(chatKey);
+      this.#checkRate(chatKey, false);
       const data = await this.#deliver(chatKey, options, { type: 'forward', nodes: nodes.length }, () => this.onebot.sendForwardMsg(kind, id, nodes, {
         signal: options.signal
       }));
@@ -647,10 +682,11 @@ export class SendQueue {
     return chain(async () => {
       // 与 sendTextBatch 同一道防线：上一次发送结果 unknown（超时/5xx）时停止后续发送，
       // 避免"不知道发没发出去"的消息与表情/拍一拍叠加出多笔 unknown 记账。
+      this.#assertCurrent(chatKey, options);
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
-      this.#checkRate(chatKey);
+      this.#checkRate(chatKey, false);
       await this.#signalTyping(kind, id, options); // 私聊发表情前同样先亮输入状态
-      await sleep(randInt(600, 1500)); // 发表情前真人式的短暂停顿
+      await sleepAbortable(randInt(600, 1500), options.signal); // 发表情前真人式的短暂停顿
       const data = await this.#deliver(chatKey, options, { type: 'sticker', id: sticker.id }, () => this.onebot.sendSticker(kind, id, sticker.url, {
         replyToMessageId: options.replyToMessageId ?? null,
         atUserId: options.atUserId ?? null,
@@ -681,10 +717,11 @@ export class SendQueue {
     const [kind, id] = String(chatKey).split(':');
     const chain = this.#chain(chatKey);
     return chain(async () => {
+      this.#assertCurrent(chatKey, options);
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
-      this.#checkRate(chatKey);
+      this.#checkRate(chatKey, false);
       await this.#signalTyping(kind, id, options);
-      await sleep(randInt(600, 1500));
+      await sleepAbortable(randInt(600, 1500), options.signal);
       const data = await this.#deliver(chatKey, options, { type: 'image', id: image.id }, () => this.onebot.sendImage(kind, id, image.url, {
         replyToMessageId: options.replyToMessageId ?? null,
         atUserId: options.atUserId ?? null,
@@ -718,9 +755,10 @@ export class SendQueue {
     if (kind !== 'group') throw new Error('QQ 原生语音只能发在群聊里');
     const chain = this.#chain(chatKey);
     return chain(async () => {
+      this.#assertCurrent(chatKey, options);
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
-      this.#checkRate(chatKey);
-      await sleep(randInt(600, 1500));
+      this.#checkRate(chatKey, false);
+      await sleepAbortable(randInt(600, 1500), options.signal);
       const data = await this.#deliver(chatKey, options, { type: 'ai-voice', character },
         () => this.onebot.call('send_group_ai_record', {
           group_id: Number(id), character, text
@@ -773,7 +811,7 @@ export class SendQueue {
       if (this.store.getChatMeta(chatKey).held || (options.runId && this.store.hasUncertainEffects(options.runId))) {
         throw privateTextFileError('PRIVATE_FILE_HELD');
       }
-      try { this.#checkRate(chatKey); } catch (error) {
+      try { this.#checkRate(chatKey, false); } catch (error) {
         if (String(error?.message || '').startsWith('发送频率超限')) throw privateTextFileError('PRIVATE_FILE_RATE_LIMITED');
         throw error;
       }
@@ -808,8 +846,9 @@ export class SendQueue {
     if (kind !== 'group') throw new Error('群文件只能发在群聊里');
     const chain = this.#chain(chatKey);
     return chain(async () => {
+      this.#assertCurrent(chatKey, options);
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
-      this.#checkRate(chatKey);
+      this.#checkRate(chatKey, false);
       const data = await this.#deliver(chatKey, options, { type: 'file', name },
         () => this.onebot.call('upload_group_file', {
           group_id: Number(id), file, name
@@ -839,8 +878,9 @@ export class SendQueue {
     if (kind !== 'group') throw new Error('群相册只能在群聊里操作');
     const chain = this.#chain(chatKey);
     return chain(async () => {
+      this.#assertCurrent(chatKey, options);
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
-      this.#checkRate(chatKey);
+      this.#checkRate(chatKey, false);
       const data = await this.#deliver(chatKey, options, { type: 'album-photo', albumId },
         () => this.onebot.call('upload_image_to_qun_album', {
           group_id: Number(id), album_id: albumId, album_name: albumName || albumId, file
@@ -865,9 +905,10 @@ export class SendQueue {
     const [kind, id] = String(chatKey).split(':');
     const chain = this.#chain(chatKey);
     return chain(async () => {
+      this.#assertCurrent(chatKey, options);
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
-      this.#checkRate(chatKey);
-      await sleep(randInt(600, 1500));
+      this.#checkRate(chatKey, false);
+      await sleepAbortable(randInt(600, 1500), options.signal);
       const data = await this.#deliver(chatKey, options, { type: 'voice', seconds }, () => this.onebot.sendRecord(kind, id, file, {
         replyToMessageId: options.replyToMessageId ?? null,
         atUserId: options.atUserId ?? null,
@@ -895,9 +936,10 @@ export class SendQueue {
     const chain = this.#chain(chatKey);
     return chain(async () => {
       // 与 sendTextBatch 同一道防线：上次发送结果 unknown 时停止后续发送。
+      this.#assertCurrent(chatKey, options);
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
-      this.#checkRate(chatKey);
-      await sleep(randInt(300, 900));
+      this.#checkRate(chatKey, false);
+      await sleepAbortable(randInt(300, 900), options.signal);
       const data = await this.#deliver(chatKey, options, { type: 'poke', targetUserId },
         () => this.onebot.sendPoke(kind, id, targetUserId, options.signal));
       const ts = Date.now();
@@ -921,9 +963,10 @@ export class SendQueue {
     const chain = this.#chain(chatKey);
     return chain(async () => {
       // 与 sendTextBatch 同一道防线：上次发送结果 unknown 时停止后续发送。
+      this.#assertCurrent(chatKey, options);
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
-      this.#checkRate(chatKey);
-      await sleep(randInt(300, 900));
+      this.#checkRate(chatKey, false);
+      await sleepAbortable(randInt(300, 900), options.signal);
       const data = await this.#deliver(chatKey, options,
         { type: 'face', faceId: String(face?.id ?? ''), faceName: face?.name ?? '' },
         () => this.onebot.sendFace(kind, id, face?.id, {
@@ -942,15 +985,18 @@ export class SendQueue {
   }
 
   /** 改自己在群里的群名片。改完留档，下次运行模型才知道当前名片是什么。 */
-  setCard(chatKey, card, { signal } = {}) {
+  setCard(chatKey, card, options = {}) {
+    const { signal } = options;
     const [kind, id] = String(chatKey).split(':');
     const text = String(card ?? '').trim();
     const chain = this.#chain(chatKey);
     return chain(async () => {
       if (kind !== 'group') throw new Error('群名片只能在群聊里改');
       await this.#assertNotMuted(chatKey);
+      this.#assertCurrent(chatKey, options);
+      await sleepAbortable(randInt(300, 900), signal);
+      this.#assertCurrent(chatKey, options);
       this.#checkRate(chatKey);
-      await sleep(randInt(300, 900));
       // 等待期间运行被中止：别再发出写入（工具侧传了 signal 就必须真的用上）
       signal?.throwIfAborted();
       const data = await this.onebot.setGroupCard(id, this.onebot.selfId, text, signal);

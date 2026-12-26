@@ -56,10 +56,19 @@ export function failWake(agent, chatKey, { lease, session, error, signal, comple
   const timeClosed = error?.code === 'TIME_CONTROL_INACTIVE' || !isTimeActive(chatKey);
   const message = String(error?.message ?? error);
   const uncertain = /Delivery uncertain; batch held/.test(message);
+  const cancelled = error?.code === 'DELIVERY_CANCELLED';
   let mayNotify = false;
   try {
     if (lease) {
-      if (timeClosed && !agent.store.hasEffects(lease.id)) {
+      if (cancelled && !agent.store.hasUncertainEffects(lease.id)) {
+        // 没有已送达的内容时，其余有效输入仍可正常处理。已送达的批次绝不自动重放。
+        const withdrawnTarget = !error.cause && !error.invalidIds?.length;
+        if (withdrawnTarget || agent.store.hasEffects(lease.id) || session?.sent?.length || session?.visibleReply || timeClosed) {
+          agent.store.ackLease(lease.id);
+        } else {
+          agent.store.failLease(lease.id, message, { retryable: true, delayMs: 0, retire: error.invalidIds });
+        }
+      } else if (timeClosed && !agent.store.hasEffects(lease.id)) {
         agent.store.ackLease(lease.id);
       } else {
         const retryable = !completed && !timeClosed && !uncertain && !isAcpAccessStop(error)
@@ -76,14 +85,14 @@ export function failWake(agent, chatKey, { lease, session, error, signal, comple
   } catch (cleanupError) {
     log.warn(`[orchestrator] ${chatKey} 消息收尾失败:`, cleanupError?.message ?? cleanupError);
   }
-  return { timeClosed, uncertain, mayNotify, message };
+  return { timeClosed, uncertain, cancelled, mayNotify: mayNotify && !cancelled, message };
 }
 
 export function finishFailedWake(agent, chatKey, session, error, failure) {
-  const { timeClosed, uncertain, message } = failure;
+  const { timeClosed, uncertain, message, cancelled } = failure;
   session.error = message;
-  const status = timeClosed ? 'aborted' : 'error';
-  if (!uncertain) guardWakeStep(chatKey, '记录故障', () => agent.getIncidentPilot()?.capture(error, {
+  const status = timeClosed || cancelled ? 'aborted' : 'error';
+  if (!uncertain && (!cancelled || error.cause)) guardWakeStep(chatKey, '记录故障', () => agent.getIncidentPilot()?.capture(error, {
     source: 'orchestrator', category: 'session', severity: timeClosed ? 'info' : 'error',
     chatKey, sessionId: session.id, details: { rounds: session.rounds, sentCount: session.sent.length }
   }));

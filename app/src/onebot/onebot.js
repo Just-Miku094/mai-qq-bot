@@ -83,6 +83,57 @@ export class OneBotActionError extends Error {
   }
 }
 
+// HTTP 与 WS 共享判定。异步受理还没有确认送达，不能写 sent 或盲目重试。
+function responseData(action, body, httpStatus = null) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new OneBotActionError(`OneBot ${action} 响应格式无效`, { action, httpStatus });
+  }
+  const ordinary = action === 'send_group_msg' || action === 'send_private_msg';
+  if (ordinary || action === 'send_group_ai_record') {
+    const { status, retcode } = body;
+    const validCode = Number.isSafeInteger(retcode)
+      || (typeof retcode === 'string' && /^(?:0|-?[1-9]\d*)$/.test(retcode));
+    const success = status === 'ok' ? retcode == null || retcode === 0 || retcode === '0'
+      : status == null && (retcode === 0 || retcode === '0');
+    const mid = body.data?.message_id;
+    const validId = typeof mid === 'number' ? Number.isSafeInteger(mid) && mid !== 0
+      : typeof mid === 'string' && /^-?[1-9]\d*$/.test(mid);
+    // retcode=1 表示异步受理。失败却带消息号也不能推断为未送达。
+    const rejected = !validId && (status === 'failed'
+      || (status == null && validCode && ![0, 1].includes(Number(retcode))));
+    if (!success && !rejected) {
+      throw new OneBotActionError(`OneBot ${action} 未确认投递`, { action, httpStatus, retcode });
+    }
+    // 普通消息段具有可核对的消息号。部分扩展动作（如原生语音）成功时没有编号。
+    if (success && ordinary && !validId) {
+      throw new OneBotActionError(`OneBot ${action} 缺少有效消息编号，投递状态未知`, { action, httpStatus });
+    }
+  }
+  const statusFailed = body.status != null && body.status !== 'ok' && body.status !== 'async';
+  const retcodeFailed = body.status == null && body.retcode != null && Number(body.retcode) !== 0;
+  if (statusFailed || retcodeFailed) {
+    if (
+      action === 'get_qzone_msg_list'
+      && /"code"\s*:\s*0\b[\s\S]*?"msglist"\s*:\s*null\b/.test(String(body.wording || body.message || ''))
+    ) {
+      return { code: 0, msglist: [] };
+    }
+    throw new OneBotActionError(
+      `OneBot ${action} 失败: retcode=${body.retcode ?? body.status} ${body.wording ?? ''}`,
+      {
+        action,
+        outcome: 'failed',
+        retcode: body.retcode ?? body.status,
+        httpStatus
+      }
+    );
+  }
+  if (action === 'get_qzone_msg_list' && body.data && typeof body.data === 'object' && body.data.code === 0 && body.data.msglist == null) {
+    return { ...body.data, msglist: [] };
+  }
+  return body.data;
+}
+
 export class OneBotClient {
   constructor({ wsUrl, httpUrl, accessToken, httpToken, onEvent, heartbeat = 'auto', heartbeatMs = HEARTBEAT_MS }) {
     this.wsUrl = String(wsUrl || 'ws://127.0.0.1:3001');
@@ -247,6 +298,17 @@ export class OneBotClient {
       let frame = null;
       try { frame = JSON.parse(String(data)); } catch { return; }
       if (!frame || typeof frame !== 'object') return;
+      // 客户端请求的回执（包括已超时、取消或重复的）都不能当作登录或消息事件。
+      if (typeof frame.echo === 'string' && /^ws_\d+$/.test(frame.echo)) {
+        const pending = this.wsPending.get(frame.echo);
+        if (pending) {
+          this.wsPending.delete(frame.echo);
+          clearTimeout(pending.timer);
+          pending.cleanupAbort?.();
+          pending.resolve(frame);
+        }
+        return;
+      }
       // 每个 OneBot 事件都带当前登录号：get_login_info 还没回来时先用它兜底，
       // 换号重连也不会继续拿旧 selfId 判“自己发的消息/账号绑定”。
       if (frame.self_id != null) {
@@ -259,16 +321,6 @@ export class OneBotClient {
             console.warn(`[onebot] 登录账号已变化：${previous} -> ${eventSelfId}`);
           }
         }
-      }
-      // 带 echo 且命中在途表的帧是 WS 调用的响应，先于事件分发结清（callViaWs）。
-      // echo 由本进程生成（ws_<序号>），事件帧不会带，不存在误吞。
-      if (frame.echo !== undefined && this.wsPending.has(frame.echo)) {
-        const pending = this.wsPending.get(frame.echo);
-        this.wsPending.delete(frame.echo);
-        clearTimeout(pending.timer);
-        if (pending.cleanupAbort) pending.cleanupAbort();
-        pending.resolve(frame);
-        return;
       }
       try { this.onEvent(frame); } catch (error) { console.error('[onebot] 事件处理出错:', error); }
       // 只改时间戳，不拦截事件：新鲜度是"观测"，不是门禁。
@@ -424,32 +476,7 @@ export class OneBotClient {
         }
       );
     }
-    // fail-closed：给了 status 就按 status 判（failed 一律算失败），只有没有 status 时才看 retcode。
-    // 原来写成 `status !== 'ok' && status !== 'async' && retcode !== 0`，于是
-    // {status:'failed', retcode:0} 这种自相矛盾的响应会被当成成功，消息没发却记为 sent。
-    const statusFailed = body.status != null && body.status !== 'ok' && body.status !== 'async';
-    const retcodeFailed = body.status == null && body.retcode != null && Number(body.retcode) !== 0;
-    if (statusFailed || retcodeFailed) {
-      if (
-        action === 'get_qzone_msg_list'
-        && /"code"\s*:\s*0\b[\s\S]*?"msglist"\s*:\s*null\b/.test(String(body.wording || body.message || ''))
-      ) {
-        return { code: 0, msglist: [] };
-      }
-      throw new OneBotActionError(
-        `OneBot ${action} 失败: retcode=${body.retcode ?? body.status} ${body.wording ?? ''}`,
-        {
-          action,
-          outcome: 'failed',
-          retcode: body.retcode ?? body.status,
-          httpStatus: res.status
-        }
-      );
-    }
-    if (action === 'get_qzone_msg_list' && body.data && typeof body.data === 'object' && body.data.code === 0 && body.data.msglist == null) {
-      return { ...body.data, msglist: [] };
-    }
-    return body.data;
+    return responseData(action, body, res.status);
   }
 
   get selfId() {
@@ -531,6 +558,12 @@ export class OneBotClient {
     }
     const echo = `ws_${++this.wsEchoSeq}`;
     return new Promise((resolve, reject) => {
+      let payload;
+      try { payload = JSON.stringify({ action, params, echo }); }
+      catch (cause) {
+        reject(new OneBotActionError(`OneBot ${action} 请求无法序列化`, { action, outcome: 'failed', cause }));
+        return;
+      }
       const pending = { action, resolve, reject, timer: null, cleanupAbort: null };
       pending.timer = setTimeout(() => {
         this.wsPending.delete(echo);
@@ -555,33 +588,21 @@ export class OneBotClient {
         pending.cleanupAbort = () => signal.removeEventListener('abort', onAbort);
       }
       this.wsPending.set(echo, pending);
-      socket.send(JSON.stringify({ action, params, echo }), (err) => {
-        if (err) {
-          // send 回调报错 = 帧确定没写进 socket（readyState 非 OPEN）—— 这是"确定未投递"，
-          // 按 failed 结清走自动重试，与 sender.classifyTransportFailure 对 ECONNREFUSED 的
-          // 口径一致；不能压成 unknown（那会升级成 critical 人工核对 + 消息 held）。
-          // 超时与断线才是"结果未知"，维持 unknown。
-          clearTimeout(pending.timer);
-          this.wsPending.delete(echo);
-          if (pending.cleanupAbort) pending.cleanupAbort();
-          reject(new OneBotActionError(`OneBot ${action} WS 发送失败: ${err?.message ?? err}`, {
-            action,
-            outcome: 'failed'
-          }));
-        }
-      });
-    }).then((frame) => {
-      // fail-closed 口径与 call() 逐字一致：给了 status 就按 status 判，没有 status 才看 retcode。
-      const statusFailed = frame.status != null && frame.status !== 'ok' && frame.status !== 'async';
-      const retcodeFailed = frame.status == null && frame.retcode != null && Number(frame.retcode) !== 0;
-      if (statusFailed || retcodeFailed) {
-        throw new OneBotActionError(
-          `OneBot ${action} 失败: retcode=${frame.retcode ?? frame.status} ${frame.wording ?? ''}`,
-          { action, outcome: 'failed', retcode: frame.retcode ?? frame.status }
-        );
-      }
-      return frame.data;
-    });
+      const sendFailed = (cause) => {
+        if (!this.wsPending.delete(echo)) return;
+        clearTimeout(pending.timer);
+        pending.cleanupAbort?.();
+        // EPIPE、连接重置等可能发生在对端收齐帧之后。仅在明确没写出时允许重试。
+        const detail = String(cause?.message ?? cause);
+        const unsent = /WebSocket is not open|socket was closed while data was being (compressed|read)/i.test(detail);
+        const message = unsent ? `WS 发送失败: ${detail}` : 'WS 写入后投递状态未知';
+        reject(new OneBotActionError(`OneBot ${action} ${message}`, {
+          action, outcome: unsent ? 'failed' : 'unknown', cause
+        }));
+      };
+      try { socket.send(payload, (error) => { if (error) sendFailed(error); }); }
+      catch (error) { sendFailed(error); }
+    }).then(frame => responseData(action, frame));
   }
 
   /** 断线/重连/主动关闭时把所有在途 WS 调用按 unknown 结清（ 与 HTTP 的"不知道收没收到"同口径）。 */

@@ -498,6 +498,12 @@ function accountToolDefs() {
             return ok({ characters: unique.slice(0, 40), note: unique.length ? '挑一个 characterId，再带 text 调一次就能发。' : '这个群暂时没有可用的 QQ 语音角色。' });
           }
           // 取角色列表不消耗动作配额；确定音色、真正要发时才检查冷却。
+          if (ctx.signal?.aborted) return err('本轮已取消。', { reportIncident: false });
+          if (ctx.deliveryCurrent?.(args.replyToMessageId) === false) {
+            return err('原消息已失效，取消本次语音，不补发文字或重试。', {
+              reportIncident: false, midRunStaleBlocked: true
+            });
+          }
           const humanGate = actionGate(ctx, 'voice');
           if (!humanGate.ok) return err(humanGate.reason, { reportIncident: false });
           // 走发送队列（限频 / 禁言预检 / outbox）：与 send_message / send_voice 同款。

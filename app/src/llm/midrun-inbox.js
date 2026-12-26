@@ -172,6 +172,12 @@ export function createMidRunGuard(deps) {
   const incoming = () => candidates(deps, true);
   const hasNewInput = () => incoming().length > 0;
   const delivered = () => session.sent?.length > 0 || session.visibleReply === true;
+  function interrupt(log) {
+    stale = true;
+    session.midRunInterjections += 1;
+    log?.info?.('[midrun] 有新消息，暂缓本批回复');
+    return staleReply();
+  }
   return {
     resetBatch(sharedDrain = false) {
       // 同一次生成拆成多段返回时，缓存的后半段也基于旧输入。
@@ -183,10 +189,19 @@ export function createMidRunGuard(deps) {
       if (!deliveryTools.has(name)) return null;
       if (stale) return staleReply();
       if (session.midRunInterjections >= max || !hasNewInput()) return null;
-      stale = true;
-      session.midRunInterjections += 1;
-      log?.info?.('[midrun] 有新消息，暂缓本批回复');
-      return staleReply();
+      return interrupt(log);
+    },
+    beforeDelivery() {
+      if (stale) return false;
+      if (session.midRunInterjections >= max || deps.proactive) return true;
+      // 已排队的回复只因原发言人的新补充暂停，群里其他人的闲聊不打断。
+      const sender = triggerEntries?.at(-1)?.senderId;
+      if (!sender || !incoming().some(m => String(m.senderId) === String(sender))) return true;
+      interrupt();
+      return false;
+    },
+    interrupted() {
+      return stale;
     },
     async flushBatch(finish, messages) {
       if (finish || pending || delivered()) return;

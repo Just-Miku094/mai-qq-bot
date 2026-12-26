@@ -53,7 +53,8 @@ stays on HTTP/1.1 so a request that already reached the peer is never replayed.
 | Memory jobs | `src/core/consolidation-jobs.js`, `src/core/memory-consolidation.js` | Admission, cancellation, impression updates and cooldowns |
 | Prompt and tools | `src/llm/prompt.js`, `src/tools/` | Persona context and tools restricted to the current chat |
 | Persona runtime | `src/personas.js`, `src/llm/bubble-shape.js`, `roles/voice-profiles.json`, `roles/dialogs/` | Card voice profiles, few-shot examples and bubble shaping (code/URL/emoticon-safe) for persona replies only |
-| Delivery | `src/onebot/sender.js` | Per-chat serialization, rate limits, message splitting and outbox completion |
+| Delivery guard | `src/core/delivery-guard.js`, `src/llm/midrun-inbox.js` | Recheck leased messages and quoted targets before sending, between bubbles, before retry and around voice synthesis. A same-sender update can interrupt a queued reply within the turn budget. |
+| Delivery | `src/onebot/sender.js`, `src/onebot/onebot.js` | Serialize per chat and record each write. Regular private and group sends require a confirmed message ID. An ambiguous result stops the batch for operator review. |
 | Outbound network | `src/llm/safe-fetch.js` | HTTP/2-first HTTPS GET/media with HTTP/1.1 fallback, DNS pinning, SSRF checks, per-hop redirects, credential stripping and body/timeout caps |
 | Model access | `src/llm/llm.js`, `src/core/providers.js`, `src/core/provider-presets.js` | Chat Completions, retries, provider credentials, usage and per-channel thinking presets |
 | Sticker system | `src/onebot/sticker-manager.js`, `src/onebot/stickers.js` | QQ favourites sync, notes, tiered lookup, auto-collect and local asset storage |

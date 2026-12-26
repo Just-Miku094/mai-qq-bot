@@ -305,6 +305,29 @@ console.log('\n=== ⑦ 工具栏动作失败要有明确反馈 ===');
     if (!clicks.length) { uncaught.push(`${id}: 没有点击监听`); continue; }
     try { await clicks[0](); } catch (error) { uncaught.push(`${id}: handler 抛出了「${error.message}」（裸 await，没接住）`); }
   }
+  const sendBtn = document.getElementById('chat-testsend-btn');
+  const send = listeners.get(sendBtn).click[0];
+  const input = document.getElementById('test-send-text');
+  const responses = [];
+  const complete = reply => responses.splice(0).forEach(resolve => resolve(reply));
+  let requests = 0;
+  sandbox.fetch = async (url) => {
+    if (!url.endsWith('/test-send')) return { ok: true, json: async () => ({ messages: [] }) };
+    requests++;
+    return new Promise(resolve => responses.push(resolve));
+  };
+  const pending = send();
+  const repeat = send();
+  check('发送中按钮禁用且双击只提交一次', sendBtn.disabled && requests === 1);
+  complete({ ok: false, status: 409, json: async () => ({ code: 'PARTIAL_DELIVERY', error: '已确认 1/3 段，请先核对聊天记录' }) });
+  await Promise.all([pending, repeat]);
+  check('部分送达时明确提示先核对，保留原输入并恢复按钮',
+    !sendBtn.disabled && input.value === '回归测试文本' && alerts.at(-1).startsWith('已确认 1/3'));
+  const next = send();
+  input.value = '继续编辑';
+  complete({ ok: true, status: 200, json: async () => ({ ok: true, messageId: 9 }) });
+  await next;
+  check('回执到达不会清掉之后写的新草稿', input.value === '继续编辑' && !sendBtn.disabled);
   sandbox.fetch = origFetch;
   sandbox.alert = origAlert;
   vm.runInContext('askForConfirmation = __savedConfirm;', Object.assign(ctx, { __savedConfirm: savedConfirm }));

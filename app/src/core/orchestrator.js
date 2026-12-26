@@ -31,6 +31,7 @@ import { lookupChatName, runAgent } from './turn-executor.js';
 import { log } from './turn-policy.js';
 import { abortWaiting, discardWaiting, previewWaiting, promoteWaiting } from './waiting-session.js';
 import { WakeScheduler } from './wake-scheduler.js';
+import { unavailableTarget } from './delivery-guard.js';
 import { createEventBus, todayKey } from './util.js';
 
 export {
@@ -417,6 +418,10 @@ export class Orchestrator {
     const cooldownMs = Math.max(60000, (Number(cfg.cooldownMinutes) || 8) * 60000);
     const now = Date.now();
     if (now - Number(this.#failureNoticeAt.get(chatKey) || 0) < cooldownMs) return;
+    const beforeDelivery = () => !this.aborted && !this.paused && canRun(chatKey)
+      && triggerEntries.every(m => !unavailableTarget(this.store, chatKey, m.mid)
+        && !unavailableTarget(this.store, chatKey, m.reply?.messageId ?? m.reply?.id));
+    try { if (!beforeDelivery()) return; } catch { return; }
     this.#failureNoticeAt.set(chatKey, now);
     if (this.#failureNoticeAt.size > 500) {
       for (const [key, at] of this.#failureNoticeAt) {
@@ -426,7 +431,7 @@ export class Orchestrator {
     /* persona-failure-notice-v1 */
     const customPool = Array.isArray(cfg.messages) ? cfg.messages.map((x) => String(x || '').trim()).filter(Boolean) : [];
     const noticeLine = customPool.length ? customPool[now % customPool.length] : '卡了一下，等下再说';
-    try { await this.sender.sendTextBatch(chatKey, [noticeLine], { persona: true }); }
+    try { await this.sender.sendTextBatch(chatKey, [noticeLine], { persona: true, beforeDelivery }); }
     catch { /* 兜底文案发不出去也不影响收尾 */ }
   }
 

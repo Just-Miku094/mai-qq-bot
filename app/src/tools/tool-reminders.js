@@ -12,6 +12,12 @@ import { checkVoiceQuota, recurringRemindersByContext, reminderSnapshot, voiceQu
 
 const attemptedVoice = new WeakSet();
 
+function staleVoice() {
+  return err('原消息已失效，取消本次语音，不补发文字或重试。', {
+    reportIncident: false, midRunStaleBlocked: true
+  });
+}
+
 // 只记录发送器实际确认的文字。部分成功时不能让 done 掩盖缺失的回执。
 function recordVoiceText(ctx, result) {
   const sent = Array.isArray(result?.sent) ? result.sent : [];
@@ -251,6 +257,9 @@ function reminderToolDefs() {
         if (!humanGate.ok) return err(humanGate.reason, { reportIncident: false });
         if (attemptedVoice.has(ctx)) return err('本轮已经尝试过语音，不再合成或补发同一句。', { reportIncident: false });
         if (ctx.signal?.aborted) return err('本轮已取消。', { reportIncident: false });
+        // 合成和投递分别记账。请求前可无损停止，已请求的 Fish 次数必须保留。
+        const current = () => ctx.deliveryCurrent?.(args.replyToMessageId) !== false;
+        if (!current()) return staleVoice();
         const at = Date.now();
         const voiceGate = checkVoiceQuota(cfg.tts, ctx.chatKey, true, at);
         if (!voiceGate.ok) {
@@ -263,6 +272,7 @@ function reminderToolDefs() {
         } catch (error) {
           if (error?.code === 'FISH_LIMIT' && !error.requested) voiceQuota.refund(ctx.chatKey, at);
           if (ctx.signal?.aborted) return err('本轮已取消，不再改发文字。', { reportIncident: false });
+          if (!current()) return staleVoice();
           const why = String(error?.message ?? error).slice(0, 120);
           if (/[\u3040-\u30ff]/.test(spokenText)) {
             return err(`语音合成失败（${why}），未将日语语音台词直接当文字发出；请改用 send_message 用中文自然回复对方。`, { reportIncident: false });
@@ -288,6 +298,7 @@ function reminderToolDefs() {
         }
         try {
           if (ctx.signal?.aborted) return err('本轮已取消，不再发送语音。', { reportIncident: false });
+          if (!current()) return staleVoice();
           const target = resolveMessageTarget(ctx, args);
           const replyId = normalizeMid(target.replyToMessageId) || null;
           const atId = normalizeMid(target.atUserId) || null;
@@ -302,7 +313,7 @@ function reminderToolDefs() {
           }
           const follow = String(args.followText ?? '').trim().slice(0, 200);
           let followStatus = '';
-          if (follow && ctx.signal?.aborted) followStatus = 'cancelled';
+          if (follow && (ctx.signal?.aborted || !current())) followStatus = 'cancelled';
           else if (follow) {
             try {
               const fRes = await ctx.sender.sendTextBatch(ctx.chatKey, [follow], { runId: ctx.session?.leaseId, signal: ctx.signal, replyToMessageId: replyId, atUserId: atId });

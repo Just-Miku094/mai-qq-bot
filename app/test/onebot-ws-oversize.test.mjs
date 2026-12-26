@@ -69,7 +69,8 @@ async function makeFakes(t, { wsReplyDelayMs = 0, wsStatus = 'ok', holdActions =
       // 真实协议端只对带 echo 的调用帧应答；事件帧（客户端不会发）不回。
       if (frame.echo === undefined) return;
       if (holdSet.has(frame.action)) return;   // 扣住不回
-      const reply = { status: wsStatus, retcode: wsStatus === 'ok' ? 0 : 1200, data: { message_id: 777, echoed: frame.echo }, echo: frame.echo };
+      const result = wsStatus === 'ok' ? { message_id: 777, echoed: frame.echo } : null;
+      const reply = { status: wsStatus, retcode: wsStatus === 'ok' ? 0 : 1200, data: result, echo: frame.echo };
       if (wsReplyDelayMs > 0) setTimeout(() => socket.send(JSON.stringify(reply)), wsReplyDelayMs);
       else socket.send(JSON.stringify(reply));
     });
@@ -85,7 +86,9 @@ async function makeFakes(t, { wsReplyDelayMs = 0, wsStatus = 'ok', holdActions =
     req.on('end', () => {
       httpRequests.push({ path: String(req.url || ''), body: Buffer.concat(chunks).toString('utf8') });
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { via: 'http', path: req.url } }));
+      const data = { via: 'http', path: req.url };
+      if (req.url === '/send_group_msg' || req.url === '/send_private_msg') data.message_id = httpRequests.length;
+      res.end(JSON.stringify({ status: 'ok', retcode: 0, data }));
     });
   });
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));

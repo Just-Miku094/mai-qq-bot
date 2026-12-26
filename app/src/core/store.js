@@ -697,9 +697,14 @@ export class ChatStore {
     return !!this.db.prepare("SELECT 1 FROM outbox WHERE run_id=? AND state IN ('sending','unknown') LIMIT 1").get(id);
   }
 
-  failLease(id, error, { retryable = true, delayMs = 5000, maxAttempts = 3 } = {}) {
+  failLease(id, error, { retryable = true, delayMs = 5000, maxAttempts = 3, retire = [] } = {}) {
     return this.#transaction(() => {
       const held = this.hasEffects(id);
+      // 原消息撤回后不能在恢复时重放。若外发未决则保留整批核对关系。
+      if (!held) {
+        this.db.prepare("UPDATE messages SET state='acked',lease_id=NULL WHERE lease_id=? AND state='leased' AND event_kind='recalled'").run(id);
+        for (const key of retire) this.db.prepare("UPDATE messages SET state='acked',lease_id=NULL WHERE lease_id=? AND state='leased' AND id=?").run(id, key);
+      }
       // held 的行把 run id 留在 lease_id 上（leased 之外的状态没有 lease 语义）：否则租约
       // 过期产生的 held 只剩 error 文本可认，逐条核对就永远释放不掉它们。
       this.db.prepare(`UPDATE messages SET state=CASE WHEN ? THEN 'held'
@@ -970,11 +975,11 @@ export class ChatStore {
     return id;
   }
 
-  finishSend(id, { messageId, error, outcome = 'unknown' } = {}) {
-    const state = error ? (outcome === 'failed' ? 'failed' : 'unknown') : 'sent';
-    this.db.prepare('UPDATE outbox SET state=?,message_id=?,error=? WHERE id=?')
+  finishSend(id, { messageId, error, outcome } = {}) {
+    const state = outcome === 'failed' ? 'failed' : (outcome === 'unknown' || error != null) ? 'unknown' : 'sent';
+    return this.db.prepare("UPDATE outbox SET state=?,message_id=?,error=? WHERE id=? AND state='sending'")
       .run(state, messageId == null ? null : String(messageId),
-        error ? String(error).slice(0, 1000) : null, id);
+        state === 'sent' ? null : String(error ?? '').slice(0, 1000) || '发送异常', id).changes;
   }
 
   /**
@@ -1494,6 +1499,11 @@ export class ChatStore {
   hasSelfSince(chatKey, ts) {
     return !!this.db.prepare('SELECT 1 FROM messages WHERE chat_key=? AND self=1 AND ts>=? LIMIT 1')
       .get(String(chatKey), Number(ts) || 0);
+  }
+
+  deliverySource(chatKey, value, byMid = false) {
+    return this.db.prepare(`SELECT event_kind AS eventKind,sender_id AS senderId,self,state,lease_id FROM messages
+      WHERE chat_key=? AND ${byMid ? 'mid' : 'id'}=?`).get(chatKey, byMid ? normalizeMid(value) : value);
   }
 
   findByMid(chatKey, mid) {
