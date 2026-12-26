@@ -5,7 +5,7 @@ import { openDatabase } from './sqlite.js';
 import { ensurePictureNotes } from './picture-notes.js';
 import { mergeMedia } from './store-media.js';
 import { DATA_DIR } from './paths.js';
-import { safeSlice } from './util.js';
+import { fitUnreadBatch } from './unread-batch.js';
 import {
   listUnknownOperations as listUnknownRows,
   reconcileUnknownRows as applyUnknownReconcile,
@@ -562,7 +562,7 @@ export class ChatStore {
   findPending(chatKey, matcher) {
     if (!matcher || typeof matcher.test !== 'function') return null;
     const now = Date.now();
-    const stmt = this.db.prepare(`SELECT id, mentions_self, event_kind, target_user_id, reply
+    const stmt = this.db.prepare(`SELECT id, sender_id, mentions_self, event_kind, target_user_id, reply
       FROM messages WHERE chat_key=? AND self=0 AND state='pending' AND available_at<=? AND id>?
       ORDER BY id LIMIT 500`);
     let lastId = -1;
@@ -575,6 +575,7 @@ export class ChatStore {
         if (row.reply) { try { reply = JSON.parse(row.reply); } catch { reply = null; } }
         const candidate = {
           id: Number(row.id),
+          senderId: row.sender_id,
           mentionsSelf: Boolean(row.mentions_self),
           eventKind: String(row.event_kind || 'message'),
           targetUserId: String(row.target_user_id || ''),
@@ -648,20 +649,18 @@ export class ChatStore {
     return Boolean(this.db.prepare("SELECT 1 FROM runs WHERE chat_key=? AND state='leased'").get(chatKey));
   }
 
-  #claimIntoLease(chatKey, { leaseId = null, limit = 100, maxChars = 32000, leaseMs = 240000, fromId = 0 } = {}) {
+  #claimIntoLease(chatKey, { leaseId = null, limit = 100, maxChars = 32000, leaseMs = 240000, fromId = 0, expectedIds } = {}) {
     return this.#transaction(() => {
       if (leaseId ? !this.db.prepare("SELECT 1 FROM runs WHERE id=? AND chat_key=? AND state='leased'").get(leaseId, chatKey) : this.hasLeasedRun(chatKey)) return null;
       const pending = this.peekUnread(chatKey, Math.min(100, Math.max(1, limit)), fromId);
       if (!pending.length) return null;
+      const messages = fitUnreadBatch(pending, maxChars);
+      // 预检后可能有重试变为可领。比对实际批次，发生漂移就交给下一次调度。
+      if (expectedIds !== undefined && (!Array.isArray(expectedIds)
+        || messages.length !== expectedIds.length
+        || messages.some((m, index) => m.id !== expectedIds[index]))) return null;
       const id = leaseId || crypto.randomUUID();
       if (!leaseId) this.db.prepare("INSERT INTO runs(id,chat_key,state,expires_at) VALUES (?,?,'leased',?)").run(id, chatKey, Date.now() + leaseMs);
-      const messages = [];
-      for (let i = 0, chars = 0; i < pending.length; i++) {
-        const m = pending[i], cut = safeSlice(m.text, 2000), len = cut.length + 100;
-        if (messages.length && chars + len > maxChars) break;
-        messages.push({ ...m, text: cut.length < m.text.length ? `${cut} [truncated; use get_message_detail]` : m.text });
-        chars += len;
-      }
       const upd = this.db.prepare("UPDATE messages SET state='leased',lease_id=?,attempts=attempts+1 WHERE chat_key=? AND id=?");
       for (const m of messages) upd.run(id, chatKey, m.id);
       return { id, messages };

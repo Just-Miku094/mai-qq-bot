@@ -49,7 +49,7 @@ test('A2：预算闸门豁免只给「真正人工」，paced 不是人工', asy
   // runAgent 的调用次数恒为 0 —— wake 在到达预算闸门之前就因为别的条件 return 了。
   // 断言恒真 = 证明不了任何事，所以退回锚点（2026-10-04 全面复审：锚点认证过
   // 「改在了另一个调用点」的假修复，所以这里写明它验的是什么、没验什么）。
-  const src = fs.readFileSync('src/core/orchestrator.js', 'utf8');
+  const src = fs.readFileSync('src/core/wake-budget.js', 'utf8');
   assert.match(src, /const budgetExempt = manual && !paced;/,
     'paced 必须与 manual 区分开（否则自主节奏唤醒会绕过两道预算闸门）');
   const gates = [...src.matchAll(/budget\.onExceed === '(block|degrade)' && !(\w+)/g)];

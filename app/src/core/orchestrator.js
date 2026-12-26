@@ -1,18 +1,10 @@
 import { withDecisionTrace, traceDecision } from './decision-trace.js';
 import path from 'node:path';
-import { isRetryableError } from '../llm/llm.js';
-import { isAcpAccessStop } from '../maibot/acp-access.js';
 import { resolveDirectDelayWithImageGrace } from '../llm/midrun-inbox.js';
-import { resolveContextTier } from '../llm/prompt.js';
-import { resolvePersona } from '../personas.js';
 import { buildToolDefs } from '../tools/tools.js';
 import { canRun } from './access.js';
-import { purgeBlockedPending } from './blocklist.js';
-import { budgetStatus } from './budget.js';
-import {
-  DATA_DIR, conversationConfigForChat, friendProposalEnabled, getConfig, storeConfigForChat, updateConfig
-} from './config.js';
-import { buildDecisionSnapshot, createDecisionLog } from './decision-explanation.js';
+import { DATA_DIR, getConfig, updateConfig } from './config.js';
+import { createDecisionLog } from './decision-explanation.js';
 import { mentionsOrPokesBot } from './directed-at-bot.js';
 import { closeOpenHistoryExclusions } from './history-exclusions.js';
 import { newTraceId, withTrace } from './logger.js';
@@ -28,11 +20,12 @@ import {
 import {
   TimeControlError, assertTimeAllowed, isTimeActive, watchTimeWindow, withTimeScope
 } from './time-gate.js';
-import { cappedByTokenSaver, tokenSaverCapsOf } from './token-saver.js';
-import { commitConversationThread, commitSessionHandoff } from './turn-commit.js';
+import { wakeBudget } from './wake-budget.js';
+import { prepareWakeInput } from './wake-input.js';
+import { commitWake, failWake, finishFailedWake, finishSuccessfulWake, guardWakeStep } from './wake-settlement.js';
 import {
   applySessionTrigger, applyWaitingConversation, budgetWouldDrop, chatRuntimeDecision, ensurePacedWake,
-  markBatchRead, pacingApplies, predictTier, unreadScanLimit
+  pacingApplies, predictTier, unreadScanLimit
 } from './turn-decision.js';
 import { lookupChatName, runAgent } from './turn-executor.js';
 import { log } from './turn-policy.js';
@@ -412,7 +405,8 @@ export class Orchestrator {
     triggerEntries = [], sentCount = 0, proactive = false, manual = false, timeClosed = false
   } = {}) {
     // 停服/暂停触发的 abort 不是模型失败，不能给正在等的人发“卡了一下”。
-    if (this.aborted || proactive || manual || timeClosed || sentCount > 0) return;
+    if (this.aborted || this.paused || proactive || manual || timeClosed || sentCount > 0 || !canRun(chatKey)) return;
+    if (!chatRuntimeDecision(this, chatKey).allowed) return;
     const cfg = getConfig().failureNotice || {};
     if (cfg.enabled === false) return;
     const direct = chatKey.startsWith('private:')
@@ -540,416 +534,134 @@ export class Orchestrator {
       return;
     }
 
-    // 未命中时只确认本次判定的快照；运行批次在模型处理成功后确认。
-    // 预判、预算和领取未读均可能失败。统一在准备阶段收回等待会话。
-    let cfgNow;
-    let conversation = null;
-    let pendingEntries = [];
-    let claimFromId = 0;   // degrade：@ 在扫描窗之外时，从这条开始领取
-    let tierResult = null;
-    let runTimeoutMs = 0;
-    let lease = null;
-    let triggerEntries = [];
+    const [kind, chatId] = String(chatKey).split(':');
+    let input;
     try {
-    cfgNow = getConfig();
-    conversation = conversationConfigForChat(chatKey);
-    // ── 每日预算拦截（改进方案 #8/J.3）──
-    // block：本次运行不进行（active 模式下同一天同一会话只回一句固定文案）；degrade：只回应 @ ——
-    // 群聊里非 @ 触发直接跳过、消息保留未读（等被 @ 或明天）。两者都只影响**新**运行，
-    // 不打断进行中的会话；私聊、手动唤醒与主动唤醒不受 degrade 限制。
-    // ⚠️ 这一段必须在 `if (!proactive)` **之外**：原来整段被塞在里面，于是"停止"策略下
-    // 冷场开话题、模型自安排唤醒这些 proactive 唤醒照常整轮跑模型、照常花钱 ——
-    // 管理员设 block 的意思就是"今天别再花钱"（2026-10-03 全量审查）。
-    const budget = budgetStatus(getConfig(), this.sessions?.todayUsage?.(todayKey()) || {});
-    // ⚠️ **自主节奏唤醒（paced）不是人工**：#ensurePacedWake 用 manual:true 派发它，是为了绕开
-    // 唤醒侧的闸门（wakeBlockedNow / proactive 判定），但它**照样要花钱**。预算闸门若也按
-    // `!manual` 判，开了 pacing 的实例在 onExceed=block 之后照样每轮整跑模型，管理员设的
-    // 「今天别再花钱」形同虚设（2026-10-04 全面复审 P2 实测：block 与 degrade 下均有 12 次
-    // 模型调用）。真正人工触发的（控制台点一下）才豁免。
-    const budgetExempt = manual && !paced;
-    if (budget.enabled && budget.exceeded) {
-      if (budget.notify) this.#maybeNotifyBudgetExceeded(budget);
-      if (budget.onExceed === 'block' && !budgetExempt) {
-        const activeMode = String(getConfig().runtime?.mode || 'active') !== 'observe';
-        // 只在"有新消息"这一路回话：主动/自主节奏唤醒没有人在等，插一句只会变成刷屏。
-        if (activeMode && !proactive && !paced) await this.#maybeSayBudgetExhausted(chatKey);
-        if (waitingSessionId) abortWaiting(this, waitingSessionId, '本轮额度已用完');
+      const { budget, blocked, directOnly } = wakeBudget(this, chatKey, { manual, paced, proactive });
+      if (budget.exceeded && budget.notify) {
+        guardWakeStep(chatKey, '通知预算', () => this.#maybeNotifyBudgetExceeded(budget));
+      }
+      if (blocked) {
+        if (!proactive && !paced && canRun(chatKey)) await this.#maybeSayBudgetExhausted(chatKey);
+        abortWaiting(this, waitingSessionId, '本轮额度已用完');
         return;
       }
-    }
-    if (!proactive) {
-      purgeBlockedPending(this.store, chatKey);   // 屏蔽名单动态：先收口屏蔽前入队、未领取的消息
-      // peekUnread 只看不取；limit 与 claimUnread 的 batchLimit 同窗口（见 #unreadScanLimit）。
-      pendingEntries = this.store.peekUnread(chatKey, unreadScanLimit()) || [];
-      // 取用预判时那颗骰子（超过 2 分钟就当过期，避免串到后面的批次）
-      const roll = pendingRoll && Date.now() - pendingRoll.at < 120000 ? pendingRoll.roll : undefined;
-      // degrade 只拦"新消息触发"的这一路（主动唤醒不在这个分支里，上面的 block 已经先判过了）
-      if (budget.enabled && budget.exceeded && budget.onExceed === 'degrade' && !budgetExempt
-        && String(chatKey).startsWith('group:')) {
-        // 闸门要扫**整段未读**：degrade 下不 ack 任何消息，积压破扫描窗后最旧的一批里
-        // 可能永远没有 @，新 @ 排在队尾 —— 只看 peekUnread 的窗口会让该群当天彻底失联。
-        const mentionMatcher = { test: (entry) => mentionsOrPokesBot(entry, this.onebot.selfId) };
-        const inWindow = pendingEntries.some((entry) => mentionsOrPokesBot(entry, this.onebot.selfId));
-        const hit = typeof this.store.findPending === 'function'
-          ? this.store.findPending(chatKey, mentionMatcher)
-          : (inWindow ? { id: 0 } : null);
-        if (!hit && !inWindow) {
-          if (waitingSessionId) discardWaiting(this, waitingSessionId);
-          return;   // 保留未读：被 @ 时（或跨日重置后）自然会再进这里
-        }
-        // @ 不在这一批里：从 @ 那条开始领。否则闸门判"有 @"、实际领到的却是更早的
-        // 一批普通消息 —— degrade 的"只回 @"变成连续空跑模型，还把普通消息当回复对象。
-        if (hit && !inWindow) claimFromId = hit.id;
-      }
-
-      const predicted = predictTier(this, chatKey, roll === undefined ? {} : { roll });
-      // degrade 下队尾命中的 @ 必回：档位是基于"最旧一批"预测的，不该把一个明确的 @ 判成不响应。
-      if (claimFromId > 0) predicted.shouldRespond = true;
-      const manualContextCount = cappedByTokenSaver(Math.min(500, Math.max(
-        1,
-        Number(conversation.mode === 'lifecycle'
-          ? conversation.lifecycleContextCount
-          : conversation.mode === 'threaded'
-            ? conversation.continuationContextCount
-            : storeConfigForChat(chatKey).allCount) || 100
-      )), tokenSaverCapsOf(getConfig())?.allCount);
-      if (pendingEntries.length === 0) {
-        if (!manual) {
-          if (waitingSessionId) abortWaiting(this, waitingSessionId);
-          return; // 自动唤醒没有未读时不空跑
-        }
-        // 控制台主动唤醒即使没有未读，也应基于最近存档运行一次。
-        proactive = true;
-        tierResult = {
-          ...predicted,
-          tier: 4,
-          count: manualContextCount,
-          shouldRespond: true,
-          reason: paced ? '自主节奏唤醒' : '控制台主动唤醒'
-        };
-      }
-
-      // 复用 scheduleWake 那一份判定逻辑，避免两处各写一套、日后漂移
-      const tierResult0 = predicted;
-      tierResult ||= manual
-        ? {
-            ...tierResult0,
-            tier: 4,
-            count: manualContextCount,
-            shouldRespond: true,
-            reason: paced ? '自主节奏唤醒' : '控制台主动唤醒'
-          }
-        : tierResult0;
-
-      if (!manual && tierResult0.shouldRespond === false) {
-        // 不响应：沉入历史（已读），不产生会话、不消耗 token。
-        // 防抖窗口内后续到达的消息同样是"未读"状态，会在下一次唤醒时
-        // 被一起判定 —— 若期间有人艾特机器人，它们会作为已读上下文带上。
-        const marked = this.store.markRead(chatKey, pendingEntries.map((m) => m.id));
-        if (marked) this.getHeartFlow?.()?.observeSkippedBatch?.(chatKey, { entries: pendingEntries, selfId: this.onebot.selfId });
-        // 关键：让等待会话**干净消失**，而不是标成"中止"留在列表里
-        if (waitingSessionId) discardWaiting(this, waitingSessionId);
-        const decision = buildDecisionSnapshot({ chatKey, tierResult: tierResult0, pendingEntries, cfg: cfgNow, budget, selfId: this.onebot.selfId, conversationMode: conversation?.mode, outcome: 'skipped', roll });
-        this.lastDecisions.set(chatKey, decision);
-        this.emit('chat-update', chatKey);
-        if (marked) {
-          log.info(`[orchestrator] ${chatKey} ${marked} 条未命中触发条件（概率 ${decision.percent}%，${decision.reason}），已标记已读、不响应`);
-        }
-        if (this.store.unreadCount(chatKey) > 0) this.scheduleWake(chatKey);
-        return;
-      }
-    }
-
-    runTimeoutMs = Math.min(240000, Math.max(1000, Number(cfgNow.api.runTimeoutMs) || 180000));
-    lease = proactive ? null : this.store.claimUnread(chatKey, {
-      limit: cfgNow.store.batchLimit, maxChars: cfgNow.store.batchMaxChars, leaseMs: runTimeoutMs + 60000,
-      fromId: claimFromId
-    });
-    triggerEntries = lease?.messages || [];
-    if (!proactive && triggerEntries.length === 0) {
-      if (waitingSessionId) abortWaiting(this, waitingSessionId);
-      return; // 没有未读就不空跑
-    }
-    if (proactive && !tierResult) {
-      // 主动开口（冷场开话题 / 自我安排的唤醒）没有触发消息，**不能**走随机档：
-      // 概率 0 时 resolveContextTier 会给 count=0，提示词就变成"暂无历史记录，这是你第一次
-      // 参与这个会话"（2026-09-22 审查发现）。主动开口一律带全量上下文。
-      tierResult = {
-        tier: 4,
-        count: cappedByTokenSaver(Math.min(500, Math.max(
-          1,
-          Number(conversation.mode === 'lifecycle'
-            ? conversation.lifecycleContextCount
-            : conversation.mode === 'threaded'
-              ? conversation.continuationContextCount
-              : storeConfigForChat(chatKey).allCount) || 100
-        )), tokenSaverCapsOf(getConfig())?.allCount),
-        shouldRespond: true,
-        reason: '主动机会'
-      };
-    }
-
-    // ── 档位：响应时带多少条已读历史 ──
-    // 在唤醒时算一次并固定下来（尤其是随机档的骰子结果），
-    // 否则后续每次渲染提示词都会重新掷，会话记录与提示词会对不上。
-    if (!tierResult) {
-      const baseChatStore = storeConfigForChat(chatKey);
-      const hfEval = triggerEntries.length > 0
-        ? this.getHeartFlow?.()?.evaluateProbability?.(chatKey, { baseProbability: baseChatStore.randomPercent, entries: triggerEntries, selfId: cfgNow.onebot?.selfId || this.onebot.selfId || '' })
-        : null;
-      const effectiveChatStore = hfEval?.enabled
-        ? { ...baseChatStore, randomPercent: hfEval.probability }
-        : baseChatStore;
-      tierResult = resolveContextTier({
-        triggerEntries,
-        selfNickname: resolvePersona(cfgNow, chatKey).selfNickname || this.onebot.selfNickname || '',
-        botName: resolvePersona(cfgNow, chatKey).botName || '',
-        selfId: cfgNow.onebot?.selfId || this.onebot.selfId || '',
-        cfg: effectiveChatStore,
-        conversationMode: conversation.mode
-      });
-    }
-    // MaiSaka 心流：每个被认领的批次都要喂进去（以前这段写在上面 !tierResult 分支里，那里走不到）。
-    if (!proactive && triggerEntries.length > 0) {
-      this.getHeartFlow?.()?.observeIncoming?.(chatKey, {
-        entries: triggerEntries,
-        directCall: tierResult.tier === 1,
-        keywordHit: tierResult.tier === 2
-      });
-    }
+      input = prepareWakeInput(this, chatKey, { manual, paced, proactive, waitingSessionId, pendingRoll, budget, directOnly });
     } catch (error) {
-      // 前置区答案：会话落终态（否则永远等待中），原样上抛让调用方照旧记日志/告警。
-      if (waitingSessionId) abortWaiting(this, waitingSessionId, String(error?.message ?? error));
+      guardWakeStep(chatKey, '收回等待', () => abortWaiting(this, waitingSessionId, String(error?.message ?? error)));
       throw error;
     }
-
-    traceDecision();
-    this.runningChats.add(chatKey);
-    // 租约在这里登记为「在跑」：再往后的任何出口（准备段抛错、主 try 的 finally）都会注销它。
-    // 登记点放在 claimUnread 之后是安全的 —— 租约 `expires_at` 至少还有 runTimeoutMs+60s，
-    // 而 recoverExpired 只回收 `expires_at <= now` 的行，这段间隔不可能被扫到。
-    if (lease?.id) this.liveLeases.add(lease.id);
-    // 2026-10-06 复审 P2：add 与主 try 之间原本是一大段无保护的同步准备 —— sqlite 读线程
-    // （#applyWaitingConversation → getConversationThread 里还有 BEGIN IMMEDIATE）、会话落盘、
-    // emit 监听器都可能抛（磁盘满/库损坏/监听器异常）。一旦抛出，主 try 的 finally 不会执行，
-    // runningChats 就永远不清：该会话此后被 onIncoming、恢复循环、手动唤醒、主动候选全部绕开，
-    // 静默卡死到重启。准备段单独兜底：清掉已挂上的控制器/定时器/租约，会话落终态后原样上抛。
-    const [kind, chatId] = String(chatKey).split(':');
-    let controller = null;
-    let runTimer = null;
-    let releaseTimeGuard = null;
-    let seq = 0;
-    let session = null;
-    let createdSession = false;
-    try {
-      seq = (this.runSeq.get(chatKey) || 0) + 1;
-      this.runSeq.set(chatKey, seq);
-
-      // 触发摘要
-      const first = triggerEntries[0];
-      const triggerSummary = manual
-        ? (paced ? '到点唤醒' : '控制台主动唤醒')
-        : proactive
-        ? '主动机会（冷场开话题）'
-        : (first ? `${first.senderName || first.senderId}：${String(first.text || '').slice(0, 40)}` : '');
-
-      // 把“等待中”会话原地转成运行中；没有等待会话（主动/手动唤醒）才新建
-      session = promoteWaiting(this.sessions, waitingSessionId, chatKey, triggerEntries, triggerSummary);
-      if (!session) {
-        session = this.sessions.create({ chatKey, trigger: triggerEntries, triggerSummary });
-        createdSession = true;
-      }
-      // 手动唤醒可绕过自动分享额度（用户自己点的）；工具侧据此判断。
-      session.manual = manual === true;
-      applyWaitingConversation(this, session, tierResult, chatKey);
-      applySessionTrigger(session, tierResult, { manual, proactive, chatKey });
-      this.sessions.update(session.id);
-      if (createdSession) {
-        this.emit('session-start', {
-          sessionId: session.id,
-          chatKey,
-          triggerSummary,
-          triggerKind: session.triggerKind,
-          triggerReason: session.triggerReason
-        });
-      } else {
-        this.emit('session-update', session.id);
-      }
-      this.activeRuns.set(chatKey, session.id);
-      session.leaseId = lease?.id || session.id;
-      controller = new AbortController();
-      this.controllers.set(chatKey, controller);
-      runTimer = setTimeout(() => controller.abort(new Error('Run deadline exceeded')), runTimeoutMs);
-      releaseTimeGuard = watchTimeWindow((error) => controller.abort(error), chatKey);
-      this.emit('chat-update', chatKey);
-    } catch (setupError) {
-      if (runTimer !== null) clearTimeout(runTimer);
-      releaseTimeGuard?.();
-      if (controller) this.controllers.delete(chatKey);
-      this.activeRuns.delete(chatKey);
-      this.runningChats.delete(chatKey);
-      if (lease?.id) this.liveLeases.delete(lease.id);
-      try {
-        if (session && session.status === 'running') this.sessions.finish(session.id, 'error');
-        if (lease) {
-          const setupTimeClosed = setupError?.code === 'TIME_CONTROL_INACTIVE' || !isTimeActive(chatKey);
-          if (setupTimeClosed && !this.store.hasEffects(lease.id)) this.store.ackLease(lease.id);
-          else this.store.failLease(lease.id, setupError, { retryable: !setupTimeClosed && isRetryableError(setupError) });
-        }
-      } catch (cleanupError) {
-        log.warn(`[orchestrator] ${chatKey} 唤醒准备段中断后的清理失败：${cleanupError?.message ?? cleanupError}`);
-      }
-      throw setupError;
+    if (!input) return;
+    const { lease, conversation, tierResult, runTimeoutMs } = input;
+    proactive = input.proactive;
+    if (!proactive && !lease) {
+      abortWaiting(this, waitingSessionId);
+      return;
     }
 
+    // 取得租约后，所有读写、观察器和回调都在同一个 finally 的保护范围内。
+    let controller, runTimer, releaseTimeGuard, session, seq, status;
+    this.runningChats.add(chatKey);
+    if (lease) this.liveLeases.add(lease.id);
     try {
-      const runResult = await runAgent(this, session, { kind, chatId, chatKey, triggerEntries, proactive, wakeNote, paced, seq,
-        manual, contextLimit: tierResult.count, tierInfo: tierResult, conversation, signal: controller.signal });
-      controller.signal.throwIfAborted();
-      if (conversation.mode === 'lifecycle') {
-        // 回复已经发出去了：收尾写库失败（SQLITE_BUSY/磁盘满）不能把整批打成 held ——
-        // 那会让该会话的后续唤醒全被 held 闸门挡住，而实际上用户已经收到回复。
-        // 与 threaded 分支同一口径：只记录，不影响本轮的 ack。
-        try {
-          const handoff = commitSessionHandoff(this, session, { chatKey, triggerEntries });
-          commitConversationThread(this, session, {
-            chatKey, triggerEntries, handoff, conversation, runResult,
-            leaseId: lease?.id || '', runId: session.leaseId
+      let triggerEntries;
+      try {
+        triggerEntries = lease?.messages || [];
+        input.triggerEntries = triggerEntries;
+        if (!tierResult || (lease && !triggerEntries.length)) throw new Error('唤醒缺少档位或租约消息');
+        // MaiSaka 心流只观察实际领取到的消息，主动唤醒没有输入批次。
+        if (lease) {
+          this.getHeartFlow?.()?.observeIncoming?.(chatKey, {
+            entries: triggerEntries, directCall: tierResult.tier === 1, keywordHit: tierResult.tier === 2
           });
-        } catch (error) {
-          session.threadError = String(error?.message ?? error);
-          log.warn(`[lifecycle] ${chatKey} 收尾写库失败:`, session.threadError);
-          // 失败的事务会把 ack 一起回滚；不补 ack 的话租约到期后 recoverExpired 看到
-          // outbox 的 sent 行会把整批打成 held，整个会话从此不再回话。回复已经发出去了，
-          // 这里 best-effort 收口（失败只记日志）。
-          try {
-            if (lease?.id) this.store.ackLease(lease.id);
-            else this.store.completeRun(session.leaseId);
-          } catch (ackError) {
-            log.warn(`[lifecycle] ${chatKey} 收尾失败后补 ack 也失败:`, ackError?.message ?? ackError);
-          }
         }
-      } else {
-        if (lease) this.store.ackLease(lease.id);
-        else this.store.completeRun(session.leaseId);
-        const handoff = commitSessionHandoff(this, session, { chatKey, triggerEntries });
-        commitConversationThread(this, session, {
-          chatKey, triggerEntries, handoff, conversation, runResult
+        traceDecision();
+        seq = (this.runSeq.get(chatKey) || 0) + 1;
+        this.runSeq.set(chatKey, seq);
+        const first = triggerEntries[0];
+        const triggerSummary = manual
+          ? (paced ? '到点唤醒' : '控制台主动唤醒')
+          : proactive ? '主动机会（冷场开话题）'
+          : (first ? `${first.senderName || first.senderId}：${String(first.text || '').slice(0, 40)}` : '');
+
+        const existing = promoteWaiting(this.sessions, waitingSessionId, chatKey, triggerEntries, triggerSummary);
+        session = existing || this.sessions.create({ chatKey, trigger: triggerEntries, triggerSummary });
+        session.manual = manual === true;
+        session.leaseId = lease?.id || session.id;
+        applyWaitingConversation(this, session, tierResult, chatKey);
+        applySessionTrigger(session, tierResult, { manual, proactive, chatKey });
+        this.sessions.update(session.id);
+        this.activeRuns.set(chatKey, session.id);
+        controller = new AbortController();
+        this.controllers.set(chatKey, controller);
+        runTimer = setTimeout(() => controller.abort(new Error('Run deadline exceeded')), runTimeoutMs);
+        releaseTimeGuard = watchTimeWindow((error) => controller.abort(error), chatKey);
+        if (existing) this.emit('session-update', session.id);
+        else this.emit('session-start', {
+          sessionId: session.id, chatKey, triggerSummary,
+          triggerKind: session.triggerKind, triggerReason: session.triggerReason
         });
+        this.emit('chat-update', chatKey);
+      } catch (error) {
+        // 持久化先于通知。即使会话文件或监听器报错也不能遗留租约。
+        failWake(this, chatKey, { lease, session, error });
+        guardWakeStep(chatKey, '收回准备中的会话', () => {
+          if (!session) return abortWaiting(this, waitingSessionId, String(error?.message ?? error));
+          session.error = String(error?.message ?? error);
+          this.sessions.finish(session.id, 'error');
+          this.emit('session-end', { sessionId: session.id, chatKey, status: 'error', error: session.error });
+        });
+        throw error;
       }
-      if (session.sent?.length > 0) this.getHeartFlow?.()?.observeBotReply?.(chatKey);   // lifecycle / threaded 两条路都记
-      this.getHeartFlow?.()?.observeRunCompleted?.(chatKey, { usage: session.usage, replied: session.sent?.length > 0, proactive });
-      this.lastDecisions.set(chatKey, buildDecisionSnapshot({ chatKey, tierResult: tierResult || {}, pendingEntries, cfg: cfgNow, budget: budgetStatus(getConfig(), this.sessions?.todayUsage?.(todayKey()) || {}), selfId: this.onebot.selfId, conversationMode: conversation?.mode, outcome: session.sent?.length ? 'replied' : session.visibleReply === true ? 'interaction' : 'noreply' }));
-      // 已读回执（platform.readReceipts，默认关）：这批处理完就在 QQ 里标已读，
-      // 各端未读数不再堆积；默认关是因为它会改变"你自己打开机器人 QQ 时的未读观感"。
-      if (getConfig().platform?.readReceipts === true) markBatchRead(this, chatKey, triggerEntries);
-      const status = session.sent.length > 0 ? 'done' : 'noreply';
-      this.sessions.finish(session.id, status);
-      // 写入走异步缓冲；总结、Embedding 或记忆服务失败绝不能拖慢/打断当前聊天回合。
-      this.livingMemory?.captureTurn?.({
-        chatKey,
-        sessionId: session.id,
-        triggerEntries,
-        sent: session.sent
-      });
-      this.emit('session-end', { sessionId: session.id, chatKey, status,
-        sent: session.sent.length, finishReason: session.finishReason, usage: session.usage });
-      // 主动好友候选已整体退役（Issue #10，见 docs/KNOWN-ISSUES.md）：
-      // 不再把成功回合喂给身份试点的提案管线，否则每个回合都会白烧一次模型评估、
-      // 建出永远不会被派发的提案、还给管理员发一条"回复同意好友"的死信。
-      if (!manual && !proactive && triggerEntries.length > 0 && friendProposalEnabled()) {
-        const identityPilot = this.getIdentityPilot();
-        identityPilot?.handleSuccessfulTurn?.({
-          chatKey,
-          triggerEntries,
-          parentSessionId: session.id,
-          triggerReason: tierResult?.reason || '',
-          repliedThisRun: session.sent.length > 0
-        }).catch((error) => {
-          log.warn(`[identity-pilot] ${chatKey} 消息触发评估失败：${error?.message ?? error}`);
+
+      let completed = false;
+      try {
+        controller.signal.throwIfAborted();
+        const result = await runAgent(this, session, {
+          kind, chatId, chatKey, triggerEntries, proactive, wakeNote, paced, seq, manual,
+          contextLimit: tierResult.count, tierInfo: tierResult, conversation, signal: controller.signal
         });
-      }
-    } catch (error) {
-      session.error = String(error?.message ?? error);
-      const timeClosed = error?.code === 'TIME_CONTROL_INACTIVE' || !isTimeActive(chatKey);
-      if (!/Delivery uncertain; batch held/.test(session.error)) {
-        this.getIncidentPilot()?.capture(error, {
-          source: 'orchestrator',
-          category: 'session',
-          severity: timeClosed ? 'info' : 'error',
-          chatKey,
-          sessionId: session.id,
-          details: { rounds: session.rounds, sentCount: session.sent.length }
-        });
-        await this.#maybeSayFailureNotice(chatKey, {
-          triggerEntries,
-          sentCount: session.sent.length,
-          proactive,
-          manual,
-          timeClosed
+        controller.signal.throwIfAborted();
+        completed = true;
+        commitWake(this, chatKey, session, input, result);
+      } catch (error) {
+        const failure = failWake(this, chatKey, { lease, session, error, signal: controller.signal, completed });
+        status = finishFailedWake(this, chatKey, session, error, failure);
+        if (failure.mayNotify && controller.signal.reason?.message !== 'Run cancelled') await this.#maybeSayFailureNotice(chatKey, {
+          triggerEntries, sentCount: session.sent.length, proactive, manual, timeClosed: failure.timeClosed
         }).catch(() => {});
       }
-      // 租约/outbox 收尾单独包一层：sqlite 忙、磁盘满这类错误不能让下面的 sessions.finish
-      // 被跳过 —— 否则会话会永久停在 running（控制台一直"运行中"，用量也不计账，2026-10-13 全项目审查 P2）。
-      try {
-        if (lease) {
-
-          // 时间窗口关闭打断在途批次：无效果（模型没说话、无发送）时直接归档（ack）——
-          // 这是文档化的刻意设计（README："非活跃期消息仅归档，不积压自动补回复"，
-          // test/time-control-integration.test.mjs "prevents retry" 钉住了该语义），
-          // 管理员可见性由上面的 info 级 incident 记录兜底。有发送效果时走 failLease
-          // 进 held/failed 人工核对，不自动重试。
-          if (timeClosed && !this.store.hasEffects(lease.id)) this.store.ackLease(lease.id);
-          else this.store.failLease(lease.id, session.error, {
-            // 「本轮跑超时」不能当可重试：同一批上下文再跑 1-2 次只会把模型费用翻倍，
-            // 且非发送类工具的副作用（写记忆/提醒/生图）可能被重复执行。
-            retryable: !timeClosed
-              && !isAcpAccessStop(error)
-              && controller.signal.reason?.message !== 'Run deadline exceeded'
-              && (isRetryableError(error) || controller.signal.aborted)
-          });
-        } else {
-          // 主动唤醒（无租约）失败也要收 outbox 的尾巴：成功路径会清掉 sent/failed 残行，
-          // 失败路径漏了这步 → 残行永远留在 outbox（只能手动 resolveHeld，2026-10-10 审查 A4）。
-          // unknown 行不动（本来就要人工核对）。
-          this.store.completeRun(session.leaseId);
-        }
-      } catch (cleanupError) {
-        log.warn('[orchestrator] 收尾失败（会话仍会正常收口）:', cleanupError?.message ?? cleanupError);
-      }
-      const status = timeClosed ? 'aborted' : 'error';
-      this.sessions.finish(session.id, status);
-      this.emit('session-end', { sessionId: session.id, chatKey, status, error: session.error });
+      // 只有处理和持久化都成功才进入成功分支。后置工作不能再次提交或回滚消息。
+      if (!status) status = finishSuccessfulWake(this, chatKey, session, input, manual);
     } finally {
-      releaseTimeGuard();
       clearTimeout(runTimer);
       this.controllers.delete(chatKey);
       this.activeRuns.delete(chatKey);
       this.runningChats.delete(chatKey);
-      if (lease?.id) this.liveLeases.delete(lease.id);
-      this.emit('chat-update', chatKey);
+      if (lease) this.liveLeases.delete(lease.id);
+      if (releaseTimeGuard) guardWakeStep(chatKey, '释放作息监听', releaseTimeGuard);
+      guardWakeStep(chatKey, '更新会话列表', () => this.emit('chat-update', chatKey));
     }
 
-    // drain：运行期间来的新消息 → 再次新开会话处理（这是"确保看到所有发言"的关键）
-    if (!this.aborted && !this.paused) {
-      const pacedNow = pacingApplies(chatKey);
-      const unread = this.store.unreadCount(chatKey);
-      if (!pacedNow && unread > 0) {
-        // drainDelayMs 的 0 是合法值（"连续批次之间不额外等"）：0 应当落到 200ms 的硬下限，
-        // 而不是被 `|| 1200` 当成没配（2026-10-08 审查，与 sender 的 byLengthMs 同一类）
-        const drainRaw = Number(getConfig().drainDelayMs);
-        const drainDelay = Math.max(200, Number.isFinite(drainRaw) ? drainRaw : 1200);
-        this.scheduleWake(chatKey, drainDelay);
-      }
-      // 自主节奏：本次处理完，确保还留着下一次"自己醒来"的安排
-      if (pacedNow) ensurePacedWake(this, chatKey);
-      // 说了话但没人接：给一次"要不要补一句"的机会（真人也常补一句"？""人呢"）
-      if (!pacedNow && unread === 0) maybeScheduleFollowUp(this, chatKey, session);
-    }
-
-    // 记忆自动整理（后台静默，绝不阻塞/影响聊天主流程）
+    guardWakeStep(chatKey, '安排后续消息', () => this.#drainAfterWake(chatKey, session));
     maybeConsolidateMemory(this, chatKey);
-    return { sessionId: session.id, status: session.sent.length > 0 ? 'done' : 'noreply', sent: session.sent };
+    return { sessionId: session.id, status, sent: session.sent };
+  }
+
+  #drainAfterWake(chatKey, session) {
+    if (this.aborted || this.paused) return;
+    if (pacingApplies(chatKey)) {
+      ensurePacedWake(this, chatKey);
+      return;
+    }
+    const unread = this.store.unreadCount(chatKey);
+    if (unread > 0) {
+      // 0 是合法配置，仍应用 200ms 的最短间隔。
+      const raw = Number(getConfig().drainDelayMs);
+      this.scheduleWake(chatKey, Math.max(200, Number.isFinite(raw) ? raw : 1200));
+    } else if (unread === 0) {
+      maybeScheduleFollowUp(this, chatKey, session);
+    }
   }
 
   /**

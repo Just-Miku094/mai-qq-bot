@@ -1,12 +1,12 @@
 import { resolveContextTier } from '../llm/prompt.js';
 import { entryTargetsOtherHuman, isLoneStickerOrNoise } from '../maibot/vitality-governor.js';
 import { resolvePersona } from '../personas.js';
-import { budgetStatus } from './budget.js';
 import { conversationConfigForChat, getConfig, storeConfigForChat } from './config.js';
-import { mentionsOrPokesBot } from './directed-at-bot.js';
 import { cappedByTokenSaver, tokenSaverCapsOf } from './token-saver.js';
 import { log, triggerKindForTier } from './turn-policy.js';
-import { todayKey } from './util.js';
+import { unreadScanLimit } from './wake-budget.js';
+
+export { budgetHardBlock, budgetWouldDrop } from './wake-budget.js';
 
 function chatRuntimeDecision(agent, chatKey) {
   const held = typeof agent.store.heldCount === 'function'
@@ -22,34 +22,6 @@ function chatRuntimeDecision(agent, chatKey) {
   };
 }
 
-/**
- * 这次唤醒会不会被 #wake 里的预算闸门**直接丢掉**（而不是"稍后再来"）。
- * 给"派发前预检"用：提醒这类派发完就 markFired 的路径，必须先在这里挡住 ——
- * #wake 闸门只管"这轮不跑"，管不了"派发侧已经把提醒记成已触发"（那等于把
- * 到点的提醒内容吞掉，2026-10-04 复审 P2）。
- * block：一律会丢。degrade：群里当前未读里没有 @ 的会丢（闸门判的就是这个）。
- */
-function budgetHardBlock(agent) {
-  const b = budgetStatus(getConfig(), agent.sessions?.todayUsage?.(todayKey()) || {});
-  return Boolean(b.enabled && b.exceeded && b.onExceed === 'block');
-}
-
-function budgetWouldDrop(agent, chatKey) {
-  const b = budgetStatus(getConfig(), agent.sessions?.todayUsage?.(todayKey()) || {});
-  if (!b.enabled || !b.exceeded) return false;
-  if (b.onExceed === 'block') return true;
-  if (!String(chatKey).startsWith('group:')) return false;   // 私聊不受 degrade 影响
-  // ⚠️ 窗口必须与 #wake 的 degrade 闸门一致（#unreadScanLimit = min(100, batchLimit)，即
-  // claimUnread 真正领取的批次大小）：
-  // 闸门看的是「这次要处理的那批未读里有没有 @」。窗口偏小时，落在窗口之后的 @ 会被这里
-  // 判成"会丢"，提醒被无谓顺延 24 小时（#wake 其实照常派发）—— 2026-10-05 复审实测。
-  if (typeof agent.store.somePending === 'function') {
-    return !agent.store.somePending(chatKey, { test: (m) => mentionsOrPokesBot(m, agent.onebot.selfId) });
-  }
-  const pending = agent.store.peekUnread(chatKey, unreadScanLimit()) || [];
-  return !pending.some((m) => mentionsOrPokesBot(m, agent.onebot.selfId));
-}
-
 /** 自主节奏是否作用于该会话（按 pacing.scope 判定）。 */
 function pacingApplies(chatKey) {
   const p = getConfig().pacing || {};
@@ -59,15 +31,6 @@ function pacingApplies(chatKey) {
   const scope = String(p.scope || 'group');
   if (scope === 'all') return true;
   return chatKey.startsWith('group:');
-}
-
-// 未读扫描窗口：全部判定口（degrade 闸门 / #budgetWouldDrop / 即时@例外 / #predictTier）共用。
-// 必须**等于**实际领取的批次大小：claimUnread 内部把它夹在 100 以内（store.js 的
-// Math.min(100, …)），所以窗口开得更大反而有害 —— 超预算的群里，第 101 条之后的 @ 会让
-// degrade 闸门判"有 @，可以回"，而真正领到的 100 条里没有 @，于是没被 @ 也回了一句
-// （2026-10-08 审查）。两处取同一个值，别再各算一份。
-function unreadScanLimit() {
-  return Math.min(100, Math.max(1, Number(getConfig().store?.batchLimit) || 100));
 }
 
 /** 确保该会话有一次自主节奏唤醒安排；已有且在合理范围内则不动。 */
@@ -99,12 +62,12 @@ function ensurePacedWake(agent, chatKey) {
  *
  * @returns {{shouldRespond:boolean, tier:number, count:number, reason:string}}
  */
-function predictTier(agent, chatKey, { roll } = {}) {
+function predictTier(agent, chatKey, { roll, entries } = {}) {
   const cfg = getConfig();
   // 按群人设：判定"是否在回复机器人"要用这个群生效的名字（可能与全局不同）
   const persona = resolvePersona(cfg, chatKey);
   const conversation = conversationConfigForChat(chatKey);
-  const entries = agent.store.peekUnread(chatKey, unreadScanLimit()) || [];
+  entries ??= agent.store.peekUnread(chatKey, unreadScanLimit()) || [];
   if (chatKey.startsWith('private:')) {
     const caps = tokenSaverCapsOf(cfg);
     return {
@@ -305,6 +268,6 @@ function applyWaitingConversation(agent, session, predicted, chatKey) {
 }
 
 export {
-  applySessionTrigger, applyThreadSnapshot, applyWaitingConversation, budgetHardBlock, budgetWouldDrop,
+  applySessionTrigger, applyThreadSnapshot, applyWaitingConversation,
   chatRuntimeDecision, ensurePacedWake, markBatchRead, pacingApplies, predictTier, unreadScanLimit
 };

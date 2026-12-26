@@ -45,6 +45,8 @@ stays on HTTP/1.1 so a request that already reached the peer is never replayed.
 | Protocol adapter | `src/onebot/onebot.js` | OneBot WebSocket reconnect, HTTP calls and QQ message normalization |
 | Durable state | `src/core/store.js` | Message deduplication, leases, outbox, lifecycle transcripts and checkpoints |
 | Agent control | `src/core/orchestrator.js` | Trigger policy, concurrency, model/tool loop and recovery |
+| Wake eligibility | `src/core/wake-budget.js`, `src/core/wake-input.js` | Budget policy, eligible input, context tier and claim |
+| Lease settlement | `src/core/unread-batch.js`, `src/core/wake-settlement.js` | Batch sizing, acknowledgement, failure and post-commit work |
 | Incoming batches | `src/core/wake-scheduler.js`, `src/core/waiting-session.js` | Debounce, ownership transfer, preview and session promotion |
 | Memory jobs | `src/core/consolidation-jobs.js`, `src/core/memory-consolidation.js` | Admission, cancellation, impression updates and cooldowns |
 | Prompt and tools | `src/llm/prompt.js`, `src/tools/` | Persona context and tools restricted to the current chat |
@@ -149,6 +151,30 @@ response becomes `sent`; a timeout or ambiguous failure becomes `unknown`.
 Messages with possible effects are held for operator review instead of being
 automatically replayed. This limits duplicate replies but cannot provide the
 exactly-once guarantee that the external QQ API does not offer.
+
+### Wake eligibility and settlement
+
+The scheduler and the dispatcher share the daily budget policy. Only an
+explicit manual request gets the budget exemption. In direct-only mode the
+agent skips blocked senders and checks both the message count and character
+limit. If the direct interaction falls outside that batch, the claim starts at
+its ID. Earlier ordinary messages remain pending. SQLite verifies the selected
+IDs in order inside the claim transaction. A mismatch creates no run and
+increments no attempt counters.
+
+Once a lease is acquired, preparation errors follow the same retry rules as
+execution errors. Time-window closure archives messages without effects.
+The outbox determines whether an uncertain send needs review. A failed or
+ambiguous settlement suppresses the fallback message. A completed model run
+with a failed acknowledgement is ineligible for automatic model retry when
+the failure can be recorded. When the database itself is unavailable, the
+existing startup or expiry recovery still owns the durable lease.
+
+Lifecycle mode commits the checkpoint and acknowledgement atomically.
+After rollback it can retry the acknowledgement alone. Once input has been
+acknowledged, an observer failure cannot turn a successful run into a failed
+delivery. The returned status describes the session outcome. Reminders use
+the actual sent entries and the outbox to decide delivery.
 
 ## Conversation Boundaries
 

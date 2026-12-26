@@ -42,7 +42,8 @@ test('未读扫描窗口与 claimUnread 的领取上限必须同一个数（否�
   // 为什么不用行为用例钉：那条路要"闸门穿过 + 档位决定要回"才会露出差别，而"决定不回"的分支
   // 会把已领的批次还原成未读 —— 试过三种断言（模型调用次数 / 消息是否被读 / 未读条数）在变异
   // （把窗口改回 max）下都依然是绿的，属于"绿得没有信息量"的用例，所以这里退成不变量断言。
-  const orch = read('src/core/orchestrator.js') + read('src/core/turn-decision.js');
+  const orch = read('src/core/orchestrator.js') + read('src/core/turn-decision.js')
+    + read('src/core/wake-budget.js') + read('src/core/wake-input.js');
   const store = read('src/core/store.js');
   const win = /function unreadScanLimit\(\)\s*\{[\s\S]{0,200}?Math\.min\(100,\s*Math\.max\(1,/.exec(orch);
   assert.ok(win, '#unreadScanLimit 要把窗口夹在 100 以内');
@@ -52,7 +53,8 @@ test('未读扫描窗口与 claimUnread 的领取上限必须同一个数（否�
   // 不能"判有 @ 却领到更早的一批普通消息"。
   assert.match(orch, /findPending\(chatKey, mentionMatcher\)/,
     'degrade 闸门要用 findPending 拿到队尾 @ 的位置');
-  assert.match(orch, /claimFromId = hit\.id/, '记下 @ 的 id，作为领取起点');
+  assert.match(orch, /fromId: hit\.id/, '记下 @ 的 id，作为领取起点');
+  assert.match(orch, /claimFromId = match\.fromId/, '调用方使用同一起点');
   assert.match(orch, /fromId: claimFromId/, 'claimUnread 必须从 @ 那条开始领');
   assert.ok(/peekUnread\(chatKey,\s*Math\.min\(100,\s*Math\.max\(1,\s*limit\)\),\s*fromId\)/.test(store),
     'claimUnread 的领取上限仍是 100，并支持从指定 id 开始');

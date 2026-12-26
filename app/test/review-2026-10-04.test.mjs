@@ -574,9 +574,11 @@ test('⑱ A2/A1：预算闸门不按 manual 豁免 paced；block 下兜底回收
   // 空过的（wake 在更早处就 return 了）。锚点能咬住「把修复改回去」，但证明不了
   // 预算超限时确实不会调模型 —— 那部分靠人工/线上核对。
   const src = fs.readFileSync('src/core/orchestrator.js', 'utf8');
-  assert.match(src, /const budgetExempt = manual && !paced;/,
+  const policy = fs.readFileSync('src/core/wake-budget.js', 'utf8');
+  assert.match(src, /wakeBudget\(this, chatKey, \{ manual, paced, proactive \}\)/);
+  assert.match(policy, /const budgetExempt = manual && !paced;/,
     'paced 不是人工：预算豁免必须区分两者');
-  const gates = [...src.matchAll(/budget\.onExceed === '(block|degrade)' && !(\w+)/g)];
+  const gates = [...policy.matchAll(/budget\.onExceed === '(block|degrade)' && !(\w+)/g)];
   assert.ok(gates.length >= 2, `前置条件：两道预算闸门，实际 ${gates.length}`);
   for (const g of gates) {
     assert.equal(g[2], 'budgetExempt', `预算闸门不能按 ${g[2]} 判（manual 会把 paced 一起豁免掉）`);
@@ -922,7 +924,9 @@ test('㊲ P3：#wake 与派发预检的「这批未读里有没有 @」必须用
   // 2026-10-06 复审收口：四处判定口统一走 #unreadScanLimit()（= max(100, batchLimit)，
   // 与 claimUnread 的领取窗口对齐）—— batchLimit 调大后窗口跟着走，比固定 100 更强。
   const src = fs.readFileSync('src/core/orchestrator.js', 'utf8')
-    + fs.readFileSync('src/core/turn-decision.js', 'utf8');
+    + fs.readFileSync('src/core/turn-decision.js', 'utf8')
+    + fs.readFileSync('src/core/wake-budget.js', 'utf8')
+    + fs.readFileSync('src/core/wake-input.js', 'utf8');
   // ⚠️ 匹配前**必须剥注释**：函数头注释里就写着 `peekUnread(chatKey, 100)`，
   // 不剥的话把代码窗口改成 50、注释不动，这条锚点照样绿（2026-10-05 全审实测的假绿）。
   const stripComments = (text) => text
@@ -932,7 +936,7 @@ test('㊲ P3：#wake 与派发预检的「这批未读里有没有 @」必须用
     '派发预检 #budgetWouldDrop': ['function budgetWouldDrop(agent, chatKey) {', 1000],
     'degrade 闸门 #wake': ['if (!proactive) {', 500],
     'pacing 的 @ 例外': ['if (pacingApplies(chatKey)) {', 500],
-    '#predictTier 的未读扫描': ['function predictTier(agent, chatKey, { roll } = {}) {', 500]
+    '#predictTier 的未读扫描': ['function predictTier(agent, chatKey, { roll, entries } = {}) {', 500]
   };
   for (const [name, [anchor, span]] of Object.entries(regions)) {
     const at = src.indexOf(anchor);

@@ -76,9 +76,10 @@ test('源码守卫：兜底模型不继承 ACP 通道、事实核验开关读全
   assert.ok(!tools.includes('ctx.cfg?.maibot'), 'ctx 上没有 cfg，开关要读 getConfig()');
   const orch = fs.readFileSync('src/core/orchestrator.js', 'utf8');
   const at = orch.indexOf('observeIncoming');
-  const dead = orch.lastIndexOf('if (!tierResult) {', at);
-  const between = orch.slice(dead, at);
-  assert.ok(between.includes('MaiSaka 心流'), '观察调用应在 !tierResult 分支之后，而不是里面');
+  const claim = orch.indexOf('input = prepareWakeInput(');
+  assert.ok(claim >= 0 && at > claim, '观察在领取后执行');
+  assert.match(orch.slice(claim, at), /if \(lease\) \{\s*this\.getHeartFlow\?\.\(\)\?\.\s*$/,
+    '观察由实际领取的租约触发，不能移回档位缺失分支');
   assert.equal(isAcpApi({ apiFormat: 'openai', baseUrl: 'https://api.deepseek.com/v1' }), false);
 });
 
