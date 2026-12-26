@@ -182,3 +182,43 @@ test('edition suffixes, adjacent model numbers and unrelated extra clauses stay 
   assert.match(result.text, /无名5角色调到65/);
   assert.doesNotMatch(result.text, /搬家/);
 });
+
+test('local follow-up ranks with the verified quoted value, never quote text or reply metadata', async t => {
+  const { question, runtime, messageStore, add, change, cfg } = fixture(t);
+  const local = async (q = question) => runtime.recall({
+    triggerEntries: [{ ...q, text: '《星桥战记》这个角色能加技能吗' }], chatKey, messageStore, localOnly: true
+  });
+  add({ summary: '计划', content: '小白的角色改为65。', importance: 1 });
+  const spy = t.mock.method(runtime.service.store, 'lexicalCandidates');
+  const result = await local();
+  const query = () => spy.mock.calls.at(-1).arguments[0].query;
+  assert.match(query(), /\b65\b/);
+  assert.doesNotMatch(query(), /一般兵/);
+  assert.ok(result.text.includes('角色改为65'));
+  assert.ok(result.evidenceMids.includes('3'));
+  cfg.livingMemory.autoInjectMinScore = 1;
+  assert.equal((await local()).text, '');
+  cfg.livingMemory.autoInjectMinScore = 0.3;
+  for (const reply of [{ ...question.reply, self: false }, { ...question.reply, text: '错引 65' },
+    { ...question.reply, messageId: '404' }]) {
+    assert.equal((await local({ ...question, reply })).text, '');
+    assert.doesNotMatch(query(), /\b65\b/);
+  }
+  change(3, "event_kind='recalled'");
+  assert.equal((await local()).text, '');
+  assert.doesNotMatch(query(), /\b65\b/);
+});
+
+test('quoted values never seed other chats, targeted answers or a remote query', async t => {
+  const { question, runtime, messageStore, change } = fixture(t);
+  const spy = t.mock.method(runtime.service.store, 'lexicalCandidates');
+  const opts = { chatKey, messageStore, triggerEntries: [{ ...question, text: '《星桥战记》这个角色能加技能吗' }] };
+  const query = () => spy.mock.calls.at(-1).arguments[0].query;
+  await runtime.recall(opts);
+  assert.doesNotMatch(query(), /\b65\b/);
+  await runtime.recall({ ...opts, chatKey: 'group:99', localOnly: true });
+  assert.doesNotMatch(query(), /\b65\b/);
+  change(3, "target_user_id='44'");
+  assert.equal((await runtime.recall({ ...opts, localOnly: true })).text, '');
+  assert.doesNotMatch(query(), /\b65\b/);
+});

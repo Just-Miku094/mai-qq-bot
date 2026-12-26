@@ -53,6 +53,26 @@ function quotedAnswer(q, store, key, cfg, excluded) {
   return row;
 }
 
+// The supplemental query contains authored text only. Restore a single
+// corroborated value for local ranking, never the quoted prose or its id.
+// The ordinary evidence pass below must still independently validate it.
+export function localQuotedValue({ chatKey, triggerEntries, messageStore, cfg, dataDir }) {
+  const q = triggerEntries.length === 1 && triggerEntries[0];
+  if (!q?.reply?.self || q.self || q.chatKey !== chatKey || !/^group:\d+$/.test(chatKey)
+    || q.eventKind !== 'message' || !Number.isSafeInteger(q.ts) || !Number.isSafeInteger(q.id)
+    || !/^\d+$/.test(q.senderId) || cfg.blocklist?.[chatKey.slice(6)]?.map(String).includes(String(q.senderId))) return '';
+  const own = authoredMessageText(q);
+  if (!eligible(own, cfg) || own.length > 600) return '';
+  const refs = references(own);
+  if (refs.numbers.length || !refs.keywords.length || refs.titles.length > 1) return '';
+  const excluded = readHistoryExclusions(dataDir);
+  if (isExcludedHistoryTime(excluded, q.ts)) return '';
+  const quote = quotedAnswer(q, messageStore, chatKey, cfg, excluded);
+  if (!quote) return '';
+  const numbers = values(refs.withoutLabels(fold(quote.text)));
+  return numbers.length === 1 ? numbers[0] : '';
+}
+
 // Search only around a short-listed card's capture time via messages_chat_sender_time.
 // Chat rows corroborate an existing, visible fact. Never inject chat text as a new memory.
 function sourceRows(store, key, q, at, cfg, excluded) {
