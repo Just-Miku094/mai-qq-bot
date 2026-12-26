@@ -2,7 +2,7 @@
 // supply a sticker ID instead of the URL used by the original echo.
 function mediaKey(item) {
   if (item?.stickerId) return 'sticker:' + item.stickerId;
-  const locator = item?.url || item?.file;
+  const locator = item?.url || (item?.fileId ? 'id:' + item.fileId : item?.file);
   return locator ? (item.kind || 'media') + ':' + locator : '';
 }
 

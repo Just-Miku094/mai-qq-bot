@@ -1,6 +1,7 @@
 // 入站撤回同步：群/私聊的 recall notice 不再只是“没反应”。
 // 目标：待处理的消息不再唤醒模型；已存档的正文改成占位、清空媒体与引用，
 // 后续提示词与工具最多只看到“消息已撤回”。
+import { cancelMessageReads } from '../core/media-reads.js';
 import { noticeStamp } from './notice-dedup.js';
 import { getConfig } from '../core/config.js';
 
@@ -36,6 +37,7 @@ export function markRecalled(store, chatKey, mid) {
   if (!row) return null;
   store.db.prepare(`UPDATE messages SET text=?, reply=NULL, media='[]', event_kind='recalled'
     WHERE chat_key=? AND id=?`).run(RECALLED_TEXT, chatKey, row.id);
+  cancelMessageReads(store, chatKey, row.mid ?? mid);
   if (row.state === 'pending') {
     try { store.markRead(chatKey, [row.id]); } catch { /* 标记失败不影响占位已落库 */ }
   } else if (row.state === 'deferred') {

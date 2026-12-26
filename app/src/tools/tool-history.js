@@ -5,6 +5,7 @@ import { displayNameOf } from '../core/display-name.js';
 import { historyAllowsSourceTime } from '../core/history-exclusions.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { safeSlice, sanitizeUserText, stripQuoteMessageId, textWithQuote } from '../core/util.js';
+import { readMediaSource } from '../core/media-reads.js';
 import { downloadImageWithMeta, downloadVideoWithMeta, formatVideoMetaHint } from '../llm/gemini-media-inline.js';
 import { visionEnabled } from '../llm/vision-scan.js';
 import { readForwardMessages, readForwardNodesById } from '../onebot/forward-reader.js';
@@ -138,11 +139,16 @@ function historyToolDefs() {
           if (String(entry.text || '').startsWith('[合并转发 共')) {
             return attachForwardImages(entry.media, { messageId: entry.mid, text: entry.text, note: '该转发已展开（读的是存档）' });
           }
-          const nodes = await readForwardMessages(ctx.onebot, entry.mid);
+          // 同一取消信号覆盖顶层与嵌套查询，撤回后不再尝试兼容路径。
+          const reader = { call: (action, params) => readMediaSource(ctx.signal,
+            () => ctx.onebot.call(action, params, undefined, ctx.signal)) };
+          const nodes = await readForwardMessages(reader, entry.mid);
+          ctx.signal?.throwIfAborted();
           const ex = await expandForwardNodes(nodes, {
             filterNode: (node) => historyAllowsSourceTime(DATA_DIR, node?.time),
-            fetchNested: (rid) => readForwardNodesById(ctx.onebot, rid)
+            fetchNested: (rid) => readForwardNodesById(reader, rid)
           });
+          ctx.signal?.throwIfAborted();
           if (!ex || !ex.text) return err('转发内容为空或已被 QQ 服务端丢弃（发送时间太久）');
           if (matchesBlacklistKeyword(ex.text, cfgNow.store?.blacklistKeywords)) {
             return err('转发内容命中消息关键词黑名单，已拦截，不写入存档。', { reportIncident: false });

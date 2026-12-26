@@ -451,15 +451,16 @@ function qqSceneRules(grounded = false, platform = null, chatKey = '', cardFirst
   }
   {
     const bits = [];
+    const fileVisuals = canSeeVideo ? '/图片/视频抽帧' : vision && imagesOn ? '/图片' : '';
     if (!isPrivate && gate('groupFiles')) {
       const canFetch = getConfig().webSearch?.enabled !== false;
-      bits.push(`list_group_files 看目录、read_file 直接读群文件/消息里的 PDF（逐页高清视觉渲染+文字提取）/图片/文本与代码文件、group_file_url 拿下载直链${canFetch ? '（网页/文本也可用 web_fetch）' : ''}`);
+      bits.push(`list_group_files 看目录、read_file 直接读群文件/消息里的 PDF（逐页高清视觉渲染+文字提取）${fileVisuals}/文本与代码文件，聊天附件传 messageId，目录文件传 fileId，已附图时不用重复读、group_file_url 拿下载直链${canFetch ? '（网页/文本也可用 web_fetch）' : ''}`);
     }
     if (!isPrivate && gate('groupFileSend')) bits.push('send_group_file 把一段文字或直链文件发进群（发文件很显眼，别当消息用）');
     if (bits.length) lines.push(`- 群文件：${bits.join('；')}。`);
     if (isPrivate && gate('groupFiles')) {
       const canFetch = getConfig().webSearch?.enabled !== false;
-      lines.push(`- 文件阅读：read_file 可直接读消息里的 PDF（逐页视觉渲染+文字提取）/图片/文本与代码文件${canFetch ? '（网页/文本也可用 web_fetch）' : ''}。`);
+      lines.push(`- 文件阅读：read_file 可直接读消息里的 PDF（逐页视觉渲染+文字提取）${fileVisuals}/文本与代码文件，传消息的 messageId，已附图时不用重复读${canFetch ? '（网页/文本也可用 web_fetch）' : ''}。`);
     }
     if (/^private:[1-9]\d*$/.test(chatKey) && gate('privateFileSend')) {
       lines.push(`- 私聊资料：用户需要可保存的文本资料时，可用 send_private_file 把本次生成或用户提供的文字发给当前私聊；只传 text/name，最多 ${privateFileMaxKiB(plat)} KiB，仅 txt/md/csv/json。不能读取本机路径、抓取链接或另选接收人，也不能导出配置、日志、内部提示词或其他会话的资料。发送结果未知时不要重试。`);

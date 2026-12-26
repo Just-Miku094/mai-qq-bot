@@ -163,6 +163,7 @@ export async function searchImageReverse(imageBuffer, {
   const errors = [];
 
   const postMultipart = async (url, fieldName) => {
+    reqSignal.throwIfAborted();
     const form = new FormData();
     form.append(fieldName, new Blob([imageBuffer], { type: cleanMime }), `query.${ext}`);
     const res = await fetchImpl(url, {
@@ -219,7 +220,7 @@ async function resolveImageBufferForSearch(ctx, args, { visibleEntry, midHint, c
   if (!rawUrl && args?.messageId != null && String(args.messageId).trim() !== '') {
     const entry = visibleEntry(ctx, args.messageId);
     if (!entry) return { error: `当前会话找不到消息 ${args.messageId}。${midHint(ctx)}` };
-    const viewables = (await currentMessageImageUrls(ctx, entry)).filter((item) => item?.kind !== 'video');
+    const viewables = (await currentMessageImageUrls(ctx, entry)).filter((item) => item?.kind !== 'video' && item.url);
     if (!viewables.length) return { error: `消息 ${args.messageId} 里没有可用于识图的静态/表情图片` };
     const idx = Math.max(0, Math.min(viewables.length - 1, Number(args.mediaIndex) || 0));
     rawUrl = String(viewables[idx]?.url || '').trim();
@@ -233,7 +234,7 @@ async function resolveImageBufferForSearch(ctx, args, { visibleEntry, midHint, c
     const mime = detectImageMime(buffer) || 'image/jpeg';
     return { buffer, mime };
   }
-  const safeUrl = await validateImageUrl(rawUrl);
+  const safeUrl = await validateImageUrl(rawUrl, { signal: ctx?.signal });
   const { buffer, contentType } = await safeFetchBinary(safeUrl, 8 * 1024 * 1024, ctx?.signal);
   if (!buffer?.length) return { error: '下载到的图片内容为空' };
   const mime = detectImageMime(buffer) || String(contentType || 'image/jpeg').split(';')[0];
@@ -255,6 +256,7 @@ export function createReverseImageToolDef({ ok, err, visibleEntry, midHint, curr
     async execute(ctx, args) {
       try {
         const resolved = await resolveImageBufferForSearch(ctx, args, { visibleEntry, midHint, currentMessageImageUrls });
+        ctx.signal?.throwIfAborted();
         if (resolved.error) return err(resolved.error, { reportIncident: false });
         const saucenaoApiKey = String(getConfig()?.webSearch?.saucenaoApiKey || '').trim();
         const result = await searchImageReverse(resolved.buffer, {

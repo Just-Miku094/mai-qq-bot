@@ -4,9 +4,8 @@ import { repairUnescapedStringQuotes } from '../core/json-repair.js';
 import { memoryVisibilityOf } from '../core/memory-visibility.js';
 import { sanitizeUserText } from '../core/util.js';
 import { faceIdByName, faceNameList } from '../onebot/face-catalog.js';
-import { extractMediaFromSegments } from '../onebot/onebot.js';
+import { messageVisuals } from '../llm/message-visuals.js';
 import { classifyTransportFailure } from '../onebot/sender.js';
-import { resolveFileSegmentUrl } from './audio-transcribe.js';
 import { visibleEntry } from './message-visibility.js';
 
 /** 印象条目去掉"来自哪个会话"：工具契约写明不泄露其他群/私聊的来源。 */
@@ -278,38 +277,9 @@ function recentNameOf(ctx, userId) {
  * 返回描述符数组（{kind, url, source}，source 是同一次解析的媒体条目），由调用方按 kind 选下载方式。最多 4 个。
  */
 async function currentMessageImageUrls(ctx, entry) {
-  let media = entry.media || [];
-  if (entry.mid != null && typeof ctx.onebot?.getMsg === 'function') {
-    try {
-      const data = await ctx.onebot.getMsg(entry.mid);
-      const segments = Array.isArray(data?.message) ? data.message : [];
-      const fresh = extractMediaFromSegments(segments)
-        // file-only 会顶掉 stickerId 兜底，validateImageUrl 也不接受裸文件名（Issue #99）。
-        .filter((item) => ['image', 'video'].includes(item.kind) && (/^(https?:\/\/|base64:\/\/)/i.test(String(item.url || '')) || item.fileId));
-      if (fresh.length) {
-        media = fresh;
-        ctx.store?.updateByMid?.(ctx.chatKey, entry.mid, { appendMedia: fresh });
-      }
-    } catch {
-      // Stored URLs remain a best-effort fallback when the source message expired.
-    }
-  }
-  const viewable = [];
-  for (const item of media) {
-    if (item?.kind !== 'image' && item?.kind !== 'video') continue;
-    let url = String(item.url || '').trim();   // 自发图只存 stickerId（Issue #99）
-    if (!url && item.fileId && ctx.onebot) {
-      url = await resolveFileSegmentUrl(ctx, { fileSegId: item.fileId }, { signal: ctx.signal });
-    }
-    if (!url && item.stickerId && typeof ctx.stickers?.findForSend === 'function') {
-      try { url = String((await ctx.stickers.findForSend(item.stickerId))?.url || '').trim(); } catch { /* 无图 */ }
-    }
-    if (!url && item.file && /^(https?:\/\/|base64:\/\/)/i.test(String(item.file))) {
-      url = String(item.file).trim();
-    }
-    if (url && viewable.push({ kind: item.kind, url, source: item }) >= 4) break;
-  }
-  return viewable;
+  return messageVisuals(ctx, entry, {
+    refresh: true, videoFrames: getConfig().messageTypes?.videoFrames !== false, keepSkipped: true
+  });
 }
 
 function imageParts(text, dataUrls) {
@@ -332,7 +302,7 @@ function imageParts(text, dataUrls) {
 function getMessageImagesDescription() {
   const videoFrames = getConfig().messageTypes?.videoFrames !== false;
   return videoFrames
-    ? '查看某条消息里的图片/表情/**视频画面**（若本轮已随触发消息自动附带，则直接看图勿重复调）。视频会自动按时长抽 6~12 帧高清故事板，配 get_message_audio 听声音就能把视频"看+听"齐。id 用聊天记录里每条消息前的 #数字。'
+    ? '查看某条消息里的图片/表情/**视频画面**，也支持作为文件发送的图片和视频（若本轮已随触发消息自动附带，则直接看图勿重复调）。视频会自动按时长抽 6~12 帧高清故事板，配 get_message_audio 听声音就能把视频"看+听"齐。id 用聊天记录里每条消息前的 #数字。'
     : '查看某条消息里的图片/表情（视觉模型可以直接看懂）。消息文本出现 [图片] / [表情包] / [动画表情] 时可用。**这条消息里的视频画面看不到**（「消息类型」页关掉了视频画面），视频只有声音，用 get_message_audio 转写。id 用聊天记录里每条消息前的 #数字。';
 }
 

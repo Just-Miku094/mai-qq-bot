@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { isolateOneBot, restrictFixtureNetwork } from './e2e-isolation.mjs';
 import { E2E_GROUP, E2E_PLUGIN_ID, E2E_PORT, E2E_TOKEN } from '../test/browser/constants.mjs';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-e2e-console-'));
@@ -14,10 +15,14 @@ const testHome = fs.mkdtempSync(path.join(dataDir, 'home-'));
 process.env.HOME = testHome;
 process.env.USERPROFILE = testHome;
 process.env.QQ_AGENT_SKIP_ACP_AUTO_PRUNE = '1';
+process.env.QQ_AGENT_SKIP_NETWORK_PROBES = '1';
+process.env.QQ_AGENT_SKIP_INDEX_WARM = '1';
 if (os.homedir() !== testHome) throw new Error('浏览器测试未能隔离用户目录，停止启动服务');
 process.env.QQ_AGENT_DATA_DIR = dataDir;
 process.env.QQ_AGENT_LOG_LEVEL ||= 'error';
 
+const marketFixture = await startMarketFixture();
+restrictFixtureNetwork(marketFixture.server);
 const { DEFAULT_CONFIG, updateConfig } = await import('../src/core/config.js');
 const { requestPendingApproval } = await import('../src/plugins/grants.js');
 
@@ -129,6 +134,10 @@ function buildConfig() {
   const cfg = structuredClone(DEFAULT_CONFIG);
   cfg.server = { ...cfg.server, host: '127.0.0.1', port: E2E_PORT, token: E2E_TOKEN, strictPort: true };
   cfg.runtime = { ...cfg.runtime, mode: 'observe' };
+  cfg.onebot = {
+    ...cfg.onebot, wsUrl: 'ws://127.0.0.1:0', httpUrl: 'http://127.0.0.1:0',
+    accessToken: '', httpAccessToken: '', wsHeartbeat: 'off'
+  };
   cfg.allow = { ...cfg.allow, groups: [E2E_GROUP], private: [], allowAllWhenEmpty: false };
   cfg.api = { ...cfg.api, apiKey: '', model: '', baseUrl: '' };
   cfg.autoUpdate = { ...cfg.autoUpdate, enabled: false };
@@ -155,7 +164,6 @@ function buildConfig() {
 }
 
 writeFixturePlugin();
-const marketFixture = await startMarketFixture();
 const bootConfig = buildConfig();
 bootConfig.skills = {
   ...bootConfig.skills,
@@ -174,6 +182,7 @@ requestPendingApproval(dataDir, {
 
 const { createApp } = await import('../src/console/app.js');
 const app = createApp({ log: (...args) => { if (process.env.E2E_VERBOSE) console.log(...args); } });
+isolateOneBot(app.onebot);
 const { installManualFriendReviewRoute } = await import('../src/console/manual-friend-review-route.js');
 installManualFriendReviewRoute(app);
 const port = await app.start();

@@ -1,5 +1,6 @@
 // OneBot v11 客户端：WebSocket 只收事件，HTTP API 负责发送与查询。
 import WebSocket from 'ws';
+import { fileDetails } from '../core/media-file.js';
 import { sanitizeUserText, escapeCqText, formatQuoteRef } from '../core/util.js';
 // QQ 系统表情对照表（离线导出表 + 协议端在线目录）在 face-catalog.js 里统一维护：
 // 「[表情14]」渲染成「[表情14 微笑]」用它取名；send_face 的中文名 → 编号也读同一份。
@@ -805,8 +806,9 @@ export class OneBotClient {
     return this.call('get_group_member_list', { group_id: Number(groupId), no_cache: noCache === true });
   }
 
-  async getMsg(messageId) {
-    return this.call('get_msg', { message_id: Number(messageId) });
+  async getMsg(messageId, signal) {
+    signal?.throwIfAborted();
+    return this.call('get_msg', { message_id: Number(messageId) }, TEXT_TIMEOUT_MS, signal);
   }
 
   async getGroupInfo(groupId) {
@@ -1005,7 +1007,11 @@ export async function segmentsToText(segments, { resolveReply = null, resolveAtN
       case 'image': out.push(isStickerImageData(d) ? '[动画表情]' : '[图片]'); break;
       case 'record': out.push('[语音]'); break;
       case 'video': out.push('[视频]'); break;
-      case 'file': out.push(`[文件${d.name ?? ''}]`); break;
+      case 'file': {
+        const name = fileDetails(d).file;
+        out.push(`[文件${/^(?:https?:|base64:|file:)/i.test(name) ? '' : name}]`);
+        break;
+      }
       case 'reply': {
         if (!includeReply) break;
         let replyText = '';
@@ -1049,18 +1055,14 @@ export function extractMediaFromSegments(segments) {
       media.push({ kind: 'audio', file: String(d.file ?? ''), url: String(d.url ?? '') });
       media.push({ kind: 'video', file: String(d.file ?? ''), url: String(d.url ?? '') });
     } else if (seg.type === 'file') {
-      const name = String(d.name ?? d.file ?? '');
-      const url = String(d.url ?? '');
-      const fileId = String(d.file_id ?? d.id ?? '');
-      if (/\.(m4a|mp3|wav|amr|aac|ogg|flac|wma|mp4|mov|avi|mkv|webm)$/i.test(name)) {
-        media.push({ kind: 'audio', file: name, url, ...(fileId ? { fileId } : {}) });
-        if (/\.(mp4|mov|avi|mkv|webm)$/i.test(name)) {
-          media.push({ kind: 'video', file: name, url, ...(fileId ? { fileId } : {}), fromFile: true });
-        }
-      } else if (/\.(png|jpe?g|webp|gif|bmp|avif|heic)$/i.test(name)) {
-        media.push({ kind: 'image', file: name, url, ...(fileId ? { fileId } : {}), fromFile: true });
-      } else if (/\.(pdf|txt|md|markdown|json|csv|tsv|log|xml|ya?ml|ini|conf|toml|sql|js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|c|cpp|h|hpp|sh|bat|ps1|html|css)$/i.test(name)) {
-        media.push({ kind: 'file', file: name, url, ...(fileId ? { fileId } : {}) });
+      const { kind, ...item } = fileDetails(d);
+      if (kind === 'video' || /\.(m4a|mp3|wav|amr|aac|ogg|flac|wma|silk)$/i.test(item.file)) {
+        media.push({ kind: 'audio', ...item });
+      }
+      if (kind) {
+        media.push({ kind, ...item, fromFile: true });
+      } else if (/\.(pdf|txt|md|markdown|json|csv|tsv|log|xml|ya?ml|ini|conf|toml|sql|js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|c|cpp|h|hpp|sh|bat|ps1|html|css)$/i.test(item.file)) {
+        media.push({ kind: 'file', ...item });
       }
     }
   }

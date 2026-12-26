@@ -689,6 +689,7 @@ async function runAgent(agent, session, {
     identityPilot,
     stickers: agent.stickers,
     sender: agent.sender,
+    mediaSources: new Set(),
     session,
     // 自主节奏（paced）也会带 manual:true 派发；工具侧必须能区分“管理员手动”与“到点自动”。
     paced,
@@ -730,7 +731,7 @@ async function runAgent(agent, session, {
     selfId: agent.onebot.selfId || cfg.onebot?.selfId, onebot: agent.onebot, stickers: agent.stickers,
     cfg, canSeeImages, asrEnabled, transcribeFn: transcribeMessageAudio, signal, ctx, triggerEntries, session
   });
-  const delivery = createDeliveryGuard({ store: agent.store, chatKey, triggerEntries, session, midRunGuard });
+  const delivery = createDeliveryGuard({ store: agent.store, chatKey, triggerEntries, session, midRunGuard, mediaSources: ctx.mediaSources });
   ctx.deliveryCurrent = delivery.beforeDelivery;
   ctx.sender = agent.sender?.forTurn?.(delivery.beforeDelivery) ?? agent.sender;
   const markActivity = (activity) => {

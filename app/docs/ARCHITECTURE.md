@@ -53,6 +53,7 @@ stays on HTTP/1.1 so a request that already reached the peer is never replayed.
 | Memory jobs | `src/core/consolidation-jobs.js`, `src/core/memory-consolidation.js` | Admission, cancellation, impression updates and cooldowns |
 | Prompt and tools | `src/llm/prompt.js`, `src/tools/` | Persona context and tools restricted to the current chat |
 | Persona runtime | `src/personas.js`, `src/llm/bubble-shape.js`, `roles/voice-profiles.json`, `roles/dialogs/` | Card voice profiles, few-shot examples and bubble shaping (code/URL/emoticon-safe) for persona replies only |
+| Media reads | `src/core/media-reads.js`, `src/llm/message-visuals.js`, `src/tools/file-reader.js` | Chat-scoped recall cancels pending reads. Uploaded pictures and videos use the current peer's file ID when a link is missing or expired. Visuals use frames, audio is transcribed separately. |
 | Delivery guard | `src/core/delivery-guard.js`, `src/llm/midrun-inbox.js` | Recheck leased messages and quoted targets before sending, between bubbles, before retry and around voice synthesis. A same-sender update can interrupt a queued reply within the turn budget. |
 | Delivery | `src/onebot/sender.js`, `src/onebot/onebot.js` | Serialize per chat and record each write. Regular private and group sends require a confirmed message ID. An ambiguous result stops the batch for operator review. |
 | Outbound network | `src/llm/safe-fetch.js` | HTTP/2-first HTTPS GET/media with HTTP/1.1 fallback, DNS pinning, SSRF checks, per-hop redirects, credential stripping and body/timeout caps |
@@ -255,3 +256,9 @@ worker shallow-fetches GitHub into the data directory, tests a temporary
 checkout and then invokes the same `deploy.sh` transaction. Failed updates
 disable future automatic attempts and are reported through the running or
 restored Agent.
+
+## Testing attachments
+
+Use temporary data and loopback fixtures. The browser test server replaces its own OneBot connection and permits connections only to its local test market. The production client has no test mode.
+The first turn and `get_message_images` accept up to four visuals including uploads and quoted messages. Video downloads are limited to 64 MiB. For `read_file` use the message ID in either kind of chat or a listed file ID in a group. This tool keeps its 32 MiB limit.
+Run `node --test test/media-*.test.mjs test/e2e-isolation.test.mjs` for cancellation, media and browser isolation checks.

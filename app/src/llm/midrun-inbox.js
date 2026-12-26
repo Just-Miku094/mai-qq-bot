@@ -81,6 +81,7 @@ async function prepareInbox(deps, absorbed) {
   const references = new Map();
   const mediaStore = {
     db: store.db,
+    deliverySource: store.deliverySource?.bind(store),
     findByMid(key, mid) {
       const row = store.findByMid?.(key, mid);
       if (row && !references.has(row.id)) references.set(row.id, row);
@@ -102,7 +103,11 @@ async function prepareInbox(deps, absorbed) {
     asrEnabled,
     transcribeFn,
     signal
+  }).catch(error => {
+    if (error?.code === 'DELIVERY_CANCELLED') return null;
+    throw error;
   });
+  if (!mm) return null;
   signal?.throwIfAborted();
   return {
     absorbed, references, mediaUpdates,
@@ -141,7 +146,7 @@ export async function absorbMidRunInbox(deps = {}) {
   const entries = candidates(deps);
   if (entries.length) {
     const prepared = await prepareInbox(deps, entries);
-    if (claimSnapshot(deps, prepared)) {
+    if (prepared && claimSnapshot(deps, prepared)) {
       const { absorbed, userMessage, mediaMeta, summaryText } = prepared;
       return { absorbed, userMessage, mediaMeta, summaryText };
     }
@@ -168,6 +173,7 @@ export function createMidRunGuard(deps) {
   const max = String(deps.cfg?.api?.apiFormat || '').toLowerCase() === 'acp' ? 1 : DEFAULT_MAX_MIDRUN_INTERJECTIONS;
   let stale = false;
   let pending = null;
+  let withdrawn = false;
   session.midRunInterjections = 0;
   const incoming = () => candidates(deps, true);
   const hasNewInput = () => incoming().length > 0;
@@ -208,9 +214,11 @@ export function createMidRunGuard(deps) {
       const entries = incoming();
       if (!entries.length) return;
       pending = await prepareInbox(deps, entries);
+      if (!pending) { withdrawn = true; return; }
       messages.push(pending.userMessage);
     },
     readyForRequest() {
+      if (withdrawn) return false;
       if (!pending) return true;
       if (!currentSources(deps, pending)) return false;
       const entries = pending.absorbed;
@@ -225,6 +233,7 @@ export function createMidRunGuard(deps) {
       return true;
     },
     discardPending(messages) {
+      if (withdrawn) return true;
       if (!pending) return false;
       const index = messages.lastIndexOf(pending.userMessage);
       if (index >= 0) messages.splice(index);

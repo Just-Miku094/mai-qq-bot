@@ -5,6 +5,8 @@ import { sanitizeUserText, textWithQuote } from '../core/util.js';
 import {
   downloadImageWithMeta, downloadVideoWithMeta, formatVideoMetaHint
 } from '../llm/gemini-media-inline.js';
+import { readVisualUrl } from '../llm/message-visuals.js';
+import { visionEnabled } from '../llm/vision-scan.js';
 import { transcribeMessageAudio } from './audio-transcribe.js';
 import { midHint, modelVisible, visibleEntry } from './message-visibility.js';
 import {
@@ -52,6 +54,9 @@ function mediaToolDefs() {
         try {
           const entry = visibleEntry(ctx, args.messageId);
           if (!entry) return err(`当前会话找不到消息 ${args.messageId}。${midHint(ctx)}`);
+          if (!visionEnabled() || getConfig().messageTypes?.images === false) {
+            return err('当前未开启图片查看。', { reportIncident: false });
+          }
           const viewables = await currentMessageImageUrls(ctx, entry);
           if (!viewables.length) return ok(`消息 ${args.messageId} 没有可查看的图片，本次未看到画面，请勿推测内容`);
           // 「消息类型」页可以关掉视频画面（省一次抽帧 + 一次视觉调用）：关了就跳过视频帧条，
@@ -69,12 +74,12 @@ function mediaToolDefs() {
             if (item.kind === 'video' && !videoFrames) { skippedVideo += 1; continue; }
             try {
               if (item.kind === 'video') {
-                const vid = await downloadVideoWithMeta(item.url, ctx.signal);
+                const vid = await readVisualUrl(ctx, item, ctx.signal, url => downloadVideoWithMeta(url, ctx.signal));
                 dataUrls.push(vid.dataUrl);
                 lastVideoMeta = vid.meta;
                 videoCount += 1;
               } else {
-                const img = await downloadImageWithMeta(item.url, ctx.signal);
+                const img = await readVisualUrl(ctx, item, ctx.signal, url => downloadImageWithMeta(url, ctx.signal));
                 dataUrls.push(img.dataUrl);
                 loadedImages.push({ ...item.source, isGif: img.isGif });
                 if (img.isGif) gifCount += 1;

@@ -18,6 +18,7 @@ import { err, ok, parseToolArguments, trackDirectWrite } from './tool-common.js'
 import { feedToolDefs } from './tool-feed.js';
 import { fileToolDefs } from './tool-files.js';
 import { historyToolDefs } from './tool-history.js';
+import { guardMediaTool } from './guard-media-tool.js';
 import { mediaToolDefs } from './tool-media.js';
 import { memoryToolDefs } from './tool-memory.js';
 import { messagingToolDefs } from './tool-messaging.js';
@@ -197,7 +198,7 @@ export function buildToolDefs({ kind = '', chatId = '', cfg = getConfig(), looku
       );
     }
   }
-  return defs;
+  return defs.map(guardMediaTool);
 }
 
 /** 转成 OpenAI tools 参数格式。 */

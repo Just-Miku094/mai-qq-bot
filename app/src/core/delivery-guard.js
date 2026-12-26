@@ -1,3 +1,4 @@
+import { quotedMediaMid } from './media-reads.js';
 import { isBlockedSender } from './blocklist.js';
 
 function hidden(row, chatKey) {
@@ -12,7 +13,7 @@ export function unavailableTarget(store, chatKey, mid) {
   return hidden(row, chatKey);
 }
 
-export function createDeliveryGuard({ store, chatKey, triggerEntries, session, midRunGuard }) {
+export function createDeliveryGuard({ store, chatKey, triggerEntries, session, midRunGuard, mediaSources }) {
   let cancellation = null;
   const stop = (invalidIds, cause) => {
     cancellation = Object.assign(new Error(cause ? '无法确认原消息状态，已停止发送' : '原消息已撤回或不可见，已停止发送'), {
@@ -27,12 +28,15 @@ export function createDeliveryGuard({ store, chatKey, triggerEntries, session, m
       for (const entry of triggerEntries || []) {
         if (entry.self || entry.id == null) continue;
         const row = store.deliverySource ? store.deliverySource(chatKey, entry.id) : store.getMessage?.(chatKey, entry.id);
-        const quoted = entry.reply?.messageId ?? entry.reply?.id;
+        const quoted = quotedMediaMid(entry);
         if (hidden(row || entry, chatKey) || unavailableTarget(store, chatKey, quoted)
           || (store.deliverySource && (row?.state !== 'leased' || row.lease_id !== session.leaseId))
           || (!row && store.getMessage)) invalid.push(entry.id);
       }
       if (invalid.length || unavailableTarget(store, chatKey, replyToMessageId)) return stop(invalid);
+      for (const mid of mediaSources || []) {
+        if (unavailableTarget(store, chatKey, mid)) return stop([]);
+      }
       return true;
     } catch (error) {
       // 附言检查失败不能覆盖已成功的语音回执。

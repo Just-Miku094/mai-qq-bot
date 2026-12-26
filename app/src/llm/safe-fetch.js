@@ -10,6 +10,7 @@
 // 例外开关：security.allowPrivateImageHosts = true 时，图片下载跳过内网检查
 // （仅供本地测试/自建图床使用，默认关闭）。
 import dns from 'node:dns';
+import { addAbortListener } from 'node:events';
 import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
@@ -136,15 +137,24 @@ export function isFakeIpAddress(ip, cidrs = DEFAULT_FAKE_IP_CIDRS) {
 
 // ── 主机名校验（含 DNS） ────────────────────────────────────────────────
 
-async function lookupWithTimeout(hostname) {
+async function lookupWithTimeout(hostname, signal) {
+  signal?.throwIfAborted();
+  // 系统 lookup 不支持中止。取消后立即停止等待，忽略迟到的解析结果。
   let timer;
-  const timeout = new Promise((_, reject) => {
+  let listener;
+  const deadline = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error('DNS 解析超时')), 5000);
+    if (signal) listener = addAbortListener(signal, () => reject(signal.reason));
   });
-  return Promise.race([dnsLookup(hostname, { all: true, verbatim: true }), timeout]).finally(() => clearTimeout(timer));
+  try {
+    return await Promise.race([dnsLookup(hostname, { all: true, verbatim: true }), deadline]);
+  } finally {
+    clearTimeout(timer);
+    listener?.[Symbol.dispose]();
+  }
 }
 
-async function resolveSafeHost(hostname, { allowPrivate = false } = {}) {
+async function resolveSafeHost(hostname, { allowPrivate = false, signal } = {}) {
   const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
   if (!h) throw new Error('主机名为空');
   if (!allowPrivate && (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local'))) {
@@ -156,8 +166,9 @@ async function resolveSafeHost(hostname, { allowPrivate = false } = {}) {
   }
   let addresses;
   try {
-    addresses = await lookupWithTimeout(h);
+    addresses = await lookupWithTimeout(h, signal);
   } catch (error) {
+    signal?.throwIfAborted();
     throw new Error(`域名解析失败：${error?.message ?? error}`);
   }
   if (!addresses.length) throw new Error('域名没有解析结果');
@@ -179,7 +190,8 @@ async function resolveSafeHost(hostname, { allowPrivate = false } = {}) {
 }
 
 /** 校验 URL 的 scheme 与主机（DNS 级）。返回 { url, ip }。 */
-export async function validateFetchUrl(raw, { allowPrivate = false } = {}) {
+export async function validateFetchUrl(raw, { allowPrivate = false, signal } = {}) {
+  signal?.throwIfAborted();
   let url;
   try {
     url = new URL(String(raw ?? '').trim());
@@ -188,7 +200,8 @@ export async function validateFetchUrl(raw, { allowPrivate = false } = {}) {
   }
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('仅允许 http/https');
   if (url.username || url.password) throw new Error('URL 不能包含凭据');
-  const ip = await resolveSafeHost(url.hostname, { allowPrivate });
+  const ip = await resolveSafeHost(url.hostname, { allowPrivate, signal });
+  signal?.throwIfAborted();
   return { url, ip };
 }
 
@@ -631,12 +644,18 @@ export async function safeFetchBinary(urlString, maxBytes = 12 * 1024 * 1024, si
   // 插件媒体走这里时显式传 allowPrivate:false：图片那条隐私例外只属于管理员配的自建图床，
   // 不该被第三方插件继承（否则"允许内网图片"= 插件可以摸内网）。
   const allow = allowPrivate === undefined ? getConfig().security?.allowPrivateImageHosts === true : allowPrivate === true;
-  let { url, ip } = await validateFetchUrl(urlString, { allowPrivate: allow });
+  let { url, ip } = await validateFetchUrl(urlString, { allowPrivate: allow, signal });
   assertAllowedHost(url, allowedDomains, '下载');
   let currentHeaders = headers;
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     signal?.throwIfAborted();
-    const result = await requestOnce(url, ip, { asBinary: true, maxBytes: maxBytes + 1, signal, headers: currentHeaders });
+    let result;
+    try {
+      result = await requestOnce(url, ip, { asBinary: true, maxBytes: maxBytes + 1, signal, headers: currentHeaders });
+    } finally {
+      // HTTP/1 可能把取消原因包装成 AbortError，读取或跳转边界也要保留原始原因。
+      signal?.throwIfAborted();
+    }
     if ([301, 302, 303, 307, 308].includes(result.statusCode)) {
       if (!result.redirect) throw new Error(`重定向缺少 Location: ${result.statusCode}`);
       const next = new URL(result.redirect, url).toString();
@@ -646,7 +665,7 @@ export async function safeFetchBinary(urlString, maxBytes = 12 * 1024 * 1024, si
         && (nextUrl.protocol !== url.protocol || nextUrl.host !== url.host)) {
         currentHeaders = stripCredentialHeaders(currentHeaders);
       }
-      ({ url, ip } = await validateFetchUrl(next, { allowPrivate: allow }));
+      ({ url, ip } = await validateFetchUrl(next, { allowPrivate: allow, signal }));
       assertAllowedHost(url, allowedDomains, '重定向');
       continue;
     }
@@ -661,7 +680,8 @@ export async function safeFetchBinary(urlString, maxBytes = 12 * 1024 * 1024, si
  * 图片地址校验（供 send_sticker / 图片下载使用）。
  * 默认内网地址一律拒绝；security.allowPrivateImageHosts=true 时放行（仅本地测试/自建图床）。
  */
-export async function validateImageUrl(raw) {
+export async function validateImageUrl(raw, { signal } = {}) {
+  signal?.throwIfAborted();
   let url;
   try {
     url = new URL(String(raw ?? '').trim());
@@ -670,7 +690,8 @@ export async function validateImageUrl(raw) {
   }
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('只允许 http(s) 图片地址');
   if (getConfig().security?.allowPrivateImageHosts === true) return url.toString();
-  const { url: safeUrl } = await validateFetchUrl(url.toString());
+  const { url: safeUrl } = await validateFetchUrl(url.toString(), { signal });
+  signal?.throwIfAborted();
   return safeUrl.toString();
 }
 

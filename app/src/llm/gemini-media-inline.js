@@ -1,11 +1,11 @@
 // Gemini 原生多模态中枢：共享视觉 LRU 缓存、高清图/视频故事板转换，以及首轮触发媒体自动随消息内联。
 import { createHash } from 'node:crypto';
-import { imageType } from '../core/image-type.js';
+import { detectFileImageMime, detectVideoContainer } from '../core/media-file.js';
+import { quotedMediaMid, withMediaSources } from '../core/media-reads.js';
 import { sanitizeUserText } from '../core/util.js';
-import { extractMediaFromSegments } from '../onebot/onebot.js';
-import { resolveFileSegmentUrl } from '../tools/audio-transcribe.js';
+import { messageVisuals, readVisualUrl } from './message-visuals.js';
 import { safeFetchBinary, validateImageUrl } from './safe-fetch.js';
-import { canReadQuotedImage, quotedImageId, visualContinuityHint } from './visual-continuity.js';
+import { canReadQuotedImage, visualContinuityHint } from './visual-continuity.js';
 import {
   convertGifToStillStrip,
   convertStillImageToJpeg,
@@ -17,8 +17,6 @@ const CACHE_MAX_ENTRIES = 24;
 const CACHE_MAX_TOTAL_BYTES = 18 * 1024 * 1024;
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const VISION_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const IMAGE_FILE_RE = /\.(png|jpe?g|webp|gif|bmp|avif|heic)$/i;
-const VISUAL_PLACEHOLDER_RE = /\[(?:图片|表情包|动画表情|视频)\]|\[文件[^\]]*\.(?:png|jpe?g|webp|gif|bmp|avif|heic|mp4|mov|avi|mkv|webm)\]/i;
 const INLINE_MAX_VISUAL_ITEMS = 4;
 const INLINE_ITEM_TIMEOUT_MS = 10000;
 const INLINE_VIDEO_TIMEOUT_MS = 35000;
@@ -82,16 +80,17 @@ export function setCachedVisual(key, value) {
 }
 
 export function detectImageMime(buf) {
-  return imageType(buf) || null;
+  return detectFileImageMime(buf) || null;
 }
 
 export async function toVisionImage(buffer, mime, signal) {
+  signal?.throwIfAborted();
   const isGif = mime === 'image/gif';
   if (isGif) {
     try {
       const strip = await convertGifToStillStrip(buffer, signal);
       if (strip?.length) return { dataUrl: `data:image/jpeg;base64,${strip.toString('base64')}`, isGif: true };
-    } catch { /* 回退原始 GIF */ }
+    } catch { signal?.throwIfAborted(); }
   }
   if (!isGif && !VISION_MIME.has(mime)) {
     try {
@@ -102,6 +101,7 @@ export async function toVisionImage(buffer, mime, signal) {
       throw new Error(`图片格式 ${mime || '未知'} 视觉接口不支持，转成 JPEG 也失败：${error?.message ?? error}`);
     }
   }
+  signal?.throwIfAborted();
   return { dataUrl: `data:${mime};base64,${buffer.toString('base64')}`, isGif };
 }
 
@@ -130,18 +130,20 @@ export async function downloadImageWithMeta(url, signal, { cacheKey = '', useCac
     if (!mime) throw new Error('本地表情图片格式无效');
     out = await toVisionImage(buffer, mime, signal);
   } else {
-    const safeUrl = await validateImageUrl(rawUrl);
+    const safeUrl = await validateImageUrl(rawUrl, { signal });
     let buffer;
-    let contentType;
     try {
-      ({ buffer, contentType } = await safeFetchBinary(safeUrl, 12 * 1024 * 1024, signal));
+      ({ buffer } = await safeFetchBinary(safeUrl, 12 * 1024 * 1024, signal));
     } catch (error) {
-      ({ buffer, contentType } = await fetchOversizedImageAsJpeg(safeUrl, error, signal));
+      signal?.throwIfAborted();
+      ({ buffer } = await fetchOversizedImageAsJpeg(safeUrl, error, signal));
     }
     if (!buffer || !buffer.length) throw new Error('图片内容为空');
-    const mime = detectImageMime(buffer) || String(contentType || 'image/jpeg').split(';')[0];
+    const mime = detectImageMime(buffer);
+    if (!mime) throw new Error('图片文件头无效或格式暂不支持');
     out = await toVisionImage(buffer, mime, signal);
   }
+  signal?.throwIfAborted();
   if (effectiveKey && out?.dataUrl) setCachedVisual(effectiveKey, out);
   return { ...out, fromCache: false };
 }
@@ -157,10 +159,13 @@ export async function downloadVideoWithMeta(url, signal, { cacheKey = '', useCac
   const hit = getCachedVisual(effectiveKey);
   if (hit) return { dataUrl: hit.dataUrl, meta: hit.videoMeta || null, fromCache: true };
 
-  const safeUrl = await validateImageUrl(rawUrl);
+  const safeUrl = await validateImageUrl(rawUrl, { signal });
   const { buffer } = await safeFetchBinary(safeUrl, 64 * 1024 * 1024, signal);
   if (!buffer?.length) throw new Error('视频内容为空');
+  signal?.throwIfAborted();
+  if (!detectVideoContainer(buffer)) throw new Error('视频文件头无效或格式暂不支持');
   const storyboard = await convertVideoToStoryboard(buffer, signal);
+  signal?.throwIfAborted();
   if (!storyboard?.buffer?.length) throw new Error('视频抽帧失败（服务器上需要可用的 ffmpeg/ffprobe）');
   const dataUrl = `data:image/jpeg;base64,${storyboard.buffer.toString('base64')}`;
   if (effectiveKey) setCachedVisual(effectiveKey, { dataUrl, isGif: false, videoMeta: storyboard.meta });
@@ -188,67 +193,17 @@ function linkedAbortSignal(parentSignal, timeoutMs) {
   return timeoutSig;
 }
 
-function quoteReplyMid(entry) {
-  const mid = quotedImageId(entry?.reply);
-  if (mid) return mid;
-  const m = /\[引用#(-?\d+)·/.exec(String(entry?.text || ''));
-  return m ? m[1] : '';
-}
-
-function hasUsableVisual(media = []) {
-  return media.some((m) => (m?.kind === 'image' || m?.kind === 'video') && /^(https?:\/\/|base64:\/\/)/i.test(String(m?.url || '')));
-}
-
-async function resolveEntryMedia(entry, { chatKey, store, onebot, stickers, signal = null }) {
-  let media = Array.isArray(entry?.media) ? entry.media : [];
-  const needRefresh = !hasUsableVisual(media) && VISUAL_PLACEHOLDER_RE.test(String(entry?.text || ''));
-  if (needRefresh && entry?.mid != null && typeof onebot?.getMsg === 'function') {
-    try {
-      const data = await onebot.getMsg(entry.mid);
-      const segments = Array.isArray(data?.message) ? data.message : [];
-      const fresh = extractMediaFromSegments(segments)
-        .filter((item) => ['image', 'video'].includes(item.kind) && (/^(https?:\/\/|base64:\/\/)/i.test(String(item.url || '')) || item.fileId));
-      if (fresh.length) {
-        media = fresh;
-        store?.updateByMid?.(chatKey, entry.mid, { appendMedia: fresh });
-      }
-    } catch { /* 沿用旧存档 */ }
-  }
-  const entryTextTrim = String(entry?.text || '').trim();
-  const pureStickerText = entryTextTrim === '[动画表情]' || entryTextTrim === '[表情包]';
-  const out = [];
-  for (const item of media) {
-    if (!item || (item.kind !== 'image' && item.kind !== 'video')) continue;
-    let url = String(item.url || '').trim();
-    if (!url && item.stickerId && typeof stickers?.findForSend === 'function') {
-      try { url = String((await stickers.findForSend(item.stickerId))?.url || '').trim(); } catch { /* 忽略 */ }
-    }
-    if (!url && item.fileId && onebot) {
-      url = await resolveFileSegmentUrl({ chatKey, onebot }, { fileSegId: item.fileId }, { signal });
-    }
-    if (!url && !IMAGE_FILE_RE.test(String(item.file || '')) && item.kind === 'image' && item.file) {
-      // 裸文件名不直接请求，交由 getMsg/工具兜底
-      url = '';
-    }
-    if (/^(https?:\/\/|base64:\/\/)/i.test(url)) {
-      const isSticker = item.kind === 'image' && Boolean(
-        item.isSticker === true
-        || item.stickerId
-        || /表情/.test(String(item.summary || ''))
-        || (pureStickerText && media.length === 1)
-      );
-      out.push({ kind: item.kind, url, file: String(item.file || ''), isSticker });
-    }
-  }
-  return out;
-}
-
 /**
  * Gemini 原生首轮多模态直通：
  * 自动将本轮触发消息及直接 [引用#id] 中的图片/动图/短视频帧条随 Round-0 user 消息直塞模型，
  * 省掉一次“先猜要不要看图 → 调 get_message_images → 再重跑一轮 LLM”的往返延迟。
  */
-export async function buildMultimodalInitialContent({
+export async function buildMultimodalInitialContent(options = {}) {
+  const entries = Array.isArray(options.triggerEntries) ? options.triggerEntries : [];
+  return withMediaSources(options, entries, signal => prepareInitialContent({ ...options, signal }));
+}
+
+async function prepareInitialContent({
   baseText,
   triggerEntries = [],
   chatKey = '',
@@ -265,7 +220,7 @@ export async function buildMultimodalInitialContent({
   if (!entries.length) {
     return { content: baseText, attachedCount: 0, attachedMids: [], videoCount: 0, audioTranscribed: 0 };
   }
-  const allowImages = Boolean(canSeeImages && cfg?.messageTypes?.images !== false);
+  const allowImages = Boolean(canSeeImages && cfg?.api?.vision !== false && cfg?.messageTypes?.images !== false);
   const allowVideos = Boolean(allowImages && cfg?.messageTypes?.videoFrames !== false);
 
   const visualCandidates = [];
@@ -280,25 +235,25 @@ export async function buildMultimodalInitialContent({
       visualCandidates.push({
         mid: String(entry?.mid ?? entry?.id ?? ''),
         label: labelPrefix,
-        kind: item.kind,
-        url: item.url,
-        isSticker: Boolean(item.isSticker)
+        ...item
       });
       if (visualCandidates.length >= INLINE_MAX_VISUAL_ITEMS) return true;
     }
     return false;
   };
 
+  const ctx = { chatKey, store, onebot, stickers, signal };
   if (allowImages) {
     for (const entry of [...entries].reverse()) {
-      const items = await resolveEntryMedia(entry, { chatKey, store, onebot, stickers, signal });
+      signal?.throwIfAborted();
+      const items = await messageVisuals(ctx, entry, { videoFrames: allowVideos });
       const midLabel = entry?.mid != null ? `#${entry.mid}` : '本条';
       if (pushCandidates(entry, `消息 ${midLabel}`, items)) break;
-      const replyMid = quoteReplyMid(entry);
+      const replyMid = quotedMediaMid(entry);
       if (replyMid && store?.findByMid) {
         const refEntry = store.findByMid(chatKey, replyMid);
         if (canReadQuotedImage(refEntry, chatKey, cfg)) {
-          const refItems = await resolveEntryMedia(refEntry, { chatKey, store, onebot, stickers, signal });
+          const refItems = await messageVisuals(ctx, refEntry, { videoFrames: allowVideos });
           if (pushCandidates(refEntry, `被引用消息 #${replyMid}`, refItems)) break;
         }
       }
@@ -310,16 +265,17 @@ export async function buildMultimodalInitialContent({
     const itemSignal = linkedAbortSignal(signal, timeoutMs);
     try {
       if (cand.kind === 'video') {
-        const res = await downloadVideoWithMeta(cand.url, itemSignal);
+        const res = await readVisualUrl(ctx, cand, itemSignal, url => downloadVideoWithMeta(url, itemSignal));
         return { ...cand, dataUrl: res.dataUrl, isGif: false, videoMeta: res.meta };
       }
-      const res = await downloadImageWithMeta(cand.url, itemSignal);
+      const res = await readVisualUrl(ctx, cand, itemSignal, url => downloadImageWithMeta(url, itemSignal));
       return { ...cand, dataUrl: res.dataUrl, isGif: res.isGif, videoMeta: null };
     } catch {
       return null;
     }
   }));
 
+  signal?.throwIfAborted();
   const attached = fetchedVisuals.filter(Boolean);
   const audioNotes = [];
   if (asrEnabled && typeof transcribeFn === 'function') {
@@ -331,6 +287,7 @@ export async function buildMultimodalInitialContent({
       try {
         const audioSignal = linkedAbortSignal(signal, INLINE_ITEM_TIMEOUT_MS);
         const res = await transcribeFn({ chatKey, onebot, store, signal: audioSignal }, audioEntry);
+        audioSignal.throwIfAborted();
         const tr = sanitizeUserText(String(res?.text || '').trim());
         if (tr) {
           audioNotes.push(`- 语音消息 #${audioEntry.mid} 自动转写：「${tr}」${res?.caveat ? `（${res.caveat}）` : ''}`);
@@ -339,6 +296,7 @@ export async function buildMultimodalInitialContent({
     }
   }
 
+  signal?.throwIfAborted();
   const manifest = [];
   let videoCount = 0;
   const attachedMids = new Set();

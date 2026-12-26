@@ -1,3 +1,5 @@
+import { fileDetails } from '../core/media-file.js';
+import { readMediaSource } from '../core/media-reads.js';
 import { createModelReplacement } from '../core/model-replacement.js';
 import { isModelReplacementError } from '../llm/model-http-error.js';
 import { MAX_REPLACEMENT_ENTRIES } from '../core/model-replacement-config.js';
@@ -108,7 +110,7 @@ export async function currentMessageAudioUrl(ctx, entry) {
   const media = entry.media || [];
   if (entry.mid != null && typeof ctx.onebot?.getMsg === 'function') {
     try {
-      const data = await ctx.onebot.getMsg(entry.mid);
+      const data = await readMediaSource(ctx.signal, () => ctx.onebot.getMsg(entry.mid, ctx.signal));
       const segments = Array.isArray(data?.message) ? data.message : [];
       const fresh = [];
       for (const seg of segments) {
@@ -121,12 +123,11 @@ export async function currentMessageAudioUrl(ctx, entry) {
           if (isFetchableUrl(url)) fresh.push({ kind: 'audio', url, name, segment: seg.type });
           else if (name || url) fresh.push({ kind: 'audio', url: '', localOnly: true, name: name || url, segment: seg.type });
         } else if (seg?.type === 'file') {
-          const name = String(d.name || d.file || '');
-          const url = String(d.url || '');
-          if (/\.(m4a|mp3|wav|amr|aac|ogg|flac|wma|mp4|mov|avi|mkv|webm|silk)$/i.test(name)) {
+          const { file: name, url, fileId, kind, busid } = fileDetails(d);
+          if (kind === 'video' || /\.(m4a|mp3|wav|amr|aac|ogg|flac|wma|silk)$/i.test(name)) {
             fresh.push({
               kind: 'audio', url: isFetchableUrl(url) ? url : '', name,
-              fileSegId: String(d.file_id || d.id || ''), segment: 'file'
+              fileSegId: fileId || '', segment: 'file', ...(busid != null ? { busid } : {})
             });
           }
         }
@@ -134,7 +135,7 @@ export async function currentMessageAudioUrl(ctx, entry) {
       const usable = fresh.find((x) => x.url) || fresh[0];
       if (usable) return usable;
       // 兜底：任意 file 段（名字认不出扩展名也想试试，反正有 file_id 能换地址）
-      const fileSeg = segments.find((s) => s?.type === 'file');
+      const fileSeg = segments.find(s => s?.type === 'file' && !fileDetails(s.data || {}).kind);
       if (fileSeg) {
         return {
           kind: 'audio', url: '',
@@ -142,10 +143,15 @@ export async function currentMessageAudioUrl(ctx, entry) {
           name: String(fileSeg.data?.name || fileSeg.data?.file || '')
         };
       }
-    } catch { /* 源消息过期时退到存档 */ }
+    } catch { ctx.signal?.throwIfAborted(); }
   }
-  const archived = media.find((m) => m?.kind === 'audio' && m.url);
-  return archived ? { kind: 'audio', url: String(archived.url), name: String(archived.name || '') } : null;
+  const archived = media.find(m => m?.kind === 'audio' && (m.url || m.fileId))
+    || media.find(m => m?.kind === 'video' && m.fromFile && (m.url || m.fileId));
+  if (!archived) return null;
+  return { kind: 'audio', url: isFetchableUrl(archived.url) ? String(archived.url) : '',
+    name: String(archived.name || archived.file || ''),
+    ...(archived.fileId ? { fileSegId: archived.fileId, segment: 'file' } : {}),
+    ...(archived.busid != null ? { busid: archived.busid } : {}) };
 }
 
 /**
@@ -158,32 +164,37 @@ export async function currentMessageAudioUrl(ctx, entry) {
  * （它不做转码，但换地址这一步是有效的）—— 所以这条不写死成"拿不到地址"。
  */
 export async function resolveRecordUrl(ctx, { name }, { signal } = {}) {
+  signal?.throwIfAborted();
   const file = String(name || '').trim();
   if (!file || typeof ctx?.onebot?.call !== 'function') return '';
   try {
-    const data = await ctx.onebot.call('get_record', { file }, 15000, signal);
+    const data = await readMediaSource(signal, () => ctx.onebot.call('get_record', { file }, 15000, signal));
     const url = String(data?.file || data?.url || '');
     return isFetchableUrl(url) ? url : '';
   } catch {
+    signal?.throwIfAborted();
     return '';
   }
 }
 
-export async function resolveFileSegmentUrl(ctx, { fileSegId }, { signal } = {}) {
+export async function resolveFileSegmentUrl(ctx, { fileSegId, busid }, { signal = ctx?.signal } = {}) {
+  signal?.throwIfAborted();
   const id = String(fileSegId || '').trim();
   if (!id) return '';
   const chatKey = String(ctx?.chatKey || '');
   const [kind, rawId] = chatKey.split(':');
-  if (!rawId || typeof ctx?.onebot?.call !== 'function') return '';
+  if (!['private', 'group'].includes(kind) || !rawId || typeof ctx?.onebot?.call !== 'function') return '';
   const action = kind === 'private' ? 'get_private_file_url' : 'get_group_file_url';
   const params = kind === 'private'
     ? { user_id: Number(rawId), file_id: id }
     : { group_id: Number(rawId), file_id: id };
+  if (kind === 'group' && busid != null && /^\d{1,7}$/.test(String(busid))) params.busid = Number(busid);
   try {
-    const data = await ctx.onebot.call(action, params, 15000, signal);
-    const url = String(data?.url || data?.data?.url || '');
+    const data = await readMediaSource(signal, () => ctx.onebot.call(action, params, 15000, signal));
+    const url = String(data?.url || data?.data?.url || data?.file_url || data?.data?.file_url || '').trim();
     return isFetchableUrl(url) ? url : '';
   } catch {
+    signal?.throwIfAborted();
     return '';   // 取不到就交给上层给准确说明，不在这里抛
   }
 }
@@ -436,7 +447,9 @@ export async function audioBufferToPcm(buffer, { name = '', signal } = {}) {
 
 /** 主入口：给 tools-core 的 get_message_audio 工具用，返回转写文本。 */
 export async function transcribeMessageAudio(ctx, entry) {
+  ctx.signal?.throwIfAborted();
   const target = await currentMessageAudioUrl(ctx, entry);
+  ctx.signal?.throwIfAborted();
   if (!target) return { ok: false, error: '这条消息里没有可识别的音频/视频内容' };
   // QQ 自带转写（协议端 fetch_ptt_text）：拿得到就直接用 —— 不用配外部 ASR、不占转写额度，
   // 也没有下载/转码开销（没配 ASR 的部署第一次也能读语音）。拿不到（QQ 没转写这条/协议端
@@ -452,7 +465,8 @@ export async function transcribeMessageAudio(ctx, entry) {
         const res = await ctx.onebot?.call?.('fetch_ptt_text', { message_id: mid }, 10000, ctx.signal);
         const qqText = String(res?.text ?? '').trim();
         if (qqText) return { ok: true, text: qqText };
-      } catch { /* 没有现成转写：走外部识别 */ }
+      } catch { /* 无现成结果时再尝试外部识别 */ }
+      ctx.signal?.throwIfAborted();
     }
   }
   {
@@ -484,6 +498,7 @@ export async function transcribeMessageAudio(ctx, entry) {
     }
     // 配额在"确定要下载+转码"这一步才扣：调错消息（没有音频/拿不到地址）不该消耗额度，
     // 但下载与转码本身就占资源，所以在下载前扣。按量计费的服务，这道闸门是真金白银。
+    ctx.signal?.throwIfAborted();
     const quota = consumeAsrQuota(Date.now(), getConfig(), ctx.chatKey);
     if (!quota.ok) {
       return {
