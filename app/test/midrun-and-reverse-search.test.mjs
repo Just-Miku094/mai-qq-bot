@@ -101,7 +101,7 @@ test('midrun-inbox intercepts stale send_message, absorbs new unread, caps inter
   // Incoming user message triggers interjection
   store.appendIncoming(chatKey, { mid: 103, text: '这是橘雪莉吗', senderId: '20', senderName: 'UserA' });
   const guard = createMidRunGuard({
-    store, chatKey, leaseId: lease.id, proactive: false, selfId: '999',
+    store, chatKey, leaseId: lease.id, nextIncomingId: lease.nextIncomingId, proactive: false, selfId: '999',
     cfg: DEFAULT_CONFIG, canSeeImages: false, asrEnabled: false, ctx, triggerEntries, session
   });
 
@@ -111,12 +111,14 @@ test('midrun-inbox intercepts stale send_message, absorbs new unread, caps inter
   assert.equal(block1?.midRunStaleBlocked, true);
   assert.equal(block1?.isError, true);
   assert.equal(session.midRunInterjections, 1);
-  assert.ok(ctx.triggerEntries.some((m) => /橘雪莉/.test(m.text)));
+  assert.equal(ctx.triggerEntries.length, 1);
 
   const messages = [];
   await guard.flushBatch(false, messages, null);
   assert.equal(messages.length, 1);
   assert.match(String(messages[0].content), /橘雪莉/);
+  assert.equal(guard.commitPending(), true);
+  assert.ok(ctx.triggerEntries.some((m) => /橘雪莉/.test(m.text)));
 
   // Round 2: another new message arrives during retry -> interjection #2
   store.appendIncoming(chatKey, { mid: 104, text: '算了我自己认出来了', senderId: '20', senderName: 'UserA' });
@@ -126,6 +128,7 @@ test('midrun-inbox intercepts stale send_message, absorbs new unread, caps inter
   assert.equal(session.midRunInterjections, 2);
   await guard.flushBatch(false, messages, null);
   assert.equal(messages.length, 2);
+  assert.equal(guard.commitPending(), true);
 
   // Round 3: maxInterjections (2) reached -> pre-send allows send_message through without infinite loop
   store.appendIncoming(chatKey, { mid: 105, text: '再补一句', senderId: '20', senderName: 'UserA' });
@@ -136,6 +139,7 @@ test('midrun-inbox intercepts stale send_message, absorbs new unread, caps inter
   // Post-batch still absorbs remaining unread if not finished
   await guard.flushBatch(false, messages, null);
   assert.equal(messages.length, 3);
+  assert.equal(guard.commitPending(), true);
   assert.equal(store.unreadCount(chatKey), 0);
 
   // absorbMidRunInbox empty returns empty result

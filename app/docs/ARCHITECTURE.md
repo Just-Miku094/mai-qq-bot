@@ -47,6 +47,8 @@ stays on HTTP/1.1 so a request that already reached the peer is never replayed.
 | Agent control | `src/core/orchestrator.js` | Trigger policy, concurrency, model/tool loop and recovery |
 | Wake eligibility | `src/core/wake-budget.js`, `src/core/wake-input.js` | Budget policy, eligible input, context tier and claim |
 | Lease settlement | `src/core/unread-batch.js`, `src/core/wake-settlement.js` | Batch sizing, acknowledgement, failure and post-commit work |
+| Mid-run input | `src/llm/midrun-inbox.js`, `src/core/turn-executor.js` | Only messages arriving after the initial claim can interrupt delivery. Stage media, recheck before the request, and claim the matching snapshot only on a fresh response. Cached tool fragments cannot confirm new input. |
+| Shutdown | `src/console/app.js`, `src/core/orchestrator.js` | Stop ingress and new wakes synchronously, cancel active runs, then drain workers before closing transport and storage. |
 | Incoming batches | `src/core/wake-scheduler.js`, `src/core/waiting-session.js` | Debounce, ownership transfer, preview and session promotion |
 | Memory jobs | `src/core/consolidation-jobs.js`, `src/core/memory-consolidation.js` | Admission, cancellation, impression updates and cooldowns |
 | Prompt and tools | `src/llm/prompt.js`, `src/tools/` | Persona context and tools restricted to the current chat |

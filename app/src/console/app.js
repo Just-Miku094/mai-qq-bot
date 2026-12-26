@@ -1201,6 +1201,8 @@ function buildApp({
     try {
       pluginsStarted = false;
       stopIngress();
+      // 停止接收之后立即封住所有新唤醒，避免等待插件和后台任务时又启动对话。
+      orchestrator.beginShutdown();
       stopAsrInstall();
     clearTimeout(timeControlTimer);
     clearCatchUp();
@@ -1230,11 +1232,12 @@ function buildApp({
       groupDigest.drain(), adminBriefing.drain(), styleDistiller.drain(), autoUpdate.stop(), identityStop
     ], 8000);
 
-    // Phase 3：先停子进程，再中止对话 run；orchestrator 必须在 onebot.close() 之前收尾。
+    // Phase 3：等待子进程和已取消的对话 run；orchestrator 必须在 onebot.close() 之前收尾。
     // 插件子进程要在 onebot 关闭之前停掉：停机后不该再有插件在读消息。
     await pluginRegistry.stop();
     await settleWithDeadline([mcpManager.close()], 5000);
     await settleWithDeadline([orchestrator.abortAll()], 5000);   // 等 runTasks 收官，但别让 25s 强杀跳过 Phase 4
+    if (orchestrator.runTasks.size) log(`[shutdown] 仍有 ${orchestrator.runTasks.size} 个对话任务未收尾`);
     // 对话 run 可能还在用 living-memory；等它们结束后再关库。
     await settleWithDeadline([livingMemory.drain()], 5000);
     await settleWithDeadline([slangPilot?.stop()], 3000);

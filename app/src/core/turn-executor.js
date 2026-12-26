@@ -73,7 +73,7 @@ function safeParse(text) {
  */
 async function ensureDirectedReply(agent, {
   session, messages, ctx, toolDefs, persona, kind, triggerEntries,
-  proactive, manual, signal, runLimits, roundsExhausted
+  proactive, manual, signal, runLimits, midRunGuard, roundsExhausted
 }) {
   if (getConfig().conversation?.replyGuardEnabled === false) {
     session.replyCorrection = 'skipped';
@@ -102,6 +102,14 @@ async function ensureDirectedReply(agent, {
     if (draftText && !/^[（(【\[]/.test(draftText)) directed = true;
   }
   if (!directed) return;
+  // 纠正请求和固定兜底也不能越过晚到的补充消息。
+  const superseded = () => {
+    signal.throwIfAborted();
+    if (!midRunGuard.hasNewInput()) return false;
+    session.replyCorrection = 'skipped';
+    return true;
+  };
+  if (superseded()) return;
   if (agent.store.hasUncertainEffects?.(session.leaseId)) {
     // 可能已经发出去了：补发会造成重复，交给人工核对
     session.replyCorrection = 'skipped';
@@ -162,6 +170,7 @@ async function ensureDirectedReply(agent, {
       }
       for (const call of calls) {
         if (call.name !== 'send_message') continue;
+        if (superseded()) return;
         // 走与主循环同一个执行器：禁言预检、限频、outbox 记账全部复用。
         // 注意 send_message 对"整批失败"仍返回 ok（失败明细在正文里），所以以
         // session.sent 是否真的增加判定，而不是看 isError。
@@ -198,6 +207,7 @@ async function ensureDirectedReply(agent, {
     log.warn(`[reply-guard] ${session.chatKey || ''} 首轮未发送，纠正轮发送被拒（禁言/限频？）`);
     return;
   }
+  if (superseded()) return;
   // 纠正仍没发（或预算不足跳过）：发一条固定说明，绝不转发模型正文
   try {
     await executeTool(toolDefs, ctx, 'send_message', JSON.stringify({ messages: [fallbackText] }));
@@ -227,6 +237,7 @@ async function runAgent(agent, session, {
   paced = false,
   manual = false,
   seq,
+  nextIncomingId,
   contextLimit = null,
   tierInfo = null,
   conversation = null,
@@ -713,7 +724,11 @@ async function runAgent(agent, session, {
   let unsentDeliveryFailure = false;
   let webSearchCount = 0;
   session.activity = ''; session.webSearchCount = 0;
-  const midRunGuard = createMidRunGuard({ store: agent.store, chatKey, leaseId: session.leaseId, proactive, selfId: agent.onebot.selfId, onebot: agent.onebot, stickers: agent.stickers, cfg, canSeeImages, asrEnabled, transcribeFn: transcribeMessageAudio, signal, ctx, triggerEntries, session });
+  const midRunGuard = createMidRunGuard({
+    store: agent.store, chatKey, leaseId: session.leaseId, nextIncomingId, proactive,
+    selfId: agent.onebot.selfId || cfg.onebot?.selfId, onebot: agent.onebot, stickers: agent.stickers,
+    cfg, canSeeImages, asrEnabled, transcribeFn: transcribeMessageAudio, signal, ctx, triggerEntries, session
+  });
   const markActivity = (activity) => {
     session.activity = String(activity ?? '');
     agent.sessions.update(session.id);
@@ -761,6 +776,11 @@ async function runAgent(agent, session, {
       completed = true;
       break;
     }
+    if (!midRunGuard.readyForRequest()) {
+      session.finishReason ||= '补充消息已变化，留给后续调度';
+      completed = true;
+      break;
+    }
     session.inputRound = round + 1;
     session.inputPayloadChars = requestPayloadChars;
     session.inputEstimateChars = requestEstimateChars;
@@ -793,6 +813,12 @@ async function runAgent(agent, session, {
     session.callUsage ||= [];
     session.callUsage.push(buildCallUsageEntry(round + 1, response.usage));
 
+    // 缓存分片没有消费新增输入。真正的新响应到达后复核，期间撤回或改写则整批作废。
+    if (!midRunGuard.commitPending(sharedDrain)) {
+      session.finishReason ||= '补充消息已变化，丢弃过期响应';
+      completed = true;
+      break;
+    }
     const msg = response.message;
     const finalContent = typeof msg.content === 'string' ? msg.content : (msg.content ?? null);
     const reasoningContent = typeof msg.reasoning_content === 'string'
@@ -887,7 +913,7 @@ async function runAgent(agent, session, {
     }
 
     const toolResults = [], imageUserMessages = [];
-    midRunGuard.resetBatch();
+    midRunGuard.resetBatch(sharedDrain);
     // 只在"同一批 tool_calls"内有效：上一批的失败不挡下一批。
     let priorFailure = false;
     let autoFinishRequested = false;
@@ -914,7 +940,7 @@ async function runAgent(agent, session, {
         priorFailure,
         unsentDeliveryFailure: unsentDeliveryFailure && session.sent.length === 0 && session.visibleReply !== true
       }) || skillGate;
-      const result = (await midRunGuard.beforeTool(name, blocked, log)) || (blocked ? { content: blocked, isError: true, reportIncident: false, skillBlocked: Boolean(skillGate) } : await executeTool(toolDefs, ctx, name, argsRaw));
+      const result = midRunGuard.beforeTool(name, blocked, log) || (blocked ? { content: blocked, isError: true, reportIncident: false, skillBlocked: Boolean(skillGate) } : await executeTool(toolDefs, ctx, name, argsRaw));
       if (
         result.isError
         && result.incidentCaptured !== true
@@ -995,18 +1021,26 @@ async function runAgent(agent, session, {
     messages.push(...toolResults.map(({ role, tool_call_id, name, content }) => ({ role, tool_call_id, content, name })));
     // 图片消息跟随在全部 tool 结果之后（OpenAI 校验要求每个 tool_call 都有对应 tool 消息）
     messages.push(...imageUserMessages);
-    await midRunGuard.flushBatch(finish, messages, log);
+    if (midRunGuard.deferAfterDelivery()) {
+      completed = true;
+      break;
+    }
+    if (round + 1 < maxRounds) await midRunGuard.flushBatch(finish, messages);
     // 给 UI 的简化消息流（跳过纯 tool 结果的重复展示）
   }
 
   signal.throwIfAborted();
   // 该回却没发：只有正文、没有 send_message（QQ 里看不到）。一次纠正 + 固定兜底。
   // 放在轮数判定之前：跑满轮数且一条没发，同样属于"该回未发"，兜底文案会区分这两种原因。
-  await ensureDirectedReply(agent, {
-    session, messages, ctx, toolDefs, persona, kind, triggerEntries,
-    proactive, manual, signal, runLimits,
-    roundsExhausted: !finish && !completed
-  });
+  if (midRunGuard.discardPending(messages)) {
+    session.replyCorrection = 'skipped';
+  } else {
+    await ensureDirectedReply(agent, {
+      session, messages, ctx, toolDefs, persona, kind, triggerEntries,
+      proactive, manual, signal, runLimits, midRunGuard,
+      roundsExhausted: !finish && !completed
+    });
+  }
   // 轮次用尽是"干不完活"的护栏，不是"需要人工核对"的故障：与 token 预算同口径，
   // 当作本轮正常收尾（已经说的话照常发出、消息正常 ack），并在会话里标注原因。
   // 不能标成可重试去重跑整轮：一条跑满 maxRounds 的会话重跑同样会跑满，成本放大且无解。

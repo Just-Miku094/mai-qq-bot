@@ -177,6 +177,7 @@ export class Orchestrator {
    * 如果模型未配置，wake 会自然跳过（消息保留未读，不丢失）。
    */
   drainBacklogAfterResume() {
+    if (this.aborted) return;
     for (const chatKey of this.store.listChats()) {
       if (this.store.unreadCount(chatKey) <= 0) continue;
       // 同兜底回收：已有活跃租约的会话由那次执行的收尾自己 drain，这里再排一次只会
@@ -232,6 +233,7 @@ export class Orchestrator {
   }
 
   startRecoveryLoop() {
+    if (this.aborted) return;
     clearInterval(this.retryTimer);
     // sending 行的年龄上限：一次发送最多等 runTimeoutMs，再留 60 秒给记账。
     // 运行期也必须收口 —— 只在启动时收（markStaleSendingUnknown）会让记账失败的
@@ -489,6 +491,7 @@ export class Orchestrator {
   // ── 核心循环 ───────────────────────────────────────────────────────────
 
   wake(chatKey, options = {}) {
+    if (this.aborted) return Promise.resolve();
     // #6：每次运行一个 trace id —— 运行期日志自动带 [id] 前缀，/api/status 的 lastTraceId
     // 记录"最近一次运行"（拿它去 journalctl / 日志文件捞整条链路）
     const task = withTrace(newTraceId(), () => withTimeScope(chatKey, () => withDecisionTrace(options.queuedAt, () => this.#wake(chatKey, options))));
@@ -619,7 +622,7 @@ export class Orchestrator {
         controller.signal.throwIfAborted();
         const result = await runAgent(this, session, {
           kind, chatId, chatKey, triggerEntries, proactive, wakeNote, paced, seq, manual,
-          contextLimit: tierResult.count, tierInfo: tierResult, conversation, signal: controller.signal
+          nextIncomingId: lease?.nextIncomingId, contextLimit: tierResult.count, tierInfo: tierResult, conversation, signal: controller.signal
         });
         controller.signal.throwIfAborted();
         completed = true;
@@ -677,18 +680,22 @@ export class Orchestrator {
   }
 
   startScheduledWakeTicker() {
+    if (this.aborted) return;
     return startScheduledWakeTicker(this);
   }
 
   fireDueScheduledWakes() {
+    if (this.aborted) return;
     return fireDueScheduledWakes(this);
   }
 
   scheduleInitiativeWake(chatKey, delayMs, note = '', options = {}) {
+    if (this.aborted) return;
     return scheduleInitiativeWake(this, chatKey, delayMs, note, options);
   }
 
   startReminderLoop() {
+    if (this.aborted) return;
     return startReminderLoop(this);
   }
 
@@ -697,10 +704,12 @@ export class Orchestrator {
   }
 
   fireDueReminders() {
+    if (this.aborted) return;
     return fireDueReminders(this, this.#remindersInFlight);
   }
 
   startProactiveLoop() {
+    if (this.aborted) return;
     return startProactiveLoop(this);
   }
 
@@ -749,6 +758,22 @@ export class Orchestrator {
 
   // ── 控制接口 ───────────────────────────────────────────────────────────
 
+  beginShutdown() {
+    if (this.aborted) return;
+    this.aborted = true;
+    clearInterval(this.retryTimer);
+    this.retryTimer = null;
+    for (const controller of [...this.controllers.values(), this.memoryAbort]) controller.abort(new Error('Run cancelled'));
+    clearPendingWakes(this, abortWaiting);
+    this.stopProactiveLoop();
+    // 提醒循环与自安排唤醒 ticker 也是常驻 interval，不停掉会在 abortAll 之后继续跑。
+    this.stopReminderLoop();
+    if (this.scheduledWakeTicker) clearInterval(this.scheduledWakeTicker);
+    this.scheduledWakeTicker = null;
+    for (const item of this.scheduledWakes.values()) item?.timer && clearTimeout(item.timer);
+    this.scheduledWakes.clear();
+  }
+
   setPaused(paused, reason = 'manual') {
     // Persist the end of the owner's manual-use window before accepting any
     // new messages. Failure leaves the orchestrator paused and fails closed.
@@ -770,17 +795,7 @@ export class Orchestrator {
   }
 
   async abortAll() {
-    this.aborted = true;
-    clearInterval(this.retryTimer);
-    for (const controller of [...this.controllers.values(), this.memoryAbort]) controller.abort(new Error('Run cancelled'));
-    clearPendingWakes(this, abortWaiting);
-    this.stopProactiveLoop();
-    // 提醒循环与自安排唤醒 ticker 也是常驻 interval，不停掉会在 abortAll 之后继续跑。
-    this.stopReminderLoop();
-    if (this.scheduledWakeTicker) clearInterval(this.scheduledWakeTicker);
-    this.scheduledWakeTicker = null;
-    for (const item of this.scheduledWakes.values()) item?.timer && clearTimeout(item.timer);
-    this.scheduledWakes.clear();
+    this.beginShutdown();
     await Promise.allSettled([...this.runTasks]);
   }
 

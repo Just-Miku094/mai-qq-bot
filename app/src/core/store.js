@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { openDatabase } from './sqlite.js';
@@ -649,7 +650,7 @@ export class ChatStore {
     return Boolean(this.db.prepare("SELECT 1 FROM runs WHERE chat_key=? AND state='leased'").get(chatKey));
   }
 
-  #claimIntoLease(chatKey, { leaseId = null, limit = 100, maxChars = 32000, leaseMs = 240000, fromId = 0, expectedIds } = {}) {
+  #claimIntoLease(chatKey, { leaseId = null, limit = 100, maxChars = 32000, leaseMs = 240000, fromId = 0, expectedIds, expectedMessages } = {}) {
     return this.#transaction(() => {
       if (leaseId ? !this.db.prepare("SELECT 1 FROM runs WHERE id=? AND chat_key=? AND state='leased'").get(leaseId, chatKey) : this.hasLeasedRun(chatKey)) return null;
       const pending = this.peekUnread(chatKey, Math.min(100, Math.max(1, limit)), fromId);
@@ -659,11 +660,15 @@ export class ChatStore {
       if (expectedIds !== undefined && (!Array.isArray(expectedIds)
         || messages.length !== expectedIds.length
         || messages.some((m, index) => m.id !== expectedIds[index]))) return null;
+      // 插话准备媒体时，同一 ID 的正文、引用或附件可能已变更。
+      if (expectedMessages !== undefined && !isDeepStrictEqual(messages, expectedMessages)) return null;
       const id = leaseId || crypto.randomUUID();
       if (!leaseId) this.db.prepare("INSERT INTO runs(id,chat_key,state,expires_at) VALUES (?,?,'leased',?)").run(id, chatKey, Date.now() + leaseMs);
       const upd = this.db.prepare("UPDATE messages SET state='leased',lease_id=?,attempts=attempts+1 WHERE chat_key=? AND id=?");
       for (const m of messages) upd.run(id, chatKey, m.id);
-      return { id, messages };
+      if (leaseId) return { id, messages };
+      const nextIncomingId = this.db.prepare('SELECT next_id FROM chats WHERE chat_key=?').get(chatKey).next_id;
+      return { id, messages, nextIncomingId };
     });
   }
 
