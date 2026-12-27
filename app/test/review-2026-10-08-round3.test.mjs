@@ -44,7 +44,7 @@ test('未读扫描窗口与 claimUnread 的领取上限必须同一个数（否�
   // （把窗口改回 max）下都依然是绿的，属于"绿得没有信息量"的用例，所以这里退成不变量断言。
   const orch = read('src/core/orchestrator.js') + read('src/core/turn-decision.js')
     + read('src/core/wake-budget.js') + read('src/core/wake-input.js');
-  const store = read('src/core/store.js');
+  const store = read('src/core/store-leases.js');
   const win = /function unreadScanLimit\(\)\s*\{[\s\S]{0,200}?Math\.min\(100,\s*Math\.max\(1,/.exec(orch);
   assert.ok(win, '#unreadScanLimit 要把窗口夹在 100 以内');
   assert.equal(/Math\.max\(100,\s*Number\(getConfig\(\)\.store\?\.batchLimit\)/.test(orch), false,

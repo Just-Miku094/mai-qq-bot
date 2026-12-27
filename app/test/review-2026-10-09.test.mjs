@@ -14,7 +14,7 @@ test('租约回收的竞态守门：两处调用点都带 liveLeases，且 store
   const orch = read('src/core/orchestrator.js');
   const calls = orch.match(/recoverExpired\([^\n]*live: this\.liveLeases[^\n]*\)/g) || [];
   assert.ok(calls.length >= 2, `两处 recoverExpired 调用都要带 { live: this.liveLeases }，实际 ${calls.length} 处`);
-  const store = read('src/core/store.js');
+  const store = read('src/core/store-leases.js');
   assert.ok(/if \(live && live\.has\(run\.id\)\) continue;/.test(store),
     'store.recoverExpired 里必须真的按 live 跳过 —— 否则调用点传了也白搭');
 });
@@ -24,8 +24,8 @@ test('运行台账（runs）进了每日保留期清理，且启动路径与调�
   const app = read('src/console/app.js');
   assert.ok(/name: '运行台账', run: \(\) => store\.pruneRuns\(\)/.test(app),
     'retentionPruneTargets 必须包含运行台账');
-  const store = read('src/core/store.js');
-  assert.ok(/this\.pruneRuns\(\);/.test(store), '启动路径复用同一方法');
+  const store = read('src/core/store-leases.js');
+  assert.ok(/this\.pruneRuns\(\);/.test(read('src/core/store.js')), '启动路径复用同一方法');
   assert.ok(/DELETE FROM runs WHERE state != 'leased' AND expires_at <= \?/.test(store),
     '只清终态且过期的行；leased 行归 recoverExpired 管');
 });

@@ -665,8 +665,8 @@ test('㉑ B2：中止落在动作间隔等待里时，未执行的条目保持 u
 test('㉒ A4：resolveHeld 要清 never-acked 的 sent 行，但排除仍在途的租约', async () => {
   // 真行为在 store.test.mjs（「清残骸但绝不碰在途租约的证据」）；这里钉住源码口径。
   // 正则对空白/换行留容忍（等价重排不该假红），语义要有：按 chat_key 清 + 状态白名单 + 排除非终态租约。
-  const src = fs.readFileSync('src/core/store.js', 'utf8');
-  const start = src.indexOf('  resolveHeld(chatKey) {');
+  const src = fs.readFileSync('src/core/store-outbox.js', 'utf8');
+  const start = src.indexOf('export function resolveHeld(store, chatKey) {');
   assert.ok(start > 0, '前置条件：找得到 resolveHeld');
   // ⚠️ 剥注释再匹配：上面的注释里就写着"state NOT IN ('held','failed','acked')"这些词，
   // 不剥的话锚点可能被注释满足（2026-10-05 全审）。
@@ -758,8 +758,8 @@ test('㉙ P1：resolveHeld 的清理必须带 run_id 条件，不许按 chat_key
   // 真行为在 store.test.mjs（「清残骸但绝不碰在途租约的证据」）。这里只钉两条语义：
   // ① 清理语句必须触及 run_id；② 排除集按 runs 的租约状态判（非终态=在途）。
   // 写法上允许 NOT IN ('held','failed','acked') 或 state='leased' 两种等价形态。
-  const src = fs.readFileSync('src/core/store.js', 'utf8');
-  const start = src.indexOf('  resolveHeld(chatKey) {');
+  const src = fs.readFileSync('src/core/store-outbox.js', 'utf8');
+  const start = src.indexOf('export function resolveHeld(store, chatKey) {');
   assert.ok(start > 0, '前置条件：找得到 resolveHeld');
   // 同 ㉒：剥注释再匹配，别让锚点被注释里的同款文本满足（2026-10-05 全审）
   const body = src.slice(start, start + 2600).replace(/\/\/[^\n]*/g, '').replace(/\s+/g, ' ');

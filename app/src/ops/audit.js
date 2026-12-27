@@ -341,7 +341,7 @@ const AUDIT_MARKERS = [
   ['normalizeMid 定义', 1, 'src/tools/message-target.js', '^(?:export )?function normalizeMid\\(value\\)'],
   ['normalizeMid 调用点（消息）', 2, 'src/tools/tool-messaging.js', 'replyToMessageId: normalizeMid\\('],
   ['normalizeMid 调用点（账号）', 1, 'src/tools/tool-account.js', 'replyToMessageId: normalizeMid\\('],
-  ['store.findByMid 归一化', 1, 'src/core/store.js', 'normalizeMid\\(mid\\)'],
+  ['store.findByMid 归一化', 1, 'src/core/store-history.js', 'normalizeMid\\(mid\\)'],
   ['贴纸同步防清空守卫', 1, 'src/onebot/stickers.js', 'if \\(!fetchedIds\\.size\\) return out'],
   ['主动间隔守卫', 1, 'src/core/proactive-runner.js', 'minGapMs'],
   ['主动判定落盘', 2, 'src/core/proactive-runner.js', 'writeProactiveAttempt\\(PROACTIVE_STATE_FILE, scope, nowTick\\)'],
