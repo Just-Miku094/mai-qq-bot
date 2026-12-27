@@ -215,3 +215,86 @@ test('notice repeated requests across a comma within the same sentence', () => {
   assert.match(cue('没记住，能再说一下吗？'), /前几轮说法雷同/);
   assert.doesNotMatch(cue('没记住。能再说个笑话吗？'), /前几轮说法雷同/);
 });
+
+const advice = (parts, text = q) => replyStyleHint(ctx(input(text)), [{ parts }]);
+test('one recent admission of uncertainty is enough to vary the next missing detail', () => {
+  for (const line of ['票价我记不太清。', '名字我一时没想起来，听你说挺高兴的。', '忘了。', '它的名字我记不起来。',
+    '上次那个地点我没记住呢。', '我对价钱没什么印象。', '我还真想不起来了。', '我记不得了。']) {
+    const result = advice([line]);
+    assert.match(result, /能确认的直接答.*仅当这次也缺依据.*把握程度/, line);
+    assert.doesNotMatch(result, /票价|名字|地点|价钱|我记|前几轮说法雷同/u);
+  }
+});
+
+test('distinguish low confidence from failing to remember without echoing either reply', () => {
+  for (const line of ['车次我不确定。', '路名不太清楚呢。', '我也拿不准。', '没把握。', '拿不太准。', '没有太大把握。', '没太大把握呢。', '说不准。', '我不知道。']) {
+    assert.match(advice([line]), /仅当这次也缺依据.*回想的口吻/, line);
+    assert.doesNotMatch(advice([line]), /车次|路名|不确定|拿不准|说不准|不知道/);
+  }
+});
+
+test('the immediate cue is local to the last response and counts its bubbles together', () => {
+  const older = { parts: ['我记不清了。'] };
+  const latest = { parts: ['那就在桥边见。'] };
+  assert.doesNotMatch(replyStyleHint(ctx(input()), [older, latest]), /仅当这次也缺依据/);
+  assert.match(advice(['我记不清了。', '这天气真好。']), /仅当这次也缺依据/);
+  assert.doesNotMatch(advice(['我记不清了。', '我没记住。']), /前几轮说法雷同/);
+  assert.equal(advice(['我记不清了。'], '刚下班。'), '');
+  assert.equal(advice(['我记不清了。'], '还记得我给照片取的名字吗？原样复述。'), '');
+  assert.doesNotMatch(advice(['我记不清了。'], q + '只回数字。'), /仅当这次也缺依据|回想旧事时/);
+});
+
+test('quotes, a negated lapse and another person forgetting are not a personal memory gap', () => {
+  for (const line of ['你记不清了吗？', '他忘了。', '我没忘记呀。', '我不是记不清。', '别忘了吃饭。', '她说我没记住。',
+    '如果记不清就别猜。', '朋友说，没记住。', '《我记不清的故事》', '[引用：忘了]', '「不知道」', '『我没记住』',
+    '“不太确定”', '我喜欢《没印象》。', '你忘了也没事。', '这次是白桦巷。']) {
+    assert.doesNotMatch(advice([line]), /仅当这次也缺依据/, line);
+  }
+});
+
+test('a recent cue respects visibility and the current persona window', () => {
+  const prior = self('票价我不确定。', 1);
+  assert.match(prompt([prior]), /仅当这次也缺依据/);
+  for (const props of [{ chatKey: 'private:12' }, { eventKind: 'recalled' }, { eventKind: 'game-secret' }, { read: false },
+    { revoked: true }, { recalled: true }, { blocked: true }, { ts: ts + 120000 }, { ts: ts - 13 * 3600000 },
+    { self: false, senderId: '19' }]) {
+    assert.doesNotMatch(prompt([{ ...prior, ...props }]), /仅当这次也缺依据/);
+  }
+  assert.doesNotMatch(prompt([prior], q, { personaChangedAt: ts + 200 }), /仅当这次也缺依据/);
+});
+
+test('care and format still depend on the latest request, not the mood in the last reply', () => {
+  const parts = ['名字我想不起来，听你说我也跟着惦记起它了。'];
+  assert.match(advice(parts, q + '我有点紧张，不用给建议。'), /刚用过共感.*仅当这次也缺依据.*心情/);
+  assert.match(advice(parts, q + '我有点紧张，别再问我啦。'), /不想再被问.*仅当这次也缺依据/);
+  assert.doesNotMatch(advice(parts, q + '朋友倒是很开心。'), /说心情|此刻的心情/);
+  assert.doesNotMatch(advice(parts, q + '我想它，不用你安慰我。'), /说心情|此刻的心情/);
+});
+
+test('do not carry the earlier shared excitement into a present disclosure of nerves', () => {
+  const parts = ['我也有点跟着高兴，名字我拿不太准呢。'];
+  assert.match(advice(parts, q + '我有点紧张。'), /刚用过共感.*回想的口吻.*平稳/);
+  assert.doesNotMatch(advice(parts, q + '朋友有点紧张。'), /平稳|共感/);
+  assert.doesNotMatch(advice(parts, q + '我好开心。'), /平稳/);
+  assert.doesNotMatch(advice(parts, q + '我没有紧张，不用你安慰我。'), /平稳|共感/);
+  assert.doesNotMatch(advice(['假如我没把握。']), /仅当这次也缺依据/);
+});
+
+test('prefer established repetition feedback to piling two instructions on the same reply', () => {
+  const turns = [{ parts: ['我记不清了。'] }, { parts: ['价格我也记不清了。'] }];
+  const cue = replyStyleHint(ctx(input()), turns);
+  assert.match(cue, /前几轮说法雷同/);
+  assert.doesNotMatch(cue, /仅当这次也缺依据/);
+  assert.match(replyStyleHint(ctx(input()), turns.slice(1)), /仅当这次也缺依据/);
+});
+
+test('a negated mood or reminder should not introduce extra pressure', () => {
+  const prior = ['我拿不太准。'];
+  for (const tail of ['我很开心，一点都不紧张。', '我有点想家，我没紧张。', '其实我有点期待，现在不紧张了。']) {
+    assert.doesNotMatch(advice(prior, q + tail), /平稳的语气/, tail);
+  }
+  assert.match(advice(prior, q + '我有点紧张。'), /平稳的语气/);
+  for (const reply of ['我没有忘记。', '别把我忘了。', '要是我没记住怎么办？', '我不会忘了的。']) {
+    assert.doesNotMatch(advice([reply]), /仅当这次也缺依据/, reply);
+  }
+});

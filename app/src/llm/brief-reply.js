@@ -118,8 +118,33 @@ const otherTask = /(?:别|不要|不用)(?:再)?(?:回|答)|["“”「」『』
 // repeated scaffolding, not the subject or names. Pass no snippets back.
 function recentReplies(units) {
   return units.slice(-3).map(({ parts }) => parts
-    .map(text => text.replace(/\[[^\]]*\]|「[^」]*」|《[^》]*》|“[^”]*”|‘[^’]*’|"[^"]*"/gu, ' '))
+    .map(text => text.replace(/\[[^\]]*\]|「[^」]*」|『[^』]*』|《[^》]*》|“[^”]*”|‘[^’]*’|"[^"]*"|'[^']*'/gu, ' '))
     .flatMap(text => text.split(/[。！？!?；;\n]/u)));
+}
+
+// Only the last reply can prime the next one. Return fixed style cues, never
+// the previous speaker, topic, state of the search, or an example answer.
+const recollection = /记不(?:太|大)?(?:清|起|住|得)|没(?:有)?记(?:清|住|牢|准|下|得)|想不起|没(?:有)?想起|忘(?:了|记|掉)|没(?:有)?(?:什么|啥|太多)?印象/u;
+const confidence = /不(?:太|大)?(?:确定|清楚|敢肯定|敢说|知道)|没(?:有)?(?:太大|什么|多少)?(?:把握|底)|(?:说|拿)不(?:太|大)?准/u;
+const reported = /[你他她它](?!的)|大家|别人|朋友|同学|听说|据说|(?:说|问|道|表示|回答|回复)[:：,，]|说(?=我|记不|没记|想不起|忘了|他|她)/u;
+const negated = /(?:别|不会|没|没有|不曾|不是|并非|不能|不要|如果|假如|要是|万一)(?:把|我|再|也|都|真的|说|会){0,3}$/u;
+
+function adjacentHint(last = [], warm) {
+  for (const line of last) {
+    // Don't infer a lapse from someone else's or a hypothetical remark.
+    const gap = recollection.exec(line) || confidence.exec(line);
+    if (!gap) continue;
+    const lead = line.slice(0, gap.index);
+    if (reported.test(lead + gap[0]) || negated.test(lead)) continue;
+    const angle = recollection.test(gap[0])
+      ? '改说把握程度，不用记、想、忘或印象来解释。'
+      : '换成自己回想的口吻，不沿用上一句表示把握程度的说法。';
+    const emphasis = warm
+      ? '先接住此刻的心情，缺的细节只轻轻带过一次。'
+      : '不复述整道问题，只把缺的部分带过一次。';
+    return '仅当这次也缺依据，' + emphasis + angle;
+  }
+  return '';
 }
 
 function staleWording(replies) {
@@ -139,10 +164,10 @@ const otherSpeaker = /朋友|同学|亲戚|同事|同桌|家人|哥哥|弟弟|�
 const declined = /(?:别|不用|不要|不需要|无需|不想听)(?:你)?(?:再)?(?:安慰|哄|劝|开导)|只(?:想|是|要)(?:查|核对|确认)|好多了|没事了|现在没事|不想再提|过去了/u;
 function currentFeeling(text) {
   const end = text.search(/[?。!]|(?<=吗|来着),/u);
-  if (end < 0 || declined.test(text)) return false;
+  if (end < 0 || declined.test(text)) return '';
   const tail = text.slice(end + 1);
-  if (otherSpeaker.test(tail) || /[「」《》‘’]|(?:以前|之前|那天|那时|当时|上次|昨天)|[你他她](?:今天|现在|也|又|很|在|有点|真|好|说|想)/u.test(tail)) return false;
-  return tail.split(/[,。!;\n]/u).some(part => feeling.test(part.trim()));
+  if (otherSpeaker.test(tail) || /[「」《》‘’]|(?:以前|之前|那天|那时|当时|上次|昨天)|[你他她](?:今天|现在|也|又|很|在|有点|真|好|说|想)/u.test(tail)) return '';
+  return tail.split(/[,。!;\n]/u).map(part => part.trim()).find(part => feeling.test(part)) || '';
 }
 
 export function replyStyleHint(ctx = {}, units = []) {
@@ -155,16 +180,23 @@ export function replyStyleHint(ctx = {}, units = []) {
       || !/[?？]|吗|来着|多少|几点|什么|哪|谁|怎么|记得不/u.test(text)) return '';
   const stop = /(?:不用|别|不要|无需)(?:再)?(?:问|追问)/u.test(text);
   const replies = recentReplies(units);
-  const sharedReaction = replies.some(turn => turn.some(part => /我.{0,5}也跟着/u.test(part)));
-  const warm = currentFeeling(text);
+  const sharedReaction = replies.some(turn => turn.some(part => /我.{0,5}(?:也(?:有点|挺|很)?|都)跟着/u.test(part)));
+  const mood = currentFeeling(text);
+  const warm = Boolean(mood);
   const focus = warm
     ? '对方在说心情。只接明说的那一点，亲近感来自你自己的反应。别替人解释内心、加重感受、编原因或预言结局。'
     : '像朋友日常说话，不推断心情或主动安慰。';
+  // A repeated frame already has a stronger cue. Stacking both can revive
+  // the old filler. A new shared reaction can still affect the tone separately.
+  const stale = staleWording(replies);
+  const adjacent = stale ? '' : adjacentHint(replies.at(-1), warm);
+  const steady = adjacent && mood.includes('紧张')
+    ? '对方有些紧张时，用平稳的语气陪着就好，不渲染氛围、不描述自己的担忧。' : '';
   const variety = warm && sharedReaction
     ? '刚用过共感的句式，这次把话留给对方，别重复说自己也有同样感受。'
-    : staleWording(replies) ? '前几轮说法雷同，换个句式。' : '';
+    : stale ? '前几轮说法雷同，换个句式。' : '';
   const boundary = stop ? '对方不想再被问，说完就好，不劝人休息或结束聊天。' : '';
   return '回想旧事时，能确认的直接答。若缺依据，就着没把握的那一项轻声说一次，别猜。'
     + '省掉客服式方位前缀、感叹和道歉。不让人重述，不揣测对方说没说过或记录是否可见，没查别说查过。'
-    + focus + boundary + variety;
+    + focus + boundary + variety + adjacent + steady;
 }
