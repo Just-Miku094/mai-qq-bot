@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sleepAbortable } from '../core/util.js';
 import { safeFetchBinary } from '../llm/safe-fetch.js';
-import { mediaError, mediaStage, mediaDownload, MEDIA_START_BYTES, withMediaBudget } from '../core/media-budget.js';
+import { useMediaSource } from '../core/media-source.js';
+import { mediaPrefix } from '../core/media-spool.js';
+import { mediaError, mediaStage, MEDIA_START_BYTES, withMediaBudget } from '../core/media-budget.js';
 import { detectFileImageMime } from '../core/media-file.js';
 import { assertGeometry, assertImageGeometry, boundedScale, IMAGE_PIXELS, VIDEO_PIXELS } from './media-geometry.js';
 import { runMediaProcess, withMediaInput, PROBE_BYTES } from './media-process.js';
@@ -158,8 +160,8 @@ function gifStripVf(frameCount) {
 
 async function convertImage(buffer, signal, { gif = false, maxDimension = 2048 } = {}) {
   return reserveInput(buffer, signal, async () => {
-    const mime = detectFileImageMime(buffer);
-    const dimensions = assertImageGeometry(buffer, mime);
+    const mime = detectFileImageMime(mediaPrefix(buffer));
+    const dimensions = assertImageGeometry(mediaPrefix(buffer), mime);
     const ffmpeg = await resolveFfmpeg(signal);
     signal?.throwIfAborted();
     if (!ffmpeg) {
@@ -187,7 +189,7 @@ export async function convertGifToStillStrip(buffer, signal) {
 
 export async function convertOversizedImageToJpeg(buffer, signal) {
   signal?.throwIfAborted();
-  const mime = detectFileImageMime(buffer);
+  const mime = detectFileImageMime(mediaPrefix(buffer));
   if (!mime) throw mediaError('decode', 'ffmpeg 降采样失败');
   const jpeg = await convertImage(buffer, signal, { gif: mime === 'image/gif' });
   if (!jpeg) throw mediaError('decode', '系统未安装 ffmpeg，无法自动降采样');
@@ -204,16 +206,19 @@ export async function fetchOversizedImageAsJpeg(safeUrl, originalError, signal, 
     const ffmpeg = await resolveFfmpeg(signal);
     signal?.throwIfAborted();
     if (!ffmpeg) throw new Error(`${originalError.message}；图片超过 ${Math.round(cap / 1024 / 1024)} MiB 且系统未安装 ffmpeg，无法自动降采样（安装 ffmpeg 后即可支持超大图）`);
-    let file;
+    let downloaded = false;
     try {
-      file = await mediaDownload(signal, (deadline, reserveBytes) => safeFetchBinary(safeUrl, bytes, deadline, { reserveBytes }));
+      return await useMediaSource(signal, 'large-image', (deadline, reserveBytes, createSink) =>
+        safeFetchBinary(safeUrl, bytes, deadline, { reserveBytes, createSink }), async file => {
+        downloaded = true;
+        if (!file.buffer?.length || !/^image\//i.test(String(file.contentType || ''))) throw originalError;
+        return { buffer: await convertOversizedImageToJpeg(file.buffer, signal), contentType: 'image/jpeg' };
+      });
     } catch (error) {
       signal?.throwIfAborted();
-      if (error?.mediaReason || error?.name === 'TimeoutError' || error?.name === 'AbortError') throw error;
+      if (downloaded || error?.mediaReason || error?.name === 'TimeoutError' || error?.name === 'AbortError') throw error;
       throw originalError;
     }
-    if (!file.buffer?.length || !/^image\//i.test(String(file.contentType || ''))) throw originalError;
-    return { buffer: await convertOversizedImageToJpeg(file.buffer, signal), contentType: 'image/jpeg' };
   });
 }
 

@@ -58,6 +58,7 @@ test('narrow runtime panel shows seven anonymous checks, retry and finite bucket
     }
     Object.assign(snapshot.reconnect, { lastResult: 'partial_failed', succeededChats: 4,
       failedChats: 1, reasons: { uid_unresolved: 1, 'private-sentinel': 1 } });
+    snapshot.media.spool = { active: 1, streamed: 4, streamedBytes: 2097152, lowSpace: 1, path: 'private-sentinel' };
     Object.assign(snapshot.workspace, { active: true, scanned: 4, removed: 1, live: 2, unknown: 1 });
     Object.assign(snapshot.databases, { checked: 7, ok: 6, stale: true, ageMs: 1200000 });
     for (const item of snapshot.databases.items) {
@@ -79,7 +80,9 @@ test('narrow runtime panel shows seven anonymous checks, retry and finite bucket
   await expect(card.locator('[data-rt="link"]')).toContainText('部分成功');
   await expect(card.locator('[data-rt="link"]')).toContainText('私聊身份未解析');
   await card.locator('[data-rt="workspace"] > summary').click();
-  await expect(card.locator('[data-rt="workspace"]')).toContainText('已清理 1');
+  const files = card.locator('[data-rt="workspace"]');
+  for (const label of ['已清理 1', '4 件', '2.0 MiB 已完成', '磁盘保护拒绝']) await expect(files).toContainText(label);
+  await expect(files).not.toContainText('private-sentinel');
   await expect(card).not.toContainText('private-sentinel');
   expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   const dbRows = card.locator('[data-rt="db"] .rt-metric');

@@ -10,7 +10,7 @@ const runtimeStates = {
   invalid: '检查失败', unavailable: '不可读', unknown: '待巡检'
 };
 const runtimeReasons = {
-  timeout: '超时', queue_full: '队列已满', capacity: '容量不足', cancelled: '已取消', recalled: '撤回',
+  timeout: '超时', queue_full: '队列已满', capacity: '容量不足', disk_space: '磁盘保护拒绝', cancelled: '已取消', recalled: '撤回',
   input: '输入超限', pixels: '像素超限', output: '输出超限', download: '下载失败', probe: '探测失败',
   transcode: '转码失败', decode: '解码失败', unavailable: '工具不可用', other: '其他'
 };
@@ -75,7 +75,7 @@ function diagStage(key, stage, bounds) {
 function renderRuntimeDiagnostics(snapshot) {
   const { databases: db, media, memory, models, reconnect: link } = snapshot;
   if (!db || !media?.limits || !memory || !models?.daily || !link) throw new Error('未取得完整快照');
-  const { limits, failures = {} } = media;
+  const { limits, failures = {}, spool = {} } = media;
   const busy = link.running ? (link.pending ? '补拉中 · 有待合并任务' : '正在补拉') : (link.pending ? '等待补拉' : '补拉空闲');
   const workspace = snapshot.workspace || {};
   const resultText = diagLabel({ ok: '全部成功', partial_failed: '部分成功', failed: '补拉失败' },
@@ -98,7 +98,7 @@ function renderRuntimeDiagnostics(snapshot) {
   const bounds = Array.isArray(media.boundsMs) && media.boundsMs.length <= 32
     && media.boundsMs.every((n, i, arr) => diagCount(n) > (arr[i - 1] || 0)) ? media.boundsMs : [];
   const dailyMode = diagLabel({ auto: '自动选择', follow: '跟随聊天', fixed: '独立配置', invalid: '配置无效' }, models.daily.mode);
-  const drops = diagCount(failures.capacity) + diagCount(failures.queue_full);
+  const drops = diagCount(failures.capacity) + diagCount(failures.queue_full) + diagCount(failures.disk_space);
   const counters = (labels, source) => Object.entries(labels).map(([k, label]) => diagMetric(label, diagCount(source[k]))).join('');
   return `<div class="rt-grid rt-strip">
     ${diagMetric('OneBot', link.connected ? '已连接' : '未连接', busy, link.connected ? 'rt-ok' : 'rt-fail')}
@@ -106,7 +106,7 @@ function renderRuntimeDiagnostics(snapshot) {
     ${diagMetric('媒体槽位', diagCount(media.active) + ' / ' + diagCount(limits.slots), '峰值 ' + diagCount(media.peakActive))}
     ${diagMetric('等待队列', diagCount(media.queued) + ' / ' + diagCount(limits.queue), '峰值 ' + diagCount(media.peakQueued))}
     ${diagMetric('源文件占用', diagMib(media.reservedBytes) + ' MiB', '峰值 ' + diagMib(media.peakReservedBytes) + ' / ' + diagMib(limits.bytes) + ' MiB')}
-    ${diagMetric('超时 / 拒绝', diagCount(failures.timeout) + ' / ' + drops, '容量不足或队列已满', drops || failures.timeout ? 'rt-caution' : '')}
+    ${diagMetric('超时 / 拒绝', diagCount(failures.timeout) + ' / ' + drops, '容量、队列或磁盘限制', drops || failures.timeout ? 'rt-caution' : '')}
   </div>
   <details class="rt-section" data-rt="media"><summary>媒体耗时与失败原因 <small>完成 ${diagCount(media.completed)} · 失败 ${diagCount(media.failed)}</small></summary>
     <div class="rt-reasons">${reasons || '暂无失败记录'}</div>
@@ -114,6 +114,15 @@ function renderRuntimeDiagnostics(snapshot) {
     <div class="rt-stages">${Object.keys(runtimeStages).map(k => diagStage(k, media.stages?.[k], bounds)).join('')}</div>
   </details>
   <details class="rt-section" data-rt="workspace"><summary>媒体临时目录 <small>${workspace.active === true ? '专属目录已启用' : '未启用'} · 已清理 ${diagCount(workspace.removed)}</small></summary>
+    <div class="rt-grid">
+      ${diagMetric('在途输入', diagCount(spool.active), '当前持有临时文件')}
+      ${diagMetric('磁盘预留', diagMib(spool.reservedBytes) + ' MiB', '峰值 ' + diagMib(spool.peakReservedBytes) + ' MiB')}
+      ${diagMetric('磁盘保护拒绝', diagCount(spool.lowSpace), '余量不足或无法确认', diagCount(spool.lowSpace) ? 'rt-caution' : '')}
+      ${diagMetric('流式落盘', diagCount(spool.streamed) + ' 件', diagMib(spool.streamedBytes) + ' MiB 已完成')}
+      ${diagMetric('源文件写入', diagMib(spool.writtenBytes) + ' MiB', '含中断前已写入的部分')}
+      ${diagMetric('未完成写入', diagCount(spool.failed))}
+    </div>
+    <p>写入量从本次启动开始累计。磁盘预留随任务释放，写入时至少保留 512 MiB 余量。</p>
     <div class="rt-grid">${counters({ scanned: '已检查', eligible: '可清理', removed: '已清理', live: '运行中保留', recent: '未过期保留', unknown: '未确认保留', errors: '检查或清理失败' }, workspace)}</div>
     <p>最近一次检查按实例目录计数。仅清理可确认已退出且过期的实例。刷新只读取统计。</p>
   </details>

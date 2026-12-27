@@ -272,6 +272,13 @@ export function stopMediaWorkspace() {
   stats.active = false;
 }
 
+// Read-only statfs target. Reject a displaced generation before reserving space.
+export function mediaInputParent() {
+  const state = current;
+  if (!state) return os.tmpdir();
+  return ownDirectory(state, () => path.join(state.root, state.name));
+}
+
 export function createMediaInputDir() {
   const state = current;
   // Standalone codec tools have no service lifecycle. Their own random directories are

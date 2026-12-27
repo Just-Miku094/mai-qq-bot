@@ -1,3 +1,4 @@
+import { mediaSpoolStats } from './media-spool.js';
 import { createMediaQueue } from './media-fair-queue.js';
 import { mediaSignal, trackMedia } from './media-lifecycle.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -24,7 +25,7 @@ const counters = {
   stages: Object.fromEntries(['queue', 'download', 'probe', 'transcode'].map(k =>
     [k, { count: 0, totalMs: 0, maxMs: 0, bytes: 0, failed: 0 }])),
   failures: Object.fromEntries(['queue_full', 'timeout', 'cancelled', 'recalled', 'input',
-    'pixels', 'output', 'capacity', 'download', 'probe', 'transcode', 'decode', 'unavailable', 'other'].map(k => [k, 0]))
+    'pixels', 'output', 'capacity', 'disk_space', 'download', 'probe', 'transcode', 'decode', 'unavailable', 'other'].map(k => [k, 0]))
 };
 
 const times = Object.fromEntries(Object.keys(counters.stages).map(key => [key, latencyHistogram()]));
@@ -37,7 +38,7 @@ export function mediaDiagnostics() {
 }
 
 export function mediaBudgetStats() {
-  return structuredClone({ ...counters, limits, queued: waiting.length });
+  return structuredClone({ ...counters, limits, queued: waiting.length, spool: mediaSpoolStats() });
 }
 
 export function mediaError(reason, message = '附件处理未完成') {

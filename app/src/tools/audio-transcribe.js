@@ -1,3 +1,5 @@
+import { mediaPrefix, readSpoolBuffer, isSpoolInput } from '../core/media-spool.js';
+import { useMediaSource } from '../core/media-source.js';
 import { fileDetails } from '../core/media-file.js';
 import { readMediaSource } from '../core/media-reads.js';
 import { createModelReplacement } from '../core/model-replacement.js';
@@ -6,7 +8,7 @@ import { MAX_REPLACEMENT_ENTRIES } from '../core/model-replacement-config.js';
 // 语音/视频转文字：取文件 URL → ffmpeg 转 16k PCM → 交给配置的语音识别服务。
 // 聊天模型无关：任何模型都消费转写文本，音频理解不依赖多模态。
 // 供应商可换（见 config.asr.provider）：火山 Seed-ASR / 任意 OpenAI 兼容服务 / 本机 whisper.cpp。
-import { mediaDownload, mediaStage, mediaError, withMediaBudget, MEDIA_START_BYTES } from '../core/media-budget.js';
+import { mediaStage, mediaError, withMediaBudget, MEDIA_START_BYTES } from '../core/media-budget.js';
 import { runMediaProcess, withMediaInput } from './media-process.js';
 import { stat } from 'node:fs/promises';
 // fs/path/os 用顶层静态 import：函数体里的 `const { x } = await import(...)`
@@ -29,8 +31,7 @@ import { iflytekOptions, iflytekTranscribe } from '../llm/asr-iflytek.js';
 import { hasSilkMagic, looksLikeSilk, silkToPcm } from '../llm/silk.js';
 import { createQuota } from '../core/quota.js';
 
-// 群友可控的媒体会整包读进内存（readBytesBounded 还要 Buffer.concat 一次，峰值约 2 倍）。
-// 200MB 在双并发下接近 800MB，小内存机器会被打 OOM；64MB 足够覆盖语音与常见短视频。
+// 音轨与视频共享流式输入。仅 SILK 解码器需要完整的受限二进制。
 const AUDIO_MAX_BYTES = 64 * 1024 * 1024;
 // PCM 全量进内存：16kHz 单声道 s16 = 32KB/s，15 分钟约 28.8MB（上限按这个算）。
 // 更要防的是"群友连发长语音刷账单"，所以再加一道每小时次数闸门（asr.maxPerHour）。
@@ -419,9 +420,11 @@ export async function audioBufferToPcm(buffer, { signal } = {}) {
 
 async function decodeAudio(buffer, signal) {
   // 文件头优先：缺依赖时也能认出 SILK，进而拿到"跑一次 npm ci"的可照做报错
-  if (hasSilkMagic(buffer) || await looksLikeSilk(buffer)) {
+  const head = mediaPrefix(buffer);
+  if (hasSilkMagic(head) || await looksLikeSilk(head)) {
     signal?.throwIfAborted();
-    const { pcm, durationMs } = await silkToPcm(buffer);
+    const silk = isSpoolInput(buffer) ? await readSpoolBuffer(buffer, signal, AUDIO_MAX_BYTES) : buffer;
+    const { pcm, durationMs } = await silkToPcm(silk);
     signal?.throwIfAborted();
     if (durationMs > 0) {
       // 一致性自检：SILK 头里的时长与解出来的字节数应当对得上（差太多说明解码中途出错了）
@@ -437,10 +440,10 @@ async function decodeAudio(buffer, signal) {
 }
 
 // 一次转写只预留一次配额。已换过地址、超限或校验失败时不再换址。
-async function downloadAudio(ctx, target, canRefresh, reserveBytes) {
+async function downloadAudio(ctx, target, canRefresh, reserveBytes, createSink) {
   const { signal } = ctx;
   try {
-    return await safeFetchBinary(target.url, AUDIO_MAX_BYTES, signal, { reserveBytes });
+    return await safeFetchBinary(target.url, AUDIO_MAX_BYTES, signal, { reserveBytes, createSink });
   } catch (error) {
     signal?.throwIfAborted();
     if (!canRefresh || !target.fileSegId || !/^HTTP (401|403|404|410)$/.test(error.message)
@@ -448,7 +451,7 @@ async function downloadAudio(ctx, target, canRefresh, reserveBytes) {
     const url = await resolveFileSegmentUrl(ctx, target);
     signal?.throwIfAborted();
     if (!url || url === target.url || !asrAvailable(getConfig())) throw error;
-    return safeFetchBinary(url, AUDIO_MAX_BYTES, signal, { reserveBytes });
+    return safeFetchBinary(url, AUDIO_MAX_BYTES, signal, { reserveBytes, createSink });
   }
 }
 
@@ -534,11 +537,12 @@ export async function transcribeMessageAudio(ctx, entry) {
       // 上传识别不占下载/转码槽位。排队时关闭识别或撤回也要退回本次预留。
       pcm = await withMediaBudget({ bytes: MEDIA_START_BYTES, signal: ctx.signal }, async () => {
         if (!asrAvailable(getConfig())) return null;
-        const { buffer } = await mediaDownload(ctx.signal, (signal, reserveBytes) =>
-          downloadAudio({ ...ctx, signal }, target, canRefresh, reserveBytes));
-        downloaded = true;
-        if (!asrAvailable(getConfig())) return null;
-        return audioBufferToPcm(buffer, { signal: ctx.signal });
+        return useMediaSource(ctx.signal, 'video', (signal, reserveBytes, createSink) =>
+          downloadAudio({ ...ctx, signal }, target, canRefresh, reserveBytes, createSink), ({ buffer }) => {
+          downloaded = true;
+          if (!asrAvailable(getConfig())) return null;
+          return audioBufferToPcm(buffer, { signal: ctx.signal });
+        });
       });
     } catch (e) {
       refundAsrQuota(ctx.chatKey, quota.at);

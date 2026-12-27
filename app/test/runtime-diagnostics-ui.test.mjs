@@ -83,3 +83,13 @@ test('runtime panel separates connection, latest round, cumulative failures and 
     assert.doesNotMatch(html, /canary/);
   }
 });
+
+test('streaming disk counters omit arbitrary strings and include capacity refusals', () => {
+  const data = runtimeFixture();
+  data.media.spool = { active: 2, streamed: 7, streamedBytes: 1048576, lowSpace: 2,
+    writtenBytes: 2097152, failed: 'private-sentinel', path: 'private-sentinel', reservedBytes: -1 };
+  data.media.failures = { disk_space: 2, queue_full: 1, capacity: 1, timeout: 3 };
+  const html = renderRuntimeDiagnostics(data);
+  for (const label of ['磁盘保护拒绝', '流式落盘', '7 件', '1.0 MiB 已完成', '2.0 MiB', '3 / 4']) assert.ok(html.includes(label));
+  assert.doesNotMatch(html, /private-sentinel/);
+});

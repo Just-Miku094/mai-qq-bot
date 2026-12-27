@@ -25,7 +25,7 @@ export function detectFileImageMime(buffer) {
 }
 
 // 仅识别本地二进制容器，不将文本播放列表或任意附件交给视频解码器。
-export function detectVideoContainer(buffer) {
+export function detectVideoContainer(buffer, totalBytes = buffer?.length) {
   if (!buffer || buffer.length < 12 || detectFileImageMime(buffer)) return false;
   const b = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
   const head = b.toString('latin1', 0, 4);
@@ -33,7 +33,7 @@ export function detectVideoContainer(buffer) {
   if (head === 'FLV\x01' || head === '\x1aE\xdf\xa3') return true;
   const atom = b.toString('latin1', 4, 8);
   if (atom === 'ftyp') return !/^M4[ABP] /.test(b.toString('latin1', 8, 12));
-  return ['moov', 'mdat', 'wide', 'free'].includes(atom) && b.readUInt32BE(0) >= 8 && b.readUInt32BE(0) <= b.length;
+  return ['moov', 'mdat', 'wide', 'free'].includes(atom) && b.readUInt32BE(0) >= 8 && b.readUInt32BE(0) <= totalBytes;
 }
 
 export function fileDetails(data) {

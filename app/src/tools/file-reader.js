@@ -1,12 +1,11 @@
 // Gemini 全模态文件阅读器：支持 PDF 逐页渲染为高清 JPEG（pdftoppm）+ 文本提取（pdftotext），
 // 图片和视频文件转视觉画面，以及 txt/md/json/csv/code 等纯文本安全读取。
-import { runMediaProcess, JPEG_BYTES } from './media-process.js';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import { runMediaProcess, withMediaInput, JPEG_BYTES } from './media-process.js';
+import { useMediaSource } from '../core/media-source.js';
+import { mediaPrefix, readSpoolBuffer, isSpoolInput } from '../core/media-spool.js';
 import { getConfig } from '../core/config.js';
 import { detectFileImageMime, detectVideoContainer, fileVisualKind } from '../core/media-file.js';
-import { mediaStage, mediaDownload, MEDIA_START_BYTES, withMediaBudget } from '../core/media-budget.js';
+import { mediaStage, MEDIA_START_BYTES, withMediaBudget } from '../core/media-budget.js';
 import { readMediaSource } from '../core/media-reads.js';
 import { safeSlice, sanitizeUserText } from '../core/util.js';
 import { formatVideoMetaHint, toVisionImage } from '../llm/gemini-media-inline.js';
@@ -58,11 +57,7 @@ async function readPdfPages(buffer, { startPage = 1, maxPages = PDF_DEFAULT_MAX_
   const fromPage = Math.max(1, Math.floor(Number(startPage) || 1));
   const limitPages = Math.max(1, Math.min(PDF_HARD_MAX_PAGES, Math.floor(Number(maxPages) || PDF_DEFAULT_MAX_PAGES)));
   const toPage = fromPage + limitPages - 1;
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-pdf-'));
-  const pdfPath = path.join(workDir, 'doc.pdf');
-  const pagePrefix = path.join(workDir, 'page');
-  try {
-    await fs.promises.writeFile(pdfPath, buffer, { signal: signal ?? undefined, mode: 0o600 });
+  return withMediaInput(buffer, signal, async pdfPath => {
     let totalPages = 0;
     try {
       const info = await runCmdCapture('pdfinfo', [pdfPath], { timeoutMs: 8000, signal });
@@ -79,20 +74,25 @@ async function readPdfPages(buffer, { startPage = 1, maxPages = PDF_DEFAULT_MAX_
 
     const dataUrls = [];
     if (visionEnabled) {
-      try {
-        await runCmdCapture('pdftoppm', ['-jpeg', '-scale-to', '2048', '-f', String(fromPage), '-l', String(effectiveEnd), pdfPath, pagePrefix], { timeoutMs: 25000, signal });
-        const files = fs.readdirSync(workDir)
-          .filter((name) => /^page-\d+\.jpe?g$/i.test(name))
-          .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
-          .slice(0, limitPages);
-        for (const f of files) {
+      // Poppler writes one JPEG to stdout. Never leave page files in the public temp area.
+      const deadline = AbortSignal.timeout(25000);
+      const renderSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+      for (let n = 0; n < limitPages && fromPage + n <= effectiveEnd; n++) {
+        const page = String(fromPage + n);
+        try {
+          const buf = await mediaStage('transcode', async () => {
+            const { code, stdout } = await runMediaProcess('pdftoppm', [
+              '-jpeg', '-singlefile', '-scale-to', '2048', '-f', page, '-l', page, pdfPath
+            ], renderSignal, { maxStdout: JPEG_BYTES, timeout: 25000 });
+            if (code !== 0 || !stdout.length) throw new Error('PDF 处理失败');
+            return stdout;
+          });
+          dataUrls.push(`data:image/jpeg;base64,${buf.toString('base64')}`);
+        } catch (error) {
           signal?.throwIfAborted();
-          const file = path.join(workDir, f);
-          if ((await fs.promises.stat(file)).size > JPEG_BYTES) continue;
-          const buf = await fs.promises.readFile(file, { signal: signal ?? undefined });
-          if (buf.length) dataUrls.push(`data:image/jpeg;base64,${buf.toString('base64')}`);
+          if (error?.mediaReason !== 'output' || renderSignal.aborted) break;
         }
-      } catch { signal?.throwIfAborted(); /* pdftoppm 失败退回纯文本 */ }
+      }
     }
     if (!text && !dataUrls.length) {
       throw new Error('PDF 既没有提取出文字也未能渲染页面图片（请确认文件完整且系统已安装 poppler-utils）');
@@ -106,10 +106,7 @@ async function readPdfPages(buffer, { startPage = 1, maxPages = PDF_DEFAULT_MAX_
       text,
       dataUrls
     };
-  } finally {
-    await fs.promises.rm(workDir, { recursive: true, force: true, maxRetries: 3 });
-    signal?.throwIfAborted();
-  }
+  });
 }
 
 function checkVisualAccess(kind, visionEnabled, videoFramesEnabled) {
@@ -130,7 +127,8 @@ export async function classifyAndReadFileBuffer(buffer, {
   signal?.throwIfAborted();
   if (!buffer?.length) throw new Error('文件内容为空');
   if (buffer.length > FILE_MAX_BYTES) throw new Error('文件超过 32 MiB');
-  const imgMime = detectFileImageMime(buffer);
+  const head = mediaPrefix(buffer);
+  const imgMime = detectFileImageMime(head);
   if (imgMime) {
     checkVisualAccess('image', visionEnabled, videoFramesEnabled);
     let dataUrl;
@@ -146,7 +144,7 @@ export async function classifyAndReadFileBuffer(buffer, {
     signal?.throwIfAborted();
     return { kind: 'image', fileName, dataUrls: [dataUrl], text: '' };
   }
-  if (detectVideoContainer(buffer)) {
+  if (detectVideoContainer(head, buffer.length)) {
     checkVisualAccess('video', visionEnabled, videoFramesEnabled);
     const result = await convertVideoToStoryboard(buffer, signal);
     signal?.throwIfAborted();
@@ -157,13 +155,15 @@ export async function classifyAndReadFileBuffer(buffer, {
       dataUrls: [`data:image/jpeg;base64,${result.buffer.toString('base64')}`]
     };
   }
-  if (isPdfBuffer(buffer, fileName, mime)) {
+  if (isPdfBuffer(head, fileName, mime)) {
     return readPdfBuffer(buffer, { startPage, maxPages, visionEnabled, signal });
   }
   // 过期链接有时返回状态码 200 的错误页，扩展名和 MIME 都不能证明画面有效。
   if (fileVisualKind(fileName, mime)) throw new Error('文件内容无法识别为图片或视频，链接可能已失效');
-  if (looksBinary(buffer)) throw new Error('暂不支持该文件类型，仅支持 PDF、图片、视频或 UTF-8 文本和代码文件');
-  const decoded = new TextDecoder('utf-8', { fatal: false }).decode(buffer);
+  if (looksBinary(head)) throw new Error('暂不支持该文件类型，仅支持 PDF、图片、视频或 UTF-8 文本和代码文件');
+  // Text sanitization spans chunk boundaries. Keep the existing full, capped decoder semantics.
+  const bytes = isSpoolInput(buffer) ? await readSpoolBuffer(buffer, signal, FILE_MAX_BYTES) : buffer;
+  const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
   const cleaned = safeSlice(sanitizeUserText(decoded), TEXT_MAX_CHARS);
   return {
     kind: 'text',
@@ -204,13 +204,13 @@ async function messageFile(ctx, entry) {
   return archived[0];
 }
 
-async function fetchFile(ctx, item, reserveBytes) {
+async function fetchFile(ctx, item, reserveBytes, createSink) {
   const { signal } = ctx;
   signal?.throwIfAborted();
   const lookup = () => resolveFileSegmentUrl(ctx, { fileSegId: item.fileId, busid: item.busid }, { signal });
   const download = async url => {
     const safe = await validateImageUrl(url, { signal });
-    return safeFetchBinary(safe, FILE_MAX_BYTES, signal, { reserveBytes });
+    return safeFetchBinary(safe, FILE_MAX_BYTES, signal, { reserveBytes, createSink });
   };
   const url = String(item.url || '').trim();
   const direct = /^https?:\/\//i.test(url);
@@ -261,19 +261,18 @@ export function createReadFileToolDef({ ok, err, visibleEntry, midHint, imagePar
         const canWatch = () => getConfig().messageTypes?.videoFrames !== false;
         const kind = item.kind === 'image' || item.kind === 'video' ? item.kind : fileVisualKind(item.file);
         checkVisualAccess(kind, canSee(), canWatch());
-        const result = await withMediaBudget({ bytes: MEDIA_START_BYTES, signal: ctx.signal }, async () => {
-          const { buffer, contentType } = await mediaDownload(ctx.signal, (signal, reserveBytes) =>
-            fetchFile({ ...ctx, signal }, item, reserveBytes));
-          return classifyAndReadFileBuffer(buffer, {
-            fileName: publicFileName(item.file),
-            mime: contentType,
-            startPage: args?.startPage,
-            maxPages: args?.maxPages,
-            visionEnabled: canSee(),
-            videoFramesEnabled: canWatch(),
-            signal: ctx.signal
-          });
-        });
+        const result = await withMediaBudget({ bytes: MEDIA_START_BYTES, signal: ctx.signal }, () =>
+          useMediaSource(ctx.signal, kind === 'video' ? 'video' : 'image',
+            (signal, reserveBytes, createSink) => fetchFile({ ...ctx, signal }, item, reserveBytes, createSink),
+            ({ buffer, contentType }) => classifyAndReadFileBuffer(buffer, {
+              fileName: publicFileName(item.file),
+              mime: contentType,
+              startPage: args?.startPage,
+              maxPages: args?.maxPages,
+              visionEnabled: canSee(),
+              videoFramesEnabled: canWatch(),
+              signal: ctx.signal
+            })));
         ctx.signal?.throwIfAborted();
         if (result.dataUrls.length) checkVisualAccess(result.kind, canSee(), canWatch());
         const { dataUrls = [], ...metaPayload } = result;

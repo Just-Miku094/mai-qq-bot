@@ -10,6 +10,7 @@
 // 例外开关：security.allowPrivateImageHosts = true 时，图片下载跳过内网检查
 // （仅供本地测试/自建图床使用，默认关闭）。
 import dns from 'node:dns';
+import { readMediaBody } from './media-body-stream.js';
 import { addAbortListener } from 'node:events';
 import net from 'node:net';
 import http from 'node:http';
@@ -286,7 +287,7 @@ export function readBounded(res, maxBytes, asText, reserveBytes, contentLength) 
 }
 
 // 使用已校验的 IP 发起 HTTP/1.1 请求（保留 Host/SNI），从根上消除 DNS rebinding。
-function requestHttp1(url, ip, { reserveBytes, asBinary = false, maxBytes = 50000, signal, headers, method = 'GET', body = null, wantSetCookies = false } = {}) {
+function requestHttp1(url, ip, { reserveBytes, createSink, asBinary = false, maxBytes = 50000, signal, headers, method = 'GET', body = null, wantSetCookies = false } = {}) {
   return new Promise((resolve, reject) => {
     const mod = url.protocol === 'https:' ? https : http;
     const port = url.port || (url.protocol === 'https:' ? 443 : 80);
@@ -303,6 +304,7 @@ function requestHttp1(url, ip, { reserveBytes, asBinary = false, maxBytes = 5000
       if (/[\r\n]/.test(String(key)) || /[\r\n]/.test(String(value))) continue;
       extraHeaders[name] = String(value);
     }
+    let transfer;
     const req = mod.request({
       hostname: ip,
       port,
@@ -331,8 +333,19 @@ function requestHttp1(url, ip, { reserveBytes, asBinary = false, maxBytes = 5000
         resolve({ statusCode, redirect: String(res.headers.location || '') });
         return;
       }
-      readBounded(res, maxBytes, !asBinary, reserveBytes, res.headers['content-length'])
-.then(({ body, truncated }) => resolve({
+      if (createSink) {
+        if (statusCode !== 200) {
+          res.destroy();
+          reject(new Error(`HTTP ${statusCode}`));
+          return;
+        }
+        transfer = readMediaBody(res, {
+          contentLength: res.headers['content-length'], contentType: String(res.headers['content-type'] || ''),
+          maxBytes: maxBytes - 1, reserveBytes, createSink, signal
+        });
+      }
+      const read = transfer?.promise ?? readBounded(res, maxBytes, !asBinary, reserveBytes, res.headers['content-length']);
+      read.then(({ body, truncated }) => resolve({
           statusCode, body, truncated,
           contentType: String(res.headers['content-type'] || ''),
           contentEncoding: String(res.headers['content-encoding'] || ''),
@@ -342,7 +355,7 @@ function requestHttp1(url, ip, { reserveBytes, asBinary = false, maxBytes = 5000
         .catch(reject);
     });
     req.on('timeout', () => req.destroy(new Error(`请求超时：${url.hostname}`)));
-    req.on('error', reject);
+    req.on('error', error => transfer ? transfer.cancel(error) : reject(error));
     if (payload) req.write(payload);
     req.end();
   });
@@ -403,7 +416,7 @@ function h2RequestHeaders(url, headers, payload, verb) {
   };
 }
 
-function requestHttp2(url, ip, { reserveBytes, asBinary = false, maxBytes = 50000, signal, headers, method = 'GET', body = null, wantSetCookies = false } = {}) {
+function requestHttp2(url, ip, { reserveBytes, createSink, asBinary = false, maxBytes = 50000, signal, headers, method = 'GET', body = null, wantSetCookies = false } = {}) {
   return new Promise((resolve, reject) => {
     const port = url.port || 443;
     const verb = String(method || 'GET').toUpperCase();
@@ -415,6 +428,7 @@ function requestHttp2(url, ip, { reserveBytes, asBinary = false, maxBytes = 5000
     let stream = null;
     let settled = false;
     let gotResponse = false;
+    let transfer;
 
     const cleanup = () => {
       if (signal) signal.removeEventListener('abort', onAbort);
@@ -430,6 +444,7 @@ function requestHttp2(url, ip, { reserveBytes, asBinary = false, maxBytes = 5000
     };
     const fail = (error) => {
       if (settled) return;
+      if (transfer) return transfer.cancel(error);
       settled = true;
       cleanup();
       reject(error);
@@ -459,7 +474,7 @@ function requestHttp2(url, ip, { reserveBytes, asBinary = false, maxBytes = 5000
     session.setTimeout(HTTP2_TIMEOUT_MS, () => fail(new Error(`请求超时：${url.hostname}`)));
     session.once('error', (error) => (gotResponse ? fail(error) : unavailable(error)));
     session.once('close', () => {
-      if (settled) return;
+      if (settled || (transfer && stream.readableEnded)) return;
       const error = new Error(`HTTP/2 连接已关闭：${url.hostname}`);
       if (gotResponse) fail(error);
       else unavailable(error);
@@ -474,6 +489,7 @@ function requestHttp2(url, ip, { reserveBytes, asBinary = false, maxBytes = 5000
     stream.setTimeout(HTTP2_TIMEOUT_MS, () => fail(new Error(`请求超时：${url.hostname}`)));
     stream.once('error', (error) => (gotResponse ? fail(error) : unavailable(error)));
     stream.once('response', (responseHeaders) => {
+      if (settled) return;
       gotResponse = true;
       const statusCode = Number(responseHeaders[':status']) || 0;
       const meta = {
@@ -485,15 +501,25 @@ function requestHttp2(url, ip, { reserveBytes, asBinary = false, maxBytes = 5000
         settle({ statusCode, redirect: firstHeader(responseHeaders.location) });
         return;
       }
-      readBounded(stream, maxBytes, !asBinary, reserveBytes, responseHeaders['content-length'])
-        .then(({ body: responseBody, truncated }) => settle({
+      if (createSink) {
+        if (statusCode !== 200) {
+          fail(new Error(`HTTP ${statusCode}`));
+          return;
+        }
+        transfer = readMediaBody(stream, {
+          contentLength: responseHeaders['content-length'], contentType: meta.contentType,
+          maxBytes: maxBytes - 1, reserveBytes, createSink, signal
+        });
+      }
+      const read = transfer?.promise ?? readBounded(stream, maxBytes, !asBinary, reserveBytes, responseHeaders['content-length']);
+      read.then(({ body: responseBody, truncated }) => settle({
           statusCode,
           body: responseBody,
           truncated,
           ...meta,
           ...(wantSetCookies ? { setCookies: setCookieValues(responseHeaders['set-cookie']) } : {})
         }))
-        .catch(fail);
+        .catch(error => { transfer = null; fail(error); });
     });
     if (payload) stream.end(payload);
     else stream.end();
@@ -507,7 +533,7 @@ async function requestOnce(url, ip, options = {}) {
       return await requestHttp2(url, ip, options);
     } catch (error) {
       // 只在响应前连接/流失败时回落；已经拿到响应、被取消或超时都不能重试。
-      if (error?.code !== HTTP2_FALLBACK_CODE || options.signal?.aborted) throw error;
+      if (!(error instanceof Http2UnavailableError) || options.signal?.aborted) throw error;
     }
   }
   return requestHttp1(url, ip, options);
@@ -663,7 +689,9 @@ export async function safeFetchRequest(urlString, {
 }
 
 /** 下载二进制（图片，≤maxBytes 字节），返回 { buffer, contentType }。 */
-export async function safeFetchBinary(urlString, maxBytes = 12 * 1024 * 1024, signal, { allowPrivate = undefined, headers = null, allowedDomains = null, reserveBytes } = {}) {
+export async function safeFetchBinary(urlString, maxBytes = 12 * 1024 * 1024, signal, { allowPrivate = undefined, headers = null, allowedDomains = null, reserveBytes, createSink } = {}) {
+  if (createSink !== undefined && (typeof createSink !== 'function' || typeof reserveBytes !== 'function'
+    || !Number.isSafeInteger(maxBytes) || maxBytes <= 0)) throw new TypeError('缺少流式媒体预算或接收器');
   // 插件媒体走这里时显式传 allowPrivate:false：图片那条隐私例外只属于管理员配的自建图床，
   // 不该被第三方插件继承（否则"允许内网图片"= 插件可以摸内网）。
   const allow = allowPrivate === undefined ? getConfig().security?.allowPrivateImageHosts === true : allowPrivate === true;
@@ -674,7 +702,7 @@ export async function safeFetchBinary(urlString, maxBytes = 12 * 1024 * 1024, si
     signal?.throwIfAborted();
     let result;
     try {
-      result = await requestOnce(url, ip, { asBinary: true, maxBytes: maxBytes + 1, signal, headers: currentHeaders, reserveBytes });
+      result = await requestOnce(url, ip, { asBinary: true, maxBytes: maxBytes + 1, signal, headers: currentHeaders, reserveBytes, createSink });
     } finally {
       // HTTP/1 可能把取消原因包装成 AbortError，读取或跳转边界也要保留原始原因。
       signal?.throwIfAborted();
