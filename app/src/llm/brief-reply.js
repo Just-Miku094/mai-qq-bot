@@ -116,11 +116,33 @@ const otherTask = /(?:别|不要|不用)(?:再)?(?:回|答)|["“”「」『』
 
 // Only compare self-authored answers from the existing session window. Match
 // repeated scaffolding, not the subject or names. Pass no snippets back.
-function staleWording(units) {
-  const replies = units.slice(-3).map(unit => unit.parts.join(' ').replace(/\[[^\]]*\]/gu, ' '));
-  const gaps = replies.filter(text => /记不|没记|想不起|不(?:太|大)?(?:确定|清楚)|没(?:翻|查|找)到/u.test(text));
-  return [/我这(?:边|里)/u, /记不(?:太|大)?清/u, /没记/u, /想不起/u, /不(?:太)?确定/u, /再.{0,5}(?:告诉|提醒|说)/u]
-    .some(pattern => gaps.filter(text => pattern.test(text)).length >= 2);
+function recentReplies(units) {
+  return units.slice(-3).map(({ parts }) => parts
+    .map(text => text.replace(/\[[^\]]*\]|「[^」]*」|《[^》]*》|“[^”]*”|‘[^’]*’|"[^"]*"/gu, ' '))
+    .flatMap(text => text.split(/[。！？!?；;\n]/u)));
+}
+
+function staleWording(replies) {
+  const gap = /记不|没记|想不起|不(?:太|大)?(?:确定|清楚)|没(?:翻|查|找)到/u;
+  const ask = /再.{0,5}(?:告诉|提醒|说)/u;
+  // "I forget, tell me again" spans clauses. Don't join separate sentences.
+  if (replies.filter(turn => turn.some(text => gap.test(text) && ask.test(text))).length >= 2) return true;
+  const gaps = replies.map(turn => turn.flatMap(text => text.split(/[，,]/u)).filter(text => gap.test(text)));
+  return [/我这(?:边|里)/u, /记不(?:太|大)?清/u, /没记/u, /想不起/u, /不(?:太)?确定/u]
+    .some(pattern => gaps.filter(turn => turn.some(text => pattern.test(text))).length >= 2);
+}
+
+// Require a present-tense disclosure after the question. A dream, a title,
+// a quoted feeling or a friend's reaction is not a mood report by the asker.
+const feeling = /^(?:但(?:是)?|其实|不过)?(?:我(?:今天|现在|这会儿)?|(?:现在|这会儿)我?)?(?:真的?|有点儿?|有些|很|挺|好|特别|稍微|有一点|还是|又){0,2}(?:想(?:它|她|他|家)|想念(?:它|他|她|家)|紧张|难过|伤心|失落|不太开心|不开心|开心|高兴|舍不得|委屈|期待)(?:了|的|呀|啊|呢|啦|哦|哎|[~～…])*$/u;
+const otherSpeaker = /朋友|同学|亲戚|同事|同桌|家人|哥哥|弟弟|姐姐|妹妹|别人|听说|转述|(?:说|表示|写道|觉得|喊|回我)\s*[,。!:]|(?:^|[,。!?\s])(?:其实|但|可|不过)?[他她你]/u;
+const declined = /(?:别|不用|不要|不需要|无需|不想听)(?:你)?(?:再)?(?:安慰|哄|劝|开导)|只(?:想|是|要)(?:查|核对|确认)|好多了|没事了|现在没事|不想再提|过去了/u;
+function currentFeeling(text) {
+  const end = text.search(/[?。!]|(?<=吗|来着),/u);
+  if (end < 0 || declined.test(text)) return false;
+  const tail = text.slice(end + 1);
+  if (otherSpeaker.test(tail) || /[「」《》‘’]|(?:以前|之前|那天|那时|当时|上次|昨天)|[你他她](?:今天|现在|也|又|很|在|有点|真|好|说|想)/u.test(tail)) return false;
+  return tail.split(/[,。!;\n]/u).some(part => feeling.test(part.trim()));
 }
 
 export function replyStyleHint(ctx = {}, units = []) {
@@ -131,14 +153,18 @@ export function replyStyleHint(ctx = {}, units = []) {
   const text = question.latest.normalize('NFKC').replace(/^(?:那[, ]+|对了[, ]*|所以|请问)/u, '');
   if (otherTask.test(text) || (!memoryAsk.test(text) && !personal.test(text))
       || !/[?？]|吗|来着|多少|几点|什么|哪|谁|怎么|记得不/u.test(text)) return '';
-  const care = /(?:我|有点|很|好|又|真)(?:想念|想它|想她|想他|梦见|想起它|难过|伤心|失落|开心|想家|舍不得)/u.test(text);
   const stop = /(?:不用|别|不要|无需)(?:再)?(?:问|追问)/u.test(text);
-  const focus = care
-    ? '对方在说心情，先陪着聊眼前这份感受，别替人下结论或补故事。'
-    : '只问细节就用一句亲切的家常话，部分有把握就保留那部分。';
-  const variety = staleWording(units) ? '前几轮说法雷同，换个句式，不再交代自己这头的情况。' : '';
-  const boundary = stop ? '对方不想再被问，回应这件事就收住，不劝人休息或结束聊天。' : '';
-  return '回想旧事时，能确认的直接答。若仍缺依据，' + focus
-    + '只表达一次不确定，别猜，不揣测对方说没说过、记录能否查看，没查就别说查过。'
-    + '从话题本身起笔，省掉叹词、道歉和自嘲。不要例行反问或求重述。' + boundary + variety;
+  const replies = recentReplies(units);
+  const sharedReaction = replies.some(turn => turn.some(part => /我.{0,5}也跟着/u.test(part)));
+  const warm = currentFeeling(text);
+  const focus = warm
+    ? '对方在说心情。只接明说的那一点，亲近感来自你自己的反应。别替人解释内心、加重感受、编原因或预言结局。'
+    : '像朋友日常说话，不推断心情或主动安慰。';
+  const variety = warm && sharedReaction
+    ? '刚用过共感的句式，这次把话留给对方，别重复说自己也有同样感受。'
+    : staleWording(replies) ? '前几轮说法雷同，换个句式。' : '';
+  const boundary = stop ? '对方不想再被问，说完就好，不劝人休息或结束聊天。' : '';
+  return '回想旧事时，能确认的直接答。若缺依据，就着没把握的那一项轻声说一次，别猜。'
+    + '省掉客服式方位前缀、感叹和道歉。不让人重述，不揣测对方说没说过或记录是否可见，没查别说查过。'
+    + focus + boundary + variety;
 }

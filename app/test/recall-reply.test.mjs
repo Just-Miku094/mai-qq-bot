@@ -133,3 +133,85 @@ test('respect a request not to follow up without dismissing the person or assign
   assert.doesNotMatch(dm('你还记得我之前说的开心剧场在哪吗？'), /对方在说心情/);
   assert.match(dm(q + '我好想它。'), /对方在说心情/);
 });
+
+test('name only an explicitly stated current feeling, not an event or a guess', () => {
+  for (const line of ['我有点想它。', '今天听见新歌，好开心。', '有点想家，陪我说两句就好。',
+    '我今天又梦见它了，有点想它。', '我这会儿有点紧张，不用给建议。', '我真的很舍不得。']) {
+    const cue = dm(q + line);
+    assert.match(cue, /对方在说心情.*别替人/u, line);
+    assert.doesNotMatch(cue, /松果屋|想家|想它|紧张|好开心|舍不得/u);
+  }
+  for (const line of ['我又梦见它了。', '我好想它快点修好。', '能想象她很伤心。', '很喜欢《我很开心》。',
+    '之前我很难过，现在好多了。', '朋友倒是很开心。', '妹妹说，有点想它。', '我没难过。',
+    '我只是想核对名字。', '我不想家。', '我想它，但不用安慰。', '有点失落，没事了。',
+    '你是不是有点难过？', '猜猜我开心吗？', '我想他明天能来。', '我有点难过吗？', '听说它叫开心。']) {
+    assert.doesNotMatch(dm(q + line), /对方在说心情/u, line);
+  }
+});
+
+test('do not repurpose a quoted or fictional regional phrase as repeated padding', () => {
+  const frame = '我这边没记住票价';
+  const check = (first, second) => replyStyleHint(ctx(input()), [
+    { parts: first }, { parts: second }
+  ]);
+  assert.match(check([frame], ['下车地点我这里也记不清了。']), /前几轮说法雷同/);
+  for (const row of [['我这边下雨。', '我忘了。'], ['我这边又下雨了。票价记不清。'], ['我这边下雨，票价记不清。'],
+    ['我这边又下雨了。', '票价记不清。'], ['《我这边没记住票价》'], ['“我这边没记住票价”'],
+    ['「我这边没记住票价」'], ['[引用：我这边没记住票价]']]) {
+    assert.doesNotMatch(check([frame], row), /前几轮说法雷同/);
+  }
+  assert.doesNotMatch(replyStyleHint(ctx(input()), [{ parts: [frame, frame] }]), /前几轮说法雷同/);
+});
+
+test('literal retelling and changes of topic keep their own wording', () => {
+  assert.equal(dm('还记得我给照片写的标题吗？照原样回复就好。'), '');
+  assert.equal(dm('你能把「我这边记不清」原样复述吗？'), '');
+  assert.equal(dm('我这边刚停雨，你呢？'), '');
+  assert.doesNotMatch(dm(q + '我这边正在下雨。'), /我这边|下雨|对方在说心情/);
+  assert.match(dm(q + '我有点想家。别再问我啦。'), /对方在说心情.*不想再被问/);
+  assert.doesNotMatch(dm('上次说的街叫什么？只回名字'), /说心情|回想旧事时/);
+  assert.doesNotMatch(ask(input(q + '我很难过。'), input('其实我已经好啦。')), /说心情/);
+});
+
+test('do not claim a private conversation has the feeling or title of another participant', () => {
+  assert.equal(dm(q + '我有点想家。', '22'), '');
+  assert.equal(ask(input(q + '我有点难过。'), input(q, { senderId: '30' })), '');
+  const cue = ask(input(q + '我有点想家。'), input(q, { mentionsSelf: false }));
+  assert.match(cue, /回想旧事时/);
+  assert.doesNotMatch(cue, /对方在说心情/);
+  assert.doesNotMatch(prompt([input(q + '我很难过。', { read: true, id: 1, senderId: '16' })]), /对方在说心情/);
+});
+
+test('recognize a separate self-disclosure after a casual question, respecting a later refusal', () => {
+  assert.match(dm('还记得那家店吗，我有点想家。'), /对方在说心情/);
+  assert.match(dm('我上次说的场地叫什么来着，我有点不开心。'), /对方在说心情/);
+  for (const line of ['朋友很开心。', '我有点想家，现在没事。', '我不开心，不想再提了。', '我不开心吗？']) {
+    assert.doesNotMatch(dm('还记得那家店吗，' + line), /对方在说心情/, line);
+  }
+});
+
+test('reported feelings and an explicit decline do not invite a personal reaction', () => {
+  for (const line of ['小红说，有点难过。', '他没去，有点失落。', '她没去，有点想家。', '我有点想家，不用你安慰我。',
+    '我有点想家，不需要你再哄我。', '小夏表示，很开心。', '其实他没去，有点失落。']) {
+    assert.doesNotMatch(dm(q + line), /对方在说心情/, line);
+  }
+  assert.match(dm(q + '我有点想他。'), /对方在说心情/);
+});
+
+test('vary a recent shared reaction only when this speaker discloses a feeling', () => {
+  const cue = (text, prior) => replyStyleHint(ctx(input(q + text)), [{ parts: [prior] }]);
+  const prior = '我也跟着惦记起那只猫了。';
+  assert.match(cue('我有点紧张。', prior), /刚用过共感/);
+  assert.doesNotMatch(cue('我有点紧张。', prior), /也跟着|那只猫|惦记/);
+  assert.doesNotMatch(cue('我有点紧张。', '《我也跟着长大》'), /刚用过共感/);
+  assert.doesNotMatch(cue('他有点紧张。', prior), /刚用过共感/);
+  assert.doesNotMatch(cue('只回数字。', prior), /刚用过共感/);
+});
+
+test('notice repeated requests across a comma within the same sentence', () => {
+  const cue = (last) => replyStyleHint(ctx(input()), [
+    { parts: ['记不清，能再说一次吗？'] }, { parts: [last] }
+  ]);
+  assert.match(cue('没记住，能再说一下吗？'), /前几轮说法雷同/);
+  assert.doesNotMatch(cue('没记住。能再说个笑话吗？'), /前几轮说法雷同/);
+});
