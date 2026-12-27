@@ -31,8 +31,10 @@ function requestOf(text) {
   const requests = [];
   for (const part of parts) {
     if (/^(?:不必|不要|不用|无需|别|不需要)(?:再)?(?:解释|展开|补充|加标点|说原因|说理由|加说明|追问)$/u.test(part)) continue;
+    // “我之前说的地点在哪？只回名字”里的第一句问旧事，没有转述格式要求。
+    const clause = part.replace(/^(?:你?还记得)?我(?:之前|刚才)说的(?=.{1,40}(?:在哪|叫|哪|什么|多少|几点|谁))/u, '');
     // 转述、改口和复合请求留给正常对话，避免压掉用户想听的理由。
-    if (/["'‘’“”「」『』《》\x60:【】\[\]]|(?:他|她|对方|大家|别人|有人|刚才|之前)(?:都|也|还)?(?:说|问|要求)|(?:说|问|要求)过?$/u.test(part)) return '';
+    if (/["'‘’“”「」『』《》\x60:【】\[\]]|(?:他|她|对方|大家|别人|有人|刚才|之前)(?:都|也|还)?(?:说|问|要求)|(?:说|问|要求)过?$/u.test(clause)) return '';
     if (/(?:别|不|没)(?:要|用|是|让|想|能)?(?:就|只|仅|简短|简单)|为什么|理由|原因|解释|分析|展开|详细|说说看|说清|举例|讲讲|算了|改成|还是要|不用回|别回|不要回|别说话|发语音|用语音/u.test(part)) return '';
     const target = clauseTarget(part);
     if (target) requests.push(target);
@@ -65,7 +67,7 @@ function addressPrefix(text, entry, { selfId, selfNickname, botName }) {
 }
 
 // 只在同一人连续补发时沿用点名，最后一条必须仍有要求。多人同时提问不共用格式偏好。
-export function briefReplyHint(ctx = {}) {
+function directed(ctx) {
   const { triggerEntries = [], chatKey, selfId, proactive, paced, manual } = ctx;
   if (proactive || paced || manual || !Array.isArray(triggerEntries) || !triggerEntries.length) return '';
   const chat = /^(group|private):(\d+)$/u.exec(String(chatKey || ''));
@@ -78,7 +80,7 @@ export function briefReplyHint(ctx = {}) {
   let addressed = privateChat;
   let previous = '', latest = '';
   for (const entry of burst.entries) {
-    if (entry.self || entry.chatKey !== chatKey || entry.eventKind !== 'message' || entry.recalled
+    if (entry.self || entry.chatKey !== chatKey || entry.eventKind !== 'message' || entry.recalled || entry.revoked || entry.blocked
       || typeof entry.text !== 'string' || entry.text.length > 320) return '';
     const replyMe = replyTargetsSelf(entry.reply, selfId);
     if (entry.reply && !replyMe) return '';
@@ -91,8 +93,52 @@ export function briefReplyHint(ctx = {}) {
     if (prefix || replyMe || entry.mentionsSelf === true) addressed = true;
   }
   if (!addressed) return '';
+  return { latest, previous };
+}
+
+function brief({ latest, previous }) {
   const target = requestOf(latest);
   // 仅当末条是纯格式补充时，前一条同人正文才能帮助区分鼓励和事实。
   const formatOnly = target.endsWith('个字') && clauseTarget(latest.normalize('NFKC').replace(/[。!?.]+$/u, '')) === target;
   return hintFor(target, formatOnly && previous ? previous : latest);
+}
+
+export function briefReplyHint(ctx = {}) {
+  const question = directed(ctx);
+  return question ? brief(question) : '';
+}
+
+// A question is not a failed lookup. Give conditional advice, never an example
+// to parrot. Keep the user's wording, names and the answer out of this cue.
+const memoryAsk = /^(?:你)?(?:还记得|能记得|记不记得|还记不记得|有印象|能想起|还想得起)|^(?:你)?记得(?:我|咱们|我们|当时|之前|上次|那)/u;
+const personal = /^(?:(?:我|咱们|我们)(?:上回|上次|之前|当时|以前|前面|刚才|那次)|(?:上回|上次|之前|当时|以前|前面|刚才|那次)(?:我|咱们|我们)?)(?:说|聊|提|讲|选|定|发|约|问|改|告诉)|^我(?:说|聊|提|讲|发|告诉你)过/u;
+const otherTask = /(?:别|不要|不用)(?:再)?(?:回|答)|["“”「」『』:【】\[\]]|别说话|翻译|造句|改写|复读|模仿|原样|台词|作诗|写首|接龙|接着写|给我讲|解释一下|你觉得|给我推荐/u;
+
+// Only compare self-authored answers from the existing session window. Match
+// repeated scaffolding, not the subject or names. Pass no snippets back.
+function staleWording(units) {
+  const replies = units.slice(-3).map(unit => unit.parts.join(' ').replace(/\[[^\]]*\]/gu, ' '));
+  const gaps = replies.filter(text => /记不|没记|想不起|不(?:太|大)?(?:确定|清楚)|没(?:翻|查|找)到/u.test(text));
+  return [/我这(?:边|里)/u, /记不(?:太|大)?清/u, /没记/u, /想不起/u, /不(?:太)?确定/u, /再.{0,5}(?:告诉|提醒|说)/u]
+    .some(pattern => gaps.filter(text => pattern.test(text)).length >= 2);
+}
+
+export function replyStyleHint(ctx = {}, units = []) {
+  const question = directed(ctx);
+  if (!question) return '';
+  const format = brief(question);
+  if (format || ctx.triggerEntries.at(-1).media?.length) return format;
+  const text = question.latest.normalize('NFKC').replace(/^(?:那[, ]+|对了[, ]*|所以|请问)/u, '');
+  if (otherTask.test(text) || (!memoryAsk.test(text) && !personal.test(text))
+      || !/[?？]|吗|来着|多少|几点|什么|哪|谁|怎么|记得不/u.test(text)) return '';
+  const care = /(?:我|有点|很|好|又|真)(?:想念|想它|想她|想他|梦见|想起它|难过|伤心|失落|开心|想家|舍不得)/u.test(text);
+  const stop = /(?:不用|别|不要|无需)(?:再)?(?:问|追问)/u.test(text);
+  const focus = care
+    ? '对方在说心情，先陪着聊眼前这份感受，别替人下结论或补故事。'
+    : '只问细节就用一句亲切的家常话，部分有把握就保留那部分。';
+  const variety = staleWording(units) ? '前几轮说法雷同，换个句式，不再交代自己这头的情况。' : '';
+  const boundary = stop ? '对方不想再被问，回应这件事就收住，不劝人休息或结束聊天。' : '';
+  return '回想旧事时，能确认的直接答。若仍缺依据，' + focus
+    + '只表达一次不确定，别猜，不揣测对方说没说过、记录能否查看，没查就别说查过。'
+    + '从话题本身起笔，省掉叹词、道歉和自嘲。不要例行反问或求重述。' + boundary + variety;
 }

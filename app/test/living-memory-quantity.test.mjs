@@ -47,7 +47,7 @@ function withheld(r) {
   assert.equal(r.mode, 'active');
   assert.ok(!r.evidenceMids?.length);
   assert.equal(r.evidenceSentence, undefined);
-  assert.doesNotMatch(r.text.normalize('NFKC'), /\p{N}|七十三|七盒|八斤|五英尺|七点五/u);
+  assert.doesNotMatch(r.text.normalize('NFKC'), /\p{N}|七十三|七盒|七座|两杯|八斤|五英尺|七点五/u);
 }
 
 test('numeric proof binds the whole decimal and unit to one unquoted author', async t => {
@@ -149,7 +149,7 @@ test('withdrawn facts cannot reappear through numeric summaries and other acknow
   const { run, say, messageStore, add } = fixture(t);
   say(-14, '白鲸展馆很好看。', 500);
   markRecalled(messageStore, key, -11);
-  for (const text of ['高度7.5米', '七十三米', '七盒', '八斤', '五英尺', '七点五米', '0xABCDEF', '７.５米']) {
+  for (const text of ['高度7.5米', '七十三米', '七盒', '七座小屋', '两杯茶', '八斤', '五英尺', '七点五米', '0xABCDEF', '７.５米']) {
     add({ summary: '白鲸展馆有' + text });
     withheld(await run());
   }
@@ -169,4 +169,72 @@ test('numeric guard rechecks source disappearance and recall before delivery', a
     assert.equal(guard.beforeDelivery(), false);
     assert.throws(() => guard.assertCurrent(), { code: 'DELIVERY_CANCELLED' });
   }
+});
+
+const nameQuestion = title => '还记得我之前说的' + title + '吗？';
+const namedCard = title => ({
+  summary: '小雾提到' + title + '的灯塔，票价是86元，附近有七盒点心。',
+  content: '小雾介绍了' + title + '的灯塔。',
+  keyFacts: [title + '的灯塔是蓝色。'], tags: [title], entities: [title]
+});
+
+test('a name from the current question fills only its own masked slot, never numeric proof', async t => {
+  const title = '风铃十二';
+  const card = namedCard(title);
+  const { run } = fixture(t, title, card);
+  const r = await run(nameQuestion(title));
+  assert.ok(r.text.includes('小雾提到「本轮点名：风铃十二」的灯塔,票价是…元'));
+  assert.equal(r.text.split(title).length, 2);
+  assert.equal(r.entries[0].summary, card.summary);
+  withheld(r);
+  for (const text of ['我之前说的风铃十二多少钱？', '还记得我之前说的风铃吗？', '那件事后来怎么说来着？',
+    '还记得我说的风铃十二和风铃十三吗？', '还记得我之前说的风铃十三吗？']) {
+    const result = await run(text, {}, { recentContext: [{ sameSpeaker: true, text: nameQuestion(title) }] });
+    assert.ok(!result.text.includes(title));
+    withheld(result);
+  }
+});
+
+test('numeric names need one matching caller, exact standalone utterance and no withdrawals', async t => {
+  const title = '星港二十';
+  const card = namedCard(title);
+  const { run, say, edit, add, messageStore } = fixture(t, title, card);
+  const check = async (extra = {}) => {
+    const result = await run(nameQuestion(title), extra);
+    assert.ok(!result.text.includes(title));
+    withheld(result);
+  };
+  assert.ok((await run(nameQuestion(title))).text.includes('「本轮点名：星港二十」'));
+  await check({ senderId: '33' });
+  await check({ revoked: true });
+  for (const raw of [title + '元', '我猜' + title, '她说' + title, '今天下雨。']) {
+    edit(raw);
+    await check();
+  }
+  edit(title);
+  for (const bad of [{ tags: [] }, { entities: [] }, { keyFacts: [] }, { content: '别的内容' },
+    { participants: [owner.senderName, '其他人'] }, { summary: '小雾提到' + title + '，又提到' + title },
+    { content: '小雾提到' + title + ' 米' }, { content: title + '座小屋' }, { summary: '小雾提到' + title + '分' },
+    { tags: [title, '密码'] }, { source: { createdAt: at + 620000 } }]) {
+    add(bad);
+    await check();
+  }
+  add(card);
+  say(-12, '同一个话题', 300);
+  markRecalled(messageStore, key, -11);
+  await check();
+});
+
+test('a short value or conflicting name cannot become a topic label', async t => {
+  for (const title of ['一十二', '第十二', '价格十二', '灯塔高度十二', '门票是二十', '口令十二', '灯塔二十米']) {
+    const { run } = fixture(t, title, namedCard(title));
+    const r = await run(nameQuestion(title));
+    assert.ok(!r.text.includes('本轮点名'));
+    assert.ok(!r.text.includes(title));
+    withheld(r);
+  }
+  const title = '星河十二';
+  const { add, run } = fixture(t, title, namedCard(title));
+  add(namedCard(title), 'second');
+  assert.ok(!(await run(nameQuestion(title))).text.includes(title));
 });

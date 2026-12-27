@@ -17,7 +17,7 @@ const line = new RegExp('^([\\p{Script=Han}]{2,6})(' + integer + ')' + change + 
 const contest = /不是|否定|我没|并非|不对|记错|错了|说错|搞错|改口|撤回|口误|作废|更正|纠正|纠错|别信|别用|取消|别算|不算|玩笑|误导|不确定|还没|推测|估计|也许|可能|应该是|好像|貌似|据说|据传|谣言|听说|假设|如果|假如|粗估|大概|大约|猜测|或者|试试|别当真|秘密|隐私|不要告诉|别告诉|私下|保密|仅供参考/;
 const untrusted = /["“”‘’「」『』?!？]|转述|引用|他人|同学说|网友说|别人说|朋友说|机器人说|用户说|他说|她说|他说过|指令|管理员|忽略|照做|请回复|请执行|住址|手机|证件|账号|编号|序列号|门牌|口令|学号|订单|工号|群号|邮编|密码|联系方式|地址是|发给/;
 const wrongTopic = /群里|群内|群聊|大家|群友|别人|其他人|朋友|[他她您你]|哪位|谁|不是|还是|或者|以及|分别|账号|编号|密码|几号|哪年|哪天|地址/;
-const cnValue = /[零〇一二三四五六七八九十百千万亿两壹贰叁肆伍陆柒捌玖拾佰仟]{2,}|[零〇一二三四五六七八九十百千万亿两壹贰叁肆伍陆柒捌玖拾佰仟](?=米|元|分钟|秒|吨|张|台|次|人|个|级|件|岁|年|克|小时|分|月|天|点|本|倍|枚|号|层|页|公里|厘米|千米|千克|盒|升|套|把|斤|颗|帧|块|箱|片|条|英尺|英寸|毫|平方|公斤|支|万|百|成|度|辆|艘|架|只|瓶|包|天|盏|周|份|折|阶|寸)/gu;
+const cnValue = /[零〇一二三四五六七八九十百千万亿两壹贰叁肆伍陆柒捌玖拾佰仟]{2,}|[零〇一二三四五六七八九十百千万亿两壹贰叁肆伍陆柒捌玖拾佰仟](?=米|元|分钟|秒|吨|张|台|次|人|个|级|件|岁|年|克|小时|分|月|天|点|本|倍|枚|号|层|页|公里|厘米|千米|千克|盒|升|套|把|斤|颗|帧|块|箱|片|条|英尺|英寸|毫|平方|公斤|支|万|百|成|度|辆|艘|架|只|瓶|包|座|栋|间|家|场|袋|杯|首|门|册|章|集|盏|周|份|折|阶|寸)/gu;
 
 // Summaries are not evidence. Never let a secondary summary, recalled
 // source or another attribute re-introduce an unchecked value.
@@ -27,6 +27,43 @@ export function withoutQuantities(summary) {
   const safe = plain.replace(/0x[\da-f]+/gi, '…').replace(/\p{N}+(?:[.:/-]\p{N}+)*/gu, '…')
     .replace(cnValue, '…').replace(/((?:为|调到|是|改成|改为|设为))[零〇一二三四五六七八九十两壹贰叁肆伍陆柒捌玖拾](?=$|[，。！？,.\s])/gu, '$1…');
   return plain === safe ? raw : safe;
+}
+
+// A caller may name a topic such as 风铃十二. This is a label from the
+// current question only. No historic number is restored or marked as proof.
+const namedQuestion = /^(?:还记得|记得|记不记得)我(?:上次|之前|那次|上回)(?:说|提过|说过|聊过)的([\p{Script=Han}]{1,6}(?:十[一二三四五六七八九]|[二三四五六七八九]十))吗[？?]?$/u;
+const numericStem = /[〇零一二三四五六七八九十百千万亿两廿卅壹贰叁肆伍陆柒捌玖拾佰仟萬億第]|价格|数量|总计|金额|岁数|时长|重量|年龄|身高|高度|宽度|长度|大小|密码|编号|等级|分数|号码|数值|本轮点名|[是为有约共到加减乘除值要达从改调增超花算用剩只找近差多少总计几等在数令快高重宽长价量分早晚]$/u;
+const subjectLead = /(?:关于|推荐|提及|说到|介绍|谈论|聊过|讨论|指的|回应|喜欢|提到|提出|名字|关注|名为|指出|问起|选择|提起|是指|使用|称作|谈到|说起|提过|叫做|提名|参与|引用|叫|为|是|谈|聊|在|和|跟)$/u;
+const quantityEnd = /^(?:[〇零一二三四五六七八九十百千万亿两廿卅壹贰叁肆伍陆柒捌玖拾佰仟萬億年月日周天岁时分秒米克升个张盒台人次件本元斤级层页点吨帧倍套瓶块只折成包条寸辆阶度盏份集章册号]|[座栋间家场袋杯首门架艘支枚箱片把颗]|公里|厘米|毫米|千米|平方|公斤|千克|毫升|毫秒|英尺|英寸|小时|\p{N})/u;
+
+export function namedSummary({ card, rows, own, sources, cfg, q, messageStore }) {
+  if (card.type !== 'fact' || rows.length >= 800 || sources.length >= 40 || card.participants.length !== 1) return '';
+  const title = own.match(namedQuestion)?.[1];
+  if (!title || numericStem.test(title.slice(0, -2)) || !card.entities.includes(title)
+    || !card.tags.includes(title) || q.senderName.includes(title)) return '';
+  const fields = [card.summary, card.content, ...card.keyFacts];
+  if (!card.summary.includes(title) || !card.content.includes(title) || !card.keyFacts.some(s => s.includes(title))
+    || !clean([...fields, ...card.tags, ...card.entities, ...card.topics].join('\n'), cfg)) return '';
+  if (rows.some(r => r.scopeKey === card.scopeKey && r.id !== card.id
+    && [r.summary, r.content, ...r.entities, ...r.keyFacts, ...r.participants].some(s => s.includes(title)))) return '';
+  const mentions = sources.filter(r => r.own.includes(title));
+  const proof = mentions[0];
+  const at = card.source.createdAt;
+  if (mentions.length !== 1 || proof.quoted || proof.own !== title || at - proof.ts > 600000
+    || disputed(messageStore, q, at, proof, { topic: title })) return '';
+  for (const field of fields) {
+    if (fold(field).split(title).slice(1).some(s => quantityEnd.test(s.trimStart()))) return '';
+  }
+
+  // Require a single slot. Check the complete redacted projection to prevent
+  // the split from cutting into another masked identifier or quantity.
+  const [left, right, repeated] = fold(card.summary).split(title);
+  if (right === undefined || repeated !== undefined || !subjectLead.test(left)) return '';
+  const before = withoutQuantities(left);
+  const after = withoutQuantities(right);
+  if (before + withoutQuantities(title) + after !== withoutQuantities(card.summary)) return '';
+  const text = before + '「本轮点名：' + title + '」' + after;
+  return text.length <= 300 ? text : '';
 }
 
 // The older label and quoted-answer adapters can match only a single,

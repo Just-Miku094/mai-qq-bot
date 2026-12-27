@@ -192,7 +192,16 @@ function detectAnchorCrutches(units = []) {
   const tildeCount = tail6Parts.filter((p) => /[～~]/.test(p)).length;
   const softTailCount = tail4Parts.filter((p) => /[呀啦嘛呢哦][？?~～!！]*$/.test(p)).length;
 
+  // Short interjections disappear in a three-character prefix count. Count
+  // openings once per exchange, not once for each bubble. Never echo the words.
+  const hesitant = units.slice(-3).filter(u => {
+    const first = (u.parts || []).map(p => stripMetaSegments(p).trim()).find(Boolean) || '';
+    return /^(?:[哎唉诶]呀|哎哟|哎呦|啊这|(?:唔+|嗯嗯)(?=[，,。.!！?？…~～\s]|我|这|那|你|好像|记|还|一时|$))/u.test(first);
+  });
   const out = [];
+  if (hesitant.length >= 2) {
+    out.push('最近几次都先感叹或迟疑，这回略过刚用过的起句，直接接眼前的事，语气仍可以很亲近');
+  }
   if (hornUnprompted >= 1) {
     out.push(`已主动拿「头上的角」说事 ${hornUnprompted} 次（除非对方此刻正问起外貌，否则请勿再提角或拿角打比方）`);
   }

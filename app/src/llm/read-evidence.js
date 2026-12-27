@@ -66,7 +66,7 @@ function inspectBatch(toolResults) {
 }
 
 const avoidLoop = '同一人的同一问题，没新线索就别换人名或主题来回查印象。';
-const notFound = '缺依据就说目前没找到，不断言从未提过。';
+const notFound = '没有依据就保留未知，用自己的话说清哪一点目前没找到，别断言对方从未提过或记录不可见。';
 
 function advice(batch, historySeen, missed) {
   if (batch.blankPage) {
@@ -81,7 +81,7 @@ function advice(batch, historySeen, missed) {
     : '';
   const missing = batch.more ? '缺更早的原话就翻页。' : batch.history ? '只补查还缺的部分。' : '';
   const impression = batch.memory ? '印象不等于本人原话，只问印象且已答全就停，需要原话再查记录。' : '';
-  return check + specific + impression + missing + '没有依据就说目前没找到。';
+  return check + specific + impression + missing + notFound;
 }
 
 // Keep no text, names, IDs or scores. Scope both flags to this turn and drop

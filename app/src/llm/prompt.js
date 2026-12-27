@@ -11,7 +11,7 @@
 // 沉睡/唤醒/等待机制（由编排器的"已读/未读驱动"取代）。
 
 import { turnContinuity } from './turn-continuity.js';
-import { briefReplyHint } from './brief-reply.js';
+import { replyStyleHint } from './brief-reply.js';
 import { readFileSync } from 'node:fs';
 import { privatePromptClue } from '../memory/private-focus.js';
 import { asrAvailable, DATA_DIR, getConfig, imageGenAvailable } from '../core/config.js';
@@ -1273,16 +1273,17 @@ export function buildUserPrompt(ctx) {
   const fullMemText = [memText, socialDigest].filter(Boolean).join('\n\n');
   if (fullMemText) parts.push(`【记忆】\n${fullMemText}`);
 
+  let recentReplies = [];
   // 近期表达反馈：只在"最近几次回复里某种表达明显重复"时注入一句；没有重复不占 token。
-  // 纯确定性统计（不调模型、不改正文、不判断对方动机），窗口 = 最近 8 个回应单元 / 6 小时内。
+  // 纯确定性统计（不调模型、不改正文、不判断对方动机），窗口 = 最近 8 个回应单元 / 12 小时内。
   try {
     const rows = typeof ctx.store?.recent === 'function'
       ? ctx.store.recent(ctx.chatKey, { limit: 40, readOnly: true })
       : [];
-    const driftRows = personaChangedAt > 0
-      ? rows.filter((r) => !Number(r?.ts) || Number(r.ts) >= personaChangedAt)
-      : rows;
-    const drift = buildExpressionFeedback(collectUnits(driftRows));
+    const driftRows = filterBlockedHistory(rows.filter((r) => r?.chatKey === ctx.chatKey && r.eventKind === 'message'
+      && r.read && !r.recalled && !r.revoked && !r.blocked && r.ts >= personaChangedAt && r.ts <= now), ctx.chatKey);
+    recentReplies = collectUnits(driftRows, { now });
+    const drift = buildExpressionFeedback(recentReplies);
     if (drift) parts.push(drift);
   } catch { /* 统计失败绝不影响本轮 */ }
 
@@ -1363,8 +1364,8 @@ export function buildUserPrompt(ctx) {
   });
   if (ctx.voiceHint) parts.push(String(ctx.voiceHint));
   if (continuity) parts.push(continuity);
-  const briefHint = briefReplyHint(ctx);
-  if (briefHint) parts.push(briefHint);
+  const replyHint = replyStyleHint(ctx, recentReplies);
+  if (replyHint) parts.push(replyHint);
 
   // 最新消息始终位于动态输入末端，兼顾注意力与前缀缓存。
   const triggerBlock = buildTriggerBlock(ctx.triggerEntries, ctx);

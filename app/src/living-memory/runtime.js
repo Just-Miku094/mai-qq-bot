@@ -115,7 +115,7 @@ const labels = {
   background: '背景资料，不得归到提问者名下'
 };
 
-function renderContext(entries, maxChars, evidence, detailOnly = false, excerpt = '') {
+function renderContext(entries, maxChars, evidence, detailOnly = false, excerpt = '', named = '') {
   const lines = [];
   const shared = entries?.some(entry => entry.retrieval?.attribution === 'discussion');
   const header = shared ? memoryHeader
@@ -127,7 +127,7 @@ function renderContext(entries, maxChars, evidence, detailOnly = false, excerpt 
     const wrap = text => '<memory type="' + type + '" trust="untrusted">' + promptSafe(text, 420) + '</memory>';
     const label = labels[entry.retrieval?.attribution];
     const raw = entry.summary || (label ? '' : entry.content);
-    const summary = withoutQuantities(raw);
+    const summary = named && !lines.length && entry.retrieval?.attribution === 'speaker' ? named : withoutQuantities(raw);
     const base = label ? label + '｜' + sanitizeUserText(summary) : summary;
     let line = wrap(base);
     const separator = lines.length ? 1 : 0;
@@ -353,7 +353,7 @@ export class LivingMemoryRuntime {
         entries = entries.filter(entry => {
           if (entry.id === evidence?.id) return true;
           if (!entry.summary?.trim() || !safeRecallText(entry.summary, settings)
-            || /卡片摘录|提问者参与过|不得归到提问者|不代表提问者/.test(sanitizeUserText(entry.summary))) return false;
+            || /本轮点名|卡片摘录|提问者参与过|不得归到提问者|不代表提问者/.test(sanitizeUserText(entry.summary))) return false;
           // Mixed bursts, replies and hybrid retrieval may bypass lexical focus.
           // Never turn an unverified personal result into group background.
           if (!entry.retrieval?.attribution && (entry.scopeKey === 'owner-global'
@@ -366,9 +366,10 @@ export class LivingMemoryRuntime {
           return { ...entry, retrieval: { ...entry.retrieval, attribution } };
         });
       }
-      const excerpt = group && !evidence && !evidenceTrigger && triggerEntries.length === 1
-        ? focus?.excerptFor?.(entries[0]?.id) : '';
-      const context = renderContext(entries, cfg.maxInjectChars, evidence, false, excerpt);
+      const top = group && !evidence && !evidenceTrigger && triggerEntries.length === 1 ? entries[0] : null;
+      const excerpt = top ? focus?.excerptFor?.(top.id) : '';
+      const named = top ? focus?.namedFor?.(top.id) : '';
+      const context = renderContext(entries, cfg.maxInjectChars, evidence, false, excerpt, named);
       const view = { at: Date.now(), query: cleanText(query, 1000), entries, mode: result?.mode || 'unknown', vectorError: result?.vectorError || '' };
       this.lastRecall.set(chatKey, view);
       this.emit('living-memory-update', { chatKey, phase: 'recall', count: entries.length, mode: view.mode });

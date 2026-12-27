@@ -2,6 +2,7 @@ import { authoredMessageText, sanitizeUserText } from '../core/util.js';
 import { isExcludedHistoryTime, readHistoryExclusions } from '../core/history-exclusions.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { discussionSummary, matchingExcerpt } from './excerpt.js';
+import { namedSummary } from './quantity.js';
 import { sourceRows } from './evidence.js';
 import { redactionReason } from './util.js';
 
@@ -120,13 +121,14 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
   const { terms } = query;
   if (!terms.length) return none;
   const numbers = values(text);
-  let excerpt;
+  let excerpt, named;
   const groupTopic = /群里|群内|群聊|全群|大家|大伙|群友/.test(own);
   const number = numbers.length === 1 && text.match(/\p{N}+/gu)?.length === 1 ? numbers[0] : '';
   return {
+    namedFor: id => named && named.id === id ? named.text : '',
     excerptFor: id => excerpt && excerpt.id === id ? excerpt.text : '',
     rank(entries, rows) {
-      excerpt = undefined;
+      excerpt = named = undefined;
       const frequency = terms.map(() => 0);
       const pool = [];
       for (const card of rows) {
@@ -138,7 +140,7 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
         if ((at && at >= q.ts) || (excluded && (!Number.isSafeInteger(at) || at <= 0 || isExcludedHistoryTime(excluded, at)))) continue;
         let item = strength(card, query, number);
         if (!item) continue;
-        if (/卡片摘录|提问者参与过|不得归到提问者|不代表提问者/.test(fold(card.summary))) continue;
+        if (/本轮点名|卡片摘录|提问者参与过|不得归到提问者|不代表提问者/.test(fold(card.summary))) continue;
         const fields = [card.summary, card.content, ...card.keyFacts, ...card.topics, ...card.tags, ...card.entities];
         if (!safeRecallText(fields.join('\n'), cfg)) {
           if (!personal || /\p{N}/u.test(fold(text)) || !query.anchors.length) continue;
@@ -189,6 +191,10 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
         if (speaker && personal && !eligible.length && !card.retrieval.summaryOnly) {
           const detail = matchingExcerpt({ card, rows, query, text, speaker: q.senderName, sources, cfg });
           if (detail) excerpt = { id: card.id, text: detail };
+          else if (own === text) {
+            const title = namedSummary({ card, rows, own, sources, cfg, q, messageStore });
+            if (title) named = { id: card.id, text: title };
+          }
         }
         eligible.push(item.retrieval.summaryOnly ? { ...item, participants: [], source: {} } : item);
       }
