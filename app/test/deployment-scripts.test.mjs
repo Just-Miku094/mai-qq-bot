@@ -424,6 +424,8 @@ test('installed manage launcher uses the exact deployed Node runtime', { skip: s
   // 同上：btrfs 上可能落成 0700，只断言不泄露给 group/other
   if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(root, '.deployment-node')).mode & 0o077, 0);
   const unit = fs.readFileSync(path.join(home, '.config/systemd/user/qq-agent-test.service'), 'utf8');
+  assert.match(unit, /^KillMode=mixed$/m);
+  assert.match(unit, /^TimeoutStopSec=30$/m);
   assert.match(unit, /Environment="SNOWLUMA_WEBUI_URL=http:\/\/127\.0\.0\.1:15099"/);
   const updateUnit = fs.readFileSync(
     path.join(home, '.config/systemd/user/qq-agent-test-update.service'),

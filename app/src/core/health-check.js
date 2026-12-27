@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { databaseCheckPassed, scanDatabaseHealth, writeDatabaseHealth } from './database-health.js';
 import { openDatabase } from './sqlite.js';
 import { isContainerRuntime } from './runtime.js';
 import { budgetStatus } from './budget.js';
@@ -474,17 +475,14 @@ export async function runHealthCheck(opts = {}) {
     add('deploy-interrupted', !fs.existsSync(marker), fs.existsSync(marker) ? '存在中断标记，按 docs/LINUX.md「部署被中断后怎么恢复」处理' : '');
   }
 
-  // ⑧ messages 库完整性（适配层只读打开）。控制台交互体检跳过：DatabaseSync 会同步扫全库。
+  // ⑧ CLI 完整性巡检。交互体检不扫库，网页仅读独立的匿名快照。
   if (integrityCheck) {
-    try {
-      const db = openDatabase(path.join(dataDir, 'messages.sqlite'), { readOnly: true });
-      try {
-        const row = db.prepare('PRAGMA integrity_check').get();
-        add('sqlite-integrity', row?.integrity_check === 'ok', row?.integrity_check ?? '');
-      } finally { db.close(); }
-    } catch (error) {
-      add('sqlite-integrity', false, error?.message ?? String(error));
+    const summary = scanDatabaseHealth(dataDir, { full: true });
+    for (const row of summary.items) {
+      const name = row.key === 'messages' ? 'sqlite-integrity' : 'sqlite-' + row.key;
+      add(name, databaseCheckPassed(row), row.state);
     }
+    if (persist) writeDatabaseHealth(dataDir, summary);
   }
 
   // ⑨ 插件（v1）：装了几个、授权几个、manifest 有没有问题、这台机器能不能隔离。

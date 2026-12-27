@@ -34,7 +34,7 @@ function fixture(t, extra = {}) {
     onebot: { selfId: '888', selfNickname: 'bot', getGroupInfo: async () => ({ group_name: 'test' }) },
     stickers: {}, ...extra
   });
-  t.after(async () => { await runner.abortAll(); store.close(); });
+  t.after(async () => { await runner.abortAll(); await sessions.drainWrites(); store.close(); });
   store.appendIncoming(key, { mid: 1, text: '@bot 在吗', senderId: '42', senderName: 'test', mentionsSelf: true });
   return { cfg, runner, store, sessions, send };
 }

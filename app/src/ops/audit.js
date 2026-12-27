@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { databaseCheckPassed, scanDatabaseHealth } from '../core/database-health.js';
 import { readTextBounded } from '../core/http-body.js';
 import { idList } from '../core/list.js';
 import { listSessionFiles, readSessionFile } from '../core/session-files.js';
@@ -9,7 +10,7 @@ import { HELP } from './help.js';
 import {
   REPO_DIR, auditCounts, badWarn, config, envStr, exists, findJsFiles, findRuntimeNode, hasFlag,
   infoWarn, ngLine, noteLine, okLine, okWarn, openReadOnlyDb, optValue, positionalArgs, readFileNormalized,
-  readFileSafe, run, runSh, say, section, skipLine, sqliteIntegrity, systemctlUser, text, wantsHelp
+  readFileSafe, run, runSh, say, section, skipLine, systemctlUser, text, wantsHelp
 } from './shared.js';
 import { KNOWN_IGNORE, scanDirectory } from './source-scan.js';
 
@@ -564,20 +565,9 @@ async function auditServer(args) {
       ngLine(`stickers.json 读取失败: ${error && error.message ? error.message : error}`);
     }
   } else skipLine(`缺 stickers.json（${stickersFile}）`);
-  for (const name of [
-    'messages.sqlite',
-    'incident-pilot.sqlite',
-    'identity-pilot.sqlite',
-    'relationship-pilot.sqlite',
-    path.join('memory', 'search.sqlite'),
-    path.join('living-memory', 'living-memory.sqlite')
-  ]) {
-    const file = path.join(cfg.dataDir, name);
-    if (!exists(file)) {
-      noteLine(`（缺 ${name}）`);
-      continue;
-    }
-    noteLine(`${name.padEnd(34)} integrity=${sqliteIntegrity(file)}`);
+  for (const row of scanDatabaseHealth(cfg.dataDir, { full: true }).items) {
+    const emit = databaseCheckPassed(row) ? noteLine : ngLine;
+    emit(`SQLite ${row.key} · ${row.state} · ${row.ms} ms`);
   }
   const sessionsDir = path.join(cfg.dataDir, 'sessions');
   let sessionFiles = [];

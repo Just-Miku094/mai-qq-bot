@@ -218,9 +218,14 @@ test('停机先封住调度入口，重复停止或迟到的配置回调不能�
   assert.equal(recover.mock.callCount(), 0);
   assert.equal(store.unreadCount(key), 1);
   const app = readFileSync(new URL('../src/console/app.js', import.meta.url), 'utf8');
-  const stop = app.slice(app.indexOf('async function stop()'));
-  assert.ok(stop.indexOf('orchestrator.beginShutdown()') > stop.indexOf('stopIngress()'));
-  assert.ok(stop.indexOf('orchestrator.beginShutdown()') < stop.indexOf('await '));
+  const stop = app.slice(app.indexOf('function stop()'));
+  assert.ok(stop.indexOf('drainApplication(') > 0);
+  const drain = readFileSync(new URL('../src/console/shutdown.js', import.meta.url), 'utf8');
+  const intake = drain.indexOf('stopIngress();');
+  const block = drain.indexOf('orchestrator.beginDrain();');
+  const wait = drain.indexOf('await ', intake);
+  assert.ok(intake >= 0 && intake < block && block < wait);
+  assert.ok(wait < drain.indexOf('orchestrator.beginShutdown();'));
 });
 
 test('正在请求时停机，重开数据库可领取无外发的输入和补充', async (t) => {

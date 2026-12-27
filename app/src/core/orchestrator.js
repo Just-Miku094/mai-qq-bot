@@ -143,6 +143,7 @@ export class Orchestrator {
     this.scheduledWakes = new Map();
     this.scheduledWakeTicker = null;
     this.aborted = false;
+    this.draining = false;
   }
 
   setProactiveSuppressed(reason, suppressed) {
@@ -178,7 +179,7 @@ export class Orchestrator {
    * 如果模型未配置，wake 会自然跳过（消息保留未读，不丢失）。
    */
   drainBacklogAfterResume() {
-    if (this.aborted) return;
+    if (this.draining) return;
     for (const chatKey of this.store.listChats()) {
       if (this.store.unreadCount(chatKey) <= 0) continue;
       // 同兜底回收：已有活跃租约的会话由那次执行的收尾自己 drain，这里再排一次只会
@@ -234,7 +235,7 @@ export class Orchestrator {
   }
 
   startRecoveryLoop() {
-    if (this.aborted) return;
+    if (this.draining) return;
     clearInterval(this.retryTimer);
     // sending 行的年龄上限：一次发送最多等 runTimeoutMs，再留 60 秒给记账。
     // 运行期也必须收口 —— 只在启动时收（markStaleSendingUnknown）会让记账失败的
@@ -261,7 +262,7 @@ export class Orchestrator {
         this.releaseResolvedHeld();
         this.releaseStaleDeferred();
         this.store.expireConversationThreads?.();
-        if (this.paused || this.aborted) return;
+        if (this.paused || this.draining) return;
         // ⚠️ 「今天别再花钱」（onExceed=block）时**不能**继续给有未读的会话排唤醒：
         // wake 会在预算闸门处直接 return，未读原地不动 → 下一个 tick 又排一次 ——
         // 每 tick 新建并中止一个会话、当日 runs 计一次，永不停止（2026-10-04 全面复审 P2
@@ -301,7 +302,7 @@ export class Orchestrator {
 
   /** 收到新消息（已通过白名单校验并写入 store）。 */
   onIncoming(chatKey, incoming = null) {
-    if (this.paused || this.aborted || !canRun(chatKey)) return;
+    if (this.paused || this.draining || !canRun(chatKey)) return;
     if (!chatRuntimeDecision(this, chatKey).allowed) return;
     if (this.runningChats.has(chatKey)) return;   // 运行结束后 drain 会接管
     // 直接互动（私聊 / @ / 拍一拍 / 引用机器人）走短聚批；普通群消息仍按 8-12 秒攒批。
@@ -340,7 +341,7 @@ export class Orchestrator {
   get firstPendingAt() { return this.wakeQueue.firstPendingAt; }
 
   scheduleWake(chatKey, delay = null, { direct = false, skipWaitingSession = false } = {}) {
-    if (this.paused || this.aborted || !canRun(chatKey)) return;
+    if (this.paused || this.draining || !canRun(chatKey)) return;
     if (!chatRuntimeDecision(this, chatKey).allowed) return;
     // 全局并发已满时只重排，不反复创建、落盘、丢弃等待会话。
     const preview = skipWaitingSession || this.runningChats.has(chatKey) ? null : (batch, ms) => {
@@ -351,7 +352,7 @@ export class Orchestrator {
       return this.wakeQueue.schedule(chatKey, {
         config: getConfig(), random: this.random, delay, direct, preview,
         dispatch: (options) => {
-          if (this.paused || this.aborted || this.runningChats.has(chatKey)) {
+          if (this.paused || this.draining || this.runningChats.has(chatKey)) {
             abortWaiting(this, options.waitingSessionId);
             return;
           }
@@ -408,7 +409,7 @@ export class Orchestrator {
     triggerEntries = [], sentCount = 0, proactive = false, manual = false, timeClosed = false
   } = {}) {
     // 停服/暂停触发的 abort 不是模型失败，不能给正在等的人发“卡了一下”。
-    if (this.aborted || this.paused || proactive || manual || timeClosed || sentCount > 0 || !canRun(chatKey)) return;
+    if (this.draining || this.paused || proactive || manual || timeClosed || sentCount > 0 || !canRun(chatKey)) return;
     if (!chatRuntimeDecision(this, chatKey).allowed) return;
     const cfg = getConfig().failureNotice || {};
     if (cfg.enabled === false) return;
@@ -418,7 +419,7 @@ export class Orchestrator {
     const cooldownMs = Math.max(60000, (Number(cfg.cooldownMinutes) || 8) * 60000);
     const now = Date.now();
     if (now - Number(this.#failureNoticeAt.get(chatKey) || 0) < cooldownMs) return;
-    const beforeDelivery = () => !this.aborted && !this.paused && canRun(chatKey)
+    const beforeDelivery = () => !this.draining && !this.paused && canRun(chatKey)
       && triggerEntries.every(m => !unavailableTarget(this.store, chatKey, m.mid)
         && !unavailableTarget(this.store, chatKey, m.reply?.messageId ?? m.reply?.id));
     try { if (!beforeDelivery()) return; } catch { return; }
@@ -460,7 +461,7 @@ export class Orchestrator {
 
   /** 手动触发一次处理，并返回供控制台展示的明确结果。 */
   requestManualWake(chatKey, { wakeNote = '' } = {}) {
-    if (this.aborted) return { ok: false, reason: 'Agent 正在停止' };
+    if (this.draining) return { ok: false, reason: 'Agent 正在停止' };
     if (this.paused) return { ok: false, reason: 'Agent 已暂停' };
     if (!canRun(chatKey)) {
       return { ok: false, reason: '当前运行模式、白名单或时间控制不允许唤醒' };
@@ -496,7 +497,7 @@ export class Orchestrator {
   // ── 核心循环 ───────────────────────────────────────────────────────────
 
   wake(chatKey, options = {}) {
-    if (this.aborted) return Promise.resolve();
+    if (this.draining) return Promise.resolve();
     // #6：每次运行一个 trace id —— 运行期日志自动带 [id] 前缀，/api/status 的 lastTraceId
     // 记录"最近一次运行"（拿它去 journalctl / 日志文件捞整条链路）
     const task = withTrace(newTraceId(), () => withTimeScope(chatKey, () => withDecisionTrace(options.queuedAt, () => this.#wake(chatKey, options))));
@@ -511,7 +512,7 @@ export class Orchestrator {
       discardWaiting(this, waitingSessionId);
       return false;
     }
-    if (this.aborted || this.paused || this.runningChats.has(chatKey)) {
+    if (this.draining || this.paused || this.runningChats.has(chatKey)) {
       abortWaiting(this, waitingSessionId);
       return false;
     }
@@ -652,12 +653,12 @@ export class Orchestrator {
     }
 
     guardWakeStep(chatKey, '安排后续消息', () => this.#drainAfterWake(chatKey, session));
-    maybeConsolidateMemory(this, chatKey);
+    if (!this.draining) maybeConsolidateMemory(this, chatKey);
     return { sessionId: session.id, status, sent: session.sent };
   }
 
   #drainAfterWake(chatKey, session) {
-    if (this.aborted || this.paused) return;
+    if (this.draining || this.paused) return;
     if (pacingApplies(chatKey)) {
       ensurePacedWake(this, chatKey);
       return;
@@ -685,22 +686,22 @@ export class Orchestrator {
   }
 
   startScheduledWakeTicker() {
-    if (this.aborted) return;
+    if (this.draining) return;
     return startScheduledWakeTicker(this);
   }
 
   fireDueScheduledWakes() {
-    if (this.aborted) return;
+    if (this.draining) return;
     return fireDueScheduledWakes(this);
   }
 
   scheduleInitiativeWake(chatKey, delayMs, note = '', options = {}) {
-    if (this.aborted) return;
+    if (this.draining) return;
     return scheduleInitiativeWake(this, chatKey, delayMs, note, options);
   }
 
   startReminderLoop() {
-    if (this.aborted) return;
+    if (this.draining) return;
     return startReminderLoop(this);
   }
 
@@ -709,12 +710,12 @@ export class Orchestrator {
   }
 
   fireDueReminders() {
-    if (this.aborted) return;
+    if (this.draining) return;
     return fireDueReminders(this, this.#remindersInFlight);
   }
 
   startProactiveLoop() {
-    if (this.aborted) return;
+    if (this.draining) return;
     return startProactiveLoop(this);
   }
 
@@ -763,12 +764,11 @@ export class Orchestrator {
 
   // ── 控制接口 ───────────────────────────────────────────────────────────
 
-  beginShutdown() {
-    if (this.aborted) return;
-    this.aborted = true;
+  beginDrain() {
+    if (this.draining) return;
+    this.draining = true;
     clearInterval(this.retryTimer);
     this.retryTimer = null;
-    for (const controller of [...this.controllers.values(), this.memoryAbort]) controller.abort(new Error('Run cancelled'));
     clearPendingWakes(this, abortWaiting);
     this.stopProactiveLoop();
     // 提醒循环与自安排唤醒 ticker 也是常驻 interval，不停掉会在 abortAll 之后继续跑。
@@ -777,6 +777,13 @@ export class Orchestrator {
     this.scheduledWakeTicker = null;
     for (const item of this.scheduledWakes.values()) item?.timer && clearTimeout(item.timer);
     this.scheduledWakes.clear();
+  }
+
+  beginShutdown() {
+    this.beginDrain();
+    if (this.aborted) return;
+    this.aborted = true;
+    for (const controller of [...this.controllers.values(), this.memoryAbort]) controller.abort(new Error('Run cancelled'));
   }
 
   setPaused(paused, reason = 'manual') {

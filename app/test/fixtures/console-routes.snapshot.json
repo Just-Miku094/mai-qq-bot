@@ -1153,6 +1153,12 @@
   },
   {
     "method": "GET",
+    "path": "/api/runtime-diagnostics",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "GET",
     "path": "/api/status",
     "auth": true,
     "keyEndpoint": false

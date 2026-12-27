@@ -1,4 +1,6 @@
+import { mediaSignal, trackMedia } from './media-lifecycle.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { latencyHistogram, boundsMs } from './latency-histogram.js';
 import { addAbortListener } from 'node:events';
 
 // 每个进程共享一条 FIFO。网络附件先预留一段，再随接收进度扩容，收齐后按实际字节结算。
@@ -15,6 +17,15 @@ const counters = {
   failures: Object.fromEntries(['queue_full', 'timeout', 'cancelled', 'recalled', 'input',
     'pixels', 'output', 'capacity', 'download', 'probe', 'transcode', 'decode', 'unavailable', 'other'].map(k => [k, 0]))
 };
+
+const times = Object.fromEntries(Object.keys(counters.stages).map(key => [key, latencyHistogram()]));
+
+export function mediaDiagnostics() {
+  const snapshot = mediaBudgetStats();
+  for (const key of Object.keys(times)) Object.assign(snapshot.stages[key], times[key].snapshot());
+  snapshot.boundsMs = boundsMs.slice();
+  return snapshot;
+}
 
 export function mediaBudgetStats() {
   return structuredClone({ ...counters, limits, queued: waiting.length });
@@ -37,6 +48,7 @@ function failure(error, signal) {
 function record(name, start, bytes, failed) {
   const s = counters.stages[name];
   const elapsed = Math.max(0, performance.now() - start);
+  times[name].add(elapsed);
   s.count++;
   s.totalMs += elapsed;
   s.maxMs = Math.max(s.maxMs, elapsed);
@@ -117,7 +129,7 @@ export async function mediaDownload(signal, action, timeoutMs = 30000) {
   const lease = admission.getStore();
   if (!lease?.active) throw new Error('missing media reservation');
   const deadline = AbortSignal.timeout(timeoutMs);
-  const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const combined = AbortSignal.any([mediaSignal(signal), deadline]);
   return mediaStage('download', async () => {
     combined.throwIfAborted();
     const reserveBytes = bytes => {
@@ -146,13 +158,17 @@ export function settleMediaInput(bytes) {
   drain();
 }
 
-export async function withMediaBudget({ bytes, signal }, action) {
+export function withMediaBudget({ bytes, signal }, action) {
+  return trackMedia(signal, linked => runBudget(bytes, linked, action));
+}
+
+async function runBudget(bytes, signal, action) {
   const parent = admission.getStore();
   // 一条下载→探测→转码管线只占一个名额。下层不能扩大已预留的输入。
   if (parent?.active) {
     signal?.throwIfAborted();
     if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > parent.bytes) throw mediaError('input', '附件大小超限');
-    const value = await action();
+    const value = await action(signal);
     signal?.throwIfAborted();
     return value;
   }
@@ -161,10 +177,12 @@ export async function withMediaBudget({ bytes, signal }, action) {
   try {
     signal?.throwIfAborted();
     if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > limits.bytes) throw mediaError('input', '附件大小超限');
-    lease = await acquire(bytes, signal);
+    const admissionSignal = mediaSignal(signal, true);
+    admissionSignal.throwIfAborted();
+    lease = await acquire(bytes, admissionSignal);
     record('queue', start, bytes, false);
     signal?.throwIfAborted();
-    const value = await admission.run(lease, action);
+    const value = await admission.run(lease, action, signal);
     signal?.throwIfAborted();
     counters.completed++;
     return value;

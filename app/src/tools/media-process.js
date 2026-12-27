@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { mediaError } from '../core/media-budget.js';
+import { trackMedia } from '../core/media-lifecycle.js';
 
 export const JPEG_BYTES = 6 * 1024 * 1024;
 export const PROBE_BYTES = 64 * 1024;
@@ -22,7 +23,11 @@ function stopTree(child) {
   try { child.kill('SIGKILL'); } catch { /* 已退出 */ }
 }
 
-export async function runMediaProcess(command, args, signal, {
+export function runMediaProcess(command, args, signal, options) {
+  return trackMedia(signal, linked => runProcess(command, args, linked, options));
+}
+
+async function runProcess(command, args, signal, {
   timeout = 30000, maxStdout = JPEG_BYTES, diagnostic = false, input = null
 } = {}) {
   signal?.throwIfAborted();
@@ -76,7 +81,11 @@ export async function runMediaProcess(command, args, signal, {
   });
 }
 
-export async function withMediaInput(buffer, signal, action) {
+export function withMediaInput(buffer, signal, action) {
+  return trackMedia(signal, linked => useInput(buffer, linked, action));
+}
+
+async function useInput(buffer, signal, action) {
   signal?.throwIfAborted();
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'qq-ffmpeg-'));
   try {

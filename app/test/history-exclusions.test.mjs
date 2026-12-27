@@ -144,20 +144,14 @@ test('actual catch-up skips excluded history after restart and accepts post-resu
   const dir = fixture(t);
   closeOpenHistoryExclusions(dir, resumedAt);
   const received = [];
-  const fn = instantiateFunction('catchUpMissedMessages', {
-    DATA_DIR: dir, historyExcludesOneBotEvent, historyAllowsSourceTime, oneBotEventTimeMs,
-    ingestStopping: false,
-    getConfig: () => ({ allow: { groups: ['12345'], private: [] }, onebot: {} }),
-    catchupReplyWindowMs: () => 60_000,
-    idList: (x) => x,
+  const { catchUpMissedMessages } = await import('../src/console/reconnect.js');
+  await catchUpMissedMessages({
+    dataDir: dir,
+    cfg: { allow: { groups: ['12345'], private: [] }, onebot: {} },
     store: { findByMid: () => false },
     onebot: { call: async () => ({ messages: [event(cutoff), event(cutoff + 1), event(resumedAt + 1), { message_id: 'unknown-time' }] }) },
-    isFreshForReply: () => false,
-    ingestMessage: async (_kind, _id, item) => received.push(item.message_id),
-    catchupLogLine: () => '',
-    console: { log: () => {} }
-  });
-  await fn();
+    ingestMessage: async (_kind, _id, item) => received.push(item.message_id)
+  }, { current: () => true, fail: () => assert.fail('history replay failed') });
   assert.deepEqual(received, [event(cutoff).message_id, event(resumedAt + 1).message_id]);
 });
 
@@ -229,7 +223,7 @@ test('startup closes an open manual-use window before opening HTTP or OneBot', a
   const dir = fixture(t);
   const reached = new Error('passed history guard before listening');
   let configReads = 0;
-  const fn = instantiateFunction('start', {
+  const fn = instantiateFunction('startOnce', { openMediaIntake: () => {},
     DATA_DIR: dir, readHistoryExclusions, closeOpenHistoryExclusions,
     getConfig: () => {
       configReads += 1;

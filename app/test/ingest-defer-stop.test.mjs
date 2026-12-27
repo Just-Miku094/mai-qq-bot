@@ -38,13 +38,17 @@ test('stop() 会中止慢富化并放行 deferred，而不是等满 5 秒', asyn
   const port = await freePort();
   updateConfig({ server: { ...DEFAULT_CONFIG.server, host: '127.0.0.1', port, token: '' } });
   const app = createApp({ log: () => {} });
+  app.onebot.connect = async () => {};
   app.onebot.selfInfo = { user_id: 888, nickname: 'bot' };
-  app.onebot.getMsg = () => new Promise(() => {});
-  app.orchestrator.onIncoming = () => {};
+  const late = Promise.withResolvers();
+  const calls = [];
+  let wakes = 0;
+  app.onebot.getMsg = (_mid, signal) => { calls.push(signal); return late.promise; };
+  app.orchestrator.onIncoming = () => { wakes++; };
   await app.start();
 
-  await app.onebot.onEvent({
-    post_type: 'message', message_type: 'group', group_id: 1, message_id: 7001,
+  const post = (mid) => app.onebot.onEvent({
+    post_type: 'message', message_type: 'group', group_id: 1, message_id: mid,
     time: Math.floor(Date.now() / 1000),
     sender: { user_id: 42, nickname: '群友' },
     message: [
@@ -52,6 +56,10 @@ test('stop() 会中止慢富化并放行 deferred，而不是等满 5 秒', asyn
       { type: 'text', data: { text: '看这个' } }
     ]
   });
+  await post(7001);
+  await post(7002);
+  const queued = app.store.findByMid('group:1', 7002);
+  assert.equal(queued.state, 'deferred');
   const before = app.store.recent('group:1', { limit: 10 }).find((row) => Number(row.mid) === 7001);
   assert.equal(before.state, 'deferred');
 
@@ -60,10 +68,19 @@ test('stop() 会中止慢富化并放行 deferred，而不是等满 5 秒', asyn
   const elapsed = Date.now() - started;
   assert.ok(elapsed < 1500, `stop 不应等满富化预算，实际 ${elapsed}ms`);
 
+  assert.equal(calls.length, 1, '排队富化在终止后不可再访问协议端');
+  assert.equal(calls[0].aborted, true);
+  late.resolve({ message: 'late', group_id: 1 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(wakes, 0);
+
   // stop 关闭旧库后重新打开，确认行已经被放行而不是永远 deferred。
   const reopened = new ChatStore(0, { dataDir: root, filename: 'messages.sqlite' });
   try {
     const after = reopened.getMessage('group:1', before.id);
+    const second = reopened.getMessage('group:1', queued.id);
+    assert.equal(second.state, 'pending');
+    assert.doesNotMatch(second.text + after.text, /late/);
     assert.equal(after.state, 'pending', '停服时应按占位符放行');
     assert.match(after.text, /\[引用消息\]看这个/);
   } finally {

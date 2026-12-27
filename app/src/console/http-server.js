@@ -50,6 +50,7 @@ function createConsoleHttp({
     };
     try { return JSON.stringify(norm(value)); } catch { return null; }
   };
+  const httpTasks = new Set();
   const server = http.createServer((req, res) => {
     // 停服第一步就拒绝新请求：否则停服窗口内到达的配置/插件写请求可能在
     // pluginRegistry.stop() 之后又触发 reconfigure，把插件子进程重新拉起来。
@@ -60,7 +61,7 @@ function createConsoleHttp({
       } catch { /* 连接已断 */ }
       return;
     }
-    handleHttp(req, res).catch((error) => {
+    const task = handleHttp(req, res).catch((error) => {
       // 4xx 是用户输入/权限问题，不是服务端异常：不要写入异常面板，否则每次输错
       // 管理员 QQ/非法 JSON 都会变成一条 error incident。
       if (!(Number(error?.httpStatus) >= 400 && Number(error?.httpStatus) < 500)) {
@@ -78,6 +79,9 @@ function createConsoleHttp({
         res.end(JSON.stringify({ error: redactText(String(error?.message ?? error), 400) }));
       } catch { /* ignore */ }
     });
+    httpTasks.add(task);
+    const done = () => httpTasks.delete(task);
+    task.then(done, done);
   });
 
   function json(res, code, data) {
@@ -513,7 +517,7 @@ function createConsoleHttp({
   function setBoundServerHost(host) { boundServerHost = host; }
 
   return {
-    server, router, metrics, stableJson, json, readBody, setConsoleCookie, writeConsoleAccess,
+    server, httpTasks, router, metrics, stableJson, json, readBody, setConsoleCookie, writeConsoleAccess,
     safeConfigWithAsrStatus, keyEndpointAllowed, storedKeyAllowedFor, sanitizeProvider, tokenFpOf,
     auditWrite, getBoundServerHost, setBoundServerHost
   };

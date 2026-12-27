@@ -1,3 +1,4 @@
+import { projectionStats } from '../src/living-memory/projection-stats.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -237,4 +238,18 @@ test('a short value or conflicting name cannot become a topic label', async t =>
   const { add, run } = fixture(t, title, namedCard(title));
   add(namedCard(title), 'second');
   assert.ok(!(await run(nameQuestion(title))).text.includes(title));
+});
+
+test('projection only counts verified quantities with surviving original evidence', async t => {
+  const { run, edit } = fixture(t);
+  const before = projectionStats();
+  assert.ok((await run()).evidenceMids?.length);
+  assert.equal(projectionStats().verified, before.verified + 1);
+  edit('不相关的资料');
+  withheld(await run());
+  const after = projectionStats();
+  assert.equal(after.verified, before.verified + 1);
+  assert.equal(after.excerpts, before.excerpts);
+  assert.equal(after.searches, before.searches + 2);
+  assert.ok(after.candidates >= after.selected);
 });

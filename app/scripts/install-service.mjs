@@ -57,7 +57,8 @@ ${snowlumaWebuiUrl ? `Environment=${quote(`SNOWLUMA_WEBUI_URL=${snowlumaWebuiUrl
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
-KillMode=control-group
+# Let the main process drain; systemd still reaps the entire group on timeout.
+KillMode=mixed
 UMask=0077
 NoNewPrivileges=true
 

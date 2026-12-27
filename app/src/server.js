@@ -99,6 +99,7 @@ installExperimentalMultimodalContextPilot();
 app = createApp();
 installManualFriendReviewRoute(app);
 app.start().then(() => {
+  if (stopping) return;
   reportInterruptedDeploy();
   // 启动成功后再挂每日台账清理：1 小时 tick + 内存里的今日闸门（构造期已清过一轮，
   // 当天不重复）；跨重启由构造函数那一次兜底，所以闸门不需要落盘。
@@ -110,6 +111,7 @@ app.start().then(() => {
   });
   retentionScheduler.start();
 }).catch((error) => {
+  if (stopping) return;
   log.error('[启动失败]', error);
   process.exit(1);
 });

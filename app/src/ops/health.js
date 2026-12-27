@@ -7,6 +7,7 @@ import {
 } from '../core/diagnose.js';
 import { reconcileEffectOutbox } from '../core/effect-outbox.js';
 import { EffectLedger } from '../core/effects.js';
+import { databaseCheckPassed, scanDatabaseHealth, writeDatabaseHealth } from '../core/database-health.js';
 import { runHealthCheck } from '../core/health-check.js';
 import { readOwnerUin, sendOwnerText } from '../core/notify-owner.js';
 import { isContainerRuntime } from '../core/runtime.js';
@@ -61,6 +62,13 @@ async function cmdHealthCheck(args) {
   // 实机复现过（unit 首次运行即 FAILURE），已改回 config({})。
   const cfgBase = config({});
   const dataDir = cfgBase.dataDir;
+  if (hasFlag(args, '--databases-only')) {
+    const summary = scanDatabaseHealth(dataDir);
+    const saved = writeDatabaseHealth(dataDir, summary);
+    say(JSON.stringify(summary));
+    if (!saved) process.stderr.write('数据库摘要未保存\n');
+    return saved && summary.items.every(databaseCheckPassed) ? 0 : 1;
+  }
   const ctx = healthCheckContext(cfgBase, dataDir);
   const result = await runHealthCheck({
     ...ctx.options,

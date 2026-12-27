@@ -22,7 +22,9 @@ import { SessionRegistry } from '../core/sessions.js';
 import { baselineAlignDecision, createSnowlumaUpdater } from '../core/snowluma-update.js';
 import { ChatStore } from '../core/store.js';
 import { timeControlState } from '../core/time-control.js';
-import { createEventBus, settleWithDeadline } from '../core/util.js';
+import { drainApplication } from './shutdown.js';
+import { openMediaIntake } from '../core/media-lifecycle.js';
+import { createEventBus } from '../core/util.js';
 import { AdminBriefingManager } from '../features/admin-briefing.js';
 import { DailyMomentsManager } from '../features/daily-moments.js';
 import { GroupDigestManager } from '../features/group-digest.js';
@@ -87,6 +89,8 @@ import { registerPriceRoutes } from './routes/prices.js';
 import { registerProviderRoutes } from './routes/providers.js';
 import { registerSearchRoutes } from './routes/search.js';
 import { registerSkillRoutes } from './routes/skills.js';
+import { registerRuntimeDiagnostics } from './runtime-diagnostics.js';
+import { createDatabaseMonitor } from './database-monitor.js';
 import { registerStatusRoutes } from './routes/status.js';
 import { modelPricesPayload, registerSystemRoutes } from './routes/system.js';
 import { createSseSender } from './sse.js';
@@ -134,6 +138,7 @@ export function createApp(options = {}) {
 function buildApp({
   log = defaultConsoleLog,
   autoUpdateOptions = {},
+  shutdownGraceMs = 6000,
   asrInstaller = null,
   // 事件流的两个阈值只在测试里改（见 test/sse-stream.test.mjs）：默认值就是生产口径
   sseBacklogLimit = 1 << 20,
@@ -147,6 +152,7 @@ function buildApp({
       log(`[console] server.trustedProxies 含过宽网段 ${rule}：同网段主机可伪造 X-Forwarded-For，建议只填反代自身地址`);
     }
   }
+  const { startDatabaseMonitor, stopDatabaseMonitor } = createDatabaseMonitor(DATA_DIR);
   const bus = createEventBus();
   const sseClients = new Set();
 
@@ -893,8 +899,8 @@ function buildApp({
 
   // 实例由开关动态创建或收回。事件处理时再读取当前实例。
   const {
-    deferredIngestTasks, ingress, scheduleCatchUp, handleOneBotEvent, resumeIngress, stopIngress,
-    clearCatchUp, isStopping
+    deferredIngestTasks, ingress, scheduleCatchUp, getReconnectStats, handleOneBotEvent, resumeIngress, stopIngress, abortIngress,
+    isStopping
   } = createIngress({
     onebot, log, store, emit, adminServices, groupGame, getIdentityPilot: () => identityPilot,
     getSlangPilot: () => slangPilot, pluginRegistry, stickers, livingMemory, orchestrator, heartFlow,
@@ -904,14 +910,14 @@ function buildApp({
   // OneBot 连接状态推送
   onebot.onStatus((status) => {
     emit('onebot-status', status);
-    if (status.connected) incidentPilot?.resumeNotifications();
-    if (status.connected) autoUpdate?.resumeNotifications();
+    if (status.connected && onebot.selfId && !isStopping()) incidentPilot?.resumeNotifications();
+    if (status.connected && onebot.selfId && !isStopping()) autoUpdate?.resumeNotifications();
     // 连上（含重连）就补一次：把重启/断线期间漏掉的消息捞回来
-    if (status.connected) scheduleCatchUp();
+    scheduleCatchUp(status);
   });
 
   const {
-    server, router, metrics, stableJson, json, readBody, setConsoleCookie, writeConsoleAccess,
+    server, httpTasks, router, metrics, stableJson, json, readBody, setConsoleCookie, writeConsoleAccess,
     safeConfigWithAsrStatus, keyEndpointAllowed, storedKeyAllowedFor, sanitizeProvider, tokenFpOf,
     auditWrite, getBoundServerHost, setBoundServerHost
   } = createConsoleHttp({
@@ -1036,6 +1042,7 @@ function buildApp({
       chatKey
     });
   });
+  registerRuntimeDiagnostics(router, { json, getConfig, dataDir: DATA_DIR, onebot, getReconnectStats });
   registerStatusRoutes(router, {
     json, getConfig, sessions, onebot, orchestrator, incidentPilotStatus,
     effects, uiDir: UI_DIR, version: PKG.version, getConfigConflict,
@@ -1078,7 +1085,15 @@ function buildApp({
     });
   }
 
-  async function start() {
+  let startup, stopping;
+  function start() {
+    if (stopping) return Promise.resolve(null);
+    if (!startup) startup = startOnce();
+    return startup;
+  }
+
+  async function startOnce() {
+    openMediaIntake();
     // Validate before opening the console/OneBot. A failed exclusion read must
     // never silently reconnect and pull the deleted history into storage.
     if (getConfig().runtime?.paused === true) readHistoryExclusions(DATA_DIR);
@@ -1094,8 +1109,13 @@ function buildApp({
     for (let p = basePort; p < basePort + (serverCfg.strictPort === false ? 10 : 1); p++) {
       try {
         port = await listenOn(p);
+        if (isStopping()) {
+          server.close();
+          return null;
+        }
         break;
       } catch (error) {
+        if (isStopping()) return null;
         lastError = error;
         if (error?.code !== 'EADDRINUSE') throw error;
       }
@@ -1124,6 +1144,7 @@ function buildApp({
     }
 
     await onebot.connect();
+    if (isStopping()) return null;
     if (
       incidentPilotEnabled()
       || fs.existsSync(incidentDatabasePath(DATA_DIR))
@@ -1141,6 +1162,7 @@ function buildApp({
         log(`[identity-pilot] 启动失败，聊天主流程继续：${error?.message ?? error}`);
       }
     }
+    if (isStopping()) return null;
     if (slangPilotEnabled()) {
       try {
         await syncSlangPilot();
@@ -1148,6 +1170,7 @@ function buildApp({
         log(`[slang-pilot] 启动失败，聊天主流程继续：${error?.message ?? error}`);
       }
     }
+    if (isStopping()) return null;
     refreshTimeControl();
     orchestrator.startRecoveryLoop();
     orchestrator.startReminderLoop();
@@ -1174,8 +1197,10 @@ function buildApp({
       log('[plugins] 启动时读取索引失败（继续按本地配置加载）：', error?.message ?? error);
     }
     try {
+      if (isStopping()) return null;
       const rulesBeforeStart = [...indexRevokedRules()].sort().join('\n');
       await pluginRegistry.start();
+      if (isStopping()) return null;
       pluginsStarted = true;
       // 暖加载可能恰好在 start 期间完成（pluginsStarted 还是 false，那次没有触发重排）：
       // 启动完成后再比一次，名单变了就按新名单重排
@@ -1186,6 +1211,7 @@ function buildApp({
     } catch (error) {
       log('[plugins] 插件宿主启动失败：', error);
     }
+    if (isStopping()) return null;
     startPluginIndexRefresh();
     // 技能市场索引预热（不阻塞启动）：GitHub raw 偶发 20 秒超时，第一次打开市场不该替它买单。
     // 测试集会设 QQ_AGENT_SKIP_INDEX_WARM=1，避免每个 createApp().start() 都打外网。
@@ -1200,95 +1226,55 @@ function buildApp({
       snowlumaAutoTimer = setTimeout(() => { snowlumaAutoCheck({ first: true }); }, 120_000);
       snowlumaAutoTimer.unref?.();
     }
+    startDatabaseMonitor();
     log(`控制台已就绪：http://${serverCfg.host}:${port} (${getConfig().runtime.mode})`);
     log(`OneBot: ws=${getConfig().onebot?.wsUrl} http=${getConfig().onebot?.httpUrl}`);
     log(`模型: ${getConfig().api.model || '（未设置，请在设置里选择）'} @ ${getConfig().api.baseUrl}`);
     return port;
   }
 
-  async function stop() {
-    try {
-      pluginsStarted = false;
-      stopIngress();
-      // 停止接收之后立即封住所有新唤醒，避免等待插件和后台任务时又启动对话。
-      orchestrator.beginShutdown();
-      stopAsrInstall();
+  function stopProducers(run) {
+    pluginsStarted = false;
     clearTimeout(timeControlTimer);
-    clearCatchUp();
     clearInterval(freshnessTimer);
     clearInterval(sseHeartbeat);
     snowlumaAutoStopped = true;
     clearTimeout(snowlumaAutoTimer);
-    stopPluginIndexRefresh();
-    releaseTimeControl();
-    // Phase 1：先停所有会产生新工作的调度器（不要在这里关 transport/store）。
-    dailyMoments.stop();
-    lifeFeed.stop();
-    qzoneInteractions.stop();
-    setActiveSocialTopology(null); setActiveQzoneManager(null);
-    // 群游戏/群日报的定时器也要停：store.close() 之后它们还在 tick 会撞已关闭的 sqlite，
-    // 且群游戏 tick 会把 games.json 再写一遍（2026-10-07 复审 P3）。
-    groupGame.stopLoop();
-    groupDigest.stop();
-    adminBriefing.stop();
-    styleDistiller.stop();
-    void stopProTurboRuntime();
-    // Phase 2：并行收尾各 manager 的在途任务；8 秒总上限，单个卡死不能拖垮退出。
-    const identityStop = identityPilot?.stop();
-    identityPilot = null;
-    await settleWithDeadline([
-      dailyMoments.abort(), lifeFeed.drain(), qzoneInteractions.abort(), groupGame.drain(),
-      groupDigest.drain(), adminBriefing.drain(), styleDistiller.drain(), autoUpdate.stop(), identityStop
-    ], 8000);
+    setActiveSocialTopology(null);
+    setActiveQzoneManager(null);
+    return [
+      run('asr', stopAsrInstall), run('index', stopPluginIndexRefresh),
+      run('time', releaseTimeControl), run('monitor', stopDatabaseMonitor),
+      run('daily', () => dailyMoments.stop()), run('life', () => lifeFeed.stop()),
+      run('qzone', () => qzoneInteractions.stop()), run('game', () => groupGame.stopLoop()),
+      run('digest', () => groupDigest.stop()), run('briefing', () => adminBriefing.stop()),
+      run('style', () => styleDistiller.stop()), run('turbo', stopProTurboRuntime)
+    ];
+  }
 
-    // Phase 3：等待子进程和已取消的对话 run；orchestrator 必须在 onebot.close() 之前收尾。
-    // 插件子进程要在 onebot 关闭之前停掉：停机后不该再有插件在读消息。
-    await pluginRegistry.stop();
-    await settleWithDeadline([mcpManager.close()], 5000);
-    await settleWithDeadline([orchestrator.abortAll()], 5000);   // 等 runTasks 收官，但别让 25s 强杀跳过 Phase 4
-    if (orchestrator.runTasks.size) log(`[shutdown] 仍有 ${orchestrator.runTasks.size} 个对话任务未收尾`);
-    // 对话 run 可能还在用 living-memory；等它们结束后再关库。
-    await settleWithDeadline([livingMemory.drain()], 5000);
-    await settleWithDeadline([slangPilot?.stop()], 3000);
-    slangPilot = null;
-    await settleWithDeadline([incidentPilot?.stop()], 5000);
-    incidentPilot = null;
+  function stopPilots(run) {
+    const tasks = [
+      run('identity', () => identityPilot?.stop()), run('slang', () => slangPilot?.stop()),
+      run('incident', () => incidentPilot?.stop())
+    ];
+    identityPilot = slangPilot = incidentPilot = null;
+    return tasks;
+  }
 
-    // Phase 4：发送队列是 appendSelf/onSent 的最后一道屏障，必须在 store.close() 前 drain。
-    await sender.drain({ timeoutMs: 3000 });
-    onebot.close();
-    // 等待所有在途入站/富化收尾。用循环重新取集合而不是一次快照：正在收尾的 ingress
-    // 任务可能在 await 期间又入队一条 deferred（Issue #85 停服竞态）。
-    for (let round = 0; round < 100; round += 1) {
-      const pending = [...ingress.values(), ...deferredIngestTasks];
-      if (!pending.length) break;
-      await Promise.allSettled(pending);
-      if (!ingress.size && !deferredIngestTasks.size) break;
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
-    for (const client of sseClients) client.end();
-    await new Promise((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve();
-      };
-      const timer = setTimeout(() => {
-        server.closeAllConnections?.();
-        done();
-      }, 2000);
-      server.close(done);
-      server.closeIdleConnections?.();
-    });
-    memory.close();
-      store.close();
-    } finally {
-      // 锁释放放到最后：store/session/插件都收尾完，新实例才能起来写同一目录。
+  function stop() {
+    if (stopping) return stopping;
+    const { promise, resolve, reject } = Promise.withResolvers();
+    stopping = promise;
+    drainApplication({
+      graceMs: shutdownGraceMs, log, stopIngress, abortIngress, onebot, orchestrator, stopProducers,
+      dailyMoments, lifeFeed, qzoneInteractions, groupGame, groupDigest, adminBriefing,
+      styleDistiller, autoUpdate, pluginRegistry, mcpManager, livingMemory, sender,
+      ingress, deferredIngestTasks, httpTasks, startup, stopPilots, server, sseClients, memory, sessions, store
+    }).finally(() => {
       instanceLock?.release();
       instanceLock = null;
-    }
+    }).then(resolve, reject);
+    return stopping;
   }
 
   return {

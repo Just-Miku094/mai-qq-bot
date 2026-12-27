@@ -1,5 +1,5 @@
 function stoppedError(agent) {
-  if (!agent.aborted && !agent.memoryAbort?.signal.aborted) return null;
+  if (!agent.draining && !agent.aborted && !agent.memoryAbort?.signal.aborted) return null;
   return Object.assign(new Error('记忆整理已取消，服务正在停止'), { name: 'AbortError', statusCode: 503 });
 }
 

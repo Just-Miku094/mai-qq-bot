@@ -290,8 +290,9 @@ test('unknown publish can be reconciled by exact content without another send', 
   assert.equal(sent, 1);
 });
 
-test('failed model output retains consumed usage in the Session and daily record', async () => {
+test('failed model output retains consumed usage in the Session and daily record', async t => {
   const sessions = new SessionRegistry();
+  t.after(() => sessions.drainWrites());
   const f = fixture({ sessions, complete: async () => response({}) });
   await assert.rejects(f.manager.run({ dayKey, publish: false }), { code: 'MOMENT_DECISION_INVALID' });
   const record = f.manager.status().latest;

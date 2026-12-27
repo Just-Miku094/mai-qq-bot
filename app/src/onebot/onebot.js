@@ -1,5 +1,6 @@
 // OneBot v11 客户端：WebSocket 只收事件，HTTP API 负责发送与查询。
 import WebSocket from 'ws';
+import { setTimeout as wait } from 'node:timers/promises';
 import { fileDetails } from '../core/media-file.js';
 import { sanitizeUserText, escapeCqText, formatQuoteRef } from '../core/util.js';
 // QQ 系统表情对照表（离线导出表 + 协议端在线目录）在 face-catalog.js 里统一维护：
@@ -171,6 +172,9 @@ export class OneBotClient {
   }
 
   #closedByUs;
+  #requests = new AbortController();
+  #login = null;
+  #draining = false;
 
   onStatus(fn) {
     this.statusListeners.add(fn);
@@ -178,6 +182,7 @@ export class OneBotClient {
   }
 
   #setStatus(connected) {
+    if (!connected) this.#login?.abort();
     this.connected = connected;
     if (connected) this.everConnected = true;
     for (const fn of this.statusListeners) {
@@ -186,6 +191,9 @@ export class OneBotClient {
   }
 
   async connect() {
+    if (this.#draining && !this.#closedByUs) return;
+    this.#draining = false;
+    if (this.#requests.signal.aborted) this.#requests = new AbortController();
     this.#closedByUs = false;
     // 重入不许留下孤儿连接：第二次 connect（或 close 后重连定时器尚在时手动 connect）
     // 会把 this.socket 换成新 socket，旧 socket 的迟到事件全被 isCurrent 拦掉 ——
@@ -193,6 +201,9 @@ export class OneBotClient {
     const old = this.socket;
     if (old) {
       this.socket = null;
+      clearInterval(this.heartbeatTimer);
+      this.#setStatus(false);
+      this.#failAllWsPending('OneBot WebSocket 正在重连');
       try { old.terminate(); } catch { /* ignore */ }
     }
     clearTimeout(this.reconnectTimer);
@@ -201,6 +212,7 @@ export class OneBotClient {
 
   /** 连接配置可能变了（比如从 SnowLuma 配置同步到了新令牌），重连一次。 */
   async reconnect() {
+    if (this.#draining) return;
     // 关键：先作废旧 socket，再启新连接。否则旧 socket 的 close 事件稍后到达时
     // 会误以为需要再次重连，造成两个 WebSocket 同时连着 SnowLuma，所有事件收到两份。
     const old = this.socket;
@@ -228,7 +240,7 @@ export class OneBotClient {
   }
 
   #connectLoop() {
-    if (this.#closedByUs) return;
+    if (this.#closedByUs || this.#draining) return;
     let url = this.wsUrl;
     if (this.accessToken) url += (url.includes('?') ? '&' : '?') + `access_token=${encodeURIComponent(this.accessToken)}`;
     let socket;
@@ -255,8 +267,8 @@ export class OneBotClient {
       // 已排的重连定时器必须作废：否则它稍后触发会再建一个连接并把它设为当前，
       // 把这条刚连上、带着心跳的 socket 变成没人认领的孤儿。
       clearTimeout(this.reconnectTimer);
+      if (this.#draining) { socket.terminate(); return; }
       this.#startHeartbeat(socket);
-      this.#setStatus(true);
       // 2026-10-06 复审 P2：selfInfo 全仓库只有这一处赋值，首连恰好失败一次（NapCat 重启
       // 竞态、HTTP 端瞬时不可达）就 selfId 恒空 —— 被艾特判定恒 false（degrade 模式下整体
       // 装死）、自己发的 message_sent 被当群友消息（有自回复循环风险）。带退避重试；
@@ -265,29 +277,35 @@ export class OneBotClient {
       // 账号绑定闸门误判成同一账号，用新登录去执行旧账号的待办（公开写错号）。
       const previousSelfId = this.selfId;
       this.selfInfo = null;
-      const fetchLoginInfo = async (attempt) => {
-        if (!isCurrent(socket)) return;
+      const login = this.#login = new AbortController();
+      this.#setStatus(true);
+      let attempt = 0;
+      while (!login.signal.aborted && isCurrent(socket)) {
         try {
-          const info = await this.call('get_login_info');
-          if (!isCurrent(socket)) return;
-          if (!info || typeof info !== 'object' || info.user_id == null) {
-            throw new Error('get_login_info 返回空');
-          }
+          const info = await this.call('get_login_info', {}, TEXT_TIMEOUT_MS, login.signal);
+          if (login.signal.aborted || !isCurrent(socket)) return;
+          if (!info || !String(info.user_id ?? '').trim()) throw new Error('get_login_info 返回空');
+          // 握手等待期间如果 WS 事件已确认另一个账号，迟到的 HTTP 不能再把身份改回去。
+          if (this.selfId && this.selfId !== String(info.user_id)) break;
+          const changed = this.selfId !== String(info.user_id);
           this.selfInfo = info;
+          if (changed) this.#setStatus(true);
           if (previousSelfId && String(info.user_id) !== previousSelfId) {
-            console.warn(`[onebot] 登录账号已变化：${previousSelfId} -> ${info.user_id}`);
+            console.warn('[onebot] 登录账号已变化');
           }
-        } catch (error) {
+          break;
+        } catch {
+          if (login.signal.aborted || !isCurrent(socket)) return;
+          attempt++;
+          const delay = attempt >= 10 ? 60000 : Math.min(2000 * attempt, 8000);
           if (attempt >= 10) {
-            console.error(`[onebot] 获取登录信息已连续失败 ${attempt} 次，60 秒后继续重试:`, error?.message ?? error);
-            setTimeout(() => { fetchLoginInfo(1); }, 60000).unref?.();
-            return;
+            console.error('[onebot] 获取登录信息已连续失败 10 次，60 秒后继续重试');
+            attempt = 0;
           }
-          await new Promise((resolve) => { setTimeout(resolve, Math.min(2000 * attempt, 8000)).unref?.(); });
-          return fetchLoginInfo(attempt + 1);
+          await wait(delay, undefined, { signal: login.signal, ref: false }).catch(() => {});
         }
-      };
-      await fetchLoginInfo(1);
+      }
+      if (login.signal.aborted || !isCurrent(socket)) return;
       // 表情目录补缺（fetch_sys_faces）：离线导出表是某次快照，新表情只有线上有。
       // 每进程只试一次、失败静默，不阻塞建联（face-catalog.js 内部处理）。
       refreshFaceCatalog(this)
@@ -310,6 +328,7 @@ export class OneBotClient {
         }
         return;
       }
+      if (this.#draining || !this.connected) return;
       // 每个 OneBot 事件都带当前登录号：get_login_info 还没回来时先用它兜底，
       // 换号重连也不会继续拿旧 selfId 判“自己发的消息/账号绑定”。
       if (frame.self_id != null) {
@@ -317,27 +336,27 @@ export class OneBotClient {
         if (eventSelfId && eventSelfId !== this.selfId) {
           const previous = this.selfId;
           this.selfInfo = { ...(this.selfInfo || {}), user_id: eventSelfId };
+          if (previous) this.selfInfo.nickname = '';
+          this.#setStatus(true);
           if (previous) {
-            this.selfInfo.nickname = '';
-            console.warn(`[onebot] 登录账号已变化：${previous} -> ${eventSelfId}`);
+            console.warn('[onebot] 登录账号已变化');
           }
         }
       }
-      try { this.onEvent(frame); } catch (error) { console.error('[onebot] 事件处理出错:', error); }
+      try { this.onEvent(frame); } catch { console.error("OneBot event handler failed"); }
       // 只改时间戳，不拦截事件：新鲜度是"观测"，不是门禁。
       this.lastEventAt = Date.now();
       if (frame.post_type === 'meta_event' && frame.meta_event_type === 'heartbeat') {
         this.lastHeartbeatAt = this.lastEventAt;
       }
     });
-    socket.on('close', (code, reasonBuffer) => {
+    socket.on('close', (code) => {
       if (!isCurrent(socket)) return; // 旧连接的迟到 close：新连接已在处理
       clearInterval(this.heartbeatTimer);
       // 在途 WS 调用立即按 unknown 结清：连接都没了，等超时是白等（挂起方可能正拿着
       // 租约等这个结果）。
       this.#failAllWsPending('OneBot WebSocket 连接已断开');
       const wasConnected = this.connected;
-      const reason = String(reasonBuffer || '').trim();
       // selfPingKill：上一拍 ping 后 30 秒没等到 pong，我们自己掐的（见 #startHeartbeat）。
       // 它同样要计入"对端不吃 ping"的归因 —— 否则"从不回 pong 也不主动断"的实现
       // 会被我们每 60 秒自杀一次、日志里却看不出任何原因。
@@ -355,9 +374,9 @@ export class OneBotClient {
       // 首次连不上时不打日志（沿用"首连失败不刷屏"的约定，控制台状态行里已经有原因）；
       // "连上过再断"这条正是 Issue #22 里最难查的情形 —— 必须留下痕迹。
       if (wasConnected) {
-        console.warn(`[onebot] 连接已断开（code=${code}${reason ? `, reason=${reason}` : ''}${killedByPing ? ', 紧随 PING 之后' : ''}）`);
+        console.warn(`[onebot] 连接已断开（code=${code}${killedByPing ? ', 紧随 PING 之后' : ''}）`);
       }
-      if (!this.#closedByUs) this.#scheduleReconnect();
+      if (!this.#closedByUs && !this.#draining) this.#scheduleReconnect();
     });
     socket.on('error', (error) => {
       if (!isCurrent(socket)) return;
@@ -366,7 +385,7 @@ export class OneBotClient {
         // 首连失败退避得久一点，避免刷屏
         this.#setStatus(false);
       } else {
-        console.warn(`[onebot] WebSocket 错误：${this.lastConnectError}`);
+        console.warn('[onebot] WebSocket 连接异常');
       }
     });
   }
@@ -404,14 +423,26 @@ export class OneBotClient {
     this.heartbeatTimer.unref?.();
   }
 
+  // 停服第一阶段保留现有连接和已发请求的回执通道，不再登录、重连或接收入站任务。
+  beginDrain() {
+    this.#draining = true;
+    clearTimeout(this.reconnectTimer);
+    this.#login?.abort();
+  }
+
+  abortRequests() {
+    this.beginDrain();
+    this.#failAllWsPending('OneBot WebSocket 已关闭');
+    this.#requests.abort();
+  }
+
   close() {
     this.#closedByUs = true;
-    clearTimeout(this.reconnectTimer);
+    this.abortRequests();
     clearInterval(this.heartbeatTimer);
     const old = this.socket;
     this.socket = null;
     try { old?.terminate(); } catch { /* ignore */ }
-    this.#failAllWsPending('OneBot WebSocket 已关闭');
     this.#setStatus(false);
   }
 
@@ -429,6 +460,9 @@ export class OneBotClient {
   async call(action, params = {}, timeoutMs = TEXT_TIMEOUT_MS, signal) {
     // 超大请求体改走 WS（见 HTTP_BODY_SAFE_MAX 处的注释）。WS 未连接时回落 HTTP：
     // 新版协议端可能已放宽上限，保持今天的网络行为，比直接拒绝好。
+    if (this.#requests.signal.aborted) {
+      throw new OneBotActionError('OneBot 已停止接收请求', { action, outcome: 'failed' });
+    }
     const bodyJson = JSON.stringify(params);
     if (Buffer.byteLength(bodyJson) > HTTP_BODY_SAFE_MAX) {
       // readyState 门禁：只有真正 OPEN 的 socket 才配接大请求 —— CONNECTING 时 ws 的
@@ -445,7 +479,7 @@ export class OneBotClient {
         ...(this.httpToken ? { authorization: `Bearer ${this.httpToken}` } : {})
       },
       body: bodyJson,
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs)
+      signal: AbortSignal.any([this.#requests.signal, AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])])
     });
     if (!res.ok) {
       const hint = res.status === 426
@@ -549,7 +583,7 @@ export class OneBotClient {
    */
   callViaWs(action, params = {}, timeoutMs = TEXT_TIMEOUT_MS, signal) {
     const socket = this.socket;
-    if (!socket || !this.connected || socket.readyState !== WebSocket.OPEN) {
+    if (this.#requests.signal.aborted || !socket || !this.connected || socket.readyState !== WebSocket.OPEN) {
       // WS 通道不可用 = 这一帧确定没有写进任何连接，按 failed 结清（可重试）；
       // 不能标 unknown —— 那会升级成 critical 人工核对，而这里根本没有"可能已投递"。
       return Promise.reject(new OneBotActionError(`OneBot WebSocket 未连接，无法经 WS 发送 ${action}`, {
@@ -725,8 +759,15 @@ export class OneBotClient {
    */
   async refreshSelfInfo() {
     try {
+      const socket = this.socket;
+      const identity = this.selfInfo;
       const info = await this.call('get_login_info', {}, 15000);
-      if (info && typeof info === 'object') this.selfInfo = info;
+      if (socket === this.socket && (!socket || this.connected) && !this.#draining
+          && identity === this.selfInfo && String(info?.user_id ?? '').trim()) {
+        const changed = this.selfId !== String(info.user_id);
+        this.selfInfo = info;
+        if (changed && this.connected) this.#setStatus(true);
+      }
     } catch { /* 沿用旧 selfInfo */ }
     return this.selfInfo;
   }
@@ -815,8 +856,8 @@ export class OneBotClient {
     return this.call('get_group_info', { group_id: Number(groupId) });
   }
 
-  async getGroupMemberInfo(groupId, userId) {
-    return this.call('get_group_member_info', { group_id: Number(groupId), user_id: Number(userId) });
+  async getGroupMemberInfo(groupId, userId, signal) {
+    return this.call('get_group_member_info', { group_id: Number(groupId), user_id: Number(userId) }, TEXT_TIMEOUT_MS, signal);
   }
 
   async setGroupCard(groupId, userId, card, signal) {
@@ -966,8 +1007,6 @@ export function cardToText(seg, selfId = '') {
     || /["']?resid["']?\s*[:=]\s*["']?[A-Za-z0-9_-]{8,}/i.test(source);
   const kind = chatRecord ? '卡片聊天记录' : '卡片';
   if (!body && !tags) {
-    // 认不出的卡片结构留一条样本（卡片少见，不会刷屏），以后按真实结构扩展解析
-    try { console.log('[onebot] 未能解析的卡片样本：', source.slice(0, 240)); } catch { /* 忽略 */ }
     return chatRecord ? '[卡片聊天记录]' : '[卡片消息]';
   }
   return `[${kind}${tags ? ' ' + tags : ''}${body ? '：' + body : ''}]`;

@@ -10,6 +10,7 @@
 // 底座一律带 `Impl` 后缀，插件可用 QARegistry.base(name) 取回原实现（避免自递归）。
 
 import { api } from './core/api.js';
+import { loadRuntimeDiagnostics } from './pages/runtime-diagnostics.js';
 import { hasUnsavedModelReplacement } from './pages/model-replacement.js';
 import {
   CORE_SERVICE_LINKS, THEME_ICON, THEME_LABEL, THEME_VALUES, UPDATE_ACTIVE_STATUSES,
@@ -417,6 +418,13 @@ function renderControlHub(data = {}) {
         </a>`;
       }).join('')}
     </div>
+    <section class="settings-card" id="runtime-diagnostics" aria-labelledby="runtime-heading">
+      <div class="control-section-title">
+        <div><h3 id="runtime-heading">运行诊断</h3><span class="muted" id="runtime-state" role="status">只读快照</span></div>
+        <button type="button" class="btn btn-small" id="runtime-refresh" aria-controls="runtime-panel">刷新诊断</button>
+      </div>
+      <div id="runtime-panel"></div>
+    </section>
     <section class="settings-card" id="control-qq-login">
       <div class="control-section-title">
         <div><h3>QQ 登录</h3><span class="muted">扫码在 SnowLuma 远程桌面里完成</span></div>
@@ -834,6 +842,7 @@ function bindControlHubHandlers() {
   const box = $('#control-page');
   if (!box) return;
   $('#control-refresh')?.addEventListener('click', () => loadControlHub({ force: true }));
+  $('#runtime-refresh')?.addEventListener('click', loadRuntimeDiagnostics);
   $('#control-health-run')?.addEventListener('click', runControlHealth);
   $('#control-observability-refresh')?.addEventListener('click', loadControlObservability);
   $('#control-backup-refresh')?.addEventListener('click', loadBackupStatus);
@@ -978,7 +987,10 @@ async function loadControlHub({ force = false } = {}) {
     ]);
     state.integrationStatus = integrations;
     state.autoUpdateStatus = update;
-    if (state.tab === 'control') renderControlHub(state.integrationStatus);
+    if (state.tab === 'control') {
+      renderControlHub(state.integrationStatus);
+      void loadRuntimeDiagnostics();
+    }
   } catch (error) {
     // 读取失败（部署重启期间很常见）会把结构换成错误提示，此时必须把 __hubBuilt 归零：
     // 否则下一次成功刷新只跑 updateControlHubFields，元素已不在 DOM，页面永远停在

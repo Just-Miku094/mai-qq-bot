@@ -173,7 +173,9 @@ test('异步合并落盘：finish 的最终态不会被在途的 running 快照�
   reg.update(s.id);
   reg.update(s.id);                    // 同时只有一个写在飞，第二次只置脏位
   reg.finish(s.id, 'done');
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  assert.equal(reg.pendingWrites().length, 1);
+  await reg.drainWrites();
+  assert.equal(reg.pendingWrites().length, 0);
 
   const stored = readSessionFile(sessionFile(s.id));
   assert.equal(stored.status, 'done', '最终文件必须是 finished 的 done，不是 running 旧快照');

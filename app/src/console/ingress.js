@@ -1,11 +1,11 @@
-import { chatAllowed } from '../core/access.js';
-import { catchupLogLine, catchupReplyWindowMs, isFreshForReply } from '../core/catchup-policy.js';
+import { createHash } from 'node:crypto';
+import { EffectLedger } from '../core/effects.js';
+import { createReconnect, catchUpMissedMessages } from './reconnect.js';
 import { DATA_DIR, adminOwnerUin, getConfig } from '../core/config.js';
 import {
   historyAllowsSourceTime, historyExcludesOneBotEvent, oneBotEventTimeMs
 } from '../core/history-exclusions.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
-import { idList } from '../core/list.js';
 import { createTimeBudget } from '../core/time-budget.js';
 import { isTimeActive } from '../core/time-gate.js';
 import { isIsolatedSystemSelfNotice, isSelfSender, safeSlice, sanitizeUserText } from '../core/util.js';
@@ -22,15 +22,17 @@ import { handleRecallNotice } from './recall-sync.js';
 
 function createIngress({
   onebot, log, store, emit, adminServices, groupGame, getIdentityPilot, getSlangPilot, pluginRegistry, stickers,
-  livingMemory, orchestrator, heartFlow, sendIdentityAdminText, sender
+  livingMemory, orchestrator, heartFlow, sendIdentityAdminText, sender, catchUpDelayMs
 }) {
   // ── 入站事件处理 ──
   let atNameCache = new Map(); // groupId:userId -> name
-  async function resolveAtName(groupId, userId) {
+  async function resolveAtName(groupId, userId, signal = ingestAbort.signal) {
     const key = `${groupId}:${userId}`;
     if (atNameCache.has(key)) return atNameCache.get(key);
     try {
-      const info = await onebot.getGroupMemberInfo(groupId, userId);
+      signal.throwIfAborted();
+      const info = await onebot.getGroupMemberInfo(groupId, userId, signal);
+      signal.throwIfAborted();
       const name = info?.card || info?.nickname || null;
       if (name) {
         atNameCache.set(key, String(name));
@@ -41,9 +43,11 @@ function createIngress({
     return null;
   }
 
-  async function resolveReply(chatKey, messageId) {
+  async function resolveReply(chatKey, messageId, signal) {
     try {
-      const msg = await onebot.getMsg(messageId);
+      signal?.throwIfAborted();
+      const msg = await onebot.getMsg(messageId, signal);
+      signal?.throwIfAborted();
       if (!historyAllowsSourceTime(DATA_DIR, msg?.time)) return null;
       // OneBot 的 message_id 是全局的：引用的可能是别的群/私聊消息。入站富化只能把
       // 当前会话里的引用原文带进历史，否则跨会话内容会被复制到本群并送进模型。
@@ -87,12 +91,12 @@ function createIngress({
 
   function enqueueDeferredIngest(chatKey, job) {
     const previous = deferredIngestChains.get(chatKey) || Promise.resolve();
-    const task = previous.then(() => job.run()).catch(async (error) => {
-      log('[ingest] 延迟富化失败：', error?.message ?? error);
+    const task = previous.then(() => job.run()).catch(async () => {
+      log('[ingest] 延迟富化失败');
       try {
         await job.fallback();
-      } catch (fallbackError) {
-        log('[ingest] 延迟富化兜底失败：', fallbackError?.message ?? fallbackError);
+      } catch {
+        log('[ingest] 延迟富化兜底失败');
       }
     });
     deferredIngestChains.set(chatKey, task);
@@ -104,8 +108,10 @@ function createIngress({
     task.then(cleanup, cleanup);
   }
 
-  async function resolveReplyWithLocal(chatKey, mid, budget, cfgNow) {
-    const remote = await budget.run(resolveReply(chatKey, mid), null);
+  async function resolveReplyWithLocal(chatKey, mid, budget, cfgNow, signal) {
+    if (budget.expired) return null;
+    const remote = await budget.run(resolveReply(chatKey, mid, signal), null);
+    if (signal.aborted) return null;
     if (remote) return remote;
     const local = store.findByMid(chatKey, mid);
     if (!local) return null;
@@ -124,34 +130,39 @@ function createIngress({
    * 黑名单不在里面做：调用方拿到最终正文后再判，避免把未展开的内容喂给模型。
    */
   async function enrichIncomingMessage({
-    chatKey, kind, id, segments, replySegment, looksForward, autoExpand, forwardResId, event, media, budget, cfgNow
+    chatKey, kind, id, segments, replySegment, looksForward, autoExpand, forwardResId, event, media, budget, cfgNow, signal = ingestAbort.signal
   }) {
     const replyCache = new Map();
     const getReply = (mid) => {
       const key = String(mid);
       if (!replyCache.has(key)) {
-        replyCache.set(key, resolveReplyWithLocal(chatKey, key, budget, cfgNow));
+        replyCache.set(key, resolveReplyWithLocal(chatKey, key, budget, cfgNow, signal));
       }
       return replyCache.get(key);
     };
     let text = await segmentsToText(segments, {
       selfId: String(onebot.selfId || ''),
       resolveReply: getReply,
-      resolveAtName: (qq) => (kind === 'group' ? budget.run(resolveAtName(id, qq), null) : null)
+      resolveAtName: (qq) => (kind === 'group' && !budget.expired ? budget.run(resolveAtName(id, qq, signal), null) : null)
     });
     let reply = replySegment ? await getReply(replySegment.data.id) : null;
     let nextMedia = media;
     if (segments && looksForward && event.message_id != null && autoExpand) {
       const isCard = !text.includes('[合并转发') && !text.includes('[转发消息');
       if (budget.expired) {
-        log(`[ingest] ${chatKey} 合并转发富化预算用尽，保留占位符`);
+        log(`[ingest] 合并转发富化预算用尽，保留占位符`);
       } else {
         const work = (async () => {
           try {
-            const nodes = await readForwardMessages(onebot, event.message_id, segments);
+            const reader = { call(action, params) {
+              signal.throwIfAborted();
+              if (budget.expired) throw new Error('读取已超时');
+              return onebot.call(action, params, Math.max(1, budget.remaining), signal);
+            } };
+            const nodes = await readForwardMessages(reader, event.message_id, segments);
             const ex = await expandForwardNodes(nodes, {
               filterNode: (node) => historyAllowsSourceTime(DATA_DIR, node?.time),
-              fetchNested: (rid) => readForwardNodesById(onebot, rid)
+              fetchNested: (rid) => readForwardNodesById(reader, rid)
             });
             return { nodes, ex };
           } catch (error) {
@@ -165,10 +176,10 @@ function createIngress({
           // 诊断（每张卡片一行，低噪音）：卡片能不能读，靠这行下结论
           if (isCard) log(`[ingest] 聊天记录卡片：resid ${forwardResId ? '有' : '无'}，取回 ${result.nodes?.length ?? 0} 条`);
         } else if (result?.error) {
-          if (isCard) log(`[ingest] 聊天记录卡片展开失败（resid ${forwardResId ? '有' : '无'}）: ${result.error?.message ?? result.error}`);
-          else log(`[ingest] 展开合并转发失败（保留占位符）: ${result.error?.message ?? result.error}`);
+          if (isCard) log(`[ingest] 聊天记录卡片展开失败（resid ${forwardResId ? '有' : '无'}）`);
+          else log(`[ingest] 展开合并转发失败（保留占位符）`);
         } else {
-          log(`[ingest] ${chatKey} 合并转发展开超时（保留占位符，可用 read_forward 重试）`);
+          log(`[ingest] 合并转发展开超时（保留占位符，可用 read_forward 重试）`);
         }
       }
     }
@@ -182,6 +193,15 @@ function createIngress({
   async function dispatchStoredIncoming(options) {
     const { chatKey, kind, id, stored, isSelf, recordOnly = false, backlog = false } = options;
     const finalize = options.finalize || null;
+    const stopped = () => {
+      if (ingestAbort.signal.aborted) {
+        // 停服时仅放行原占位，不能遗留 deferred 或在这里唤醒新任务。
+        finalize?.('wake');
+        return true;
+      }
+      return options.round && !options.round.current();
+    };
+    if (stopped()) return;
     emit('chat-update', chatKey);
     if (recordOnly && !finalize) return;
     const ackHandled = async () => {
@@ -191,8 +211,8 @@ function createIngress({
       }
       // 非延迟路径已经是 pending：命令被消费后必须 ack，否则恢复循环 5 秒内仍会叫醒模型
       // 让它看到"同意好友申请 fp_xxx"这类命令正文（deferred 路径由 finalize 负责）。
-      try { store.markRead(chatKey, [stored.id]); } catch (error) {
-        log(`[ingest] 管理员命令消息标记已读失败：${error?.message ?? error}`);
+      try { store.markRead(chatKey, [stored.id]); } catch {
+        log(`[ingest] 管理员命令消息标记已读失败`);
       }
     };
     if (!isSelf && kind === 'group' && ((getConfig().blocklist?.[id] || []).map(String).includes(String(stored.senderId)) || await adminServices.handleGroupMessage({ chatKey, kind, id, stored, backlog, onAccepted: ackHandled }))) { await ackHandled(); return; }
@@ -202,6 +222,7 @@ function createIngress({
       await ackHandled();
       return;
     }
+    if (stopped()) return;
     if (!isSelf) getIdentityPilot()?.observeMessage(chatKey, stored);
     if (!isSelf) getSlangPilot()?.observeMessage(chatKey, stored);
     // 插件只读观察：只给已去重、已过 sanitizeUserText 的正文与最小元信息，不给 media；
@@ -215,8 +236,8 @@ function createIngress({
       });
     }
     if (!isSelf) {
-      Promise.resolve(stickers.autoCollect?.(chatKey, stored)).catch((error) =>
-        log('[sticker] 自动收藏失败:', error?.message ?? error));
+      Promise.resolve(stickers.autoCollect?.(chatKey, stored)).catch(() =>
+        log('[sticker] 自动收藏失败'));
     }
     if (
       !isSelf
@@ -230,18 +251,20 @@ function createIngress({
     }
     // 被动采集放在命令/游戏私聊消费之后：管理员批准命令、狼人杀夜间行动这类
     // "就地消费、不叫醒模型"的消息不该进长期记忆（backlog 补课历史同样跳过）。
+    if (stopped()) return;
     if (!isSelf && !backlog) livingMemory.captureIncoming?.({ chatKey, message: stored });
     if (finalize) {
       const released = await options.finalize('wake');
       if (released !== 'pending') return;   // 'acked' = 只存档，不触发 wake
     }
+    if (stopped()) return;
     if (!isSelf) orchestrator.onIncoming(chatKey, stored);
     else if (!backlog && !recordOnly && stored?.eventKind !== 'game-secret') {
       syncExternalSelfEcho({ chatKey, kind, id, stored, segments: options.segments, selfId: onebot.selfId, getConfig, store, heartFlow });
     }
   }
 
-  async function ingestMessage(kind, id, event, arrivedInactive = false, backlog = false) {
+  async function ingestMessage(kind, id, event, arrivedInactive = false, backlog = false, round = null) {
     // Catch-up calls this directly, bypassing handleOneBotEvent.
     if (historyExcludesOneBotEvent(DATA_DIR, event)) return;
     const cfgNow = getConfig();
@@ -274,7 +297,7 @@ function createIngress({
     }
     if (isIsolatedSystemSelfNotice({ isSelf, postType: event.post_type, text })) return;
     if (!isSelf && matchesBlacklistKeyword(text, cfgNow.store?.blacklistKeywords)) {
-      log(`[ingest] ${chatKey} 命中消息关键词黑名单，已丢弃`);
+      log(`[ingest] 命中消息关键词黑名单，已丢弃`);
       return;
     }
 
@@ -303,19 +326,44 @@ function createIngress({
     const enrichTimeoutMs = Math.max(200, Math.min(15000,
       Number(cfgNow.messageTypes?.enrichTimeoutMs) || 5000));
 
-    // 自己的回显没有唤醒需求；富化仍按原有语义同步做完（有预算），避免正文退化成占位符。
+    // 补拉在提交之前完成富化。旧代次不会留下 deferred 占位，也不会在新连接上补写。
+    // 实时入站仍先落库再后台富化，不能让慢引用挡住同会话的后续实时消息。
     let initialReply = null;
-    if (isSelf && needsEnrichment) {
-      const budget = createTimeBudget(enrichTimeoutMs, { signal: ingestAbort.signal });
+    let preparedMedia = media;
+    if ((isSelf || round) && needsEnrichment) {
+      const signal = round?.signal || ingestAbort.signal;
+      if (signal.aborted) return;
+      const budget = createTimeBudget(enrichTimeoutMs, { signal });
       const enriched = await enrichIncomingMessage({
         chatKey, kind, id, segments, replySegment, looksForward, autoExpand, forwardResId,
-        event, media, budget, cfgNow
+        event, media, budget, cfgNow, signal
       });
       text = enriched.text || text;
       initialReply = enriched.reply;
+      if (round && !isSelf && matchesBlacklistKeyword(text, getConfig().store?.blacklistKeywords)) return;
+      preparedMedia = enriched.media;
     }
 
-    if (!text && !media.length) return;
+    // 富化期间实时撤回或管理员命令可能已先到。等同会话入口的消费结果确定后，
+    // 在最后一次 await 之后重新检查回执和代次，等待超期则本轮放弃，不能抢先提交。
+    if (round && round.current()) {
+      const previous = ingress.get(chatKey);
+      if (previous) {
+        const budget = createTimeBudget(enrichTimeoutMs, { signal: round.signal });
+        if (!await budget.run(previous.then(() => true), false)) {
+          if (round.current()) round.fail();
+          return;
+        }
+      }
+      if (round.current() && (consumed(commandKey(chatKey, event)) || store.findByMid(chatKey, event.message_id))) {
+        reconnect.duplicate();
+        return;
+      }
+    }
+    if (round && !round.current()) { round.stale(); return; }
+    if (event.self_id != null && onebot.selfId && String(event.self_id) !== onebot.selfId) return;
+    if (ingestAbort.signal.aborted || (!text && !preparedMedia.length)) return;
+    if (round && (!allowed(kind, id, getConfig()) || !historyAllowsSourceTime(DATA_DIR, event.time))) return;
     const recordOnly = arrivedInactive || !isTimeActive(chatKey);
     const message = {
       mid: event.message_id,
@@ -326,23 +374,23 @@ function createIngress({
       text: text || (media.some((m) => m.kind === 'image' && (m.isSticker || /表情/.test(String(m.summary || ''))))
         ? '[动画表情]' : '[图片]'),
       reply: initialReply,
-      media,
+      media: preparedMedia,
       mentionsSelf,
       // 引擎发的游戏私聊（身份/查验结果/行动回执）标成 game-secret：提示词构建时会过滤掉，
       // 模型在私聊里不该是上帝视角（2026-09-29 审查 P2）
       eventKind: isSelf && groupGame?.isSecretSelfMessage?.(chatKey, event.message_id) ? 'game-secret' : 'message'
     };
-    const deferred = !isSelf && needsEnrichment;
+    const deferred = !round && !isSelf && needsEnrichment;
     const stored = isSelf ? store.appendSelf(chatKey, message) : store.appendIncoming(chatKey, message, {
       recordOnly,
       deferred
     });
-    if (stored.duplicate) return;
+    if (stored.duplicate) { reconnect.duplicate(); return; }
     emit('chat-update', chatKey);
 
     if (!deferred) {
-      await dispatchStoredIncoming({ chatKey, kind, id, stored, segments, isSelf, recordOnly, backlog });
-      return;
+      await dispatchStoredIncoming({ chatKey, kind, id, stored, segments, isSelf, recordOnly, backlog, round });
+      return true;
     }
 
     let finished = false;
@@ -358,14 +406,15 @@ function createIngress({
       return state;
     };
     const finishWithFallback = async () => {
+      if (ingestAbort.signal.aborted && !blocked) { finalizeDeferred('wake'); return; }
       if (blocked) {
         // 黑名单删除失败（SQLITE_BUSY/停库）也不能把正文放给模型：先改写为拦截占位再 ack。
         try {
           store.updateDeferredMessage(chatKey, stored.id, { text: '[内容已拦截]', reply: null, media: [] });
           store.finalizeDeferred(chatKey, stored.id, { state: 'acked' });
           emit('chat-update', chatKey);
-        } catch (error) {
-          log(`[ingest] ${chatKey} 拦截消息收尾失败（留给启动清扫）：${error?.message ?? error}`);
+        } catch {
+          log(`[ingest] 拦截消息收尾失败（留给启动清扫）`);
         }
         return;
       }
@@ -388,10 +437,11 @@ function createIngress({
             chatKey, kind, id, segments, replySegment, looksForward, autoExpand, forwardResId,
             event, media, budget, cfgNow
           });
-        } catch (error) {
-          log(`[ingest] ${chatKey} 延迟富化异常，按占位符处理：${error?.message ?? error}`);
+        } catch {
+          log(`[ingest] 延迟富化异常，按占位符处理`);
           enriched = { text, reply: null, media };
         }
+        if (ingestAbort.signal.aborted) { finalizeDeferred('wake'); return; }
         const finalText = enriched.text || text;
         // 用当前配置而非到达时快照：富化可能等十几秒，期间管理员新增的规则也要生效。
         if (finalText && matchesBlacklistKeyword(finalText, getConfig().store?.blacklistKeywords)) {
@@ -400,7 +450,7 @@ function createIngress({
           if (dropped) {
             finished = true;
             emit('chat-update', chatKey);
-            log(`[ingest] ${chatKey} 富化后的正文命中消息关键词黑名单，已丢弃`);
+            log(`[ingest] 富化后的正文命中消息关键词黑名单，已丢弃`);
           }
           return;
         }
@@ -418,71 +468,34 @@ function createIngress({
     });
   }
 
-  // ── 启动/重连补齐 ──
-  // 服务重启或协议端断线时事件会丢：消息根本没进库，也就永远没人回。
-  // 连上以后从协议端拉一次最近历史，把库里没有的消息补进来；去重靠 mid，重复不会脏数据。
-  let lastCatchUpAt = 0;
-  let catchUpTimer = null;
-  function scheduleCatchUp() {
-    if (ingestStopping) return;
-    if (Date.now() - lastCatchUpAt < 60000) return;   // 断线重连可能连续触发，一分钟内只补一次
-    lastCatchUpAt = Date.now();
-    clearTimeout(catchUpTimer);
-    catchUpTimer = setTimeout(() => {
-      catchUpTimer = null;
-      catchUpMissedMessages().catch(() => {});
-    }, 3000);
-    catchUpTimer.unref?.();
+  // 仅记录已消费命令的去重凭据。沿用账本及其清理期，不创建空白对话和正文。
+  const receipts = new EffectLedger(store.db, { sweep: false });
+  const receiptKind = 'private-command-consumed';
+  function commandKey(chatKey, event) {
+    if (event.message_id == null || !String(event.message_id).trim() || !chatKey.startsWith('private:')) return '';
+    const account = String(event.self_id || onebot.selfId || '');
+    return createHash('sha256').update(JSON.stringify([account, chatKey, String(event.message_id)])).digest('hex');
   }
-  async function catchUpMissedMessages() {
-    if (ingestStopping) return;
-    const cfgNow = getConfig();
-    const windowMs = catchupReplyWindowMs(cfgNow);
-    const targetMap = new Map();
-    for (const g of idList(cfgNow.allow?.groups)) targetMap.set(`group:${g}`, { kind: 'group', id: g });
-    for (const p of idList(cfgNow.allow?.private)) targetMap.set(`private:${p}`, { kind: 'private', id: p });
-    // allowAllWhenEmpty 时 allow 名单是空的，旧逻辑一个群都不补；从已入库会话补，
-    // 仍过一遍 chatAllowed（deny / 移出白名单的会话不会被补回来）。
-    if (cfgNow.allowAllWhenEmpty) {
-      for (const chatKey of store.listChats()) {
-        if (!chatAllowed(chatKey, cfgNow)) continue;
-        const m = /^(group|private):(\d+)$/.exec(chatKey);
-        if (m) targetMap.set(chatKey, { kind: m[1], id: m[2] });
-      }
-    }
-    const targets = [...targetMap.values()];
-    const count = Math.max(1, Math.min(500, Number(cfgNow.onebot?.catchupHistoryCount) || 100));
-    for (const { kind, id } of targets) {
-      if (ingestStopping) break;
-      const chatKey = `${kind}:${id}`;
-      try {
-        const data = kind === 'group'
-          ? await onebot.call('get_group_msg_history', { group_id: Number(id), count }, 20000, null)
-          : await onebot.call('get_friend_msg_history', { user_id: Number(id), count }, 20000, null);
-        const list = Array.isArray(data?.messages) ? data.messages : [];
-        if (list.length >= count) {
-          console.log(`[catchup] ${chatKey} 已拉满 ${count} 条，更早的消息可能未补（可调大 onebot.catchupHistoryCount）`);
-        }
-        let added = 0;
-        let recordedOnly = 0;
-        for (const item of list) {
-          if (ingestStopping) break;
-          const mid = item?.message_id;
-          if (mid === undefined || mid === null) continue;
-          if (store.findByMid(chatKey, mid)) continue;         // 库里已有（含自己发的），跳过
-          if (!historyAllowsSourceTime(DATA_DIR, item?.time)) continue;
-          const ts = oneBotEventTimeMs(item);
-          const fresh = isFreshForReply(ts, Date.now(), windowMs);  // 窗口内的按新消息处理，更早的只补记录
-          if (!fresh) recordedOnly += 1;
-          // 第五个参数 backlog：补拉的历史（!fresh）不参与长期记忆的被动采集。
-          await ingestMessage(kind, id, item, !fresh, !fresh);
-          added += 1;
-        }
-        const line = catchupLogLine(chatKey, added, recordedOnly);
-        if (line) console.log(line);
-      } catch (error) {
-        console.log(`[catchup] ${chatKey} 补齐失败：${error?.message ?? error}`);
-      }
+  function rememberCommand(key) {
+    if (!key) return;
+    const receipt = receipts.begin({ kind: receiptKind, idemKey: key });
+    if (receipt.action === 'proceed') receipts.settle(receipt.id, 'skipped');
+  }
+  function consumed(key) {
+    return !!key && !!receipts.get(receiptKind, key);
+  }
+
+  const reconnect = createReconnect({
+    onebot, tasks: deferredIngestTasks, delayMs: catchUpDelayMs,
+    pull: round => catchUpMissedMessages({
+      onebot, store, cfg: getConfig(), dataDir: DATA_DIR, log,
+      ingestMessage
+    }, round)
+  });
+  function scheduleCatchUp(status) {
+    if (!ingestStopping) {
+      atNameCache.clear();
+      reconnect.schedule(status);
     }
   }
 
@@ -517,8 +530,8 @@ function createIngress({
             reply = `好友请求审批失败：${String(error?.message ?? error)}`;
           }
         }
-        try { await sendIdentityAdminText(id, reply); } catch (error) {
-          log(`[identity-pilot] 入站好友请求审批结果通知失败：${error?.message ?? error}`);
+        try { await sendIdentityAdminText(id, reply); } catch {
+          log(`[identity-pilot] 入站好友请求审批结果通知失败`);
         }
         return true;
       }
@@ -543,8 +556,8 @@ function createIngress({
     }
     try {
       await sendIdentityAdminText(id, reply);
-    } catch (error) {
-      log(`[identity-pilot] 审批结果通知失败：${error?.message ?? error}`);
+    } catch {
+      log(`[identity-pilot] 审批结果通知失败`);
     }
     return true;
   }
@@ -596,8 +609,8 @@ function createIngress({
     }
     try {
       await sendIdentityAdminText(id, reply);
-    } catch (error) {
-      log(`[slang-pilot] 审批结果通知失败：${error?.message ?? error}`);
+    } catch {
+      log(`[slang-pilot] 审批结果通知失败`);
     }
     return true;
   }
@@ -729,7 +742,7 @@ function createIngress({
     const key = event?.group_id ? `group:${event.group_id}` : `private:${event?.user_id}`;
     const arrivedInactive = !isTimeActive(key);
     const task = (ingress.get(key) || Promise.resolve()).then(() => ingestOneBotEvent(event, arrivedInactive));
-    const tail = task.catch((error) => log('[ingest]', error?.message ?? error)).finally(() => {
+    const tail = task.catch(() => log('[ingest] event failed')).finally(() => {
       if (ingress.get(key) === tail) ingress.delete(key);
     });
     ingress.set(key, tail);
@@ -737,7 +750,8 @@ function createIngress({
   }
 
   async function ingestOneBotEvent(event, arrivedInactive) {
-    if (!event || typeof event !== 'object') return;
+    if (!event || typeof event !== 'object' || ingestAbort.signal.aborted) return;
+    if (event.self_id != null && onebot.selfId && String(event.self_id) !== onebot.selfId) return;
     if (event.post_type === 'message' || event.post_type === 'message_sent') {
       // Echoes are deduplicated by message ID; shared-protocol observe mode also records old-instance replies.
       if (event.message_type === 'group' && event.group_id != null) return ingestMessage('group', String(event.group_id), event, arrivedInactive);
@@ -754,16 +768,23 @@ function createIngress({
         // 只认**真实收到的消息**：message_sent 是机器人自己发出的回显，user_id 恰好是接收方
         //（管理员），机器人发一句"同意"就会被当成 owner 批准（2026-10-24 审查 P2）。
         if (event.post_type === 'message') {
-          if (await adminServices.handlePrivateMessage(event)) return;
+          const chat = 'private:' + peerId;
+          const key = allowed('private', peerId, getConfig()) ? commandKey(chat, event) : '';
+          if (consumed(key) || (key && store.findByMid(chat, event.message_id))) {
+            reconnect.duplicate();
+            return;
+          }
+          if (await adminServices.handlePrivateMessage(event)) return rememberCommand(key);
           const replySeg = Array.isArray(event.message) ? event.message.find((s) => s?.type === 'reply') : null;
           const replyMid = replySeg?.data?.id != null ? String(replySeg.data.id) : (/\[CQ:reply,id=(-?\d+)\]/.exec(String(event.raw_message || ''))?.[1] || '');
           const quotedText = replyMid ? (store.findByMid(`private:${peerId}`, replyMid)?.text || '') : '';
           const msgText = Array.isArray(event.message)
             ? event.message.filter((s) => s?.type === 'text').map((s) => String(s?.data?.text || '')).join('')
             : String(event.raw_message || '');
-          if (await handleFriendProposalAdminCommand('private', peerId, msgText, quotedText)) return;
+          if (await handleFriendProposalAdminCommand('private', peerId, msgText, quotedText)) return rememberCommand(key);
           const approval = pluginRegistry?.handleOwnerApprovalText?.(String(event.raw_message || ''), String(event.user_id));
           if (approval?.handled) {
+            rememberCommand(key);
             if (approval.reply) {
               void sender.sendTextBatch(`private:${event.user_id}`, [approval.reply], {}).catch(() => {});
             }
@@ -774,7 +795,20 @@ function createIngress({
       }
       return;
     }
-    if (event.post_type === 'notice' && (event.notice_type === 'group_recall' || event.notice_type === 'friend_recall')) return handleRecallNotice(event, { store, emit, log, dedup: noticeDedup });
+    if (event.post_type === 'notice' && (event.notice_type === 'group_recall' || event.notice_type === 'friend_recall')) {
+      const kind = event.notice_type === 'group_recall' ? 'group' : 'private';
+      const id = String((kind === 'group' ? event.group_id : event.user_id) ?? '');
+      const chat = kind + ':' + id;
+      const cfg = getConfig();
+      // 断线重放中，撤回可能早于原消息。复用已读撤回行，原文/媒体/发送者均不保存。
+      if (cfg.conversation?.recallSyncEnabled !== false && /^\d+$/.test(id) && allowed(kind, id, cfg)
+          && String(event.message_id ?? '').trim() && !store.findByMid(chat, event.message_id)) {
+        store.appendIncoming(chat, {
+          mid: event.message_id, ts: oneBotEventTimeMs(event), text: '[消息已撤回]', eventKind: 'recalled'
+        }, { recordOnly: true });
+      }
+      return handleRecallNotice(event, { store, emit, dedup: noticeDedup });
+    }
     if (event.post_type === 'notice' && event.notice_type === 'notify' && event.sub_type === 'poke') {
       return ingestPoke(event, arrivedInactive);
     }
@@ -812,21 +846,23 @@ function createIngress({
     // 先关闭入站入口，再 abort：否则停服过程中到达的事件会在等待快照之后
     // 再入队，store.close() 时撞上已关闭的数据库。
     ingestStopping = true;
-    // 先中止入站富化：还在等协议端下载的后台任务应立即按占位符收尾，
-    // 否则 stop 会陪它们等完整个预算（Issue #85）。
+    reconnect.clear();
+  }
+
+  function abortIngress() {
+    stopIngress();
     ingestAbort.abort();
   }
 
   function clearCatchUp() {
-    clearTimeout(catchUpTimer);
-    catchUpTimer = null;
+    reconnect.clear();
   }
 
   const isStopping = () => ingestStopping;
 
   return {
     deferredIngestTasks, ingress, scheduleCatchUp, handleOneBotEvent, resumeIngress, stopIngress,
-    clearCatchUp, isStopping
+    clearCatchUp, abortIngress, isStopping, getReconnectStats: reconnect.stats
   };
 }
 

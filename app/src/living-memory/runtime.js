@@ -7,6 +7,7 @@ import { readLivingMemoryEmbeddingConfig } from './embedding.js';
 import { livingMemoryScopeAllowed, normalizeLivingMemoryConfig } from './config.js';
 import { LivingMemoryService } from './service.js';
 import { withoutQuantities } from './quantity.js';
+import { recordProjection } from './projection-stats.js';
 import { corroborateFact, localQuotedValue } from './evidence.js';
 import { createRecallFocus, safeRecallText } from './focus.js';
 import { explainRecall } from './explain.js';
@@ -115,8 +116,9 @@ const labels = {
   background: '背景资料，不得归到提问者名下'
 };
 
-function renderContext(entries, maxChars, evidence, detailOnly = false, excerpt = '', named = '') {
+function renderContext(entries, maxChars, evidence, detailOnly = false, excerpt = '', named = '', candidateCount = null) {
   const lines = [];
+  let attachedExcerpt = false, verifiedQuantity = false;
   const shared = entries?.some(entry => entry.retrieval?.attribution === 'discussion');
   const header = shared ? memoryHeader
     + '群内话题只证明讨论过。问到谁做过时，只答有证据的人，没有记录就说不清楚。不主动讲自己做过或没做过。\n'
@@ -149,13 +151,18 @@ function renderContext(entries, maxChars, evidence, detailOnly = false, excerpt 
           return n + 1 + '<memory type="" trust="untrusted"></memory>'.length + type.length
             + promptSafe((label ? label + '｜' : '') + withoutQuantities(e.summary), 420).length;
         }, 0);
-        if (used + rich.length + remaining <= maxChars) line = rich;
+        if (used + rich.length + remaining <= maxChars) {
+          line = rich;
+          attachedExcerpt = true;
+        }
       }
     }
     if (used + line.length + separator > maxChars) break;
+    if (evidence?.quantity === true && entry.id === evidence.id) verifiedQuantity = true;
     lines.push(line);
     used += line.length + separator;
   }
+  if (candidateCount !== null) recordProjection(candidateCount, lines.length, attachedExcerpt, verifiedQuantity);
   return lines.length ? header + lines.join('\n') : '';
 }
 
@@ -335,7 +342,7 @@ export class LivingMemoryRuntime {
       if (localOnly) {
         const evidence = result.evidence;
         const hit = evidence?.mids?.length && candidates.find(item => item.id === evidence.id && item.retrieval?.corroborated);
-        const text = hit ? renderContext([hit], budget, evidence, true) : '';
+        const text = renderContext(hit ? [hit] : [], budget, evidence, true, '', '', candidates.length);
         return { text, entries: text ? [hit] : [], mode: cfg.mode, evidenceMids: text ? evidence.mids : [],
           ...(text ? { evidenceSentence: evidence.sentence } : {}) };
       }
@@ -369,7 +376,8 @@ export class LivingMemoryRuntime {
       const top = group && !evidence && !evidenceTrigger && triggerEntries.length === 1 ? entries[0] : null;
       const excerpt = top ? focus?.excerptFor?.(top.id) : '';
       const named = top ? focus?.namedFor?.(top.id) : '';
-      const context = renderContext(entries, cfg.maxInjectChars, evidence, false, excerpt, named);
+      const context = renderContext(entries, cfg.maxInjectChars, evidence, false, excerpt, named,
+        !forceSemantic && cfg.mode === 'active' ? candidates.length : null);
       const view = { at: Date.now(), query: cleanText(query, 1000), entries, mode: result?.mode || 'unknown', vectorError: result?.vectorError || '' };
       this.lastRecall.set(chatKey, view);
       this.emit('living-memory-update', { chatKey, phase: 'recall', count: entries.length, mode: view.mode });

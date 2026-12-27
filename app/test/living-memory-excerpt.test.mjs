@@ -1,3 +1,4 @@
+import { projectionStats } from '../src/living-memory/projection-stats.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -179,4 +180,22 @@ test('verified original evidence takes priority over a card excerpt', async t =>
   assert.deepEqual(r.evidenceMids, ['-1']);
   assert.match(r.text, /高度调到73/);
   assert.doesNotMatch(r.text, /卡片摘录/);
+});
+
+test('projection counts include only automatic excerpts actually fitting the context', async t => {
+  const { add, run, cfg } = fixture(t);
+  add();
+  const before = projectionStats();
+  await run(undefined, { forceSemantic: true });
+  assert.deepEqual(projectionStats(), before);
+  const answer = await run();
+  assert.ok(answer.text.includes(marker));
+  const active = projectionStats();
+  assert.equal(active.excerpts, before.excerpts + 1);
+  assert.equal(active.searches, before.searches + 1);
+  assert.equal(active.selected, before.selected + 1);
+  assert.equal(active.verified, before.verified);
+  cfg.livingMemory.mode = 'shadow';
+  await run();
+  assert.deepEqual(projectionStats(), active);
 });

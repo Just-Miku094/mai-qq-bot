@@ -96,6 +96,16 @@ export function personaLabelOfPrompt(systemPrompt) {
 }
 
 export class SessionRegistry {
+  #writes = new Set();
+
+  // finish() fixes the final state synchronously, but the discarded temporary
+  // file may still be in flight. Re-snapshot after each generation of writes.
+  pendingWrites() { return [...this.#writes]; }
+
+  async drainWrites() {
+    while (this.#writes.size) await Promise.allSettled(this.pendingWrites());
+  }
+
   /**
    * @param {number} keepFiles 保留最近多少个会话记录文件；**0 = 不限制**。
    *   注意：不能用 `x || 300` 兜底 —— 0 是 falsy 会被误当成"未设置"变回 300，
@@ -1040,7 +1050,7 @@ export class SessionRegistry {
       // 这条世代状态必须回收 —— 否则"finish 打断在途写"的每个会话都会在 Map 里留一条。
       if (!this.current.has(s.id)) this._writeStates.delete(s.id);
     };
-    (async () => {
+    const task = (async () => {
       try {
         await fs.promises.mkdir(SESSIONS_DIR, { recursive: true, mode: 0o700 });
         await fs.promises.writeFile(tmp, payload, { encoding: 'utf8', mode: 0o600 });
@@ -1067,6 +1077,9 @@ export class SessionRegistry {
         settle();
       }
     })();
+    this.#writes.add(task);
+    const release = () => this.#writes.delete(task);
+    task.then(release, release);
   }
 
   #persist(s) {

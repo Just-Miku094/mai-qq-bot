@@ -236,23 +236,9 @@ function openReadOnlyDb(file) {
   }
 }
 
-function sqliteIntegrity(file) {
-  const db = openReadOnlyDb(file);
-  if (!db) return null;
-  try {
-    const row = db.prepare('PRAGMA integrity_check').get();
-    const value = row ? Object.values(row)[0] : '未知';
-    return String(value);
-  } catch (error) {
-    return `读取失败: ${error && error.message ? error.message : error}`;
-  } finally {
-    try { db.close(); } catch { /* 忽略 */ }
-  }
-}
-
 export {
   IS_LINUX, IS_WINDOWS, REPO_DIR, auditCounts, badWarn, config, currentUser, envStr, exists, findJsFiles,
   findRuntimeNode, formatStamp, hasFlag, infoWarn, intEnv, intOpt, ngLine, noteLine, numOpt, okLine, okWarn,
   openReadOnlyDb, optValue, positionalArgs, readFileNormalized, readFileSafe, run, runSh, say, section,
-  serviceLoaded, skipLine, sleep, sqliteIntegrity, systemctlUser, text, wantsHelp
+  serviceLoaded, skipLine, sleep, systemctlUser, text, wantsHelp
 };

@@ -47,19 +47,23 @@ test('settleWithDeadline 不因任务 reject 抛出，并在超时后返回', as
 });
 
 test('app.stop 顺序：producer drain → 子进程/run → living memory → sender → onebot → store', () => {
-  const source = fs.readFileSync(new URL('../src/console/app.js', import.meta.url), 'utf8');
+  const app = fs.readFileSync(new URL('../src/console/app.js', import.meta.url), 'utf8');
+  assert.match(app, /function stop\(\) \{[^]*?drainApplication\(\{/);
+  const source = fs.readFileSync(new URL('../src/console/shutdown.js', import.meta.url), 'utf8');
   const at = (needle) => {
     const index = source.indexOf(needle);
     assert.notEqual(index, -1, `找不到顺序锚点：${needle}`);
     return index;
   };
-  const producerDrain = at('await settleWithDeadline([\n      dailyMoments.abort()');
-  const pluginStop = at('await pluginRegistry.stop();');
-  const orchestratorAbort = at('await settleWithDeadline([orchestrator.abortAll()], 5000);');
-  const livingDrain = at('await settleWithDeadline([livingMemory.drain()], 5000);');
-  const senderDrain = at('await sender.drain({ timeoutMs: 3000 });');
+  const producerDrain = at('dailyMoments.abort()');
+  const pluginStop = at('pluginRegistry.stop()');
+  const orchestratorAbort = at('orchestrator.abortAll()');
+  const livingDrain = at('livingMemory.drain(');
+  const senderDrain = source.lastIndexOf('sender.drain(');
   const onebotClose = at('onebot.close();');
   const storeClose = at('store.close();');
+  assert.ok(at('stopProducers(run)') < producerDrain, '先停接，再中止超出宽限的 producer');
+  assert.ok(at('media.cancel()') < onebotClose, '先取消超期媒体再关 transport');
   assert.ok(producerDrain < pluginStop, 'producer 收尾要早于插件停止');
   assert.ok(pluginStop < orchestratorAbort, '插件停止要早于对话 run 收尾');
   assert.ok(orchestratorAbort < livingDrain, '记忆运行时要在对话 run 之后关');

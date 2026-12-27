@@ -89,7 +89,8 @@ test('重连时重新拉取 get_login_info：换号会更新 selfId 并留下日
   bot.reconnect();
   assert.ok(await waitFor(() => bot.selfId === '222222'), `换号重连后 selfId 应为 222222，实际 ${bot.selfId}`);
   assert.equal(bot.selfNickname, 'bot-222222');
-  assert.match(logs.text(), /登录账号已变化：111111 -> 222222/);
+  assert.match(logs.text(), /登录账号已变化/);
+  assert.doesNotMatch(logs.text(), /111111|222222/);
 });
 
 test('get_login_info 不可用时用事件里的 self_id 兜底，不沿用旧号', async (t) => {
