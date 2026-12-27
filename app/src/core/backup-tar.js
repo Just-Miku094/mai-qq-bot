@@ -20,7 +20,7 @@ export function runTarCreate({ outFile, dataDir, extra = null, run, isWindows = 
   const base = path.basename(sourceDir);
   // 部署快照 / 更新缓存都是可重建的大目录；与 scripts/manage.mjs backup 的排除清单保持一致，
   // 否则每周定时备份会把它们整套再打包一份（2026-10 审查 P3）。
-  const excludes = ['--exclude=deploy-backups', '--exclude=update-work', '--exclude=update-repository.git',
+  const excludes = ['--exclude=.media-workspace', '--exclude=deploy-backups', '--exclude=update-work', '--exclude=update-repository.git',
     // 运行态锁/标记：备份/恢复跨主机时 pid/hostname 都是旧的，恢复后可能挡住新实例或永久误报
     '--exclude=.server.lock', '--exclude=.auto-update.lock', '--exclude=.auto-update.lock.takeover',
     '--exclude=.deploy.lock', '--exclude=.deploy.lock.takeover', '--exclude=.deploy-in-progress',

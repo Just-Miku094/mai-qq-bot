@@ -208,7 +208,8 @@ test('重连补课的历史不进入被动采集（源码锚点）', () => {
   const source = fs.readFileSync(new URL('../src/console/ingress.js', import.meta.url), 'utf8');
   // catchup 用第五个参数把 !fresh 标成 backlog；dispatch 只在非 backlog 时采集。
   const reconnect = fs.readFileSync(new URL('../src/console/reconnect.js', import.meta.url), 'utf8');
-  assert.match(reconnect, /ingestMessage\(kind, id, item, !fresh, !fresh, round\)/);
+  assert.match(reconnect, /const chatRound = \{ \.\.\.round, fail:/);
+  assert.match(reconnect, /ingestMessage\(kind, id, item, !fresh, !fresh, chatRound\)/);
   assert.match(source, /pull: round => catchUpMissedMessages\(\{[^}]*\bingestMessage\s*\}, round\)/);
   assert.match(source, /async function ingestMessage\(kind, id, event, arrivedInactive = false, backlog = false, round = null\)/);
   assert.match(source, /if \(!isSelf && !backlog\) livingMemory\.captureIncoming/);

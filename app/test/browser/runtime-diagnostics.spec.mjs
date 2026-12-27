@@ -56,6 +56,9 @@ test('narrow runtime panel shows seven anonymous checks, retry and finite bucket
       await route.fulfill({ response, json: { error: 'private-sentinel' } });
       return;
     }
+    Object.assign(snapshot.reconnect, { lastResult: 'partial_failed', succeededChats: 4,
+      failedChats: 1, reasons: { uid_unresolved: 1, 'private-sentinel': 1 } });
+    Object.assign(snapshot.workspace, { active: true, scanned: 4, removed: 1, live: 2, unknown: 1 });
     Object.assign(snapshot.databases, { checked: 7, ok: 6, stale: true, ageMs: 1200000 });
     for (const item of snapshot.databases.items) {
       item.state = item.key === 'fish' ? 'invalid' : 'ok';
@@ -72,6 +75,13 @@ test('narrow runtime panel shows seven anonymous checks, retry and finite bucket
   await expect(card.locator('.rt-strip')).toContainText('6 / 7 通过');
   await expect(card.locator('.rt-strip')).toContainText('已过期');
   await card.locator('[data-rt="db"] > summary').click();
+  await card.locator('[data-rt="link"] > summary').click();
+  await expect(card.locator('[data-rt="link"]')).toContainText('部分成功');
+  await expect(card.locator('[data-rt="link"]')).toContainText('私聊身份未解析');
+  await card.locator('[data-rt="workspace"] > summary').click();
+  await expect(card.locator('[data-rt="workspace"]')).toContainText('已清理 1');
+  await expect(card).not.toContainText('private-sentinel');
+  expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   const dbRows = card.locator('[data-rt="db"] .rt-metric');
   await expect(dbRows).toHaveCount(7);
   await expect(dbRows.filter({ hasText: 'Fish 语音' })).toContainText('检查失败');

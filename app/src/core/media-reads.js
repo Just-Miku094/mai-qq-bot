@@ -1,3 +1,4 @@
+import { withMediaConversation } from './media-budget.js';
 // 按消息库、会话和 QQ 消息号隔离。仅在读附件时持有取消监听，避免误中断在途发送。
 import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
@@ -36,7 +37,8 @@ export function cancelMessageReads(store, chatKey, mid) {
 export async function withMediaSources({ store, chatKey, signal }, entries, read) {
   signal?.throwIfAborted();
   const db = store?.db ?? store;
-  if (!db || !chatKey) return read(signal);
+  const run = linked => withMediaConversation(chatKey, () => read(linked));
+  if (!db || !chatKey) return run(signal);
   const sources = new Map();
   for (const entry of entries) {
     for (const mid of [midOf(entry?.mid), quotedMediaMid(entry)]) {
@@ -45,7 +47,7 @@ export async function withMediaSources({ store, chatKey, signal }, entries, read
       if (entry.id != null) sources.get(mid).add(entry.id);
     }
   }
-  if (!sources.size) return read(signal);
+  if (!sources.size) return run(signal);
   const controller = new AbortController();
   const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const cancel = mid => {
@@ -65,7 +67,7 @@ export async function withMediaSources({ store, chatKey, signal }, entries, read
       if (store.deliverySource?.(chatKey, mid, true)?.eventKind === 'recalled') cancel(mid);
     }
     combined.throwIfAborted();
-    const result = await read(combined);
+    const result = await run(combined);
     combined.throwIfAborted();
     return result;
   } catch (error) {

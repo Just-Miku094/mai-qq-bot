@@ -224,7 +224,13 @@ function chooseStoryboardGrid(durationSec) {
 }
 
 function storyboardFilter({ rate, tileWidth, cols, rows, frames }, withTimestamp) {
-  const base = `fps=${rate.toFixed(6)},${boundedScale(tileWidth, 768, true)}`;
+  // FFmpeg applies the rotation matrix before this filter. Use the resulting
+  // display ratio, with square pixels as the fallback for an unspecified SAR.
+  const ratio = '(iw/ih*if(gt(sar,0),sar,1))';
+  const even = expr => "'max(2,2*trunc((" + expr + ")/2))'";
+  const width = even(`min(${tileWidth},768*${ratio})`);
+  const height = even(`min(768,${tileWidth}/${ratio})`);
+  const base = `fps=${rate.toFixed(6)},scale=${width}:${height},setsar=1`;
   const ts = withTimestamp
     ? `,drawtext=fontfile=${LINUX_DRAWTEXT_FONT}:text='%{pts\\:hms}':x=10:y=10:fontsize=22:fontcolor=white:box=1:boxcolor=black@0.55`
     : '';

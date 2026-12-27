@@ -77,6 +77,16 @@ function renderRuntimeDiagnostics(snapshot) {
   if (!db || !media?.limits || !memory || !models?.daily || !link) throw new Error('未取得完整快照');
   const { limits, failures = {} } = media;
   const busy = link.running ? (link.pending ? '补拉中 · 有待合并任务' : '正在补拉') : (link.pending ? '等待补拉' : '补拉空闲');
+  const workspace = snapshot.workspace || {};
+  const resultText = diagLabel({ ok: '全部成功', partial_failed: '部分成功', failed: '补拉失败' },
+    link.lastResult, '暂无结果');
+  const resultTone = link.lastResult === 'partial_failed' ? 'rt-caution' : link.lastResult === 'failed' ? 'rt-fail' : '';
+  const outcome = link.lastResult === 'ok' && !diagCount(link.succeededChats) ? '无可补拉会话' : resultText;
+  const historyReasons = Object.entries({
+    uid_unresolved: '私聊身份未解析', timeout: '请求超时', transport: '连接异常', protocol: '协议拒绝',
+    invalid_response: '响应格式异常', ingest: '入库处理异常', other: '其他错误'
+  }).filter(([key]) => diagCount(link.reasons?.[key]) > 0)
+    .map(([key, reason]) => `<span>${reason} <b>${diagCount(link.reasons[key])}</b></span>`).join('');
   const fresh = db.ageMs !== null && db.stale === false;
   const checked = diagCount(db.checked);
   const passed = diagCount(db.ok);
@@ -103,12 +113,23 @@ function renderRuntimeDiagnostics(snapshot) {
     <p>点开阶段查看分布。P95 表示第 95 百分位所在区间，区间包含上界。排队最多 ${diagMs(diagCount(limits.waitMs))}，字节数按阶段单独统计。</p>
     <div class="rt-stages">${Object.keys(runtimeStages).map(k => diagStage(k, media.stages?.[k], bounds)).join('')}</div>
   </details>
+  <details class="rt-section" data-rt="workspace"><summary>媒体临时目录 <small>${workspace.active === true ? '专属目录已启用' : '未启用'} · 已清理 ${diagCount(workspace.removed)}</small></summary>
+    <div class="rt-grid">${counters({ scanned: '已检查', eligible: '可清理', removed: '已清理', live: '运行中保留', recent: '未过期保留', unknown: '未确认保留', errors: '检查或清理失败' }, workspace)}</div>
+    <p>最近一次检查按实例目录计数。仅清理可确认已退出且过期的实例。刷新只读取统计。</p>
+  </details>
   <details class="rt-section" data-rt="db"><summary>七库最近巡检 <small>${dbHint}</small></summary>
     <div class="rt-grid">${diagDatabaseRows(db)}</div>
     <p>读取后台巡检结果。空文件和未创建的库不计入通过数，超过 15 分钟未更新会标记过期。</p>
   </details>
-  <details class="rt-section" data-rt="link"><summary>断线补拉 <small>${busy} · 去重 ${diagCount(link.duplicates)}</small></summary>
-    <div class="rt-grid">${counters({ started: '启动', completed: '完成', cancelled: '取消', merged: '合并', failed: '失败', duplicates: '重复', stale: '过期' }, link)}</div>
+  <details class="rt-section" data-rt="link"><summary>断线补拉 <small class="${resultTone}">上轮${outcome} · 去重 ${diagCount(link.duplicates)}</small></summary>
+    <div class="rt-grid">
+      ${diagMetric('上轮结果', outcome, '最近一次未取消的补拉', resultTone)}
+      ${diagMetric('成功会话', diagCount(link.succeededChats))}
+      ${diagMetric('失败会话', diagCount(link.failedChats), '', resultTone)}
+    </div>
+    <div class="rt-reasons">${historyReasons || '暂无失败分类'}</div>
+    <p>上轮按会话统计。取消的补拉保留上次结果。以下是本次启动后的累计值。</p>
+    <div class="rt-grid">${counters({ started: '启动轮数', completed: '成功轮数', partialFailed: '部分成功轮数', failed: '失败轮数', cancelled: '取消轮数', merged: '合并请求', duplicates: '重复消息', stale: '过期项' }, link)}</div>
   </details>
   <details class="rt-section" data-rt="memory"><summary>记忆检索与模型来源 <small>检索 ${diagCount(memory.searches)} 次</small></summary>
     <div class="rt-grid">${counters({ searches: '检索轮数', candidates: '候选卡片', selected: '入选卡片', excerpts: '安全摘录轮数', verified: '数字证据轮数' }, memory)}</div>

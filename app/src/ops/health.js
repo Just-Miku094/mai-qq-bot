@@ -1,3 +1,4 @@
+import { scanMediaWorkspace } from '../core/media-workspace.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,6 +63,11 @@ async function cmdHealthCheck(args) {
   // 实机复现过（unit 首次运行即 FAILURE），已改回 config({})。
   const cfgBase = config({});
   const dataDir = cfgBase.dataDir;
+  if (hasFlag(args, '--media-dry-run')) {
+    const plan = await scanMediaWorkspace(dataDir, { dryRun: true });
+    say(JSON.stringify(plan));
+    return plan.errors ? 1 : 0;
+  }
   if (hasFlag(args, '--databases-only')) {
     const summary = scanDatabaseHealth(dataDir);
     const saved = writeDatabaseHealth(dataDir, summary);

@@ -8,7 +8,7 @@ const HELP = {
 把协议端镜像更新到项目基线（或 --to 指定的镜像）：备份 .env/compose → 改 SNOWLUMA_IMAGE
 → docker compose pull → up -d → 等就绪。拉取失败只还原 .env；起不来会自动回滚到旧镜像。
 数据卷不动，所以 QQ 登录态保留。--dry-run 只打印计划。`,
-  'health-check': `用法: node src/ops.js health-check [--confirm | --databases-only]
+  'health-check': `用法: node src/ops.js health-check [--confirm | --databases-only | --media-dry-run]
 
 一次性健康巡检并输出 JSON（退出码 0=健康 / 1=有失败项）。检查：控制台 /healthz、
 OneBot get_status、协议端版本、Docker 套接字可读写性、
@@ -16,6 +16,7 @@ OneBot get_status、协议端版本、Docker 套接字可读写性、
 预算降级自动跳过）、磁盘余量、自动更新状态、部署中断标记、七库完整性。
 结果落到 data/health.json。
 
+  --media-dry-run  只读预演媒体临时目录清理，输出匿名统计，不创建目录、不删除、不通知。
   --databases-only  仅执行数据库只读快检并刷新匿名摘要。缺失或空白的可选库单独列出，不计为通过。该模式不使用网络且不发送通知。
   --confirm  允许在"连续 3 次失败"或"恢复"时给 admin.ownerUin 发 QQ 私聊
              （不加只巡检、不发通知；状态仍会记录）。qq-agent-health.timer 用 --confirm。

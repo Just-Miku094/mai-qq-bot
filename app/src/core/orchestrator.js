@@ -1,3 +1,4 @@
+import { withMediaConversation } from './media-budget.js';
 import { withDecisionTrace, traceDecision } from './decision-trace.js';
 import path from 'node:path';
 import { resolveDirectDelayWithImageGrace } from '../llm/midrun-inbox.js';
@@ -500,7 +501,8 @@ export class Orchestrator {
     if (this.draining) return Promise.resolve();
     // #6：每次运行一个 trace id —— 运行期日志自动带 [id] 前缀，/api/status 的 lastTraceId
     // 记录"最近一次运行"（拿它去 journalctl / 日志文件捞整条链路）
-    const task = withTrace(newTraceId(), () => withTimeScope(chatKey, () => withDecisionTrace(options.queuedAt, () => this.#wake(chatKey, options))));
+    const task = withTrace(newTraceId(), () => withTimeScope(chatKey, () => withDecisionTrace(options.queuedAt,
+      () => withMediaConversation(chatKey, () => this.#wake(chatKey, options)))));
     this.runTasks.add(task);
     task.then(() => this.runTasks.delete(task), () => this.runTasks.delete(task));
     return task;

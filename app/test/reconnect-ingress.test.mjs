@@ -174,7 +174,13 @@ test('unavailable history is isolated per chat, untrusted timestamps archive wit
     return { messages: [message(3, 0)] };
   };
   await f.replay();
-  assert.equal(f.getReconnectStats().failed, 1);
+  const stats = f.getReconnectStats();
+  assert.equal(stats.failed, 0);
+  assert.equal(stats.partialFailed, 1);
+  assert.equal(stats.lastResult, 'partial_failed');
+  assert.equal(stats.succeededChats, 2);
+  assert.equal(stats.failedChats, 1);
+  assert.equal(stats.reasons.other, 1);
   assert.equal(f.store.findByMid('group:2', 1).state, 'acked');
   assert.equal(f.store.findByMid('group:2', 2).state, 'acked');
   assert.deepEqual(f.wakes, ['private:42/3']);
@@ -287,4 +293,104 @@ test('loopback HTTP login cannot overwrite a newer WS identity, drain blocks lat
   await new Promise(resolve => { peer.once('pong', resolve); peer.ping(); });
   assert.equal(client.selfId, '888');
   assert.deepEqual(received, [1]);
+});
+
+test('history UID resolution failure stays private and read-only across both adapter error fields', async t => {
+  const f = setup(t);
+  const calls = [];
+  let field = 'wording';
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const params = JSON.parse(raw);
+    calls.push([req.url, params]);
+    const hidden = { messages: [message(91, 0)] };
+    if (params.user_id) {
+      res.end(JSON.stringify({
+        status: 'failed', retcode: 100, data: hidden, [field]: 'failed to resolve UID for UIN 42'
+      }));
+    } else {
+      res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { messages: [] } }));
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const client = new OneBotClient({ httpUrl: 'http://127.0.0.1:' + server.address().port });
+  f.onebot.call = client.call.bind(client);
+  t.after(async () => {
+    client.close();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+  for (field of ['wording', 'message']) {
+    calls.length = 0;
+    await f.replay();
+    const stats = f.getReconnectStats();
+    assert.equal(stats.lastResult, 'partial_failed');
+    assert.deepEqual([stats.succeededChats, stats.failedChats, stats.reasons.uid_unresolved], [2, 1, 1]);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls.map(([url]) => url), ['/get_group_msg_history', '/get_group_msg_history', '/get_friend_msg_history']);
+    assert.deepEqual(calls[2][1], { user_id: 42, count: cfg.onebot.catchupHistoryCount || 100 });
+    assert.deepEqual(f.store.listChats(), []);
+    assert.deepEqual(f.wakes, []);
+    assert.doesNotMatch(JSON.stringify([stats, f.logs]), /UIN|42|888|private:|fixture|message_id/);
+  }
+});
+
+test('a failed round, a partial round and an empty successful page have separate snapshots', async t => {
+  const f = setup(t);
+  assert.equal(f.getReconnectStats().lastResult, null);
+  f.onebot.call = async (_, params) => {
+    if (params.group_id === 1) throw new DOMException('private-fixture', 'TimeoutError');
+    if (params.group_id === 2) throw new TypeError('private-fixture', { cause: { code: 'ECONNRESET' } });
+    return { messages: {} };
+  };
+  await f.replay();
+  const bad = f.getReconnectStats();
+  assert.equal(bad.lastResult, 'failed');
+  assert.deepEqual([bad.succeededChats, bad.failedChats], [0, 3]);
+  assert.deepEqual(bad.reasons, {
+    timeout: 1, transport: 1, uid_unresolved: 0, invalid_response: 1, protocol: 0, ingest: 0, other: 0
+  });
+  bad.reasons.timeout = -1;
+  assert.equal(f.getReconnectStats().reasons.timeout, 1);
+  f.onebot.call = async (_, params) => {
+    if (params.group_id === 1) throw Object.assign(new Error('private-fixture'), { retcode: 100 });
+    return { messages: params.group_id ? [null, {}, message(44, 2)] : [message(5, 0)] };
+  };
+  await f.replay();
+  const mixed = f.getReconnectStats();
+  assert.equal(mixed.lastResult, 'partial_failed');
+  assert.deepEqual([mixed.succeededChats, mixed.failedChats, mixed.reasons.protocol, mixed.reasons.invalid_response], [1, 2, 1, 1]);
+  assert.deepEqual(f.wakes, ['group:2/44', 'private:42/5']);
+  f.onebot.call = async () => ({ messages: [] });
+  await f.replay();
+  const next = f.getReconnectStats();
+  assert.equal(next.lastResult, 'ok');
+  assert.deepEqual([next.started, next.completed, next.partialFailed, next.failed], [3, 1, 1, 1]);
+  assert.deepEqual([next.succeededChats, next.failedChats], [3, 0]);
+  assert.ok(Object.values(next.reasons).every(n => n === 0));
+  assert.doesNotMatch(JSON.stringify([mixed, next, f.logs]), /private-fixture|private:42|group:2|888/);
+});
+
+test('a cancelled catch-up never publishes incomplete chat counters or its late rejection', async t => {
+  const f = setup(t);
+  await f.replay();
+  const started = Promise.withResolvers(), gate = Promise.withResolvers();
+  f.onebot.call = async (_, params) => {
+    if (params.group_id === 1) throw new Error('private-fixture');
+    started.resolve();
+    return gate.promise;
+  };
+  f.scheduleCatchUp(online);
+  await until(() => f.getReconnectStats().running);
+  await started.promise;
+  assert.equal(f.getReconnectStats().failedChats, 0);
+  f.scheduleCatchUp(offline);
+  gate.reject(new Error('late-fixture'));
+  await until(() => !f.getReconnectStats().running);
+  const stats = f.getReconnectStats();
+  assert.equal(stats.lastResult, 'ok');
+  assert.deepEqual([stats.cancelled, stats.succeededChats, stats.failedChats], [1, 3, 0]);
+  assert.deepEqual([stats.failed, stats.partialFailed], [0, 0]);
+  assert.doesNotMatch(JSON.stringify([stats, f.logs]), /fixture|private:42|group:2|888/);
 });

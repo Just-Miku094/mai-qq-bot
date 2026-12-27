@@ -1,3 +1,4 @@
+import { withMediaConversation } from '../core/media-budget.js';
 import { createHash } from 'node:crypto';
 import { EffectLedger } from '../core/effects.js';
 import { createReconnect, catchUpMissedMessages } from './reconnect.js';
@@ -236,7 +237,7 @@ function createIngress({
       });
     }
     if (!isSelf) {
-      Promise.resolve(stickers.autoCollect?.(chatKey, stored)).catch(() =>
+      Promise.resolve(withMediaConversation(chatKey, () => stickers.autoCollect?.(chatKey, stored))).catch(() =>
         log('[sticker] 自动收藏失败'));
     }
     if (

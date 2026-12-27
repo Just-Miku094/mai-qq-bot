@@ -1,14 +1,23 @@
+import { createMediaQueue } from './media-fair-queue.js';
 import { mediaSignal, trackMedia } from './media-lifecycle.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { latencyHistogram, boundsMs } from './latency-histogram.js';
 import { addAbortListener } from 'node:events';
 
-// 每个进程共享一条 FIFO。网络附件先预留一段，再随接收进度扩容，收齐后按实际字节结算。
+// 进程共享媒体队列，会话内 FIFO。网络附件先预留一段，再随接收进度扩容，收齐后按实际字节结算。
 // 这是源文件预算，解码帧、标准输出和成品缓存另有限制。
 const limits = Object.freeze({ slots: 2, bytes: 80 * 1024 * 1024, queue: 32, waitMs: 8000 });
 export const MEDIA_START_BYTES = 16 * 1024 * 1024;
 const admission = new AsyncLocalStorage();
-const waiting = [];
+const waiting = createMediaQueue({ waitMs: limits.waitMs });
+const conversation = new AsyncLocalStorage();
+let borrowTimer;
+
+// Only a live operation needs the conversation key. Never put it into diagnostics.
+export function withMediaConversation(chatKey, task) {
+  return chatKey && typeof chatKey === 'string' ? conversation.run(chatKey, task) : task();
+}
+
 const counters = {
   active: 0, reservedBytes: 0, peakActive: 0, peakQueued: 0, peakReservedBytes: 0,
   completed: 0, failed: 0,
@@ -74,16 +83,29 @@ export async function mediaStage(name, action) {
 }
 
 function drain() {
+  clearTimeout(borrowTimer);
+  borrowTimer = undefined;
   while (waiting.length && counters.active < limits.slots) {
-    const item = waiting[0];
-    if (counters.reservedBytes + item.bytes > limits.bytes) break;
-    waiting.shift();
+    const { item, delay, expired } = waiting.next(limits.bytes - counters.reservedBytes);
+    if (expired) {
+      expired.expire();
+      continue;
+    }
+    if (!item) {
+      if (delay) borrowTimer = setTimeout(drain, delay);
+      break;
+    }
+    if (item.signal.aborted) {
+      item.cancel();
+      continue;
+    }
+    waiting.take(item);
     item.dispose();
     counters.active++;
     counters.reservedBytes += item.bytes;
     counters.peakActive = Math.max(counters.peakActive, counters.active);
     counters.peakReservedBytes = Math.max(counters.peakReservedBytes, counters.reservedBytes);
-    item.resolve({ active: true, bytes: item.bytes, errors: new WeakMap() });
+    item.resolve({ active: true, key: item.key, bytes: item.bytes, errors: new WeakMap() });
   }
 }
 
@@ -91,21 +113,23 @@ function acquire(bytes, signal) {
   if (waiting.length >= limits.queue) throw mediaError('queue_full', '附件处理队列已满');
   return new Promise((resolve, reject) => {
     let timer, listener;
-    const item = { bytes, resolve, dispose() {
-      clearTimeout(timer);
-      listener?.[Symbol.dispose]();
-    } };
-    const remove = error => {
-      const index = waiting.indexOf(item);
-      if (index < 0) return;
-      waiting.splice(index, 1);
+    const item = {
+      key: conversation.getStore() || '', bytes, signal, resolve,
+      dispose() {
+        clearTimeout(timer);
+        listener?.[Symbol.dispose]();
+      },
+      cancel: () => remove(signal.reason),
+      expire: () => remove(mediaError('timeout', '等待附件处理超时'))
+    };
+    function remove(error) {
+      if (!waiting.remove(item)) return;
       item.dispose();
       reject(error);
-      drain();
-    };
+    }
     waiting.push(item);
-    if (signal) listener = addAbortListener(signal, () => remove(signal.reason));
-    timer = setTimeout(() => remove(mediaError('timeout', '等待附件处理超时')), limits.waitMs);
+    listener = addAbortListener(signal, () => { item.cancel(); drain(); });
+    timer = setTimeout(() => { item.expire(); drain(); }, limits.waitMs);
     drain();
     counters.peakQueued = Math.max(counters.peakQueued, waiting.length);
   });
@@ -196,6 +220,7 @@ async function runBudget(bytes, signal, action) {
   } finally {
     if (lease) {
       lease.active = false;
+      waiting.release(lease.key);
       counters.active--;
       counters.reservedBytes -= lease.bytes;
       drain();

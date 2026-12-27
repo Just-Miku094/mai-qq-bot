@@ -79,7 +79,9 @@ test('runtime diagnostics require ordinary console authorization, GET only, neve
   const baseline = structuredClone(cfg);
   registerRuntimeDiagnostics(router, {
     json, getConfig: () => { reads++; return cfg; }, dataDir, onebot: { connected: true, name: secret },
-    getReconnectStats: () => ({ started: 8, running: true, pending: secret, stale: -1, duplicates: secret, trace: secret })
+    getReconnectStats: () => ({ started: 8, running: true, pending: secret, stale: -1, duplicates: secret, trace: secret,
+      partialFailed: 1, lastResult: 'partial_failed', succeededChats: 6, failedChats: 1,
+      reasons: { uid_unresolved: 1, [secret]: 3, timeout: secret } })
   });
   const route = '/api/runtime-diagnostics';
   async function request(method, auth) {
@@ -106,6 +108,13 @@ test('runtime diagnostics require ordinary console authorization, GET only, neve
   assert.equal(reconnect.started, 8);
   assert.equal(reconnect.duplicates, 0);
   assert.equal(reconnect.stale, 0);
+  assert.equal(reconnect.partialFailed, 1);
+  assert.equal(reconnect.lastResult, 'partial_failed');
+  assert.equal(reconnect.succeededChats, 6);
+  assert.equal(reconnect.failedChats, 1);
+  assert.equal(reconnect.reasons.uid_unresolved, 1);
+  assert.equal(reconnect.reasons.timeout, 0);
+  assert.equal(Object.keys(reconnect.reasons).length, 7);
   assert.equal(models.chat.model, 'other');
   assert.ok(!JSON.stringify(res.value).includes(secret));
   assert.deepEqual(readdirSync(dataDir), ['database-health.json']);

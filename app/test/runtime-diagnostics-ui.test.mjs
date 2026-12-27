@@ -68,3 +68,18 @@ test('a completed check with no nonempty databases does not show a passing ratio
   assert.match(html, /空文件/);
   assert.doesNotMatch(html, /0 \/ 0 通过/);
 });
+
+test('runtime panel separates connection, latest round, cumulative failures and retained workspaces', () => {
+  const data = runtimeFixture();
+  for (const [result, label] of [['ok', '全部成功'], ['partial_failed', '部分成功'], ['failed', '补拉失败'], ['<canary>', '暂无结果']]) {
+    data.reconnect = { connected: true, lastResult: result, succeededChats: 2, failedChats: 1,
+      reasons: { uid_unresolved: 1, '<canary>': 5, protocol: '<canary>' } };
+    data.workspace = { active: true, scanned: 5, removed: 2, unknown: '<canary>', path: '<canary>' };
+    const html = renderRuntimeDiagnostics(data);
+    assert.ok(html.includes('上轮' + label));
+    assert.match(html, /已连接/);
+    assert.match(html, /私聊身份未解析 <b>1/);
+    assert.match(html, /已清理 2/);
+    assert.doesNotMatch(html, /canary/);
+  }
+});

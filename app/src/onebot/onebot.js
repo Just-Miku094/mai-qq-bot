@@ -111,6 +111,22 @@ function responseData(action, body, httpStatus = null) {
       throw new OneBotActionError(`OneBot ${action} 缺少有效消息编号，投递状态未知`, { action, httpStatus });
     }
   }
+  // History fetches are read-only. Never use a failed action's payload or
+  // expose the protocol's contact information in a catch-up error.
+  if (action === 'get_friend_msg_history' || action === 'get_group_msg_history') {
+    const rejected = (body.status != null && body.status !== 'ok')
+      || (body.retcode != null && body.retcode !== 0 && body.retcode !== '0');
+    if (rejected) {
+      const error = new OneBotActionError('OneBot history request rejected', {
+        action, outcome: 'failed', retcode: body.retcode ?? body.status, httpStatus
+      });
+      if (action === 'get_friend_msg_history' && [body.wording, body.message].some(
+        value => typeof value === 'string' && /\bfailed to resolve UID\b/i.test(value)
+      )) error.code = 'ONEBOT_UID_UNRESOLVED';
+      throw error;
+    }
+    return body.data;
+  }
   const statusFailed = body.status != null && body.status !== 'ok' && body.status !== 'async';
   const retcodeFailed = body.status == null && body.retcode != null && Number(body.retcode) !== 0;
   if (statusFailed || retcodeFailed) {

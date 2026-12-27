@@ -1,3 +1,5 @@
+import { mediaWorkspaceStats } from '../core/media-workspace.js';
+import { RECONNECT_REASONS } from './reconnect.js';
 // A separate authenticated projection. Never spread configuration, HTTP errors or protocol events.
 import { activeProvider, effectiveThinkingRaw, isAcpApi, normalizeThinkingIntent } from '../core/provider-presets.js';
 import { dailyWriterView } from '../core/daily-writer.js';
@@ -40,9 +42,16 @@ export function modelSources(cfg) {
 
 function reconnectStats(connected, counters) {
   const data = { connected: connected === true, running: counters?.running === true, pending: counters?.pending === true };
-  for (const name of ['started', 'completed', 'cancelled', 'merged', 'failed', 'duplicates', 'stale']) {
+  for (const name of ['started', 'completed', 'cancelled', 'merged', 'partialFailed', 'failed', 'duplicates', 'stale',
+    'succeededChats', 'failedChats']) {
     const value = counters?.[name];
     data[name] = Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  }
+  data.lastResult = ['ok', 'partial_failed', 'failed'].includes(counters?.lastResult) ? counters.lastResult : null;
+  data.reasons = {};
+  for (const key of RECONNECT_REASONS) {
+    const value = counters?.reasons?.[key];
+    data.reasons[key] = Number.isSafeInteger(value) && value >= 0 ? value : 0;
   }
   return data;
 }
@@ -54,6 +63,7 @@ export function registerRuntimeDiagnostics(router, { json, getConfig, dataDir, o
       uptimeMs: Math.floor(process.uptime() * 1000),
       databases: readDatabaseHealth(dataDir),
       media: mediaDiagnostics(),
+      workspace: mediaWorkspaceStats(),
       reconnect: reconnectStats(onebot.connected, getReconnectStats()),
       memory: projectionStats(),
       models: modelSources(getConfig())

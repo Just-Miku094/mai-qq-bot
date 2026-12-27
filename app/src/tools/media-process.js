@@ -1,7 +1,7 @@
 // 独立进程组使超时/撤回能同时终止工具及其派生进程。等待 close 后才可回收输入。
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
+import { createMediaInputDir } from '../core/media-workspace.js';
 import path from 'node:path';
 import { mediaError } from '../core/media-budget.js';
 import { trackMedia } from '../core/media-lifecycle.js';
@@ -87,14 +87,14 @@ export function withMediaInput(buffer, signal, action) {
 
 async function useInput(buffer, signal, action) {
   signal?.throwIfAborted();
-  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'qq-ffmpeg-'));
+  const { dir, dispose } = createMediaInputDir();
   try {
     const input = path.join(dir, 'input');
-    await fs.promises.writeFile(input, buffer, { signal: signal ?? undefined, mode: 0o600 });
+    await fs.promises.writeFile(input, buffer, { signal: signal ?? undefined, mode: 0o600, flag: 'wx' });
     signal?.throwIfAborted();
     return await action(input);
   } finally {
-    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+    await dispose();
     signal?.throwIfAborted();
   }
 }

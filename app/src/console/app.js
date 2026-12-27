@@ -1,3 +1,4 @@
+import { startMediaWorkspace, stopMediaWorkspace } from '../core/media-workspace.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createAdminServices } from '../admin/bootstrap.js';
@@ -1085,7 +1086,7 @@ function buildApp({
     });
   }
 
-  let startup, stopping;
+  let startup, stopping, workspaceReady;
   function start() {
     if (stopping) return Promise.resolve(null);
     if (!startup) startup = startOnce();
@@ -1102,6 +1103,9 @@ function buildApp({
     if (!['127.0.0.1', 'localhost', '::1'].includes(serverCfg.host) && !serverCfg.token) {
       throw new Error('控制台绑定到非回环地址时必须设置 server.token（控制台令牌），否则远程访问无法鉴权');
     }
+    workspaceReady = startMediaWorkspace(DATA_DIR);
+    await workspaceReady;
+    if (isStopping()) return null;
     // 先把 HTTP 服务拉起来，让窗口/浏览器立刻能加载页面（loading 壳）
     const basePort = Number(getConfig().server?.port) || 3210;
     let port = null;
@@ -1270,9 +1274,16 @@ function buildApp({
       dailyMoments, lifeFeed, qzoneInteractions, groupGame, groupDigest, adminBriefing,
       styleDistiller, autoUpdate, pluginRegistry, mcpManager, livingMemory, sender,
       ingress, deferredIngestTasks, httpTasks, startup, stopPilots, server, sseClients, memory, sessions, store
-    }).finally(() => {
-      instanceLock?.release();
-      instanceLock = null;
+    }).finally(async () => {
+      try {
+        if (workspaceReady) {
+          await workspaceReady;
+          await stopMediaWorkspace();
+        }
+      } finally {
+        instanceLock?.release();
+        instanceLock = null;
+      }
     }).then(resolve, reject);
     return stopping;
   }
