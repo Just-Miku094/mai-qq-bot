@@ -1,6 +1,7 @@
 import { authoredMessageText, sanitizeUserText } from '../core/util.js';
 import { isExcludedHistoryTime, readHistoryExclusions } from '../core/history-exclusions.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
+import { discussionSummary, matchingExcerpt } from './excerpt.js';
 import { sourceRows } from './evidence.js';
 import { redactionReason } from './util.js';
 
@@ -110,7 +111,8 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
   let query = recallClues(text);
   if (!query.terms.length && /那件事|那个|这个|上次|说的|后来|之前|记得|来着/.test(text)) {
     const prior = recentContext?.slice(-3).reverse().find(item => item.sameSpeaker);
-    if (!prior || !safeRecallText(prior.text, cfg) || isExcludedHistoryTime(excluded, prior.ts)) return none;
+    if (!prior || !safeRecallText(prior.text, cfg) || isExcludedHistoryTime(excluded, prior.ts)
+      || /群里|群内|群聊|全群|大家|大伙|群友|^[^我\p{P}\s]{1,6}(?:说过|提过|提到|聊过)/u.test(prior.text)) return none;
     personal = true;
     text = prior.text;
     query = recallClues(text);
@@ -118,19 +120,25 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
   const { terms } = query;
   if (!terms.length) return none;
   const numbers = values(text);
+  let excerpt;
+  const groupTopic = /群里|群内|群聊|全群|大家|大伙|群友/.test(own);
   const number = numbers.length === 1 && text.match(/\p{N}+/gu)?.length === 1 ? numbers[0] : '';
   return {
+    excerptFor: id => excerpt && excerpt.id === id ? excerpt.text : '',
     rank(entries, rows) {
+      excerpt = undefined;
       const frequency = terms.map(() => 0);
       const pool = [];
       for (const card of rows) {
-        if (card.scopeKey !== chatKey || ![card.participants, card.topics, card.tags, card.entities, card.keyFacts].every(Array.isArray)
+        if (card.scopeKey !== chatKey || card.status !== 'active' || (card.expiresAt && card.expiresAt <= Date.now())
+          || ![card.participants, card.topics, card.tags, card.entities, card.keyFacts].every(Array.isArray)
           || (personal && (!card.participants.includes(q.senderName)
           || card.participants.some(p => p !== q.senderName && p !== '机器人')))) continue;
         const at = card.source?.createdAt;
         if ((at && at >= q.ts) || (excluded && (!Number.isSafeInteger(at) || at <= 0 || isExcludedHistoryTime(excluded, at)))) continue;
         let item = strength(card, query, number);
         if (!item) continue;
+        if (/卡片摘录|提问者参与过|不得归到提问者|不代表提问者/.test(fold(card.summary))) continue;
         const fields = [card.summary, card.content, ...card.keyFacts, ...card.topics, ...card.tags, ...card.entities];
         if (!safeRecallText(fields.join('\n'), cfg)) {
           if (!personal || /\p{N}/u.test(fold(text)) || !query.anchors.length) continue;
@@ -157,19 +165,44 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
       ranked.sort((a, b) => b.retrieval.score - a.retrieval.score || b.updatedAt - a.updatedAt);
       // Legacy cards have names only. A matching nickname is a filter, never
       // proof. Reject a known collision or missing source on personal questions.
-      if (!personal) return ranked.concat(entries.filter(e => e.scopeKey === 'owner-global'));
-      if (!messageStore?.db || !ranked.length) return [];
       const checked = new Map();
-      return ranked.slice(0, 12).filter(card => {
+      const speakerRows = card => {
         const at = card.source?.createdAt;
-        if (!Number.isSafeInteger(at) || at <= 0) return false;
+        if (!messageStore?.db || !Number.isSafeInteger(at) || at <= 0
+          || !card.participants.includes(q.senderName)
+          || card.participants.some(p => p !== q.senderName && p !== '机器人')) return [];
         if (!checked.has(at)) checked.set(at, sourceRows(messageStore, chatKey, q, at, cfg, excluded)
-          .some(row => safeRecallText(row.text, cfg)));
+          .filter(row => safeRecallText(row.text, cfg)));
         return checked.get(at);
-      }).map(card => {
-        if (!card.retrieval.summaryOnly) return card;
-        return { ...card, participants: [], source: {} };
-      });
+      };
+      const eligible = [];
+      for (const card of ranked.slice(0, 12)) {
+        const sources = speakerRows(card);
+        if (directChat) {
+          if (sources.length) eligible.push(card.retrieval.summaryOnly ? { ...card, participants: [], source: {} } : card);
+          continue;
+        }
+        const speaker = sources.length > 0 && (personal || !groupTopic);
+        if (!speaker && (personal || !discussionSummary(card, query, cfg))) continue;
+        const attribution = speaker ? 'speaker' : 'discussion';
+        const item = { ...card, retrieval: { ...card.retrieval, attribution } };
+        if (speaker && personal && !eligible.length && !card.retrieval.summaryOnly) {
+          const detail = matchingExcerpt({ card, rows, query, text, speaker: q.senderName, sources, cfg });
+          if (detail) excerpt = { id: card.id, text: detail };
+        }
+        eligible.push(item.retrieval.summaryOnly ? { ...item, participants: [], source: {} } : item);
+      }
+      // A cross-scope card is not a group participant. Allow neutral, directly
+      // relevant background only, never another person's name or profile.
+      if (!personal) {
+        for (const entry of entries) {
+          if (entry.scopeKey !== 'owner-global' || !Array.isArray(entry.participants)
+            || entry.participants.some(p => p !== '机器人') || !safeRecallText(entry.summary, cfg)
+            || !discussionSummary(entry, query, cfg)) continue;
+          eligible.push({ ...entry, retrieval: { ...entry.retrieval, attribution: 'background' } });
+        }
+      }
+      return eligible;
     }
   };
 }
