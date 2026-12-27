@@ -31,6 +31,8 @@ try {
   targets.push(...walkJs(ROUTE_DIR));
 } catch { /* 还没有 routes/ 目录 */ }
 
+targets.push(...walkJs('src/console/composition'));
+
 const sources = targets.map((file) => ({
   file,
   src: fs.readFileSync(path.resolve(file), 'utf8')

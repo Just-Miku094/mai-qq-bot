@@ -217,7 +217,7 @@ test('停机先封住调度入口，重复停止或迟到的配置回调不能�
   assert.ok(!runner.retryTimer && !runner.reminderTimer && !runner.scheduledWakeTicker);
   assert.equal(recover.mock.callCount(), 0);
   assert.equal(store.unreadCount(key), 1);
-  const app = readFileSync(new URL('../src/console/app.js', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../src/console/composition/lifecycle.js', import.meta.url), 'utf8');
   const stop = app.slice(app.indexOf('function stop()'));
   assert.ok(stop.indexOf('drainApplication(') > 0);
   const drain = readFileSync(new URL('../src/console/shutdown.js', import.meta.url), 'utf8');

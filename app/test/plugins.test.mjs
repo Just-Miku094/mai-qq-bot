@@ -479,7 +479,7 @@ test('storage 能力的三个上限要真拦（单值 32KB / 总量 256KB / 每�
 });
 
 test('控制台接线：路由的守卫与设置页的分区都在（锚点）', () => {
-  const app = fs.readFileSync(path.join(process.cwd(), 'src', 'console', 'app.js'), 'utf8');
+  const app = fs.readFileSync(path.join(process.cwd(), 'src', 'console', 'composition', 'routes.js'), 'utf8');
   // 插件路由已拆到 routes/plugins.js（2026-10-31 M2）：接线锚点按两处合并检查
   const routes = fs.readFileSync(path.join(process.cwd(), 'src', 'console', 'routes', 'plugins.js'), 'utf8');
   const pluginSrc = `${app}\n${routes}`;

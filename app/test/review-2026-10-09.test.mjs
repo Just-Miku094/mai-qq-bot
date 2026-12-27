@@ -21,7 +21,7 @@ test('租约回收的竞态守门：两处调用点都带 liveLeases，且 store
 
 test('运行台账（runs）进了每日保留期清理，且启动路径与调度共用 store.pruneRuns 一个口径', () => {
   // 2026-10-09 审查：runs 原来只在 ChatStore 构造时清一次，连跑数月 = 永不清理。
-  const app = read('src/console/app.js');
+  const app = read('src/console/composition/maintenance.js');
   assert.ok(/name: '运行台账', run: \(\) => store\.pruneRuns\(\)/.test(app),
     'retentionPruneTargets 必须包含运行台账');
   const store = read('src/core/store-leases.js');
@@ -49,7 +49,7 @@ test('NNP（NoNewPrivileges）三个口径修正都在：先判再试 / 巡检�
 test('随版本对齐并入更新流程：挂在启动首检、默认开、override 优先（2026-10-09）', () => {
   // 语义：协议端基线是代码常量、只随 Agent 新版本到达用户机器 —— 更新 Agent 后主服务带新
   // 代码重启是看到新基线的唯一时刻；在启动首检做一次对齐 = "我们发版动了协议端就顺带对齐"。
-  const app = read('src/console/app.js');
+  const app = read('src/console/composition/protocol-updates.js');
   assert.ok(/if \(first\) await snowlumaBaselineAlign\(\);/.test(app),
     '启动首检（first）要先做一次随版本对齐');
   assert.ok(/followBaseline: cfgNow\.autoUpdate\?\.snowluma\?\.followBaseline !== false/.test(app),

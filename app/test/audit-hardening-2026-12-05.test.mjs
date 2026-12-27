@@ -136,7 +136,7 @@ test('SEC-7/SEC-8: 技能白名单限制 mcp_call；ACP env/args 在配置脱敏
 });
 
 test('allowPrivateUser: allowAllWhenEmpty=true 且私聊白名单留空时，好友同步不得回填 allow.private', () => {
-  const src = fs.readFileSync('src/console/app.js', 'utf8');
+  const src = fs.readFileSync('src/console/composition/pilots.js', 'utf8');
   assert.match(src, /const keepEmptyAllowAll = current\.allowAllWhenEmpty === true && existingAllow\.length === 0;/);
   assert.match(src, /if \(!keepEmptyAllowAll\)/);
 });

@@ -47,7 +47,7 @@ test('settleWithDeadline 不因任务 reject 抛出，并在超时后返回', as
 });
 
 test('app.stop 顺序：producer drain → 子进程/run → living memory → sender → onebot → store', () => {
-  const app = fs.readFileSync(new URL('../src/console/app.js', import.meta.url), 'utf8');
+  const app = fs.readFileSync(new URL('../src/console/composition/lifecycle.js', import.meta.url), 'utf8');
   assert.match(app, /function stop\(\) \{[^]*?drainApplication\(\{/);
   const source = fs.readFileSync(new URL('../src/console/shutdown.js', import.meta.url), 'utf8');
   const at = (needle) => {

@@ -417,7 +417,7 @@ test('启动时先取一次索引再加载插件：否则重启后没人打开�
   // 撤回是集中下架（索引改一次，所有机器下次读到就生效）—— 但"下次读到"必须真的发生在加载之前。
   // 这条钉的是顺序：warmPluginIndexForRevocation() 在 pluginRegistry.start() 之前 await，
   // 且有一个周期刷新把"后来才撤回"补上（长期运行的进程不该等到有人打开页面）。
-  const app = fs.readFileSync(new URL('../src/console/app.js', import.meta.url), 'utf8')
+  const app = fs.readFileSync(new URL('../src/console/composition/lifecycle.js', import.meta.url), 'utf8')
     + fs.readFileSync(new URL('../src/console/plugin-index-loader.js', import.meta.url), 'utf8');
   const warm = app.indexOf('await warmPluginIndexForRevocation()');
   const start = app.indexOf('await pluginRegistry.start();');
@@ -430,7 +430,7 @@ test('启动时先取一次索引再加载插件：否则重启后没人打开�
 });
 
 test('撤回名单在运行中变化会重排：启动时 5 秒竞速失败也不至于一直跑到进程结束', () => {
-  const app = fs.readFileSync(new URL('../src/console/app.js', import.meta.url), 'utf8')
+  const app = fs.readFileSync(new URL('../src/console/composition/lifecycle.js', import.meta.url), 'utf8')
     + fs.readFileSync(new URL('../src/console/plugin-index-loader.js', import.meta.url), 'utf8');
   // 插件路由已拆到 routes/plugins.js（2026-10-31 M2），启用/安装失败这两处断言在那边
   const routes = fs.readFileSync(new URL('../src/console/routes/plugins.js', import.meta.url), 'utf8');

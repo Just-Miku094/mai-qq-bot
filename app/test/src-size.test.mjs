@@ -40,3 +40,12 @@ test('所有源码文件不超过 1800 行', () => {
 test('拆分后的七个入口保持在 1500 行以内', () => {
   assert.deepEqual(files.filter(({ rel, lines }) => SPLIT_ENTRIES.has(rel) && lines >= 1500), []);
 });
+
+test('控制台入口和拆出的装配模块分别守住 260 与 360 行上限', () => {
+  const entry = files.find(f => f.rel === 'src/console/app.js');
+  assert.ok(entry && entry.lines <= 260, '控制台只组装实例和公开接口');
+  const modules = files.filter(({ rel }) => rel.startsWith('src/console/composition/')
+    || rel === 'src/console/routes/console-probes.js');
+  assert.ok(modules.length > 0);
+  assert.deepEqual(modules.filter(({ lines }) => lines > 360), []);
+});
