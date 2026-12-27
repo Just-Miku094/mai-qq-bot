@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { TINY_PNG64 } from './helpers/media-fixtures.mjs';
 import { test } from 'node:test';
 
 import fs from 'node:fs';
@@ -134,7 +135,7 @@ test('atUserId 带 # 前缀时先归一化再发送（模型常把聊天记录�
 });
 
 test('get_message_images refreshes an expired stored URL from the source message', async () => {
-  const png = Buffer.from('89504e470d0a1a0a00000000', 'hex').toString('base64');
+  const png = TINY_PNG64;
   const updates = [];
   const entry = {
     mid: '77',
@@ -163,7 +164,7 @@ test('get_message_images refreshes an expired stored URL from the source message
 });
 
 test('get_message_images 用发送时记录的 stickerId 兜底（源消息过期也能看自发图，Issue #99）', async () => {
-  const png = Buffer.from('89504e470d0a1a0a00000000', 'hex').toString('base64');
+  const png = TINY_PNG64;
   const entry = {
     mid: '88',
     media: [{ kind: 'image', stickerId: 's1' }],

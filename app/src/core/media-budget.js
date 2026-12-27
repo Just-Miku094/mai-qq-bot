@@ -1,0 +1,186 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { addAbortListener } from 'node:events';
+
+// 每个进程共享一条 FIFO。网络附件先预留一段，再随接收进度扩容，收齐后按实际字节结算。
+// 这是源文件预算，解码帧、标准输出和成品缓存另有限制。
+const limits = Object.freeze({ slots: 2, bytes: 80 * 1024 * 1024, queue: 32, waitMs: 8000 });
+export const MEDIA_START_BYTES = 16 * 1024 * 1024;
+const admission = new AsyncLocalStorage();
+const waiting = [];
+const counters = {
+  active: 0, reservedBytes: 0, peakActive: 0, peakQueued: 0, peakReservedBytes: 0,
+  completed: 0, failed: 0,
+  stages: Object.fromEntries(['queue', 'download', 'probe', 'transcode'].map(k =>
+    [k, { count: 0, totalMs: 0, maxMs: 0, bytes: 0, failed: 0 }])),
+  failures: Object.fromEntries(['queue_full', 'timeout', 'cancelled', 'recalled', 'input',
+    'pixels', 'output', 'capacity', 'download', 'probe', 'transcode', 'decode', 'unavailable', 'other'].map(k => [k, 0]))
+};
+
+export function mediaBudgetStats() {
+  return structuredClone({ ...counters, limits, queued: waiting.length });
+}
+
+export function mediaError(reason, message = '附件处理未完成') {
+  return Object.assign(new Error(message), { mediaReason: reason });
+}
+
+function failure(error, signal) {
+  const cause = signal?.aborted ? signal.reason : error;
+  if (cause?.code === 'DELIVERY_CANCELLED') return 'recalled';
+  if (cause?.name === 'TimeoutError' || /超时/.test(cause?.message)) return 'timeout';
+  if (signal?.aborted || cause?.name === 'AbortError') return 'cancelled';
+  if (Object.hasOwn(counters.failures, cause?.mediaReason)) return cause.mediaReason;
+  if (/响应体超过/.test(cause?.message)) return 'input';
+  return 'other';
+}
+
+function record(name, start, bytes, failed) {
+  const s = counters.stages[name];
+  const elapsed = Math.max(0, performance.now() - start);
+  s.count++;
+  s.totalMs += elapsed;
+  s.maxMs = Math.max(s.maxMs, elapsed);
+  if (failed) s.failed++;
+  if (Number.isSafeInteger(bytes) && bytes > 0) s.bytes += bytes;
+}
+
+// 只汇总预定义阶段，不存地址、错误原文、文件名或任何会话/用户标识。
+export async function mediaStage(name, action) {
+  if (name === 'queue' || !Object.hasOwn(counters.stages, name)) throw new TypeError('unknown media stage');
+  const start = performance.now();
+  try {
+    const result = await action();
+    const bytes = Buffer.isBuffer(result) ? result.length : result?.buffer?.length ?? result?.stdout?.length;
+    record(name, start, bytes, false);
+    return result;
+  } catch (error) {
+    record(name, start, 0, true);
+    const lease = admission.getStore();
+    if (lease?.active && error && typeof error === 'object') lease.errors.set(error, name);
+    throw error;
+  }
+}
+
+function drain() {
+  while (waiting.length && counters.active < limits.slots) {
+    const item = waiting[0];
+    if (counters.reservedBytes + item.bytes > limits.bytes) break;
+    waiting.shift();
+    item.dispose();
+    counters.active++;
+    counters.reservedBytes += item.bytes;
+    counters.peakActive = Math.max(counters.peakActive, counters.active);
+    counters.peakReservedBytes = Math.max(counters.peakReservedBytes, counters.reservedBytes);
+    item.resolve({ active: true, bytes: item.bytes, errors: new WeakMap() });
+  }
+}
+
+function acquire(bytes, signal) {
+  if (waiting.length >= limits.queue) throw mediaError('queue_full', '附件处理队列已满');
+  return new Promise((resolve, reject) => {
+    let timer, listener;
+    const item = { bytes, resolve, dispose() {
+      clearTimeout(timer);
+      listener?.[Symbol.dispose]();
+    } };
+    const remove = error => {
+      const index = waiting.indexOf(item);
+      if (index < 0) return;
+      waiting.splice(index, 1);
+      item.dispose();
+      reject(error);
+      drain();
+    };
+    waiting.push(item);
+    if (signal) listener = addAbortListener(signal, () => remove(signal.reason));
+    timer = setTimeout(() => remove(mediaError('timeout', '等待附件处理超时')), limits.waitMs);
+    drain();
+    counters.peakQueued = Math.max(counters.peakQueued, waiting.length);
+  });
+}
+
+// 响应事件可能来自复用的 socket，必须在发起请求时捕获租约，不能在 data 回调里重新查。
+function reserveGrowth(lease, bytes) {
+  if (!lease?.active || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > 64 * 1024 * 1024) {
+    throw mediaError('input', '附件大小超限');
+  }
+  if (bytes <= lease.bytes) return;
+  const growth = bytes - lease.bytes;
+  // 不让两份半截响应拿着槽位互等。超额的一项立即关流，另一项仍能完成。
+  if (growth + counters.reservedBytes > limits.bytes) throw mediaError('capacity', '媒体处理容量不足');
+  counters.reservedBytes += growth;
+  counters.peakReservedBytes = Math.max(counters.peakReservedBytes, counters.reservedBytes);
+  lease.bytes = bytes;
+}
+
+export async function mediaDownload(signal, action, timeoutMs = 30000) {
+  const lease = admission.getStore();
+  if (!lease?.active) throw new Error('missing media reservation');
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  return mediaStage('download', async () => {
+    combined.throwIfAborted();
+    const reserveBytes = bytes => {
+      combined.throwIfAborted();
+      reserveGrowth(lease, bytes);
+    };
+    try {
+      const file = await action(combined, reserveBytes);
+      combined.throwIfAborted();
+      reserveBytes(file?.buffer?.length);
+      settleMediaInput(file.buffer.length);
+      return file;
+    } catch (error) {
+      combined.throwIfAborted();
+      throw error;
+    }
+  });
+}
+
+export function settleMediaInput(bytes) {
+  const lease = admission.getStore();
+  if (!lease?.active) throw new Error('missing media reservation');
+  if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > lease.bytes) throw mediaError('input', '附件大小超限');
+  counters.reservedBytes -= lease.bytes - bytes;
+  lease.bytes = bytes;
+  drain();
+}
+
+export async function withMediaBudget({ bytes, signal }, action) {
+  const parent = admission.getStore();
+  // 一条下载→探测→转码管线只占一个名额。下层不能扩大已预留的输入。
+  if (parent?.active) {
+    signal?.throwIfAborted();
+    if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > parent.bytes) throw mediaError('input', '附件大小超限');
+    const value = await action();
+    signal?.throwIfAborted();
+    return value;
+  }
+  let lease;
+  const start = performance.now();
+  try {
+    signal?.throwIfAborted();
+    if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > limits.bytes) throw mediaError('input', '附件大小超限');
+    lease = await acquire(bytes, signal);
+    record('queue', start, bytes, false);
+    signal?.throwIfAborted();
+    const value = await admission.run(lease, action);
+    signal?.throwIfAborted();
+    counters.completed++;
+    return value;
+  } catch (error) {
+    if (!lease) record('queue', start, 0, true);
+    const reason = failure(error, signal);
+    counters.failed++;
+    counters.failures[reason === 'other' ? lease?.errors.get(error) ?? 'other' : reason]++;
+    signal?.throwIfAborted();
+    throw error;
+  } finally {
+    if (lease) {
+      lease.active = false;
+      counters.active--;
+      counters.reservedBytes -= lease.bytes;
+      drain();
+    }
+  }
+}

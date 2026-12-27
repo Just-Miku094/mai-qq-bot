@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { TINY_PNG64 } from './helpers/media-fixtures.mjs';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -328,7 +329,7 @@ test('已有可见回复时补充单独调度，不卷入旧发送的核对', as
 
 test('补图不会让插话误判为被改写，成功领取后仍能查到附件', async (t) => {
   const { store, cfg } = fixture(t);
-  const url = 'base64://' + Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64');
+  const url = 'base64://' + TINY_PNG64;
   const onebot = { getMsg: async () => ({ message: [{ type: 'image', data: { url } }] }) };
   const { guard } = begin(store, cfg, { canSeeImages: true, onebot });
   add(store, 2, '[图片]');

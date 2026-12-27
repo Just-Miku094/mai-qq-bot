@@ -1,61 +1,30 @@
-// 超大图片兜底 + Gemini 原生高清抽帧引擎（自适应多宫格视频故事板 & 智能动图帧条）。
-// ffmpeg 是可选能力：缺失或失败时按既定口径抛出错误或回退 null，绝不影响常规图片路径。
-import { spawn } from 'node:child_process';
+// 同一附件只落盘一次。元数据、计帧、编码和无角标重试共享一个受限工作目录。
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { sleepAbortable } from '../core/util.js';
 import { safeFetchBinary } from '../llm/safe-fetch.js';
+import { mediaError, mediaStage, mediaDownload, MEDIA_START_BYTES, withMediaBudget } from '../core/media-budget.js';
+import { detectFileImageMime } from '../core/media-file.js';
+import { assertGeometry, assertImageGeometry, boundedScale, IMAGE_PIXELS, VIDEO_PIXELS } from './media-geometry.js';
+import { runMediaProcess, withMediaInput, PROBE_BYTES } from './media-process.js';
 
 export const OVERSIZE_LIMIT_RE = /响应体超过\s*\d+\s*字节限制/;
-
 const PROBE_TTL_MS = 10 * 60 * 1000;
+const INPUT_LIMIT = 64 * 1024 * 1024;
 const LINUX_DRAWTEXT_FONT = '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf';
 let probeCache = null;
 let pendingProbe = null;
 
-// 等 close 再让上层移除临时文件。超时和撤回优先于已缓冲的输出或迟到的成功退出。
-async function runProcess(command, args, signal, { stdio, timeout, timeoutMessage, onOutput, onDiagnostic }) {
-  signal?.throwIfAborted();
-  const child = spawn(command, args, { windowsHide: true, stdio });
-  return new Promise((resolve, reject) => {
-    let failure = null;
-    const stop = error => {
-      if (failure) return;
-      failure = error;
-      try { child.kill('SIGKILL'); } catch { /* 进程可能已退出 */ }
-    };
-    const onAbort = () => stop(signal.reason ?? new Error('已中止'));
-    const timer = setTimeout(() => stop(new Error(timeoutMessage)), timeout);
-    timer.unref?.();
-    signal?.addEventListener('abort', onAbort, { once: true });
-    child.stdout?.on('error', stop);
-    child.stderr?.on('error', stop);
-    if (onOutput) child.stdout.on('data', chunk => { if (!failure) onOutput(chunk); });
-    if (onDiagnostic) child.stderr.on('data', chunk => { if (!failure) onDiagnostic(chunk); });
-    child.on('error', error => {
-      failure ??= new Error(`ffmpeg 启动失败：${error.message}`, { cause: error });
-    });
-    child.once('close', code => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-      if (signal?.aborted) reject(signal.reason);
-      else if (failure) reject(failure);
-      else resolve(code);
-    });
-    if (signal?.aborted) onAbort();
-  });
-}
-
 async function probeFfmpeg(signal) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const code = await runProcess('ffmpeg', ['-version'], signal, {
-        stdio: 'ignore', timeout: 5000, timeoutMessage: 'ffmpeg 探测超时'
+      const { code } = await runMediaProcess('ffmpeg', ['-version'], signal, {
+        maxStdout: PROBE_BYTES, timeout: 5000
       });
       return code === 0 ? 'ffmpeg' : null;
-    } catch {
+    } catch (err) {
       signal.throwIfAborted();
+      if (err?.mediaReason === 'timeout' || err?.mediaReason === 'output') throw err;
       if (attempt === 0) await sleepAbortable(250, signal);
     }
   }
@@ -71,7 +40,7 @@ export async function resolveFfmpeg(signal) {
     const controller = new AbortController();
     const job = { controller, waiters: 0 };
     pendingProbe = job;
-    job.promise = probeFfmpeg(controller.signal).then(result => {
+    job.promise = mediaStage('probe', () => probeFfmpeg(controller.signal)).then(result => {
       if (!controller.signal.aborted) probeCache = { at: Date.now(), path: result };
       return result;
     }).finally(() => {
@@ -96,145 +65,156 @@ export async function resolveFfmpeg(signal) {
   });
 }
 
-async function withInput(buffer, signal, prefix, action) {
+function reserveInput(buffer, signal, action) {
   signal?.throwIfAborted();
-  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  try {
-    const inputPath = path.join(workDir, 'input');
-    await fs.promises.writeFile(inputPath, buffer, { signal: signal ?? undefined });
-    signal?.throwIfAborted();
-    return await action(inputPath);
-  } finally {
-    await fs.promises.rm(workDir, { recursive: true, force: true, maxRetries: 2 }).catch(() => { /* 尽力清理 */ });
-    signal?.throwIfAborted();
-  }
+  if (!buffer?.length || buffer.length > INPUT_LIMIT) throw mediaError('input', '媒体输入大小超出限制');
+  return withMediaBudget({ bytes: buffer.length, signal }, action);
 }
 
-async function runFfmpegOnce(ffmpegPath, buffer, vf, signal, { quality = 3 } = {}) {
-  return withInput(buffer, signal, 'qq-ffmpeg-', async inputPath => {
-    const chunks = [];
-    let stderr = '';
-    const qv = String(Math.max(2, Math.min(10, Number(quality) || 3)));
-    const code = await runProcess(ffmpegPath, [
-      '-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'file', '-i', inputPath,
-      '-vf', vf, '-frames:v', '1', '-q:v', qv,
-      '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'
-    ], signal, {
-      stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, timeoutMessage: 'ffmpeg 降采样超时（30 秒）',
-      onOutput: chunk => chunks.push(chunk),
-      onDiagnostic: chunk => { stderr = (stderr + chunk).slice(-4000); }
-    });
-    const out = Buffer.concat(chunks);
-    if (code === 0 && out.length) return out;
-    throw new Error(`ffmpeg 降采样失败（exit ${code}）：${stderr.trim().split('\n').pop() || '无错误输出'}`);
+function inputFlags(pixels) {
+  return ['-protocol_whitelist', 'file', '-threads', '1', '-max_pixels', String(pixels)];
+}
+
+const emptyMeta = () => ({ durationSec: 0, width: 0, height: 0, hasAudio: false });
+
+async function probeInput(ffmpeg, input, signal, video = true) {
+  const ffprobe = path.join(path.dirname(ffmpeg), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
+  const result = await mediaStage('probe', async () => {
+    const { code, stdout } = await runMediaProcess(ffprobe, [
+      '-v', 'error', '-show_entries', 'format=duration:stream=codec_type,width,height', '-of', 'json',
+      ...inputFlags(video ? VIDEO_PIXELS : IMAGE_PIXELS), input
+    ], signal, { maxStdout: PROBE_BYTES, timeout: 8000 });
+    if (code !== 0 || !stdout.length) throw mediaError('decode', '媒体元数据缺失');
+    let data;
+    try { data = JSON.parse(stdout.toString('utf8')); } catch { throw mediaError('decode', '媒体元数据缺失'); }
+    const streams = Array.isArray(data?.streams) ? data.streams : [];
+    const visuals = streams.filter(s => s?.codec_type === 'video');
+    if (!visuals.length) throw mediaError('decode', '媒体元数据缺失');
+    for (const stream of visuals) assertGeometry(stream.width, stream.height, video);
+    const duration = Number(data?.format?.duration);
+    return { buffer: stdout, meta: {
+      durationSec: Number.isFinite(duration) && duration > 0 ? duration : 0,
+      width: visuals[0].width, height: visuals[0].height,
+      hasAudio: streams.some(s => s?.codec_type === 'audio')
+    } };
   });
-}
-
-async function runFfmpeg(ffmpegPath, buffer, vf, signal, options = {}) {
-  try {
-    return await runFfmpegOnce(ffmpegPath, buffer, vf, signal, options);
-  } catch (error) {
-    signal?.throwIfAborted();
-    if (!/启动失败/.test(String(error?.message ?? ''))) throw error;
-    await sleepAbortable(250, signal);
-    return runFfmpegOnce(ffmpegPath, buffer, vf, signal, options);
-  }
-}
-
-export async function fetchOversizedImageAsJpeg(safeUrl, originalError, signal, {
-  cap = 12 * 1024 * 1024,
-  largeCap = 64 * 1024 * 1024
-} = {}) {
-  signal?.throwIfAborted();
-  if (!OVERSIZE_LIMIT_RE.test(String(originalError?.message ?? ''))) throw originalError;
-  const ffmpegPath = await resolveFfmpeg(signal);
-  signal?.throwIfAborted();
-  if (!ffmpegPath) {
-    throw new Error(`${originalError.message}；图片超过 ${Math.round(cap / 1024 / 1024)} MiB 且系统未安装 ffmpeg，无法自动降采样（安装 ffmpeg 后即可支持超大图）`);
-  }
-  let buffer;
-  let contentType;
-  try {
-    ({ buffer, contentType } = await safeFetchBinary(safeUrl, largeCap, signal));
-  } catch (error) {
-    signal?.throwIfAborted();
-    if (error?.name === 'AbortError') throw error;
-    throw originalError;
-  }
-  if (!buffer?.length || !/^image\//i.test(String(contentType || ''))) throw originalError;
-  let vf = "scale='min(2048,iw)':-2";
-  if (/^image\/gif/i.test(String(contentType || ''))) {
-    vf = gifStripVf(await countGifFrames(ffmpegPath, buffer, signal));
-  }
-  const jpeg = await runFfmpeg(ffmpegPath, buffer, vf, signal, { quality: 3 });
-  return { buffer: jpeg, contentType: 'image/jpeg' };
-}
-
-export async function convertStillImageToJpeg(buffer, signal, { maxDimension = 2048 } = {}) {
-  signal?.throwIfAborted();
-  const ffmpegPath = await resolveFfmpeg(signal);
-  signal?.throwIfAborted();
-  if (!ffmpegPath) {
-    throw new Error('系统未安装 ffmpeg，无法把该图片转成视觉接口支持的 JPEG');
-  }
-  return runFfmpeg(ffmpegPath, buffer, `scale='min(${maxDimension},iw)':-2`, signal, { quality: 3 });
-}
-
-async function countGifFrames(ffmpegPath, buffer, signal) {
-  let stderr = '';
-  try {
-    await withInput(buffer, signal, 'qq-ffmpeg-', inputPath => runProcess(ffmpegPath, [
-      '-hide_banner', '-protocol_whitelist', 'file', '-i', inputPath, '-map', '0:v:0', '-f', 'null', '-'
-    ], signal, {
-      stdio: ['ignore', 'ignore', 'pipe'], timeout: 30000, timeoutMessage: '动图计帧超时',
-      onDiagnostic: chunk => { stderr = (stderr + chunk).slice(-8000); }
-    }));
-    const matches = [...stderr.matchAll(/frame=\s*(\d+)/g)];
-    const total = matches.length ? parseInt(matches.at(-1)[1], 10) : 0;
-    return total > 0 ? total : null;
-  } catch {
-    signal?.throwIfAborted();
-    return null;
-  }
-}
-
-function gifStripVf(frameCount) {
-  if (frameCount === 1) return "scale='min(1024,iw)':-2";
-  if (frameCount && frameCount >= 16) {
-    const step = Math.ceil(frameCount / 6);
-    return `select=not(mod(n\\,${step})),scale=512:-2,tpad=stop_mode=clone:stop=5,tile=3x2`;
-  }
-  const step = frameCount && frameCount > 4 ? Math.ceil(frameCount / 4) : 1;
-  const select = step > 1 ? `select=not(mod(n\\,${step})),` : '';
-  return `${select}scale=512:-2,tpad=stop_mode=clone:stop=3,tile=2x2`;
+  return result.meta;
 }
 
 export async function probeVideoMeta(ffmpegPath, buffer, signal) {
-  signal?.throwIfAborted();
-  const probePath = path.join(path.dirname(String(ffmpegPath) || ''), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
-  try {
-    let text = '';
-    await withInput(buffer, signal, 'qq-ffprobe-', inputPath => runProcess(probePath, [
-      '-v', 'error', '-show_entries', 'format=duration:stream=codec_type,width,height', '-of', 'json', '-protocol_whitelist', 'file', inputPath
-    ], signal, {
-      stdio: ['ignore', 'pipe', 'ignore'], timeout: 8000, timeoutMessage: '视频元数据探测超时',
-      onOutput: chunk => { text = (text + chunk).slice(-16000); }
-    }));
-    const parsed = JSON.parse(text || '{}');
-    const durationRaw = Number(parsed?.format?.duration);
-    const streams = Array.isArray(parsed?.streams) ? parsed.streams : [];
-    const videoStream = streams.find((s) => s?.codec_type === 'video') || {};
-    const hasAudio = streams.some((s) => s?.codec_type === 'audio');
-    return {
-      durationSec: Number.isFinite(durationRaw) && durationRaw > 0 ? durationRaw : 0,
-      width: Number(videoStream.width) || 0,
-      height: Number(videoStream.height) || 0,
-      hasAudio
-    };
-  } catch {
+  return reserveInput(buffer, signal, async () => {
+    try {
+      return await withMediaInput(buffer, signal, input => probeInput(ffmpegPath, input, signal));
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error?.mediaReason && error.mediaReason !== 'decode') throw error;
+      return emptyMeta();
+    }
+  });
+}
+
+async function encode(ffmpeg, input, filter, signal, pixels = IMAGE_PIXELS) {
+  return mediaStage('transcode', async () => {
+    const args = [
+      '-hide_banner', '-nostdin', '-loglevel', 'error', '-filter_threads', '1',
+      ...inputFlags(pixels), '-flags', '+drop_changed', '-i', input,
+      '-an', '-sn', '-vf', filter, '-frames:v', '1', '-q:v', '3',
+      '-threads', '1', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'
+    ];
+    let result;
+    try {
+      result = await runMediaProcess(ffmpeg, args, signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!/启动失败/.test(error?.message)) throw error;
+      await sleepAbortable(250, signal);
+      result = await runMediaProcess(ffmpeg, args, signal);
+    }
+    if (result.code !== 0 || !result.stdout.length) throw mediaError('decode', 'ffmpeg 降采样失败');
+    return result.stdout;
+  });
+}
+
+async function countGifFrames(ffmpeg, input, signal) {
+  const { stderr } = await mediaStage('probe', async () => {
+    const result = await runMediaProcess(ffmpeg, [
+      '-hide_banner', '-nostdin', '-filter_threads', '1', ...inputFlags(IMAGE_PIXELS), '-flags', '+drop_changed',
+      '-i', input, '-map', '0:v:0', '-threads', '1', '-f', 'null', '-'
+    ], signal, { diagnostic: true, maxStdout: 0 });
+    if (result.code !== 0) throw mediaError('decode', 'ffmpeg 降采样失败');
+    return result;
+  });
+  const matches = [...stderr.matchAll(/frame=\s*(\d+)/g)];
+  return Number(matches.at(-1)?.[1]) || 0;
+}
+
+function gifStripVf(frameCount) {
+  if (frameCount === 1) return boundedScale(1024, 1024);
+  const cols = frameCount >= 16 ? 3 : 2;
+  const step = Math.ceil(frameCount / (cols * 2));
+  const select = step > 1 ? `select=not(mod(n\\,${step})),` : '';
+  return `${select}${boundedScale(512, 512, true)},tpad=stop_mode=clone:stop=${cols * 2 - 1},tile=${cols}x2`;
+}
+
+async function convertImage(buffer, signal, { gif = false, maxDimension = 2048 } = {}) {
+  return reserveInput(buffer, signal, async () => {
+    const mime = detectFileImageMime(buffer);
+    const dimensions = assertImageGeometry(buffer, mime);
+    const ffmpeg = await resolveFfmpeg(signal);
     signal?.throwIfAborted();
-    return { durationSec: 0, width: 0, height: 0, hasAudio: false };
-  }
+    if (!ffmpeg) {
+      if (gif) return null;
+      throw mediaError('decode', '系统未安装 ffmpeg，无法把该图片转成视觉接口支持的 JPEG');
+    }
+    return withMediaInput(buffer, signal, async input => {
+      if (mime && !dimensions) {
+        await probeInput(ffmpeg, input, signal, false);
+      }
+      const size = Math.min(2048, Math.max(2, Math.floor(Number(maxDimension)) || 2048));
+      const vf = gif ? gifStripVf(await countGifFrames(ffmpeg, input, signal)) : boundedScale(size, size);
+      return encode(ffmpeg, input, vf, signal);
+    });
+  });
+}
+
+export async function convertStillImageToJpeg(buffer, signal, { maxDimension = 2048 } = {}) {
+  return convertImage(buffer, signal, { maxDimension });
+}
+
+export async function convertGifToStillStrip(buffer, signal) {
+  return convertImage(buffer, signal, { gif: true });
+}
+
+export async function convertOversizedImageToJpeg(buffer, signal) {
+  signal?.throwIfAborted();
+  const mime = detectFileImageMime(buffer);
+  if (!mime) throw mediaError('decode', 'ffmpeg 降采样失败');
+  const jpeg = await convertImage(buffer, signal, { gif: mime === 'image/gif' });
+  if (!jpeg) throw mediaError('decode', '系统未安装 ffmpeg，无法自动降采样');
+  return jpeg;
+}
+
+export async function fetchOversizedImageAsJpeg(safeUrl, originalError, signal, {
+  cap = 12 * 1024 * 1024, largeCap = INPUT_LIMIT
+} = {}) {
+  signal?.throwIfAborted();
+  if (!OVERSIZE_LIMIT_RE.test(String(originalError?.message ?? ''))) throw originalError;
+  const bytes = Math.min(largeCap, INPUT_LIMIT);
+  return withMediaBudget({ bytes: Math.min(bytes, MEDIA_START_BYTES), signal }, async () => {
+    const ffmpeg = await resolveFfmpeg(signal);
+    signal?.throwIfAborted();
+    if (!ffmpeg) throw new Error(`${originalError.message}；图片超过 ${Math.round(cap / 1024 / 1024)} MiB 且系统未安装 ffmpeg，无法自动降采样（安装 ffmpeg 后即可支持超大图）`);
+    let file;
+    try {
+      file = await mediaDownload(signal, (deadline, reserveBytes) => safeFetchBinary(safeUrl, bytes, deadline, { reserveBytes }));
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error?.mediaReason || error?.name === 'TimeoutError' || error?.name === 'AbortError') throw error;
+      throw originalError;
+    }
+    if (!file.buffer?.length || !/^image\//i.test(String(file.contentType || ''))) throw originalError;
+    return { buffer: await convertOversizedImageToJpeg(file.buffer, signal), contentType: 'image/jpeg' };
+  });
 }
 
 function chooseStoryboardGrid(durationSec) {
@@ -243,90 +223,51 @@ function chooseStoryboardGrid(durationSec) {
   return { cols: 4, rows: 3, frames: 12, tileWidth: 540 };
 }
 
-function storyboardFilter({ rate, tileWidth, cols, rows, frames, withTimestamp }) {
-  const base = `fps=${rate.toFixed(6)},scale=${tileWidth}:-2`;
+function storyboardFilter({ rate, tileWidth, cols, rows, frames }, withTimestamp) {
+  const base = `fps=${rate.toFixed(6)},${boundedScale(tileWidth, 768, true)}`;
   const ts = withTimestamp
     ? `,drawtext=fontfile=${LINUX_DRAWTEXT_FONT}:text='%{pts\\:hms}':x=10:y=10:fontsize=22:fontcolor=white:box=1:boxcolor=black@0.55`
     : '';
   return `${base}${ts},tpad=stop_mode=clone:stop=${frames - 1},tile=${cols}x${rows}`;
 }
 
-/**
- * Gemini 高清自适应视频故事板：
- * - ≤8s → 3×2（6 帧，每格 640px 宽）
- * - 8~40s → 3×3（9 帧，每格 640px 宽）
- * - >40s → 4×3（12 帧，每格 540px 宽）
- * 带时间戳角标（字体可用时），失败自动无字重试，输出 high-quality JPEG（-q:v 3）。
- */
 export async function convertVideoToStoryboard(buffer, signal) {
-  const ffmpegPath = await resolveFfmpeg(signal);
-  signal?.throwIfAborted();
-  if (!ffmpegPath) return null;
-  try {
-    const probed = await probeVideoMeta(ffmpegPath, buffer, signal);
-    const seconds = probed.durationSec > 0 ? probed.durationSec : 10;
-    const grid = chooseStoryboardGrid(seconds);
-    const rate = grid.frames / Math.max(1, Math.min(600, seconds));
-    const hasFont = fs.existsSync(LINUX_DRAWTEXT_FONT);
-    let jpeg = null;
-    if (hasFont) {
-      try {
-        jpeg = await runFfmpeg(
-          ffmpegPath,
-          buffer,
-          storyboardFilter({ rate, ...grid, withTimestamp: true }),
-          signal,
-          { quality: 3 }
-        );
-      } catch (err) {
-        signal?.throwIfAborted();
-        jpeg = null;
-      }
-    }
-    if (!jpeg?.length) {
-      jpeg = await runFfmpeg(
-        ffmpegPath,
-        buffer,
-        storyboardFilter({ rate, ...grid, withTimestamp: false }),
-        signal,
-        { quality: 3 }
-      );
-    }
-    if (!jpeg?.length) return null;
-    return {
-      buffer: jpeg,
-      meta: {
-        durationSec: probed.durationSec > 0 ? Number(probed.durationSec.toFixed(1)) : 0,
-        width: probed.width,
-        height: probed.height,
-        hasAudio: probed.hasAudio,
-        cols: grid.cols,
-        rows: grid.rows,
-        frames: grid.frames
-      }
-    };
-  } catch (error) {
+  return reserveInput(buffer, signal, async () => {
+    const ffmpeg = await resolveFfmpeg(signal);
     signal?.throwIfAborted();
-    return null;
-  }
+    if (!ffmpeg) throw mediaError('unavailable', '视频抽帧缺少 ffmpeg');
+    return withMediaInput(buffer, signal, async input => {
+      const meta = await probeInput(ffmpeg, input, signal);
+      const seconds = meta.durationSec || 10;
+      const grid = chooseStoryboardGrid(seconds);
+      const rate = grid.frames / Math.max(1, Math.min(600, seconds));
+      const render = stamp => encode(ffmpeg, input, storyboardFilter({ rate, ...grid }, stamp), signal, VIDEO_PIXELS);
+      let jpeg;
+      if (fs.existsSync(LINUX_DRAWTEXT_FONT)) {
+        try { jpeg = await render(true); }
+        catch (error) {
+          signal?.throwIfAborted();
+          if (error?.mediaReason !== 'decode') throw error;
+        }
+      }
+      jpeg ??= await render(false);
+      return {
+        buffer: jpeg,
+        meta: {
+          ...meta, durationSec: Number(meta.durationSec.toFixed(1)),
+          cols: grid.cols, rows: grid.rows, frames: grid.frames
+        }
+      };
+    });
+  });
 }
 
 export async function convertVideoToFrameStrip(buffer, signal) {
-  const out = await convertVideoToStoryboard(buffer, signal);
-  return out?.buffer ?? null;
-}
-
-export async function convertGifToStillStrip(buffer, signal) {
-  const ffmpegPath = await resolveFfmpeg(signal);
-  signal?.throwIfAborted();
-  if (!ffmpegPath) return null;
   try {
-    const frameCount = await countGifFrames(ffmpegPath, buffer, signal);
-    const jpeg = await runFfmpeg(ffmpegPath, buffer, gifStripVf(frameCount), signal, { quality: 3 });
-    if (!jpeg?.length) return null;
-    return jpeg;
-  } catch {
+    return (await convertVideoToStoryboard(buffer, signal)).buffer;
+  } catch (error) {
     signal?.throwIfAborted();
-    return null;
+    if (['decode', 'unavailable'].includes(error?.mediaReason)) return null;
+    throw error;
   }
 }

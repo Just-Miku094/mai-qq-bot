@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { TINY_PNG64 } from './helpers/media-fixtures.mjs';
 import { after, test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -21,7 +22,7 @@ const { createMidRunGuard } = await import('../src/llm/midrun-inbox.js');
 const { buildToolDefs } = await import('../src/tools/tools.js');
 const { currentMessageAudioUrl, resolveFileSegmentUrl } = await import('../src/tools/audio-transcribe.js');
 const key = 'group:1';
-const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const png = Buffer.from(TINY_PNG64, 'base64');
 const image = 'base64://' + png.toString('base64');
 
 function setup(t, chatKey = key) {

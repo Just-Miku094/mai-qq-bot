@@ -6,7 +6,9 @@ import { MAX_REPLACEMENT_ENTRIES } from '../core/model-replacement-config.js';
 // 语音/视频转文字：取文件 URL → ffmpeg 转 16k PCM → 交给配置的语音识别服务。
 // 聊天模型无关：任何模型都消费转写文本，音频理解不依赖多模态。
 // 供应商可换（见 config.asr.provider）：火山 Seed-ASR / 任意 OpenAI 兼容服务 / 本机 whisper.cpp。
-import { spawn } from 'node:child_process';
+import { mediaDownload, mediaStage, mediaError, withMediaBudget, MEDIA_START_BYTES } from '../core/media-budget.js';
+import { runMediaProcess, withMediaInput } from './media-process.js';
+import { stat } from 'node:fs/promises';
 // fs/path/os 用顶层静态 import：函数体里的 `const { x } = await import(...)`
 // 在 ops scan --strict 里会被判成"调用点有、定义没有"（CI 硬门禁），
 // 而且这里也没有延迟加载的必要。
@@ -52,52 +54,19 @@ export function refundAsrQuota(chatKey, at) {
 export function resetAsrQuota() { asrQuota.reset(); }
 
 /** ffmpeg 转 16k mono s16le PCM（文件路径输入，导出仅供测试）。 */
-export function ffmpegToPcm(inputPath, { timeoutMs = 10 * 60 * 1000, signal } = {}) {
-  if (signal?.aborted) return Promise.reject(signal.reason);
-  // ⚠️ 必须用文件路径而不是 pipe:0：m4a/mp4 的 moov atom 常在文件尾部，
-  // 管道输入无法 seek，demux 直接失败（moov atom not found / partial file）。
-  return new Promise((resolve, reject) => {
-    const child = spawn('ffmpeg', [
-      '-v', 'error',
-      '-protocol_whitelist', 'file', '-i', inputPath,
-      '-vn',                    // 视频：丢画面只留音轨
-      '-ar', '16000', '-ac', '1', '-f', 's16le', 'pipe:1'
-    ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    const chunks = [];
-    let size = 0;
-    let stderr = '';
-    let settled = false;
-    const fail = (e) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      // 摘监听：ctx.signal 是整轮运行共享的，失败路径不摘的话，一轮里多次调用会累积到
-      // MaxListenersExceededWarning（2026-09-26 审查）
-      signal?.removeEventListener('abort', onAbort);
-      try { child.kill('SIGKILL'); } catch { /* noop */ }
-      reject(e);
-    };
-    const timer = setTimeout(() => fail(new Error('音频转换超时')), timeoutMs);
-    const onAbort = () => fail(signal?.reason ?? new Error('已中止'));
-    signal?.addEventListener('abort', onAbort, { once: true });
-    child.stdout.on('data', (c) => {
-      size += c.length;
-      if (size > ASR_MAX_PCM_SECONDS * 32000) { // 16k*2byte
-        return fail(new Error(`音频过长（超过 ${ASR_MAX_PCM_SECONDS / 60} 分钟），暂不支持`));
-      }
-      chunks.push(c);
-    });
-    child.stderr.on('data', (c) => { stderr = (stderr + c).slice(-500); });
-    child.on('error', (e) => fail(new Error(`ffmpeg 不可用：${e.message}`)));
-    child.on('close', (code) => {
-      signal?.removeEventListener('abort', onAbort);
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (code === 0 && size > 0) return resolve(Buffer.concat(chunks));
-      reject(new Error(`音频转换失败（ffmpeg ${code}）：${stderr.trim().slice(-200) || '无输出'}`));
-    });
-  });
+export async function ffmpegToPcm(inputPath, { timeoutMs = 10 * 60 * 1000, signal } = {}) {
+  signal?.throwIfAborted();
+  const { size } = await stat(inputPath);
+  // 路径输入保留 seek 能力，兼容把 moov 放在文件尾的 m4a/mp4。
+  return withMediaBudget({ bytes: Math.max(1, Math.min(size, AUDIO_MAX_BYTES)), signal }, () =>
+    mediaStage('transcode', async () => {
+      const { code, stdout } = await runMediaProcess('ffmpeg', [
+        '-v', 'error', '-nostdin', '-threads', '1', '-protocol_whitelist', 'file',
+        '-vn', '-i', inputPath, '-vn', '-ar', '16000', '-ac', '1', '-f', 's16le', 'pipe:1'
+      ], signal, { timeout: timeoutMs, maxStdout: ASR_MAX_PCM_SECONDS * 32000 });
+      if (code !== 0 || !stdout.length) throw mediaError('decode', '音频转换失败');
+      return stdout;
+    }));
 }
 
 /**
@@ -441,9 +410,14 @@ export async function localTranscribe(cfg, pcm, signal) {
  * 两条路：QQ 语音是 SILK（ffmpeg 解不了，见 src/llm/silk.js），其余走 ffmpeg 转码。
  * m4a/mp4 的 moov atom 常在尾部，ffmpeg 管道输入无法 seek —— 所以必须落盘成临时文件。
  */
-export async function audioBufferToPcm(buffer, { name = '', signal } = {}) {
+export async function audioBufferToPcm(buffer, { signal } = {}) {
   signal?.throwIfAborted();
   if (!buffer?.length) throw new Error('音频内容为空（下载到 0 字节）：这条语音/音频可能已过期，让对方重发一次');
+  if (buffer.length > AUDIO_MAX_BYTES) throw mediaError('input', '音频文件过大');
+  return withMediaBudget({ bytes: buffer.length, signal }, () => decodeAudio(buffer, signal));
+}
+
+async function decodeAudio(buffer, signal) {
   // 文件头优先：缺依赖时也能认出 SILK，进而拿到"跑一次 npm ci"的可照做报错
   if (hasSilkMagic(buffer) || await looksLikeSilk(buffer)) {
     signal?.throwIfAborted();
@@ -459,21 +433,14 @@ export async function audioBufferToPcm(buffer, { name = '', signal } = {}) {
     return pcm;
   }
   signal?.throwIfAborted();
-  const ext = /\.(m4a|mp3|wav|amr|aac|ogg|flac|wma|mp4|mov|avi|mkv|webm|silk)$/i.exec(String(name || ''))?.[1] || 'bin';
-  const tmpFile = join(tmpdir(), `qa-audio-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`);
-  writeFileSync(tmpFile, buffer, { mode: 0o600 });
-  try {
-    return await ffmpegToPcm(tmpFile, { signal });
-  } finally {
-    try { rmSync(tmpFile, { force: true }); } catch { /* 清理失败无害 */ }
-  }
+  return withMediaInput(buffer, signal, input => ffmpegToPcm(input, { signal }));
 }
 
 // 一次转写只预留一次配额。已换过地址、超限或校验失败时不再换址。
-async function downloadAudio(ctx, target, canRefresh) {
+async function downloadAudio(ctx, target, canRefresh, reserveBytes) {
   const { signal } = ctx;
   try {
-    return await safeFetchBinary(target.url, AUDIO_MAX_BYTES, signal);
+    return await safeFetchBinary(target.url, AUDIO_MAX_BYTES, signal, { reserveBytes });
   } catch (error) {
     signal?.throwIfAborted();
     if (!canRefresh || !target.fileSegId || !/^HTTP (401|403|404|410)$/.test(error.message)
@@ -481,7 +448,7 @@ async function downloadAudio(ctx, target, canRefresh) {
     const url = await resolveFileSegmentUrl(ctx, target);
     signal?.throwIfAborted();
     if (!url || url === target.url || !asrAvailable(getConfig())) throw error;
-    return safeFetchBinary(url, AUDIO_MAX_BYTES, signal);
+    return safeFetchBinary(url, AUDIO_MAX_BYTES, signal, { reserveBytes });
   }
 }
 
@@ -561,27 +528,27 @@ export async function transcribeMessageAudio(ctx, entry) {
           : `本小时全局的语音转写次数已用完（上限 ${asrMaxPerHour(getConfig())} 次/小时，可在控制台「语音转文字」里调整），稍后再试`
       };
     }
-    let buffer;
+    let pcm;
+    let downloaded = false;
     try {
-      ({ buffer } = await downloadAudio(ctx, target, canRefresh));
-      ctx.signal?.throwIfAborted();
+      // 上传识别不占下载/转码槽位。排队时关闭识别或撤回也要退回本次预留。
+      pcm = await withMediaBudget({ bytes: MEDIA_START_BYTES, signal: ctx.signal }, async () => {
+        if (!asrAvailable(getConfig())) return null;
+        const { buffer } = await mediaDownload(ctx.signal, (signal, reserveBytes) =>
+          downloadAudio({ ...ctx, signal }, target, canRefresh, reserveBytes));
+        downloaded = true;
+        if (!asrAvailable(getConfig())) return null;
+        return audioBufferToPcm(buffer, { signal: ctx.signal });
+      });
     } catch (e) {
       refundAsrQuota(ctx.chatKey, quota.at);
       ctx.signal?.throwIfAborted();
-      return { ok: false, error: `音频下载失败：${String(e?.message ?? e)}` };
+      const message = String(e?.message ?? e);
+      return { ok: false, error: downloaded ? message : `音频下载失败：${message}` };
     }
-    if (getConfig().asr?.enabled === false) {
+    if (!pcm) {
       refundAsrQuota(ctx.chatKey, quota.at);
       return disabled();
-    }
-    let pcm;
-    try {
-      pcm = await audioBufferToPcm(buffer, { name: target.name, signal: ctx.signal });
-      ctx.signal?.throwIfAborted();
-    } catch (e) {
-      refundAsrQuota(ctx.chatKey, quota.at);
-      ctx.signal?.throwIfAborted();
-      return { ok: false, error: String(e?.message ?? e) };
     }
     const cfg = getConfig();
     if (!asrAvailable(cfg)) {

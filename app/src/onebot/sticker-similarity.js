@@ -1,7 +1,9 @@
 // 静态表情近似判重。只复用已下载的字节，缺解码器/证据不够时保留原有精确判重。
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { withMediaBudget, mediaStage, mediaError } from '../core/media-budget.js';
+import { runMediaProcess } from '../tools/media-process.js';
+import { assertImageGeometry } from '../tools/media-geometry.js';
 import { imageType } from '../core/image-type.js';
 import { resolveFfmpeg } from '../tools/image-downsample.js';
 
@@ -69,26 +71,24 @@ export async function fingerprintImage(buffer, signal) {
   // 动图不能只比较首帧。这里只处理明确静态的 PNG/JPEG/WebP。
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)
     || (type === 'image/png' && buffer.includes('acTL')) || (type === 'image/webp' && buffer.includes('ANIM'))) return null;
-  const ffmpeg = await resolveFfmpeg();
-  if (!ffmpeg || signal?.aborted) return null;
-  const pixels = await new Promise(resolve => {
-    const child = spawn(ffmpeg, ['-v', 'error', '-nostdin', '-threads', '1', '-max_pixels', '16777216',
-      '-protocol_whitelist', 'pipe', '-f', 'image2pipe', '-i', 'pipe:0', '-an', '-frames:v', '1',
-      '-filter_threads', '1', '-vf', 'scale=96:96:flags=area', '-threads', '1', '-pix_fmt', 'rgb24',
-      '-f', 'rawvideo', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, timeout: 4500, signal });
-    let length = 0;
-    const chunks = [];
-    child.on('error', () => resolve(null));
-    child.stdin.on('error', () => {});
-    child.stdout.on('data', chunk => {
-      length += chunk.length;
-      if (length > bytes) child.kill();
-      else chunks.push(chunk);
+  try {
+    return await withMediaBudget({ bytes: buffer.length, signal }, async () => {
+      if (!assertImageGeometry(buffer, type)) return null;
+      const ffmpeg = await resolveFfmpeg(signal);
+      if (!ffmpeg) return null;
+      const pixels = await mediaStage('transcode', async () => {
+        const { code, stdout } = await runMediaProcess(ffmpeg, [
+          '-v', 'error', '-nostdin', '-threads', '1', '-max_pixels', String(16 * 1024 * 1024),
+          '-protocol_whitelist', 'pipe', '-f', 'image2pipe', '-i', 'pipe:0', '-an', '-frames:v', '1',
+          '-filter_threads', '1', '-vf', 'scale=96:96:flags=area', '-threads', '1', '-pix_fmt', 'rgb24',
+          '-f', 'rawvideo', 'pipe:1'
+        ], signal, { timeout: 4500, input: buffer, maxStdout: bytes });
+        if (code !== 0 || stdout.length !== bytes) throw mediaError('decode');
+        return stdout;
+      });
+      return visualSignature(pixels);
     });
-    child.on('close', code => resolve(!code && length === bytes ? Buffer.concat(chunks) : null));
-    child.stdin.end(buffer);
-  }).catch(() => null);
-  return visualSignature(pixels);
+  } catch { return null; }
 }
 
 function indexKey(entry) {

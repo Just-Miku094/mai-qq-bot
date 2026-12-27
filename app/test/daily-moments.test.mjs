@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { TINY_PNG64 } from './helpers/media-fixtures.mjs';
 import { after, test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -164,10 +165,7 @@ test('summarizes once, publishes an optional refreshed image, and prevents dupli
     },
     validateImage: async (url) => url,
     fetchBinary: async () => ({
-      buffer: Buffer.from([
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
-        0x00, 0x00, 0x00, 0x00
-      ]),
+      buffer: Buffer.from(TINY_PNG64, 'base64'),
       contentType: 'image/png'
     }),
     setProactiveSuppressed: (suppressed) => suppressionEvents.push(suppressed),
@@ -293,7 +291,7 @@ test('群聊材料与抓回的网页正文都过 sanitizeUserText（伪造段头
     },
     search: async () => ({ query: '', results: [] }),
     validateImage: async (url) => url,
-    fetchBinary: async () => ({ buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), contentType: 'image/png' }),
+    fetchBinary: async () => ({ buffer: Buffer.from(TINY_PNG64, 'base64'), contentType: 'image/png' }),
     now: () => now,
     random: () => 0,
     stateFile: path.join(root, 'daily-moments-sanitize.json')
@@ -412,8 +410,8 @@ test('本地表情库的 base64 候选：不进 http 校验/抓取，整图原�
     id: 1, mid: '9102', ts: now - 60_000, self: false, senderName: '群友',
     text: '今天群里在聊表情包', media: []
   };
-  // 一张"本地库图"：字节随手编（PNG 魔数开头，imageMime 按魔数识别）
-  const payload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  // 本地库图可读取尺寸，并保留原始字节供发送。
+  const payload = Buffer.from(TINY_PNG64, 'base64');
   const base64Url = `base64://${payload.toString('base64')}`;
   const validateCalls = [];
   let fetchCalls = 0;
@@ -506,7 +504,7 @@ test('纪事体正文被退回重写一次、第二次照收；干净正文不�
     complete,
     search: async () => ({ results: [] }),
     validateImage: async (url) => url,
-    fetchBinary: async () => ({ buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]), contentType: 'image/png' }),
+    fetchBinary: async () => ({ buffer: Buffer.from(TINY_PNG64, 'base64'), contentType: 'image/png' }),
     setProactiveSuppressed: () => {},
     now: () => Date.now(),
     stateFile,
@@ -592,7 +590,7 @@ test('纪事体重写有单独一轮预算：提交正好落在最后一轮也�
     },
     search: async () => ({ results: [] }),
     validateImage: async (url) => url,
-    fetchBinary: async () => ({ buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]), contentType: 'image/png' }),
+    fetchBinary: async () => ({ buffer: Buffer.from(TINY_PNG64, 'base64'), contentType: 'image/png' }),
     setProactiveSuppressed: () => {},
     now: () => Date.now(),
     stateFile: path.join(root, 'dm-lastround.json'),

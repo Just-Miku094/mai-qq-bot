@@ -1,11 +1,12 @@
 // Gemini 全模态文件阅读器：支持 PDF 逐页渲染为高清 JPEG（pdftoppm）+ 文本提取（pdftotext），
 // 图片和视频文件转视觉画面，以及 txt/md/json/csv/code 等纯文本安全读取。
-import { spawn } from 'node:child_process';
+import { runMediaProcess, JPEG_BYTES } from './media-process.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getConfig } from '../core/config.js';
 import { detectFileImageMime, detectVideoContainer, fileVisualKind } from '../core/media-file.js';
+import { mediaStage, mediaDownload, MEDIA_START_BYTES, withMediaBudget } from '../core/media-budget.js';
 import { readMediaSource } from '../core/media-reads.js';
 import { safeSlice, sanitizeUserText } from '../core/util.js';
 import { formatVideoMetaHint, toVisionImage } from '../llm/gemini-media-inline.js';
@@ -22,40 +23,14 @@ const PDF_HARD_MAX_PAGES = 6;
 
 const PDF_EXT_RE = /\.pdf$/i;
 
-function runCmdCapture(bin, args, { timeoutMs = 20000, signal = null, binary = false } = {}) {
-  signal?.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    let child;
-    try {
-      child = spawn(bin, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    } catch (error) {
-      reject(error);
-      return;
-    }
-    const chunks = [];
-    let stderr = '';
-    let settled = false;
-    const finish = (fn, val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-      try { child.kill(); } catch { /* 已退出 */ }
-      fn(val);
-    };
-    const onAbort = () => finish(reject, signal?.reason || new Error('已中止'));
-    const timer = setTimeout(() => finish(reject, new Error(`${bin} 执行超时`)), timeoutMs);
-    timer.unref?.();
-    signal?.addEventListener('abort', onAbort, { once: true });
-    child.stdout.on('data', (c) => chunks.push(c));
-    child.stderr.on('data', (c) => { stderr = (stderr + c).slice(-1200); });
-    child.on('error', (error) => finish(reject, error));
-    child.on('close', (code) => {
-      const out = Buffer.concat(chunks);
-      if (code === 0) finish(resolve, binary ? out : out.toString('utf8'));
-      else finish(reject, new Error(`${bin} exit ${code}: ${stderr.trim().slice(-200) || 'failed'}`));
+function runCmdCapture(bin, args, { timeoutMs = 20000, signal } = {}) {
+  return mediaStage(bin === 'pdfinfo' ? 'probe' : 'transcode', async () => {
+    const { code, stdout } = await runMediaProcess(bin, args, signal, {
+      timeout: timeoutMs, maxStdout: bin === 'pdftotext' ? 1024 * 1024 : 64 * 1024
     });
-  });
+    if (code !== 0) throw new Error('PDF 处理失败');
+    return stdout;
+  }).then(out => out.toString('utf8'));
 }
 
 function isPdfBuffer(buffer, fileName = '', mime = '') {
@@ -73,7 +48,12 @@ function looksBinary(buffer) {
   return false;
 }
 
-export async function readPdfBuffer(buffer, { startPage = 1, maxPages = PDF_DEFAULT_MAX_PAGES, visionEnabled = true, signal = null } = {}) {
+export async function readPdfBuffer(buffer, options = {}) {
+  if (!buffer?.length || buffer.length > FILE_MAX_BYTES) throw new Error('PDF 大小超限或为空');
+  return withMediaBudget({ bytes: buffer.length, signal: options.signal }, () => readPdfPages(buffer, options));
+}
+
+async function readPdfPages(buffer, { startPage = 1, maxPages = PDF_DEFAULT_MAX_PAGES, visionEnabled = true, signal = null } = {}) {
   signal?.throwIfAborted();
   const fromPage = Math.max(1, Math.floor(Number(startPage) || 1));
   const limitPages = Math.max(1, Math.min(PDF_HARD_MAX_PAGES, Math.floor(Number(maxPages) || PDF_DEFAULT_MAX_PAGES)));
@@ -82,7 +62,7 @@ export async function readPdfBuffer(buffer, { startPage = 1, maxPages = PDF_DEFA
   const pdfPath = path.join(workDir, 'doc.pdf');
   const pagePrefix = path.join(workDir, 'page');
   try {
-    fs.writeFileSync(pdfPath, buffer);
+    await fs.promises.writeFile(pdfPath, buffer, { signal: signal ?? undefined, mode: 0o600 });
     let totalPages = 0;
     try {
       const info = await runCmdCapture('pdfinfo', [pdfPath], { timeoutMs: 8000, signal });
@@ -100,13 +80,16 @@ export async function readPdfBuffer(buffer, { startPage = 1, maxPages = PDF_DEFA
     const dataUrls = [];
     if (visionEnabled) {
       try {
-        await runCmdCapture('pdftoppm', ['-jpeg', '-r', '150', '-f', String(fromPage), '-l', String(effectiveEnd), pdfPath, pagePrefix], { timeoutMs: 25000, signal });
+        await runCmdCapture('pdftoppm', ['-jpeg', '-scale-to', '2048', '-f', String(fromPage), '-l', String(effectiveEnd), pdfPath, pagePrefix], { timeoutMs: 25000, signal });
         const files = fs.readdirSync(workDir)
           .filter((name) => /^page-\d+\.jpe?g$/i.test(name))
           .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
           .slice(0, limitPages);
         for (const f of files) {
-          const buf = fs.readFileSync(path.join(workDir, f));
+          signal?.throwIfAborted();
+          const file = path.join(workDir, f);
+          if ((await fs.promises.stat(file)).size > JPEG_BYTES) continue;
+          const buf = await fs.promises.readFile(file, { signal: signal ?? undefined });
           if (buf.length) dataUrls.push(`data:image/jpeg;base64,${buf.toString('base64')}`);
         }
       } catch { signal?.throwIfAborted(); /* pdftoppm 失败退回纯文本 */ }
@@ -124,7 +107,8 @@ export async function readPdfBuffer(buffer, { startPage = 1, maxPages = PDF_DEFA
       dataUrls
     };
   } finally {
-    try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* 尽力清理 */ }
+    await fs.promises.rm(workDir, { recursive: true, force: true, maxRetries: 3 });
+    signal?.throwIfAborted();
   }
 }
 
@@ -220,13 +204,13 @@ async function messageFile(ctx, entry) {
   return archived[0];
 }
 
-async function fetchFile(ctx, item) {
+async function fetchFile(ctx, item, reserveBytes) {
   const { signal } = ctx;
   signal?.throwIfAborted();
   const lookup = () => resolveFileSegmentUrl(ctx, { fileSegId: item.fileId, busid: item.busid }, { signal });
   const download = async url => {
     const safe = await validateImageUrl(url, { signal });
-    return safeFetchBinary(safe, FILE_MAX_BYTES, signal);
+    return safeFetchBinary(safe, FILE_MAX_BYTES, signal, { reserveBytes });
   };
   const url = String(item.url || '').trim();
   const direct = /^https?:\/\//i.test(url);
@@ -277,15 +261,18 @@ export function createReadFileToolDef({ ok, err, visibleEntry, midHint, imagePar
         const canWatch = () => getConfig().messageTypes?.videoFrames !== false;
         const kind = item.kind === 'image' || item.kind === 'video' ? item.kind : fileVisualKind(item.file);
         checkVisualAccess(kind, canSee(), canWatch());
-        const { buffer, contentType } = await fetchFile(ctx, item);
-        const result = await classifyAndReadFileBuffer(buffer, {
-          fileName: publicFileName(item.file),
-          mime: contentType,
-          startPage: args?.startPage,
-          maxPages: args?.maxPages,
-          visionEnabled: canSee(),
-          videoFramesEnabled: canWatch(),
-          signal: ctx.signal
+        const result = await withMediaBudget({ bytes: MEDIA_START_BYTES, signal: ctx.signal }, async () => {
+          const { buffer, contentType } = await mediaDownload(ctx.signal, (signal, reserveBytes) =>
+            fetchFile({ ...ctx, signal }, item, reserveBytes));
+          return classifyAndReadFileBuffer(buffer, {
+            fileName: publicFileName(item.file),
+            mime: contentType,
+            startPage: args?.startPage,
+            maxPages: args?.maxPages,
+            visionEnabled: canSee(),
+            videoFramesEnabled: canWatch(),
+            signal: ctx.signal
+          });
         });
         ctx.signal?.throwIfAborted();
         if (result.dataUrls.length) checkVisualAccess(result.kind, canSee(), canWatch());

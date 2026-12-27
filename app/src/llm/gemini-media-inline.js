@@ -1,4 +1,6 @@
 // Gemini 原生多模态中枢：共享视觉 LRU 缓存、高清图/视频故事板转换，以及首轮触发媒体自动随消息内联。
+import { assertImageGeometry } from '../tools/media-geometry.js';
+import { mediaError, mediaDownload, MEDIA_START_BYTES, withMediaBudget } from '../core/media-budget.js';
 import { createHash } from 'node:crypto';
 import { detectFileImageMime, detectVideoContainer } from '../core/media-file.js';
 import { quotedMediaMid, withMediaSources } from '../core/media-reads.js';
@@ -11,7 +13,7 @@ import {
   convertGifToStillStrip,
   convertStillImageToJpeg,
   convertVideoToStoryboard,
-  fetchOversizedImageAsJpeg
+  convertOversizedImageToJpeg
 } from '../tools/image-downsample.js';
 
 const CACHE_MAX_ENTRIES = 24;
@@ -84,25 +86,26 @@ export function detectImageMime(buf) {
   return detectFileImageMime(buf) || null;
 }
 
+const IMAGE_CAP = 12 * 1024 * 1024;
+const SOURCE_CAP = 64 * 1024 * 1024;
+
 export async function toVisionImage(buffer, mime, signal) {
+  return withMediaBudget({ bytes: buffer?.length, signal }, () => prepareImage(buffer, mime, signal));
+}
+
+async function prepareImage(buffer, mime, signal) {
   signal?.throwIfAborted();
   const isGif = mime === 'image/gif';
-  if (isGif) {
-    try {
-      const strip = await convertGifToStillStrip(buffer, signal);
-      if (strip?.length) return { dataUrl: `data:image/jpeg;base64,${strip.toString('base64')}`, isGif: true };
-    } catch { signal?.throwIfAborted(); }
+  if (VISION_MIME.has(mime) || isGif) {
+    if (!assertImageGeometry(buffer, mime)) throw mediaError('decode', '图片尺寸无法识别');
   }
-  if (!isGif && !VISION_MIME.has(mime)) {
-    try {
-      const jpeg = await convertStillImageToJpeg(buffer, signal);
-      if (jpeg?.length) return { dataUrl: `data:image/jpeg;base64,${jpeg.toString('base64')}`, isGif: false };
-    } catch (error) {
-      if (signal?.aborted) throw signal.reason || error;
-      throw new Error(`图片格式 ${mime || '未知'} 视觉接口不支持，转成 JPEG 也失败：${error?.message ?? error}`);
-    }
-  }
+  let jpeg;
+  if (buffer.length > IMAGE_CAP) jpeg = await convertOversizedImageToJpeg(buffer, signal);
+  else if (isGif) jpeg = await convertGifToStillStrip(buffer, signal);
+  else if (!VISION_MIME.has(mime)) jpeg = await convertStillImageToJpeg(buffer, signal);
   signal?.throwIfAborted();
+  if (jpeg?.length) return { dataUrl: `data:image/jpeg;base64,${jpeg.toString('base64')}`, isGif };
+  if (!isGif && !VISION_MIME.has(mime)) throw mediaError('decode', '图片格式暂不支持');
   return { dataUrl: `data:${mime};base64,${buffer.toString('base64')}`, isGif };
 }
 
@@ -110,43 +113,40 @@ export async function toVisionDataUrl(buffer, mime, signal) {
   return (await toVisionImage(buffer, mime, signal)).dataUrl;
 }
 
+async function fetchSource(url, signal, local) {
+  return mediaDownload(signal, async (deadline, reserveBytes) => {
+    if (local) return { buffer: Buffer.from(url.slice('base64://'.length), 'base64') };
+    const safeUrl = await validateImageUrl(url, { signal: deadline });
+    deadline.throwIfAborted();
+    return safeFetchBinary(safeUrl, SOURCE_CAP, deadline, { reserveBytes });
+  });
+}
+
 export async function downloadImageWithMeta(url, signal, { cacheKey = '', useCache = true } = {}) {
   signal?.throwIfAborted();
   const rawUrl = String(url || '').trim();
-  const effectiveKey = useCache
-    ? (cacheKey || (rawUrl.startsWith('base64://')
-      ? `b64:${createHash('sha1').update(rawUrl).digest('hex')}`
-      : `img:${rawUrl}`))
-    : '';
-  const hit = getCachedVisual(effectiveKey);
-  if (hit) return { dataUrl: hit.dataUrl, isGif: !!hit.isGif, fromCache: true };
-
-  let out;
-  if (rawUrl.startsWith('base64://')) {
-    const buffer = Buffer.from(rawUrl.slice('base64://'.length), 'base64');
-    if (!buffer.length || buffer.length > 12 * 1024 * 1024) {
-      throw new Error('本地表情图片为空或超过 12 MiB');
-    }
-    const mime = detectImageMime(buffer);
-    if (!mime) throw new Error('本地表情图片格式无效');
-    out = await toVisionImage(buffer, mime, signal);
-  } else {
-    const safeUrl = await validateImageUrl(rawUrl, { signal });
-    let buffer;
-    try {
-      ({ buffer } = await safeFetchBinary(safeUrl, 12 * 1024 * 1024, signal));
-    } catch (error) {
-      signal?.throwIfAborted();
-      ({ buffer } = await fetchOversizedImageAsJpeg(safeUrl, error, signal));
-    }
-    if (!buffer || !buffer.length) throw new Error('图片内容为空');
-    const mime = detectImageMime(buffer);
-    if (!mime) throw new Error('图片文件头无效或格式暂不支持');
-    out = await toVisionImage(buffer, mime, signal);
+  const local = rawUrl.startsWith('base64://');
+  if (local && rawUrl.length - 'base64://'.length > Math.ceil(IMAGE_CAP / 3) * 4) {
+    throw mediaError('input', '本地表情图片超过 12 MiB');
   }
-  signal?.throwIfAborted();
-  if (effectiveKey && out?.dataUrl) setCachedVisual(effectiveKey, out);
-  return { ...out, fromCache: false };
+  const key = useCache ? cacheKey || (local
+    ? `b64:${createHash('sha1').update(rawUrl).digest('hex')}` : `img:${rawUrl}`) : '';
+  const hit = getCachedVisual(key);
+  if (hit) return { dataUrl: hit.dataUrl, isGif: !!hit.isGif, fromCache: true };
+  return withMediaBudget({ bytes: local ? IMAGE_CAP : MEDIA_START_BYTES, signal }, async () => {
+    // 等候期间前一轮可能已经填充缓存。大图与普通图共用一次响应，不为降采样重新下载。
+    const fresh = getCachedVisual(key);
+    if (fresh) return { dataUrl: fresh.dataUrl, isGif: !!fresh.isGif, fromCache: true };
+    const { buffer, contentType } = await fetchSource(rawUrl, signal, local);
+    const mime = detectImageMime(buffer);
+    if (!mime || (buffer.length > IMAGE_CAP && !/^image\//i.test(contentType || ''))) {
+      throw mediaError('decode', '图片文件头无效或格式暂不支持');
+    }
+    const out = await prepareImage(buffer, mime, signal);
+    signal?.throwIfAborted();
+    if (key) setCachedVisual(key, out);
+    return { ...out, fromCache: false };
+  });
 }
 
 export async function downloadImageAsDataUrl(url, signal) {
@@ -160,17 +160,18 @@ export async function downloadVideoWithMeta(url, signal, { cacheKey = '', useCac
   const hit = getCachedVisual(effectiveKey);
   if (hit) return { dataUrl: hit.dataUrl, meta: hit.videoMeta || null, fromCache: true };
 
-  const safeUrl = await validateImageUrl(rawUrl, { signal });
-  const { buffer } = await safeFetchBinary(safeUrl, 64 * 1024 * 1024, signal);
-  if (!buffer?.length) throw new Error('视频内容为空');
-  signal?.throwIfAborted();
-  if (!detectVideoContainer(buffer)) throw new Error('视频文件头无效或格式暂不支持');
-  const storyboard = await convertVideoToStoryboard(buffer, signal);
-  signal?.throwIfAborted();
-  if (!storyboard?.buffer?.length) throw new Error('视频抽帧失败（服务器上需要可用的 ffmpeg/ffprobe）');
-  const dataUrl = `data:image/jpeg;base64,${storyboard.buffer.toString('base64')}`;
-  if (effectiveKey) setCachedVisual(effectiveKey, { dataUrl, isGif: false, videoMeta: storyboard.meta });
-  return { dataUrl, meta: storyboard.meta, fromCache: false };
+  return withMediaBudget({ bytes: MEDIA_START_BYTES, signal }, async () => {
+    const fresh = getCachedVisual(effectiveKey);
+    if (fresh) return { dataUrl: fresh.dataUrl, meta: fresh.videoMeta || null, fromCache: true };
+    const { buffer } = await fetchSource(rawUrl, signal, false);
+    if (!detectVideoContainer(buffer)) throw mediaError('decode', '视频文件头无效或格式暂不支持');
+    const storyboard = await convertVideoToStoryboard(buffer, signal);
+    signal?.throwIfAborted();
+    if (!storyboard?.buffer?.length) throw mediaError('decode', '视频抽帧失败（服务器上需要可用的 ffmpeg/ffprobe）');
+    const dataUrl = `data:image/jpeg;base64,${storyboard.buffer.toString('base64')}`;
+    if (effectiveKey) setCachedVisual(effectiveKey, { dataUrl, isGif: false, videoMeta: storyboard.meta });
+    return { dataUrl, meta: storyboard.meta, fromCache: false };
+  });
 }
 
 export async function downloadVideoAsFrameStrip(url, signal) {

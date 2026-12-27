@@ -2,6 +2,7 @@
 // 能行为验证的行为验证（工具出口弱化 / 数据目录隔离等），触发成本过高的用源码锚点钉住
 //（剥注释的锚点文化见 review-2026-10-09）。
 import assert from 'node:assert/strict';
+import { TINY_PNG64 as PNG64 } from './helpers/media-fixtures.mjs';
 import test from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,8 +24,6 @@ const tool = (name) => defs.find((d) => d.name === name);
 // ok(对象) 的 content 是 JSON 字符串；imageParts 的 content 是数组 —— 两种都要能读
 const textOf = (result) => JSON.stringify(result?.content ?? result ?? '');
 const parse = (result) => JSON.parse(result.content);
-// 16 字节 PNG 头：downloadImageAsDataUrl 的 base64:// 分支不需要网络，detectMime 认这个魔数
-const PNG64 = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').toString('base64');
 
 // ── P2：工具出口段头弱化（群资料 / 引用 / 贴纸备注）──
 // fixture 用真段头关键词：弱化后必须变成 （管理员附加规则）；残留「【管理员」即失败。

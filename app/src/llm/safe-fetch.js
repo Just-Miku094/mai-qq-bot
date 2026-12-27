@@ -212,10 +212,14 @@ function sliceByCodePoints(s, max) {
   return Array.from(s).slice(0, max).join('');
 }
 
-export function readBounded(res, maxBytes, asText) {
+export function readBounded(res, maxBytes, asText, reserveBytes, contentLength) {
   return new Promise((resolve, reject) => {
     const decoder = new StringDecoder('utf8');
     const chunks = [];
+    // 已知长度的媒体只分配一次。声明长度不作为安全凭据，逐块复核实际字节和剩余预算。
+    const budgeted = !asText && typeof reserveBytes === 'function';
+    const declared = Number(contentLength);
+    let target;
     let total = 0;
     let text = '';
     let settled = false;
@@ -226,8 +230,26 @@ export function readBounded(res, maxBytes, asText) {
     };
     res.on('data', (chunk) => {
       if (settled) return;
+      const offset = total;
       total += chunk.length;
-      if (asText) text += decoder.write(chunk);
+      if (budgeted) {
+        try {
+          if (total >= maxBytes) throw new Error(`响应体超过 ${maxBytes - 1} 字节限制`);
+          if (!offset && Number.isSafeInteger(declared) && declared > 0) {
+            if (declared >= maxBytes) throw new Error(`响应体超过 ${maxBytes - 1} 字节限制`);
+            reserveBytes(declared);
+            target = Buffer.allocUnsafe(declared);
+          }
+          if (target && total > target.length) throw new Error('媒体响应长度不一致');
+          reserveBytes(total);
+          if (target) chunk.copy(target, offset);
+          else chunks.push(chunk);
+        } catch (error) {
+          finish(reject, error);
+          res.destroy();
+          return;
+        }
+      } else if (asText) text += decoder.write(chunk);
       else chunks.push(chunk);
       // 只用字节数判断是否超限。**必须是 > 不能是 >=**：正好等于上限的响应是完整的，
       // 用 >= 会在读满那一刻就 destroy 并把它误标成 truncated（2026-10-09 审查）。
@@ -249,7 +271,8 @@ export function readBounded(res, maxBytes, asText) {
           // 自然读尽 = 没被截断（走到这里 total 必 ≤ maxBytes，slice 只是防御）
           finish(resolve, { truncated: false, body: sliceByCodePoints(text, maxBytes) });
         } else {
-          finish(resolve, { truncated: false, body: Buffer.concat(chunks) });
+          if (target && total !== target.length) return finish(reject, new Error('媒体响应提前结束'));
+          finish(resolve, { truncated: false, body: target ?? Buffer.concat(chunks, total) });
         }
       }
     });
@@ -263,7 +286,7 @@ export function readBounded(res, maxBytes, asText) {
 }
 
 // 使用已校验的 IP 发起 HTTP/1.1 请求（保留 Host/SNI），从根上消除 DNS rebinding。
-function requestHttp1(url, ip, { asBinary = false, maxBytes = 50000, signal, headers, method = 'GET', body = null, wantSetCookies = false } = {}) {
+function requestHttp1(url, ip, { reserveBytes, asBinary = false, maxBytes = 50000, signal, headers, method = 'GET', body = null, wantSetCookies = false } = {}) {
   return new Promise((resolve, reject) => {
     const mod = url.protocol === 'https:' ? https : http;
     const port = url.port || (url.protocol === 'https:' ? 443 : 80);
@@ -308,7 +331,7 @@ function requestHttp1(url, ip, { asBinary = false, maxBytes = 50000, signal, hea
         resolve({ statusCode, redirect: String(res.headers.location || '') });
         return;
       }
-      readBounded(res, maxBytes, !asBinary)
+      readBounded(res, maxBytes, !asBinary, reserveBytes, res.headers['content-length'])
 .then(({ body, truncated }) => resolve({
           statusCode, body, truncated,
           contentType: String(res.headers['content-type'] || ''),
@@ -380,7 +403,7 @@ function h2RequestHeaders(url, headers, payload, verb) {
   };
 }
 
-function requestHttp2(url, ip, { asBinary = false, maxBytes = 50000, signal, headers, method = 'GET', body = null, wantSetCookies = false } = {}) {
+function requestHttp2(url, ip, { reserveBytes, asBinary = false, maxBytes = 50000, signal, headers, method = 'GET', body = null, wantSetCookies = false } = {}) {
   return new Promise((resolve, reject) => {
     const port = url.port || 443;
     const verb = String(method || 'GET').toUpperCase();
@@ -462,7 +485,7 @@ function requestHttp2(url, ip, { asBinary = false, maxBytes = 50000, signal, hea
         settle({ statusCode, redirect: firstHeader(responseHeaders.location) });
         return;
       }
-      readBounded(stream, maxBytes, !asBinary)
+      readBounded(stream, maxBytes, !asBinary, reserveBytes, responseHeaders['content-length'])
         .then(({ body: responseBody, truncated }) => settle({
           statusCode,
           body: responseBody,
@@ -640,7 +663,7 @@ export async function safeFetchRequest(urlString, {
 }
 
 /** 下载二进制（图片，≤maxBytes 字节），返回 { buffer, contentType }。 */
-export async function safeFetchBinary(urlString, maxBytes = 12 * 1024 * 1024, signal, { allowPrivate = undefined, headers = null, allowedDomains = null } = {}) {
+export async function safeFetchBinary(urlString, maxBytes = 12 * 1024 * 1024, signal, { allowPrivate = undefined, headers = null, allowedDomains = null, reserveBytes } = {}) {
   // 插件媒体走这里时显式传 allowPrivate:false：图片那条隐私例外只属于管理员配的自建图床，
   // 不该被第三方插件继承（否则"允许内网图片"= 插件可以摸内网）。
   const allow = allowPrivate === undefined ? getConfig().security?.allowPrivateImageHosts === true : allowPrivate === true;
@@ -651,7 +674,7 @@ export async function safeFetchBinary(urlString, maxBytes = 12 * 1024 * 1024, si
     signal?.throwIfAborted();
     let result;
     try {
-      result = await requestOnce(url, ip, { asBinary: true, maxBytes: maxBytes + 1, signal, headers: currentHeaders });
+      result = await requestOnce(url, ip, { asBinary: true, maxBytes: maxBytes + 1, signal, headers: currentHeaders, reserveBytes });
     } finally {
       // HTTP/1 可能把取消原因包装成 AbortError，读取或跳转边界也要保留原始原因。
       signal?.throwIfAborted();

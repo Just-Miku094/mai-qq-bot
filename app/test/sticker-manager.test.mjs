@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { TINY_PNG64, TINY_WEBP64 } from './helpers/media-fixtures.mjs';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -55,7 +56,7 @@ test('manual uploaded stickers can be viewed and sent by agent tools', async (t)
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const manager = new StickerManager({ call: async () => [] });
   const sticker = manager.addManual({
-    imageBuffer: Buffer.from('89504e470d0a1a0a00000000', 'hex'),
+    imageBuffer: Buffer.from(TINY_PNG64, 'base64'),
     desc: '本地测试'
   });
   const sent = [];
@@ -83,7 +84,7 @@ test('manual uploaded stickers can be viewed and sent by agent tools', async (t)
   assert.match(viewResult.content[1].image_url.url, /^data:image\/png;base64,/);
 
   const webp = manager.addManual({
-    imageBuffer: Buffer.from('524946460400000057454250', 'hex'),
+    imageBuffer: Buffer.from(TINY_WEBP64, 'base64'),
     desc: 'WebP 测试'
   });
   const webpSendResult = await send.execute(context, { stickerId: webp.id });

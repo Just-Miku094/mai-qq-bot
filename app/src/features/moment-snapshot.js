@@ -7,6 +7,8 @@ import { visibleImpressions } from '../core/memory-visibility.js';
 import { isTimeActive } from '../core/time-gate.js';
 import { formatShortTime } from '../core/util.js';
 import { sampleMomentStickers } from '../llm/moment-style.js';
+import { withMediaBudget, mediaDownload, mediaError } from '../core/media-budget.js';
+import { assertImageGeometry } from '../tools/media-geometry.js';
 import { convertGifToStillStrip } from '../tools/image-downsample.js';
 import { DAY_MS, cleanText, dayStartFromKey, imageMime } from './moment-content.js';
 
@@ -251,37 +253,37 @@ async function loadImageCandidate(manager, snapshot, imageId, signal) {
   const candidate = snapshot.imageMap.get(String(imageId || ''));
   if (!candidate) return null;
   if (candidate.prepared) return candidate.prepared;
-  const source = await resolveImageSource(manager, snapshot, imageId);
-  if (!source) return null;
-  let buffer;
-  let contentType = '';
-  if (source.startsWith('base64://')) {
-    // 本地库表情：findForSend 对 localFile 条目返回整图 base64（见 sticker-manager）。
-    // 这里以前统一走 http(s) 校验 + 抓取，本地图会被直接拒掉 —— 候选列表里
-    // 上传/生成的图永远轮不到，说说配图对它们永久失败（2026-10-07 复审）。
-    // 上限与本地库写入口一致（MAX_STICKER_BYTES = 8MiB）。
-    buffer = Buffer.from(source.slice('base64://'.length), 'base64');
-    if (!buffer.length) throw new Error(`候选图片 ${imageId} 内容为空`);
-    if (buffer.length > 8 * 1024 * 1024) throw new Error(`候选图片 ${imageId} 超过 8MB，不能用于说说配图`);
-  } else {
-    const safeUrl = await manager.validateImage(source);
-    ({ buffer, contentType } = await manager.fetchBinary(
-      safeUrl,
-      8 * 1024 * 1024,
-      signal
-    ));
-    if (!buffer?.length) throw new Error(`候选图片 ${imageId} 内容为空`);
-  }
+  return withMediaBudget({ bytes: 8 * 1024 * 1024, signal }, async () => {
+    if (candidate.prepared) return candidate.prepared;
+    const source = await resolveImageSource(manager, snapshot, imageId);
+    if (!source) return null;
+    const { buffer, contentType } = await mediaDownload(signal, async deadline => {
+      if (source.startsWith('base64://')) {
+        const encoded = source.slice('base64://'.length);
+        if (encoded.length > 4 * Math.ceil(8 * 1024 * 1024 / 3)) throw mediaError('input');
+        return { buffer: Buffer.from(encoded, 'base64') };
+      }
+      const safeUrl = await manager.validateImage(source);
+      deadline.throwIfAborted();
+      return manager.fetchBinary(safeUrl, 8 * 1024 * 1024, deadline);
+    });
+    signal?.throwIfAborted();
+    if (buffer.length > 8 * 1024 * 1024) throw mediaError('input');
+    return prepareImageCandidate(candidate, buffer, contentType, signal);
+  });
+}
+
+async function prepareImageCandidate(candidate, buffer, contentType, signal) {
   const mime = imageMime(buffer, contentType);
+  if (!assertImageGeometry(buffer, mime)) throw mediaError('decode', '图片尺寸无法识别');
   // GIF 与消息图片同一收口：主流视觉网关不收 image/gif，且动图情绪在动作里——
   // 抽帧条转 JPEG 给模型判读；空间上传（uploadSource）仍用原始 GIF 保留动画。
   let visionBuffer = buffer;
   let visionMime = mime;
   if (mime === 'image/gif') {
-    try {
-      const strip = await convertGifToStillStrip(buffer, signal);
-      if (strip?.length) { visionBuffer = strip; visionMime = 'image/jpeg'; }
-    } catch { /* 转换失败回退原始 GIF */ }
+    const strip = await convertGifToStillStrip(buffer, signal);
+    signal?.throwIfAborted();
+    if (strip?.length) { visionBuffer = strip; visionMime = 'image/jpeg'; }
   }
   const encoded = buffer.toString('base64');
   candidate.prepared = {

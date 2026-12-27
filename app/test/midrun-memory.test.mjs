@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { TINY_PNG64 } from './helpers/media-fixtures.mjs';
 import { test } from 'node:test';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,7 @@ import { LivingMemoryService } from '../src/living-memory/service.js';
 const chatKey = 'group:12';
 const person = { senderId: '13', senderName: '小白' };
 const image = { kind: 'image', file: 'ab'.repeat(16) + '.jpg',
-  url: 'base64://' + Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64') };
+  url: 'base64://' + TINY_PNG64 };
 const clue = '星桥战记用什么涂装来着？';
 const hidden = '薄荷绿涂装';
 
