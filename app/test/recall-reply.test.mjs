@@ -389,8 +389,8 @@ test('a single gap keeps the emotional lead and a neutral name check stays brief
 
 test('ordinary sharing and opinions can stand on their own without applause', () => {
   const clue = text => everydayReplyHint(ctx(input(text)));
-  assert.match(clue('我把桌子挪到窗边了。'), /日常闲聊.*不必用问题/);
-  assert.match(clue('我觉得海报只留标题更好。你怎么看？'), /自己的喜好/);
+  assert.match(clue('我把桌子挪到窗边了。'), /闲聊就接.*不顺带叮嘱或追问/);
+  assert.match(clue('我觉得海报只留标题更好。你怎么看？'), /自己在意/);
   assert.equal(clue('我把书架转了个向。'), clue('下雨啦，我在屋檐下碰到只猫。'));
   assert.doesNotMatch(clue('我把书架转了个向。'), /书架/);
   for (const line of ['我毕业了，想听你夸我。', '今天好难过，陪我。', '我第一次做蛋糕，好激动也有点害怕。',
@@ -431,4 +431,90 @@ test('encouragement is welcome without turning a disclosure into a victory speec
   }
   for (const line of ['我今天失业了。', '我想家了。', '我不想听你夸夸我。', '我终于撑不住啦。', '今天我有点孤单。',
     '我想让你帮我改个名字。', '今天帮我分析一下这篇文章。', '我受伤了，想听你夸夸我。', '我在看《夸夸我》。']) assert.equal(hint(line), '', line);
+});
+
+const daily = line => everydayReplyHint(ctx(input(line)));
+
+test('a story title does not request praise, a rewrite or technical help', () => {
+  const clue = daily('我把票翻出来了，是在青梅剧场，演的是《夏夜来信》。');
+  assert.match(clue, /闲聊就接/);
+  assert.doesNotMatch(clue, /青梅|夏夜|真心替/);
+  assert.equal(daily('我把书换成了《夸夸我》。'), clue);
+  assert.equal(daily('我把书换成了《夏夜来信》。帮我翻译一下'), '');
+  assert.equal(daily('我把书换成了《没写完。'), '');
+  assert.equal(daily('我在看《夸夸我》。'), '');
+});
+
+test('explicit opinions can disagree without overriding advice and direct tasks', () => {
+  assert.match(daily('我觉得所有游戏都应该改成自动战斗，你呢？'), /自己在意.*分歧/);
+  assert.equal(daily('我应该怎么做，你觉得呢？'), '');
+  assert.equal(daily('我把画做好了，应该给谁看？'), '');
+  assert.equal(daily('我有个问题，你怎么看？'), '');
+  assert.equal(daily('我把海报改了，帮我分析，你怎么看？'), '');
+});
+
+test('separate personal experience from liking, imagining or second-hand accounts', () => {
+  for (const v of ['我今天修了台收音机。你以前也修过吗？', '你也去过吗？', '你平时每周都去书店吧？']) {
+    assert.match(daily(v), /亲身经历.*做过或没做过/, v);
+  }
+  assert.equal(daily('你现在有空吗？'), '');
+  assert.equal(daily('我给朋友买了《你也去过吗》'), daily('我把书架换了个方向。'));
+  assert.equal(daily('你帮我看看你以前做过的图吗？'), '');
+  assert.equal(daily('我刚刚问过他，你看过吗？只回两个字。'), '');
+});
+
+test('requests for praise cannot turn an obvious harm into a reason to celebrate', () => {
+  for (const v of ['我把朋友的存档删了，快夸夸我！', '我今天欺负同学了，给我加油。',
+    '我把别人的东西砸了，夸夸我！', '我偷偷拿走了他的手机，给我加油！']) assert.match(daily(v), /若伤到了别人.*别帮着隐瞒/, v);
+  assert.match(daily('今天第一次自己做出一份甜点，夸夸我！'), /真心替/);
+});
+
+test('group quotation, another speaker or an ambiguous burst cannot supply an experience prompt', () => {
+  const line = '你也修过吗？';
+  const hint = (...rows) => everydayReplyHint(ctx(...rows));
+  assert.equal(hint(input(line, { mentionsSelf: false })), '');
+  assert.equal(hint(input(line, { recalled: true })), '');
+  assert.equal(hint(input(line, { media: [{}] })), '');
+  assert.equal(hint(input(line, { senderId: '10' }), input(line)), '');
+  assert.equal(hint(input('我今天难过了。'), input(line)), '');
+  assert.equal(hint(input('我把书架换了个方向。'), input('我还想听语音。')), '');
+});
+
+test('a follow-on question about mentioning a fact never treats a missing record as proof', () => {
+  const clue = dm('我把耳机放哪儿了？我有跟你说过吗？');
+  assert.match(clue, /本人原话.*不能据此判断/);
+  assert.doesNotMatch(clue, /耳机|位置|放哪儿|查过/);
+  for (const text of ['我跟你提过没', '我之前有告诉过你吗？', '我是不是和你聊过这件事？', '店名， 我有跟你说过吗？']) {
+    assert.match(dm(text), /问先前是否提过/, text);
+  }
+  assert.equal(ask(input('我有跟你说过吗？', { mentionsSelf: false })), '');
+  assert.equal(ask(input('我有跟你说过吗？', { media: [{}] })), '');
+  assert.doesNotMatch(dm('我有跟你说过吗？只回四个字。'), /问先前/);
+});
+
+test('reported questions, suggestions and plain statements are not missing records', () => {
+  for (const text of ['她问我，我有说过吗？', '朋友说“我有跟你说过吗？”', '我有跟你说过。', '你有跟我说过吗？',
+    '我想让你翻译，我有跟你说过吗？', '假如我有提过呢？', '我明天跟你说。', '你觉得好听吗？我有说过。']) {
+    assert.doesNotMatch(dm(text), /问先前/, text);
+  }
+});
+
+test('a colloquial name check keeps evidence conditional, without adding it to unrelated tasks', () => {
+  assert.match(dm('那家店叫啥来着？我只想确认店名。'), /能确认的直接答/);
+  assert.equal(dm('给这家店起什么名字好呢？'), '');
+  assert.equal(dm('那部电影叫什么来着？请翻译'), '');
+});
+
+test('ask once when the subject itself is missing, not for an already named object', () => {
+  assert.match(dm('我有跟你说过吗？'), /对象不明.*指哪件事.*不谈聊天记录/);
+  assert.doesNotMatch(dm('我的手套在哪？我有跟你说过吗？'), /指哪件事/);
+  assert.doesNotMatch(dm('我有跟你说过吗？只回名字。'), /指哪件事/);
+  assert.doesNotMatch(dm('他问我，我跟你说过吗？'), /指哪件事/);
+});
+
+test('a game title or taking a break does not imply causing harm', () => {
+  assert.match(daily('我终于做完了，偷个懒，夸夸我！'), /真心替/);
+  assert.doesNotMatch(daily('我学会了《欺负》这首歌，夸夸我！'), /隐瞒/);
+  assert.equal(daily('我想知道怎么删存档，你能帮我吗？'), '');
+  assert.equal(daily('我删了存档。'), '');
 });

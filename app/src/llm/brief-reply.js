@@ -112,6 +112,10 @@ export function briefReplyHint(ctx = {}) {
 // to parrot. Keep the user's wording, names and the answer out of this cue.
 const memoryAsk = /^(?:你)?(?:还记得|能记得|记不记得|还记不记得|有印象|能想起|还想得起)|^(?:你)?记得(?:我|咱们|我们|当时|之前|上次|那)/u;
 const personal = /^(?:(?:我|咱们|我们)(?:上回|上次|之前|当时|以前|前面|刚才|那次)|(?:上回|上次|之前|当时|以前|前面|刚才|那次)(?:我|咱们|我们)?)(?:说|聊|提|讲|选|定|发|约|问|改|告诉)|^我(?:说|聊|提|讲|发|告诉你)过/u;
+// A later clause can ask whether a topic came up at all. An absent
+// record cannot establish a negative. Avoid relayed speech and future plans.
+const mentioned = /(?:^|[?。!,]\s*)我(?:以前|之前|刚才|上次)?(?:有没有|有|曾经|是不是|到底有没有)?(?:跟你|和你|给你|向你|对你)?(?:说过|提过|讲过|聊过|告诉过你)(?:了|这件事|这事|这个)?(?:吗|么|没有|没|来着|吧)?[?。!]*$/u;
+const checkingName = /^(?:那个|那家|那条|那只|那部|那支|那本|那座)?(?:店|店名|街|街名|路|猫|狗|电影|小说|乐队|剧场|车站)(?:的名字)?(?:叫什么|叫啥|叫什么名字|叫啥名字|是哪家|是什么)来着[?。!]/u;
 const otherTask = /(?:别|不要|不用)(?:再)?(?:回|答)|["“”「」『』:【】\[\]]|别说话|翻译|造句|改写|复读|模仿|原样|台词|作诗|写首|接龙|接着写|给我讲|解释一下|你觉得|给我推荐/u;
 
 // Only compare self-authored answers from the existing session window. Match
@@ -162,7 +166,7 @@ function adjacentHint(replies, warm, text) {
     return '连续几轮答法相似。仅当这次也缺依据，' + angle + rhythm + anchor;
   }
   const angle = last === 'memory'
-    ? (name && !warm ? '专名没对上就用不确定的语气轻轻带过，别再说记、想、忘或印象，也不用解释。' : '改说把握程度，不用记、想、忘或印象来解释。')
+    ? (name && !warm ? '专名没对上，只提缺的是哪个名字，像一时叫不出那样随口带过。略过回忆过程和自我评价。' : '改说把握程度，不用记、想、忘或印象来解释。')
     : '换成自己回想的口吻，不沿用上一句表示把握程度的说法。';
   const emphasis = warm
     ? '先接住此刻的心情，缺的细节只轻轻带过一次。'
@@ -199,8 +203,17 @@ export function replyStyleHint(ctx = {}, units = []) {
   const format = brief(question);
   if (format || ctx.triggerEntries.at(-1).media?.length) return format;
   const text = question.latest.normalize('NFKC').replace(/^(?:那[, ]+|对了[, ]*|所以|请问)/u, '');
-  if (otherTask.test(text) || (!memoryAsk.test(text) && !personal.test(text))
-      || !/[?？]|吗|来着|多少|几点|什么|哪|谁|怎么|记得不/u.test(text)) return '';
+  const whether = mentioned.test(text) && /(?:[?]|吗|么|没|没有|来着|吧)[?。!]*$/u.test(text)
+    && !/转述|问我|跟我说|[他她]说|[他她]问|假如|假设|要是|如果|帮我|教我|复述|举例|翻译/u.test(text);
+  if (otherTask.test(text)) return '';
+  if (!whether && ((!memoryAsk.test(text) && !personal.test(text) && !checkingName.test(text))
+      || !/[?？]|吗|来着|多少|几点|什么|哪|谁|怎么|记得不/u.test(text))) return '';
+  if (whether) {
+    if (mentioned.exec(text)?.index === 0) {
+      return '问先前是否提过。先看这段对话能否接上。若对象不明，轻轻问一句指哪件事就停，不判断对方说过没有，不谈聊天记录。若对象清楚，只就有依据的内容答。';
+    }
+    return '问先前是否提过。有本人原话就直接说已知内容。若没有可核实的原话，只对具体缺失的内容表达不知情，不能据此判断对方提过或没提过。别猜答案、替人回忆或反问。';
+  }
   const stop = /(?:不用|别|不要|无需)(?:再)?(?:问|追问)/u.test(text);
   const replies = recentReplies(units);
   const sharedReaction = replies.some(turn => turn.some(part => /我.{0,5}(?:也(?:有点|挺|很)?|都)跟着/u.test(part)));
@@ -230,25 +243,37 @@ const share = /^(?:我|这次我|刚|今天|下雨|外面|路上|给你看|跟�
 const view = /(?:你觉得(?:呢|怎么样|如何)|你怎么看|你呢|你会怎么选|你更喜欢哪[个种])[,。!?~～]*$/u;
 const celebration = /(?:夸夸我|夸我两句|给我打打气|给我加油|我终于(?:考过|做完|拿到|学会|成功|画完|跑完|通过).{0,10}啦|我第一次.{1,20}好开心)/u;
 const support = /夸|鼓励|打气|陪我|哄我|安慰|抱抱|加油|报喜|终于|开心|好耶|通过了|拿了第|考过|获奖|第一次|成功|太棒|难受|难过|不安|紧张|烦|累|害怕|伤心|想念|孤独|委屈|崩溃|生病|痛|疼|失去|想你|喜欢你|爱你|睡不着|想哭|救命|不想活|伤害|自杀|自残|去世|离世|死|出事|受伤|医院|急救|生气|抑郁|绝望|撑不住|分手|失恋|失业|被辞退|被裁|失落|心情|孤单|想家/u;
-const task = /帮|请|麻烦|能否|怎么做|怎么办|要不要|为什么|原因|帮忙|问题|求助|算一下|分析|教我|解释|推荐|提醒|查询|查一下|找一下|记住|记得|记不|回忆|印象|翻译|写一|发个|语音|只回|只答|别回|不要回|不用回|照着|原样|表情包|台词|复读|总结|代码|报错|失败|打不开|危险|建议|需要|告诉我|能不能|应该|[“”「」『』《》【】\[\]:\n]/u;
+const task = /帮|请|麻烦|能否|怎么做|怎么办|要不要|为什么|原因|帮忙|问题|求助|算一下|分析|教我|解释|推荐|提醒|查询|查一下|找一下|记住|记得|记不|回忆|印象|翻译|写一|发个|语音|只回|只答|别回|不要回|不用回|照着|原样|表情包|台词|复读|总结|代码|报错|失败|打不开|危险|建议|需要|告诉我|能不能|[“”「」『』【】\[\]:\n]/u;
+
+// A plain title can be part of sharing news. Never interpret instructions,
+// mood or requests for approval inside the title as coming from its sender.
+const title = /《[^《》\n]{1,32}》/gu;
+const experience = /你(?:自己|以前|之前|也|平时|是|还|真|有|没|曾|去|见|听|玩|做|亲|常|会|到底|上次|去年|刚才|刚刚|在).{0,24}(?:过|每周|每次|习惯|经常|平时|一直|每天).{0,12}(?:吗|吧|呢|[?])|你(?:也|以前|之前|自己)?(?:去|看|见|做|玩|试|经历|吃|听|养|修)过[吗没吧?]/u;
+const personalClaim = '只按有依据的经历回答。喜欢、设想和亲身经历分开说，没依据时别顺口断定做过或没做过。';
+const harmfulPraise = /偷(?:走|拿|了|别人的)|欺骗|骗取|霸凌|欺负|羞辱|报复|辱骂|打伤|伤人|自作主张|未经|擅自|强迫|弄坏|砸|毁|删.{0,8}档|存档.{0,6}删|泄露|威胁|抢走|恶意/u;
 
 export function everydayReplyHint(ctx = {}) {
   const question = directed(ctx);
   if (!question || ctx.triggerEntries.some(e => e.media?.length) || ctx.gameContext || ctx.incidentContext || ctx.voiceHint) return '';
-  const text = question.latest.normalize('NFKC').trim();
-  if (!text || text.length > 90 || brief(question) || memoryAsk.test(text) || personal.test(text)) return '';
-  if (celebration.test(text) && ctx.triggerEntries.length === 1 && !task.test(text)
-    && !/别|不|没|难过|伤心|失败|害怕|崩溃|受伤|伤害|自杀|自残|痛|疼|死|危险|分手|失恋|只要|几个字|[“「《]/u.test(text)) {
+  const raw = question.latest.normalize('NFKC').trim();
+  if (!raw || raw.length > 90 || brief(question) || memoryAsk.test(raw) || personal.test(raw)) return '';
+  const text = raw.replace(title, '书名');
+  const bodies = ctx.triggerEntries.map(e => authoredMessageText(e).normalize('NFKC'));
+  if (bodies.some(body => task.test(body) || /[《》]/u.test(body.replace(title, '')))) return '';
+  // An invitation to applaud isn't evidence the action deserves approval.
+  if (celebration.test(text) && bodies.length === 1 && harmfulPraise.test(text)) {
+    return '对方在讨夸，先看事情本身。若伤到了别人，就坦诚说自己的看法，鼓励告知和补救，别帮着隐瞒。';
+  }
+  if (celebration.test(text) && bodies.length === 1 && !harmfulPraise.test(raw)
+    && !/别|不|没|难过|伤心|失败|害怕|崩溃|受伤|伤害|自杀|自残|痛|疼|死|危险|分手|失恋|只要|几个字/u.test(text)) {
     return '想听鼓励或有好消息，就真心替对方高兴、给对方打气。只说当下这一件事，不许诺结果，不安排庆祝或索要后续。';
   }
-  if (ctx.triggerEntries.some(e => {
-    const body = authoredMessageText(e).normalize('NFKC');
-    return task.test(body) || support.test(body);
-  })) return '';
+  if (bodies.some(body => support.test(body.replace(title, '')) || harmfulPraise.test(body))) return '';
+  if (experience.test(text)) return personalClaim;
   if (view.test(text)) {
-    return '对方想听你的看法。按自己的喜好说，合拍就认同，有分歧也可以直说，不替对方猜动机。';
+    return '对方想听你的看法。挑自己在意的一处说清理由，有分歧也可以直说，不用先表示同意。别替对方猜动机或编自己的经历。';
   }
   if (!share.test(text) || !/(?:了|啦|换|刚|碰到|给你看|跟你说|有只|叫|挪|拿到|新买|是.{1,10}色)/u.test(text)
-      || /[?]|吗|呢|么|哪|几[点次个岁]|多少|谁|怎么|是不是|好不好|行不行|可不可以|对不对|明天|上次|以前|之前/u.test(text)) return '';
-  return '日常闲聊，你也在聊天，不用给对方的日常打分。就说自己的偏好或随口接个梗，短短一句。不补现场、天气或对方的感受，不顺带叮嘱，不必用问题续场。';
+      || /[?]|吗|呢|么|哪|几[点次个岁]|多少|谁|怎么|是不是|好不好|行不行|可不可以|对不对|明天|上次|以前|之前|应该/u.test(text)) return '';
+  return '闲聊就接眼前这一点，说自己的感受或接个梗就够。别把喜欢说成自己也做过、常做或从没做过。只用对方说出的细节，不凭日期猜天气或现场，不顺带叮嘱或追问。';
 }
