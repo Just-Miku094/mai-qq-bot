@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { briefReplyHint, replyStyleHint } from '../src/llm/brief-reply.js';
+import { briefReplyHint, everydayReplyHint, replyStyleHint } from '../src/llm/brief-reply.js';
 import { buildExpressionFeedback, collectUnits } from '../src/llm/expression-drift.js';
 import { createReadEvidenceHint } from '../src/llm/read-evidence.js';
 import { formatQuoteRef } from '../src/core/util.js';
@@ -297,4 +297,138 @@ test('a negated mood or reminder should not introduce extra pressure', () => {
   for (const reply of ['我没有忘记。', '别把我忘了。', '要是我没记住怎么办？', '我不会忘了的。']) {
     assert.doesNotMatch(advice([reply]), /仅当这次也缺依据/, reply);
   }
+});
+
+const sequenceHint = (texts, text = q) => replyStyleHint(ctx(input(text)), texts.map(t => ({ parts: [t] })));
+
+test('consecutive gaps stop rotating between two synonymous admissions', () => {
+  for (const parts of [
+    ['雾岚路的票价我记不清。', '几点开演我拿不太准。'],
+    ['我不太确定。', '车站叫什么想不起来了。'],
+    ['路名我没太大把握。', '门票没印象。'],
+    ['我说不准。', '哪条街印象有些模糊。'],
+    ['我也没把握。', '价钱我不敢乱报。'],
+    ['我对那件事印象模糊。', '具体时间我答不上来。']
+  ]) {
+    const cue = sequenceHint(parts);
+    assert.match(cue, /能确认的直接答.*连续几轮.*仅当这次也缺依据/u);
+    assert.doesNotMatch(cue, /雾岚路|车站|开演|门票|价钱|记不清|拿不太准|换成自己回想|把握程度一句/u);
+  }
+});
+
+test('count successive replies, not bubbles, earlier phrases or non-bot prompts', () => {
+  const one = ['路名我记不清。', '票价拿不准。'];
+  assert.doesNotMatch(advice(one), /连续几轮/);
+  assert.doesNotMatch(sequenceHint([one[0], '就在山脚下。', one[1]]), /连续几轮/);
+  assert.doesNotMatch(sequenceHint([...one, '查到了，名字是雪松巷。']), /连续几轮|仅当这次也缺依据/);
+  assert.doesNotMatch(prompt([input(one[0], { read: true, id: 1, senderId: '20' }), self(one[1], 2)]), /连续几轮/);
+});
+
+test('a rumor, quote, hypothetical or reminder cannot create the two-reply cue', () => {
+  for (const line of ['她说我没记住。', '如果我答不上来呢？', '你答不上来吗？', '我没有忘了。', '别忘了。', '《拿不准》',
+    '“我没有把握。”', '[引用：我没记住。]', '他说，想不起来。', '假如我不确定呢？']) {
+    assert.doesNotMatch(sequenceHint([line, '我不清楚。']), /连续几轮/, line);
+    assert.doesNotMatch(sequenceHint(['我不清楚。', line]), /连续几轮/, line);
+  }
+});
+
+test('cycle detection only sees consecutive visible replies in the same chat and persona window', () => {
+  const rows = [self('记不清。', 1), history[1], self('时间我拿不准。', 3)];
+  assert.match(prompt(rows), /连续几轮/);
+  for (const props of [{ revoked: true }, { blocked: true }, { recalled: true }, { read: false }, { chatKey: 'group:64' },
+    { eventKind: 'game-secret' }, { eventKind: 'recalled' }, { ts: ts - 13 * 3600000 }, { ts: ts + 120000 }]) {
+    assert.doesNotMatch(prompt([{ ...rows[0], ...props }, ...rows.slice(1)]), /连续几轮/);
+  }
+  assert.doesNotMatch(prompt(rows, q, { personaChangedAt: ts + 150 }), /连续几轮/);
+});
+
+test('new evidence, changed topic and short-answer constraints take precedence', () => {
+  const parts = ['名字我没记住。', '时间没太大把握。'];
+  assert.equal(sequenceHint(parts, '我想起来啦，是红枫剧场。'), '');
+  assert.equal(sequenceHint(parts, '终于见到那只小猫了！'), '');
+  assert.equal(sequenceHint(parts, '还记得我上次说的标题吗？照原样复述。'), '');
+  assert.equal(sequenceHint(parts, q + '只回数字。'), dm(q + '只回数字。'));
+  assert.match(sequenceHint(parts, q + '不用再问我啦。'), /不想再被问.*连续几轮/);
+});
+
+test('keep the new feeling distinct from someone else and keep one wording cue', () => {
+  const parts = ['这件事我没记清。', '歌名我不确定。'];
+  const warm = sequenceHint(parts, q + '我有点紧张，不用给建议。');
+  assert.match(warm, /对方在说心情.*连续几轮.*平稳的语气/);
+  assert.doesNotMatch(warm, /有点紧张的话|心情复述成条件句.*换成自己回想/);
+  for (const tail of ['我不紧张。', '朋友有点紧张。', '我有点紧张，不用你安慰我。']) {
+    assert.doesNotMatch(sequenceHint(parts, q + tail), /心情复述|平稳的语气/);
+  }
+  const stale = sequenceHint(['我记不清。', '地点我记不太清。']);
+  assert.match(stale, /前几轮说法雷同/);
+  assert.doesNotMatch(stale, /连续几轮|仅当这次也缺依据/);
+});
+
+test('other senses of words and conditional speech cannot be mistaken for missing evidence', () => {
+  for (const line of ['我不敢报名。', '不能编译。', '不好报警。', '不敢编曲。', '如果这道题答不上来呢？',
+    '我不是完全答不上来。', '小李说答不上来。', '她觉得自己叫不出名字。']) {
+    assert.doesNotMatch(sequenceHint(['我没印象。', line]), /连续几轮|仅当这次也缺依据/, line);
+  }
+});
+
+test('only the question chooses a name or detail cue, never a quoted name or the earlier subject', () => {
+  const parts = ['记不得了。', '我拿不准。'];
+  assert.match(sequenceHint(parts, '我上次说的店在哪条街？'), /连续几轮.*专名/);
+  assert.doesNotMatch(sequenceHint(parts, q + '我有点想家。猫叫得很大声。'), /专名/);
+  assert.match(sequenceHint(['没记住。', '那条街不太好猜呢。']), /连续几轮/);
+});
+
+test('a single gap keeps the emotional lead and a neutral name check stays brief', () => {
+  const first = ['它的名字我记不起来了。'];
+  assert.match(sequenceHint(first, '还记得我上次说的乐队叫什么吗？今天听到了新歌，好开心。'), /先接住.*改说把握程度/);
+  assert.match(sequenceHint(first, '你还记得我上次说的店名吗？只想核对。'), /专名没对上/);
+  assert.doesNotMatch(sequenceHint(first, '你还记得我之前说的猫叫了几声吗？'), /专名/);
+  assert.match(sequenceHint(['路名我一时叫不上来。', '票价我定不准。']), /连续几轮/);
+  assert.match(sequenceHint(['没记起来。', '时间说不准。']), /连续几轮/);
+});
+
+test('ordinary sharing and opinions can stand on their own without applause', () => {
+  const clue = text => everydayReplyHint(ctx(input(text)));
+  assert.match(clue('我把桌子挪到窗边了。'), /日常闲聊.*不必用问题/);
+  assert.match(clue('我觉得海报只留标题更好。你怎么看？'), /自己的喜好/);
+  assert.equal(clue('我把书架转了个向。'), clue('下雨啦，我在屋檐下碰到只猫。'));
+  assert.doesNotMatch(clue('我把书架转了个向。'), /书架/);
+  for (const line of ['我毕业了，想听你夸我。', '今天好难过，陪我。', '我第一次做蛋糕，好激动也有点害怕。',
+    '明天演出有点紧张，不用给我打打气。', '我应该怎么办？', '我上次说的店名是什么？', '只回四个字。',
+    '我不想活了。', '今天记得提醒我。', '我把文案改了，帮我翻译。', '我想听语音。']) assert.equal(clue(line), '', line);
+});
+
+test('everyday style respects boundaries on addressed conversations and bursts', () => {
+  const s = '我把窗帘换了。';
+  for (const props of [{ media: [{}] }, { mentionsSelf: false }, { eventKind: 'recalled' }, { blocked: true },
+    { self: true }, { reply: { senderId: '18' } }]) assert.equal(everydayReplyHint(ctx(input(s, props))), '');
+  for (const props of [{ manual: true }, { gameContext: 'game' }, { voiceHint: 'audio' }, { incidentContext: 'alert' }]) {
+    assert.equal(everydayReplyHint({ ...ctx(input(s)), ...props }), '');
+  }
+  assert.equal(everydayReplyHint(ctx(input('我有点难过。'), input(s))), '');
+  assert.equal(everydayReplyHint(ctx(input(s, { senderId: '13' }), input(s))), '');
+});
+
+test('recent praise is counted across replies, never across bubbles or quoted text', () => {
+  const cue = parts => buildExpressionFeedback(parts.map(p => ({ parts: p })));
+  const a = '也太好看了吧！', b = '确实很有创意。';
+  assert.match(cue([[a], [b]]), /不必每次都捧场.*照常关心/);
+  assert.doesNotMatch(cue([[a, b]]), /捧场/);
+  assert.doesNotMatch(cue([[a], ['“确实很有创意。”']]), /捧场/);
+  assert.doesNotMatch(cue([[a], ['换个话题。'], ['晚安。'], [b]]), /捧场/);
+  assert.doesNotMatch(cue([['挺帅'], ['挺带劲'], ['够帅的'], ['算你有眼光'], ['算你识货']]), /追问一个小问题|顺嘴回夸/);
+});
+
+test('guessing games and rules do not imply a forgotten name', () => {
+  assert.doesNotMatch(sequenceHint(['我不猜谜。']), /仅当这次也缺依据/);
+  assert.doesNotMatch(sequenceHint(['记不清。', '拿不准。'], '还记得我上次说的哪条规则吗？'), /专名/);
+});
+
+test('encouragement is welcome without turning a disclosure into a victory speech', () => {
+  const hint = line => everydayReplyHint(ctx(input(line)));
+  for (const line of ['我终于考过科目二啦，快夸夸我！', '明天演出有点紧张，给我打打气吧。', '今天是我第一次独立做完一个小游戏，我真的好开心！']) {
+    assert.match(hint(line), /真心.*不许诺结果/);
+  }
+  for (const line of ['我今天失业了。', '我想家了。', '我不想听你夸夸我。', '我终于撑不住啦。', '今天我有点孤单。',
+    '我想让你帮我改个名字。', '今天帮我分析一下这篇文章。', '我受伤了，想听你夸夸我。', '我在看《夸夸我》。']) assert.equal(hint(line), '', line);
 });

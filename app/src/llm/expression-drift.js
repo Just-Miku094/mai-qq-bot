@@ -199,6 +199,14 @@ function detectAnchorCrutches(units = []) {
     return /^(?:[哎唉诶]呀|哎哟|哎呦|啊这|(?:唔+|嗯嗯)(?=[，,。.!！?？…~～\s]|我|这|那|你|好像|记|还|一时|$))/u.test(first);
   });
   const out = [];
+  // Multiple bubbles or a quoted compliment aren't separate reactions.
+  const cheer = units.slice(-3).filter(u => (u.parts || []).some(part => {
+    const own = stripMetaSegments(part).replace(/「[^」]*」|『[^』]*』|《[^》]*》|“[^”]*”|‘[^’]*’|"[^"]*"|'[^']*'/gu, ' ');
+    return /(?:^|[，,。!！\s])(?:那)?(?:确实|没错|说得对|太对了|就是嘛)(?:[，,。!！\s]|$)|(?:也太|真的?很|特别|好|太|确实很)(?:可爱|好看|漂亮|厉害|治愈|温柔|有创意|有意思|棒|绝了|强了|帅了)/u.test(own);
+  }));
+  if (cheer.length >= 2) {
+    out.push('最近几轮常先赞同或夸奖。平常聊天说自己的反应就好，不必每次都捧场或接着问。报喜、求鼓励或需要安慰时照常关心');
+  }
   if (hesitant.length >= 2) {
     out.push('最近几次都先感叹或迟疑，这回略过刚用过的起句，直接接眼前的事，语气仍可以很亲近');
   }
@@ -262,11 +270,11 @@ function detectAnchorCrutches(units = []) {
   }
   const praiseEchoCount = tail6Parts.filter((p) => /(?:够帅的|挺帅|挺带劲|挺带感)/u.test(p)).length;
   if (praiseEchoCount >= 3) {
-    out.push(`最近连续 ${praiseEchoCount} 次用「挺帅/够帅的/挺带劲」顺毛捧场，可抓一个具体细节或带着善意好奇心追问一个小问题`);
+    out.push(`最近连续 ${praiseEchoCount} 次用「挺帅/够帅的/挺带劲」顺毛捧场，有自己的看法就直接说，没必要再凑一句`);
   }
   const goodEyeCount = tail6Parts.filter((p) => /算你(?:有眼光|识货|厉害)/u.test(p)).length;
   if (goodEyeCount >= 2) {
-    out.push(`最近已回过 ${goodEyeCount} 次「算你有眼光/识货」，被夸时可换个大方弯眼笑纳或顺嘴回夸的说法`);
+    out.push(`最近已回过 ${goodEyeCount} 次「算你有眼光/识货」，被夸时大方收下就好`);
   }
   const pushbackClicheCount = tail6Parts.filter((p) =>
     /(?:少(?:来|在这|拿|得意|哄|装|贫|套|肉麻|扯)|想得(?:倒)?(?:挺)?美|偏不.{0,6}[，,].*(?:拿我怎么样|管不着)|自己.{1,8}去(?:[，,]|$))/u.test(p)

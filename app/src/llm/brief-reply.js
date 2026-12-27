@@ -122,29 +122,52 @@ function recentReplies(units) {
     .flatMap(text => text.split(/[。！？!?；;\n]/u)));
 }
 
-// Only the last reply can prime the next one. Return fixed style cues, never
-// the previous speaker, topic, state of the search, or an example answer.
-const recollection = /记不(?:太|大)?(?:清|起|住|得)|没(?:有)?记(?:清|住|牢|准|下|得)|想不起|没(?:有)?想起|忘(?:了|记|掉)|没(?:有)?(?:什么|啥|太多)?印象/u;
-const confidence = /不(?:太|大)?(?:确定|清楚|敢肯定|敢说|知道)|没(?:有)?(?:太大|什么|多少)?(?:把握|底)|(?:说|拿)不(?:太|大)?准/u;
+// Only classify the form of a recent answer. The group may have switched
+// speakers or subjects. Never infer that a fact is still missing.
+const recollection = /记不(?:太|大)?(?:清|起|住|得)|没(?:有)?记(?:清|住|牢|准|下|得|起)|想不起|没(?:有)?想起|忘(?:了|记|掉)|没(?:有)?(?:什么|啥|太多)?印象|印象(?:有点|有些|挺|很)?模糊/u;
+const confidence = /不(?:太|大)?(?:确定|清楚|敢肯定|敢说|知道)|没(?:有)?(?:太大|什么|多少)?(?:把握|底)|(?:说|拿|定)不(?:太|大)?准/u;
 const reported = /[你他她它](?!的)|大家|别人|朋友|同学|听说|据说|(?:说|问|道|表示|回答|回复)[:：,，]|说(?=我|记不|没记|想不起|忘了|他|她)/u;
-const negated = /(?:别|不会|没|没有|不曾|不是|并非|不能|不要|如果|假如|要是|万一)(?:把|我|再|也|都|真的|说|会){0,3}$/u;
+const negated = /(?:别|不会|没|没有|不曾|不是|并非|不能|不要|如果|假如|要是|万一)(?:把|我|再|也|都|真的|完全|就|说|会){0,3}$/u;
 
-function adjacentHint(last = [], warm) {
-  for (const line of last) {
-    // Don't infer a lapse from someone else's or a hypothetical remark.
-    const gap = recollection.exec(line) || confidence.exec(line);
-    if (!gap) continue;
-    const lead = line.slice(0, gap.index);
-    if (reported.test(lead + gap[0]) || negated.test(lead)) continue;
-    const angle = recollection.test(gap[0])
-      ? '改说把握程度，不用记、想、忘或印象来解释。'
-      : '换成自己回想的口吻，不沿用上一句表示把握程度的说法。';
-    const emphasis = warm
-      ? '先接住此刻的心情，缺的细节只轻轻带过一次。'
-      : '不复述整道问题，只把缺的部分带过一次。';
-    return '仅当这次也缺依据，' + emphasis + angle;
+const hypothetical = /(?:如果|假如|要是|万一)[^。！？,，]{0,12}$/u;
+const attributed = /(?:说|表示|声称|觉得)(?:自己|也)?$/u;
+const withheld = /不(?:太)?(?:敢|好|能)?(?:(?:乱|随便|瞎)(?:报|编)|(?:乱|瞎|随便)?猜(?!谜|拳|灯谜)|说死)|答不上|说不上来|没(?:有)?对上号|对不上号|叫不(?:出|上)(?:来|名)/u;
+
+function gapStyle(turn = []) {
+  for (const line of turn) {
+    const match = recollection.exec(line) || confidence.exec(line) || withheld.exec(line);
+    if (!match) continue;
+    const lead = line.slice(0, match.index);
+    if (reported.test(lead + match[0]) || negated.test(lead) || hypothetical.test(lead) || attributed.test(lead)) continue;
+    if (recollection.test(match[0])) return 'memory';
+    return confidence.test(match[0]) ? 'confidence' : 'restraint';
   }
   return '';
+}
+
+function adjacentHint(replies, warm, text) {
+  const last = gapStyle(replies.at(-1));
+  if (!last) return '';
+  // Classify the question, never copy its contents or assume a failed lookup.
+  const name = /叫(?:什么|啥|哪)|姓(?:什么|啥)|名字|名称|[店街队剧人地]名|地点|哪里|哪儿|哪条(?:街|路|巷)/u.test(text.split(/[?。!]/u, 1)[0]);
+  if (gapStyle(replies.at(-2))) {
+    const anchor = warm
+      ? '回应眼前的小事，别把心情复述成条件句，不补日期远近或原因。'
+      : '保留有依据的部分。不追问，不补理由。';
+    const angle = name
+      ? '像聊天时一时叫不出专名，轻轻带过。'
+      : '只点出具体哪一项还不能确认，口语短句就够。';
+    const rhythm = last === 'memory' ? '不再描述回忆过程。'
+      : last === 'confidence' ? '省去自我评价和把握程度。' : '别再解释你为什么不能猜。';
+    return '连续几轮答法相似。仅当这次也缺依据，' + angle + rhythm + anchor;
+  }
+  const angle = last === 'memory'
+    ? (name && !warm ? '专名没对上就用不确定的语气轻轻带过，别再说记、想、忘或印象，也不用解释。' : '改说把握程度，不用记、想、忘或印象来解释。')
+    : '换成自己回想的口吻，不沿用上一句表示把握程度的说法。';
+  const emphasis = warm
+    ? '先接住此刻的心情，缺的细节只轻轻带过一次。'
+    : '不复述整道问题，只把缺的部分带过一次。';
+  return '仅当这次也缺依据，' + emphasis + angle;
 }
 
 function staleWording(replies) {
@@ -189,9 +212,9 @@ export function replyStyleHint(ctx = {}, units = []) {
   // A repeated frame already has a stronger cue. Stacking both can revive
   // the old filler. A new shared reaction can still affect the tone separately.
   const stale = staleWording(replies);
-  const adjacent = stale ? '' : adjacentHint(replies.at(-1), warm);
+  const adjacent = stale ? '' : adjacentHint(replies, warm, text);
   const steady = adjacent && mood.includes('紧张')
-    ? '对方有些紧张时，用平稳的语气陪着就好，不渲染氛围、不描述自己的担忧。' : '';
+    ? '用平稳的语气接话，不劝导，不渲染紧张，不猜日程。' : '';
   const variety = warm && sharedReaction
     ? '刚用过共感的句式，这次把话留给对方，别重复说自己也有同样感受。'
     : stale ? '前几轮说法雷同，换个句式。' : '';
@@ -199,4 +222,33 @@ export function replyStyleHint(ctx = {}, units = []) {
   return '回想旧事时，能确认的直接答。若缺依据，就着没把握的那一项轻声说一次，别猜。'
     + '省掉客服式方位前缀、感叹和道歉。不让人重述，不揣测对方说没说过或记录是否可见，没查别说查过。'
     + focus + boundary + variety + adjacent + steady;
+}
+
+// A small conversational cue for the card profile. It cannot change whether
+// to speak, grant tool access, or add a fact from a previous conversation.
+const share = /^(?:我|这次我|刚|今天|下雨|外面|路上|给你看|跟你说)/u;
+const view = /(?:你觉得(?:呢|怎么样|如何)|你怎么看|你呢|你会怎么选|你更喜欢哪[个种])[,。!?~～]*$/u;
+const celebration = /(?:夸夸我|夸我两句|给我打打气|给我加油|我终于(?:考过|做完|拿到|学会|成功|画完|跑完|通过).{0,10}啦|我第一次.{1,20}好开心)/u;
+const support = /夸|鼓励|打气|陪我|哄我|安慰|抱抱|加油|报喜|终于|开心|好耶|通过了|拿了第|考过|获奖|第一次|成功|太棒|难受|难过|不安|紧张|烦|累|害怕|伤心|想念|孤独|委屈|崩溃|生病|痛|疼|失去|想你|喜欢你|爱你|睡不着|想哭|救命|不想活|伤害|自杀|自残|去世|离世|死|出事|受伤|医院|急救|生气|抑郁|绝望|撑不住|分手|失恋|失业|被辞退|被裁|失落|心情|孤单|想家/u;
+const task = /帮|请|麻烦|能否|怎么做|怎么办|要不要|为什么|原因|帮忙|问题|求助|算一下|分析|教我|解释|推荐|提醒|查询|查一下|找一下|记住|记得|记不|回忆|印象|翻译|写一|发个|语音|只回|只答|别回|不要回|不用回|照着|原样|表情包|台词|复读|总结|代码|报错|失败|打不开|危险|建议|需要|告诉我|能不能|应该|[“”「」『』《》【】\[\]:\n]/u;
+
+export function everydayReplyHint(ctx = {}) {
+  const question = directed(ctx);
+  if (!question || ctx.triggerEntries.some(e => e.media?.length) || ctx.gameContext || ctx.incidentContext || ctx.voiceHint) return '';
+  const text = question.latest.normalize('NFKC').trim();
+  if (!text || text.length > 90 || brief(question) || memoryAsk.test(text) || personal.test(text)) return '';
+  if (celebration.test(text) && ctx.triggerEntries.length === 1 && !task.test(text)
+    && !/别|不|没|难过|伤心|失败|害怕|崩溃|受伤|伤害|自杀|自残|痛|疼|死|危险|分手|失恋|只要|几个字|[“「《]/u.test(text)) {
+    return '想听鼓励或有好消息，就真心替对方高兴、给对方打气。只说当下这一件事，不许诺结果，不安排庆祝或索要后续。';
+  }
+  if (ctx.triggerEntries.some(e => {
+    const body = authoredMessageText(e).normalize('NFKC');
+    return task.test(body) || support.test(body);
+  })) return '';
+  if (view.test(text)) {
+    return '对方想听你的看法。按自己的喜好说，合拍就认同，有分歧也可以直说，不替对方猜动机。';
+  }
+  if (!share.test(text) || !/(?:了|啦|换|刚|碰到|给你看|跟你说|有只|叫|挪|拿到|新买|是.{1,10}色)/u.test(text)
+      || /[?]|吗|呢|么|哪|几[点次个岁]|多少|谁|怎么|是不是|好不好|行不行|可不可以|对不对|明天|上次|以前|之前/u.test(text)) return '';
+  return '日常闲聊，你也在聊天，不用给对方的日常打分。就说自己的偏好或随口接个梗，短短一句。不补现场、天气或对方的感受，不顺带叮嘱，不必用问题续场。';
 }
