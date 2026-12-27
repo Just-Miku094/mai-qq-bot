@@ -17,6 +17,8 @@ const asFeature = s => s.replace(/配色/g, '颜色').replace(/喷涂/g, '涂装
 
 // Check before and after the same cleanup as the prompt. Never salvage a
 // clause from a withheld card, or split a denial away from its object.
+export { safe as safeExcerptText };
+
 function safe(text, cfg) {
   const normalized = normalize(text);
   return ![text, normalized].some(s => restricted.test(s) || redactionReason(s)

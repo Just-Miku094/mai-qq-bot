@@ -35,7 +35,12 @@ export function createDeliveryGuard({ store, chatKey, triggerEntries, session, m
       }
       if (invalid.length || unavailableTarget(store, chatKey, replyToMessageId)) return stop(invalid);
       for (const mid of mediaSources || []) {
-        if (unavailableTarget(store, chatKey, mid)) return stop([]);
+        // A historical dependency was present when this turn was built.
+        // A missing row must fail closed, just like an explicit recall.
+        if (store.deliverySource) {
+          const source = store.deliverySource(chatKey, mid, true);
+          if (!source || hidden(source, chatKey)) return stop([]);
+        } else if (unavailableTarget(store, chatKey, mid)) return stop([]);
       }
       return true;
     } catch (error) {

@@ -6,6 +6,7 @@ import { redactionReason, similarityTokens } from './util.js';
 import { readLivingMemoryEmbeddingConfig } from './embedding.js';
 import { livingMemoryScopeAllowed, normalizeLivingMemoryConfig } from './config.js';
 import { LivingMemoryService } from './service.js';
+import { withoutQuantities } from './quantity.js';
 import { corroborateFact, localQuotedValue } from './evidence.js';
 import { createRecallFocus, safeRecallText } from './focus.js';
 import { explainRecall } from './explain.js';
@@ -125,14 +126,17 @@ function renderContext(entries, maxChars, evidence, detailOnly = false, excerpt 
     const type = cleanText(entry.type || '记忆', 16).replace(/[^\w-]/g, '') || 'memory';
     const wrap = text => '<memory type="' + type + '" trust="untrusted">' + promptSafe(text, 420) + '</memory>';
     const label = labels[entry.retrieval?.attribution];
-    const summary = entry.summary || (label ? '' : entry.content);
+    const raw = entry.summary || (label ? '' : entry.content);
+    const summary = withoutQuantities(raw);
     const base = label ? label + '｜' + sanitizeUserText(summary) : summary;
     let line = wrap(base);
     const separator = lines.length ? 1 : 0;
     if (evidence && entry.id === evidence.id) {
       const head = detailOnly || evidence.detailOnly ? '' : safeSlice(sanitizeUserText(summary), 140);
       const detail = head.includes(evidence.sentence) ? '' : evidence.sentence;
-      const rich = wrap([head, detail, '仅为同一话题线索，不能据此断定是同一对象或已解决新问题。'].filter(Boolean).join(' '));
+      const rich = evidence.quantity
+        ? wrap('已核对提问者当时的原话，仅限这项记录｜' + detail)
+        : wrap([head, detail, '仅为同一话题线索，不能据此断定是同一对象或已解决新问题。'].filter(Boolean).join(' '));
       line = detailOnly || used + rich.length + separator <= maxChars ? rich : wrap(evidence.sentence);
     } else if (excerpt && !lines.length && entry.retrieval?.attribution === 'speaker') {
       const text = base + ' · 卡片摘录：' + excerpt;
@@ -143,7 +147,7 @@ function renderContext(entries, maxChars, evidence, detailOnly = false, excerpt 
           const type = cleanText(e.type || 'memory', 16).replace(/[^\w-]/g, '') || 'memory';
           const label = labels[e.retrieval?.attribution];
           return n + 1 + '<memory type="" trust="untrusted"></memory>'.length + type.length
-            + promptSafe((label ? label + '｜' : '') + sanitizeUserText(e.summary), 420).length;
+            + promptSafe((label ? label + '｜' : '') + withoutQuantities(e.summary), 420).length;
         }, 0);
         if (used + rich.length + remaining <= maxChars) line = rich;
       }
@@ -302,6 +306,9 @@ export class LivingMemoryRuntime {
             && fresh.content === prior.content && fresh.summary === prior.summary && fresh.type === prior.type
             && fresh.source?.createdAt === prior.source?.createdAt
             && JSON.stringify(fresh.keyFacts) === JSON.stringify(prior.keyFacts)
+            && JSON.stringify(fresh.entities) === JSON.stringify(prior.entities)
+            && JSON.stringify(fresh.topics) === JSON.stringify(prior.topics)
+            && JSON.stringify(fresh.tags) === JSON.stringify(prior.tags)
             && JSON.stringify(fresh.participants) === JSON.stringify(prior.participants)
             && (!fresh.expiresAt || fresh.expiresAt > Date.now()) ? hit : null;
         } catch {

@@ -1,4 +1,5 @@
 import { sanitizeUserText } from '../core/util.js';
+import { withoutQuantities } from './quantity.js';
 import { similarityTokens } from './util.js';
 
 // A small, per-query sparse index. Terms from other speakers / chats, hidden
@@ -84,7 +85,7 @@ export function uncertainSource(text) {
   return /[?？]|不是|不想|别用|不对|没说|不再|别选|不用|别信|说错|改口|开玩笑|不确定|好像|也许|可能是|我猜|仅供参考/.test(text);
 }
 
-function supportedBy(sentence, rows, participant, at, numeric) {
+function supportedBy(sentence, rows, participant, at) {
   const detail = claim(sentence, participant);
   if (detail.length < 5) return null;
   for (const row of rows) {
@@ -93,13 +94,13 @@ function supportedBy(sentence, rows, participant, at, numeric) {
     // denial, quotation, longer identifier or invented continuation matching.
     for (const part of row.text.split(/[。！!；;\n]/u)) {
       const authored = exact(part).replace(/^我(?:说过|说|的)?/, '');
-      if (authored === detail || (numeric && authored.replace(/^(?:装配|安装|关于)/, '') === detail)) return row;
+      if (authored === detail) return row;
     }
   }
   return null;
 }
 
-export function corroborateDetail({ getCards, question, participant, minScore, readRows, numbers, checkNumber }) {
+export function corroborateDetail({ getCards, question, participant, minScore, readRows, numbers }) {
   const query = clue(question, participant, numbers);
   if (!query) return null;
   const cards = getCards(query.anchor);
@@ -116,10 +117,7 @@ export function corroborateDetail({ getCards, question, participant, minScore, r
       const sentence = sanitizeUserText(raw).trim();
       if (!sentence || sentence.length > 220 || /[?？]/.test(sentence)) continue;
       const text = normalize(sentence);
-      const digits = text.match(/\p{N}+/gu) || [];
-      const numeric = digits.length > 0;
-      if (numeric && (digits.length > 1 || !/^\d{2,4}$/.test(digits[0]))) continue;
-      if (numbers.length && digits[0] !== numbers[0]) continue;
+      if (numbers.length || withoutQuantities(sentence) !== sentence) continue;
       const titles = [...text.matchAll(/《([^》]+)》/g)].map(m => m[1]);
       if (!titleMatches(text, participant, query.title)) continue;
       if (titles.some(title => !query.pieces.some(piece => piece.includes(title)))) continue;
@@ -129,8 +127,8 @@ export function corroborateDetail({ getCards, question, participant, minScore, r
         if (++checks > 12) return null;
         rows = readRows(card.source.createdAt);
       }
-      const source = supportedBy(sentence, rows, participant, card.source.createdAt, numeric);
-      if (!source || (numeric && !checkNumber(card, sentence, [source], rows))) continue;
+      const source = supportedBy(sentence, rows, participant, card.source.createdAt);
+      if (!source) continue;
       if (hit && claim(hit.sentence, participant) !== claim(sentence, participant)) return null;
       if (!hit) {
         const retrieval = { score, lexical: query.terms.length, semantic: 0, localSparse: score };

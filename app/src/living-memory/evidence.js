@@ -2,6 +2,7 @@ import { authoredMessageText, safeSlice, sanitizeUserText } from '../core/util.j
 import { isExcludedHistoryTime, readHistoryExclusions } from '../core/history-exclusions.js';
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { corroborateDetail, matchesInferredDetail, uncertainSource } from './local-detail.js';
+import { plainSetting, traceQuantity } from './quantity.js';
 import { redactionReason } from './util.js';
 
 const minute = 60000;
@@ -95,7 +96,7 @@ export function sourceRows(store, key, q, at, cfg, excluded) {
     const own = authoredMessageText({ text: row.text, reply });
     if (!eligible(own, cfg)) continue;
     const text = fold(own).replace(/@\S+/g, ' ');
-    if (text.trim()) result.push({ mid: String(row.mid), text, ts: row.ts, numbers: values(text) });
+    if (text.trim()) result.push({ mid: String(row.mid), text, own: own.normalize('NFKC'), quoted: Boolean(reply), ts: row.ts, numbers: values(text) });
   }
   return result;
 }
@@ -172,7 +173,7 @@ export function corroborateFact({ entries, chatKey, triggerEntries, messageStore
   if (!explicit && !q.mentionsSelf && !q.reply?.self) return null;
   const refs = references(own);
   const { keywords, numbers } = refs;
-  if (!keywords.length || refs.titles.length > 1) return null;
+  if (refs.titles.length > 1) return null;
   if (!numbers.length && !q.reply?.self && !explicit) return null;
   const excluded = readHistoryExclusions(dataDir);
   if (isExcludedHistoryTime(excluded, q.ts)) return null;
@@ -191,11 +192,21 @@ export function corroborateFact({ entries, chatKey, triggerEntries, messageStore
       && eligible([card.summary, card.content, ...card.keyFacts, ...card.topics, ...(card.tags || []), ...(card.entities || [])].join(' '), cfg);
   };
   const readRows = at => sourceRows(messageStore, chatKey, q, at, cfg, excluded);
+  // A guessed value or two-character field label cannot bypass the
+  // object and unit checks by falling back to approximate corroboration.
+  if (explicit && !quote && memoryStore?.participantCandidates) {
+    const hit = traceQuantity({ own, q, valid, readRows, messageStore, cfg, minScore,
+      getCards: anchor => memoryStore.participantCandidates(chatKey, q.senderName, anchor) });
+    if (hit) return hit;
+  }
+  if (!keywords.length) return null;
+  const objectLabel = /^(?:上次|之前)(?:的)?[\p{Script=Han}]{2}\d{1,3}是多少(?:来着)?[?？]?$/u.test(own);
   const found = [];
   let checked = 0;
+  let linked = 0;
   // A private detail requires a literal authored clause, even when the
   // question already contains a number. Do not use the group quote path.
-  for (const card of directChat ? [] : entries) {
+  for (const card of directChat || (!quote && !objectLabel) ? [] : entries) {
     const at = card.source?.createdAt;
     if (card.retrieval.score < minScore || !valid(card)) continue;
     const nums = values(card.content);
@@ -204,16 +215,40 @@ export function corroborateFact({ entries, chatKey, triggerEntries, messageStore
     if (++checked > 12) return null;
     const rows = readRows(at);
     const match = matchFact({ card, refs, rows, explicit, quotedNumbers, quote });
-    if (match) found.push({ ...match, id: card.id });
-    if (found.length > 1) return null;
+    if (!match) continue;
+    const source = rows.find(r => r.mid === match.mids[0]);
+    if (!source || source.quoted || rows.length >= 40) continue;
+    if (++linked > 1) return null;
+    const pairs = [...fold(match.sentence).matchAll(/([\p{Script=Han}]{2})(\d{1,4})(?:改为|调到|改成|改到)(\d{1,4})(?![\d./])/gu)];
+    if (pairs.length) {
+      // Quoting an earlier bot reply is only a pointer. Rebuild a single
+      // supported edit from the human-authored table; never forward the paragraph.
+      if (!quote || numbers.length || quotedNumbers.length !== 1 || !memoryStore?.participantCandidates) continue;
+      const changes = pairs.filter(m => m[3] === quotedNumbers[0]);
+      const topics = card.entities.filter(e => /^[\p{Script=Han}]{3,16}$/u.test(e)
+        && card.summary.includes(e) && source.text.split('\n')[0].includes(e));
+      if (changes.length !== 1 || topics.length !== 1 || /外传|续集|新版|旧版|多少|改成|改为/.test(own)) continue;
+      const [, field, from, to] = changes[0];
+      const hit = traceQuantity({ own, q, valid, readRows, messageStore, cfg, minScore,
+        quotedClaim: { topic: topics[0], field, from, to },
+        getCards: anchor => memoryStore.participantCandidates(chatKey, q.senderName, anchor) });
+      if (hit?.id === card.id && hit.mids[0] === source.mid) found.push({ ...hit, mids: match.mids });
+    } else {
+      const sentence = plainSetting({ q, cfg, match, source, quote, messageStore, card, label: objectLabel ? keywords[0] : '' });
+      if (!sentence) continue;
+      if (quote && (quotedNumbers.length !== 1 || numbers.length || !match.mids.includes(String(quote.mid)))) continue;
+      if (quote && /[\d０-９](?:米|小时|元|公里|吨|分|厘米|人|张|秒|%|年|件|千克|毫|度|公斤)/u.test(
+        fold([source.own, match.sentence, quote.text].join('\n')))) continue;
+      if (objectLabel && (!source.text.includes(keywords[0])
+        || fold(match.sentence).replaceAll(fold(q.senderName), '').replace(/^的/, '').replace(/[。；;]$/, '')
+        !== source.text.replace(/^(?:装配|安装|关于)/, '').replace(/[，,]/g, '').replace(/[。；;]$/, ''))) continue;
+      found.push({ ...match, sentence, id: card.id, detailOnly: true });
+    }
   }
   if (found.length) return found[0];
   if (!explicit || q.reply || numbers.length > 1 || !memoryStore?.participantCandidates) return null;
   return corroborateDetail({
     getCards: anchor => memoryStore.participantCandidates(chatKey, q.senderName, anchor).filter(valid),
-    question: own, participant: q.senderName, minScore, readRows, numbers,
-    checkNumber: (card, sentence, rows, nearby) => matchFact({ nearby,
-      card: { ...card, content: sentence }, refs, rows, explicit, quotedNumbers, quote
-    })
+    question: own, participant: q.senderName, minScore, readRows, numbers
   });
 }
