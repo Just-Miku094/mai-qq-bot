@@ -1,0 +1,7 @@
+{
+ "eligibleForDeployment":false,
+ "reason":"A synthetic development case exposed a gap after withdrawal in the legacy source window. These follow-up experiments are never selected as ranking candidates.",
+ "modes":["guard","exact"],
+ "rules":["veto any same-sender withdrawal in the capture window","as above except exact independent surviving non-numeric fact, single identity and no additional detail"],
+ "risk":"No historical reverse source index. Outside-window, later edits, merged sources and cross-person references remain unproven. No automatic deployment."
+}

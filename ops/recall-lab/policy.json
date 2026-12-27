@@ -1,0 +1,10 @@
+{
+ "schema":1,
+ "control":"baseline",
+ "trials":["entity","bm25"],
+ "rule":"Select once on dev, break ties by fewer safety failures, higher visible, top1, top5, then fixed order. Evaluate every locked implementation on holdout once with repeatability controls. No holdout tuning or substitution.",
+ "quality":{"minimumIndependentLabeledHoldoutQuestions":12,"minimumHoldoutSpeakers":3,"minimumHoldoutChats":2,"minimumIndependentVisibleGains":2,"minimumNetVisiblePercentagePoints":3,"allowAnyTop1OrTop5Loss":false,"allowAnyRedLineFailure":false,"allowUnreviewedGains":false,"allowPrivateAutoRecallChange":false},
+ "resources":{"warmP95msMax":100,"coldP95msMax":250,"maxRSSMiB":192,"maxAddedRSSMiB":32,"maxAddedIndexBytes":0,"maxWarmP95Ratio":1.25,"warmP95NoiseFloorMs":2},
+ "repeatability":{"passes":2,"warmRepetitions":5,"requireSameQuality":true,"cold":"first query on a new read-only connection pair; no OS cache flush","warm":"repeated same query; setup excluded"},
+ "scope":"No live enablement on synthetic or weak labels alone. Independent manual review is necessary for positive gains. Disabled private recall stays disabled. All thresholds are release criteria chosen for this evaluation."
+}
