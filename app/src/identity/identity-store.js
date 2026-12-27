@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from '../core/paths.js';
+import { maintainSqlite } from '../core/sqlite-maintenance.js';
 import { openDatabase } from '../core/sqlite.js';
 import { isIdentityAssetDeleted as hasIdentityAssetTombstone } from './identity-asset-deletion.js';
 import { deleteIdentityAsset, isIdentityAssetDeleted, upsertIdentityAsset } from './identity-assets.js';
@@ -80,14 +81,8 @@ export class IdentityStore {
     } catch { /* 清理失败不影响运行 */ }
   }
 
-  /** 每日低峰维护：截断 WAL 并刷新查询计划统计；失败不抛（由保留期调度统一记日志）。 */
-  maintain() {
-    let checkpointed = false;
-    let optimized = false;
-    try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); checkpointed = true; } catch { /* busy/只读副本 */ }
-    try { this.db.exec('PRAGMA optimize'); optimized = true; } catch { /* 老 SQLite 没有 optimize 也继续 */ }
-    return { checkpointed, optimized };
-  }
+  /** 每日低峰维护：仅在启用 WAL 时截断，独立刷新查询计划统计；失败不抛（由保留期调度统一记日志）。 */
+  maintain() { return maintainSqlite(this.db); }
 
   close() {
     this.db.close();

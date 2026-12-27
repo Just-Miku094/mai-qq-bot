@@ -564,6 +564,12 @@ function buildApp({
    * 清理都没有，磁盘与内存 index 双向无界增长（pruneSessions 默认 90 天，与 runs 同口径）。
    */
   function retentionPruneTargets() {
+    function maintainDatabase(name, database) {
+      const result = database.maintain();
+      if ((!result.checkpointSkipped && !result.checkpointed) || !result.optimized) {
+        log(`[sqlite] ${name}维护未全部完成，WAL 截断=${result.checkpointSkipped ? '不适用' : result.checkpointed}，查询优化=${result.optimized}`);
+      }
+    }
     return [
       { name: '身份台账', run: () => identityPilot?.identityStore?.pruneLedgers() },
       { name: '关系台账', run: () => identityPilot?.pruneRelationshipHistory?.() },
@@ -575,7 +581,10 @@ function buildApp({
       // 每次最多压 100 个，避免每日任务占满事件循环；没压完的下一轮继续。
       { name: '留档压缩', run: () => sessions.compressSessions() },
       // WAL 截断/查询计划统计放在删除之后：先腾行，再回收文件，最后刷新统计。
-      { name: 'SQLite 维护', run: () => { store.maintain(); identityPilot?.identityStore?.maintain?.(); } },
+      { name: 'SQLite 维护', run: () => {
+        maintainDatabase('消息库', store);
+        if (identityPilot?.identityStore?.maintain) maintainDatabase('身份库', identityPilot.identityStore);
+      } },
       { name: '副作用账本', run: () => effects.prune() },
       { name: '人物记忆', run: () => memory.maybePrune(Date.now()) }
     ];

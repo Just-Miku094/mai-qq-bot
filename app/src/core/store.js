@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { createChatReads, chatMeta } from './store-chat-reads.js';
+import { maintainSqlite } from './sqlite-maintenance.js';
 import { openDatabase } from './sqlite.js';
 import { ensurePictureNotes } from './picture-notes.js';
 import { mergeMedia } from './store-media.js';
@@ -50,6 +52,8 @@ function normalizeSynchronous(value) {
 }
 
 export class ChatStore {
+  #reads;
+
   constructor(maxPerChat = 0, { dataDir = DATA_DIR, filename, synchronous = 'FULL' } = {}) {
     this.maxPerChat = Math.max(0, Number(maxPerChat) || 0);
     this.transactionDepth = 0;
@@ -80,6 +84,9 @@ export class ChatStore {
         PRIMARY KEY (chat_key, id), UNIQUE (chat_key, mid)
       );
       CREATE INDEX IF NOT EXISTS messages_pending ON messages(chat_key, state, available_at, id);
+      -- 只给未处理的入站消息排队，按 id 翻页时不扫已读历史，也不按每页重排全部积压。
+      CREATE INDEX IF NOT EXISTS messages_ready_by_id ON messages(chat_key,id)
+        WHERE self=0 AND state='pending';
       -- getChatMeta 在每条入站消息和 5 秒 tick 上都会跑；failed/held 用更窄的 partial
       -- 索引，避免每次计数都扫整段会话历史。
       CREATE INDEX IF NOT EXISTS messages_failed ON messages(chat_key) WHERE state='failed';
@@ -216,6 +223,7 @@ export class ChatStore {
     this.pruneRuns();
     this.pruneOutbox();
     this.#importJson(dataDir);
+    this.#reads = createChatReads(this.db);
   }
 
   #transaction(fn) {
@@ -494,60 +502,19 @@ export class ChatStore {
   close() { this.db.close(); }
 
   getChatMeta(chatKey) {
-    // total 走 chats 上维护的计数（插入/保留期清理同步增减），不再对整段历史做 COUNT(*)；
-    // 其余状态各走自己的窄索引。这个函数在每条入站消息和 5 秒 tick 上都会调用。
-    const total = Number(this.db.prepare('SELECT message_count FROM chats WHERE chat_key=?').get(chatKey)?.message_count) || 0;
-    const unread = Number(this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE chat_key=? AND state IN ('pending','leased')").get(chatKey)?.n) || 0;
-    const failed = Number(this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE chat_key=? AND state='failed'").get(chatKey)?.n) || 0;
-    const heldMessages = Number(this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE chat_key=? AND state='held'").get(chatKey)?.n) || 0;
-    const counts = { total, unread, failed };
-    const uncertain = this.db.prepare(`SELECT COUNT(DISTINCT COALESCE(run_id,id)) AS held
-      FROM outbox WHERE chat_key=? AND state IN ('sending','unknown')`).get(chatKey).held;
-    const last = this.db.prepare('SELECT ts,text FROM messages WHERE chat_key=? ORDER BY ts DESC, id DESC LIMIT 1').get(chatKey);
-    const thread = this.getConversationThread(chatKey);
-    return {
-      chatKey, ...counts, held: Math.max(Number(heldMessages) || 0, Number(uncertain) || 0),
-      lastTs: last?.ts || 0, lastText: last?.text || '',
-      thread: thread ? {
-        threadId: thread.threadId,
-        mode: thread.mode,
-        state: thread.state,
-        disposition: thread.disposition,
-        topic: thread.topic,
-        participantCount: thread.participantIds.length,
-        engagedUntil: thread.engagedUntil,
-        idleDeadline: thread.idleDeadline,
-        hardDeadline: thread.hardDeadline,
-        resumeArmedUntil: thread.resumeArmedUntil,
-        expiresAt: thread.expiresAt,
-        transcriptChars: thread.transcriptChars,
-        version: thread.version
-      } : null
-    };
+    const row = this.#reads.overview(chatKey);
+    // 保留线程到期处理及在途保护，不能直接投影未检查的旧线程。
+    return chatMeta(chatKey, row, this.getConversationThread(chatKey));
   }
 
-  /** 仅查阻塞/未知外发数量（供 5 秒恢复循环与入站闸门用，免去 getChatMeta 的 7-9 次查询与线程过期扫描）。 */
-  heldCount(chatKey) {
-    const heldMessages = Number(this.db.prepare("SELECT COUNT(*) AS n FROM messages WHERE chat_key=? AND state='held'").get(chatKey)?.n) || 0;
-    const uncertain = Number(this.db.prepare("SELECT COUNT(DISTINCT COALESCE(run_id,id)) AS held FROM outbox WHERE chat_key=? AND state IN ('sending','unknown')").get(chatKey)?.held) || 0;
-    return Math.max(heldMessages, uncertain);
-  }
+  /** 供恢复循环与入站闸门单独读取，不查正文、不触发线程过期扫描。 */
+  heldCount(chatKey) { return this.#reads.held(chatKey); }
 
-  unreadCount(chatKey) {
-    return this.db.prepare(`SELECT COUNT(*) AS n FROM messages WHERE chat_key=? AND self=0
-      AND state='pending' AND available_at<=?`).get(chatKey, Date.now()).n;
-  }
+  unreadCount(chatKey) { return this.#reads.ready(chatKey, Date.now()); }
 
   peekUnread(chatKey, limit = 3, fromId = 0) {
     const take = Math.max(1, Number(limit) || 3);
-    if (Number(fromId) > 0) {
-      return this.db.prepare(`SELECT * FROM messages WHERE chat_key=? AND self=0
-        AND state='pending' AND available_at<=? AND id>=? ORDER BY id LIMIT ?`)
-        .all(chatKey, Date.now(), Number(fromId), take).map(entry);
-    }
-    return this.db.prepare(`SELECT * FROM messages WHERE chat_key=? AND self=0
-      AND state='pending' AND available_at<=? ORDER BY id LIMIT ?`)
-      .all(chatKey, Date.now(), take).map(entry);
+    return this.#reads.peek(chatKey, Date.now(), Number(fromId), take).map(entry);
   }
 
   /**
@@ -563,13 +530,10 @@ export class ChatStore {
   findPending(chatKey, matcher) {
     if (!matcher || typeof matcher.test !== 'function') return null;
     const now = Date.now();
-    const stmt = this.db.prepare(`SELECT id, sender_id, mentions_self, event_kind, target_user_id, reply
-      FROM messages WHERE chat_key=? AND self=0 AND state='pending' AND available_at<=? AND id>?
-      ORDER BY id LIMIT 500`);
     let lastId = -1;
     // 上限只是防病态积压（几十万条）把 CPU 吃满；正常量级几页就扫完。
     for (let page = 0; page < 40; page += 1) {
-      const rows = stmt.all(chatKey, now, lastId);
+      const rows = this.#reads.pendingPage(chatKey, now, lastId);
       if (!rows.length) return null;
       for (const row of rows) {
         let reply = null;
@@ -804,13 +768,7 @@ export class ChatStore {
    * 新增索引后老查询计划越走越偏。失败不抛：维护任务不能拖垮保留期调度。
    * @returns {{checkpointed: boolean, optimized: boolean}}
    */
-  maintain() {
-    let checkpointed = false;
-    let optimized = false;
-    try { this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)'); checkpointed = true; } catch { /* busy/只读副本 */ }
-    try { this.db.exec('PRAGMA optimize'); optimized = true; } catch { /* 老 SQLite 没有 optimize 也继续 */ }
-    return { checkpointed, optimized };
-  }
+  maintain() { return maintainSqlite(this.db); }
 
   retryFailed(chatKey) {
     // Unknown/partially sent batches require operator review and are deliberately excluded.
@@ -1013,14 +971,12 @@ export class ChatStore {
 
   expireConversationThreads(now = Date.now(), chatKey = '') {
     const rows = chatKey
-      ? this.db.prepare(`SELECT * FROM conversation_threads
-        WHERE chat_key=? AND state!='closed'`).all(chatKey)
-      : this.db.prepare(`SELECT * FROM conversation_threads WHERE state!='closed'`).all();
+      ? this.#reads.openThread(chatKey)
+      : this.db.prepare("SELECT * FROM conversation_threads WHERE state!='closed'").all();
     const transitions = [];
     // 到期与在途只差几毫秒：先删 transcript 会让已接住的这轮从空线程开始。
-    const busy = this.db.prepare("SELECT 1 FROM runs WHERE chat_key=? AND state='leased' UNION ALL SELECT 1 FROM messages WHERE chat_key=? AND state IN ('pending','leased','deferred') LIMIT 1");
     for (const row of rows) {
-      if (busy.get(row.chat_key, row.chat_key)) continue;
+      if (this.#reads.busy(row.chat_key)) continue;
       let nextState = '', reason = '';
       if ((row.mode || 'threaded') === 'lifecycle') {
         if (row.state === 'rollover_armed') {
@@ -1062,7 +1018,7 @@ export class ChatStore {
 
   getConversationThread(chatKey, now = Date.now()) {
     this.expireConversationThreads(now, chatKey);
-    const row = this.db.prepare('SELECT * FROM conversation_threads WHERE chat_key=?').get(chatKey);
+    const row = this.#reads.thread(chatKey);
     return !row || row.state === 'closed' ? null : threadEntry(row);
   }
 

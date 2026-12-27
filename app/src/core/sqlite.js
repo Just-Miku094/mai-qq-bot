@@ -29,11 +29,8 @@ export function assertSqliteAvailable() {
  * - busy_timeout=5000（全连接）：incident/relationship/asset-observer 此前没有，读写下
  *   碰撞会偶发 SQLITE_BUSY —— 这是本适配层补上的唯一行为变化。
  * - foreign_keys=ON（写连接）：identity 库有外键约束且原本就开；其余库无约束，无影响。
- * - **不统一 journal_mode / synchronous**：store/identity 原本是 WAL+FULL（由各自建表 exec
- *   设置），其余库是默认 delete —— 若把 WAL 强加给其余库，会产生 -wal/-shm 伴生文件，
- *   而 manage.sh backup 只对 messages 做一致性快照、其余库是整目录直接拷贝，WAL 会让
- *   备份出现非一致快照（数据安全底线）。要给其余库上 WAL，必须先改 backup 链路，两件事
- *   不该捆绑（2026-09-30 审查修正，偏离方案 §3 #11 的"统一 WAL"，理由如上）。
+ * - journal_mode / synchronous 由各库管理。消息、关系、事件、长期记忆库各自启用 WAL，
+ *   身份库等保留各自的实际模式。维护读取当前模式，不强制转换。备份需同时考虑未合并的 WAL。
  * - 只读连接：只设 busy_timeout（写类 PRAGMA 在只读句柄上无效或多余）
  */
 export function openDatabase(file, { readOnly = false } = {}) {
