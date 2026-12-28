@@ -218,7 +218,9 @@ test('提示词里的每个段头都能被弱化（清洗白名单不许落后�
     'src/features/group-game.js',
     'src/features/group-digest.js',
     // 2026-10-13 全项目审查：这几个也在往提示词塞段头，漏扫＝白名单落后于现实
-    'src/features/qzone-interactions.js',
+    ...fs.readdirSync(path.join(repoRoot, 'src/features'))
+      .filter(file => /^qzone-interactions(?:-[\w-]+)?\.js$/.test(file))
+      .map(file => 'src/features/' + file),
     'src/features/games/werewolf.js',
     'src/features/games/undercover.js',
     'src/llm/relationship-pilot-prompt.js',

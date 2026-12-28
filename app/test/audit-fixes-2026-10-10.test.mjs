@@ -152,8 +152,8 @@ test('A3/A4 锚点：排程失败收尾后必须 return；无租约失败路径�
 });
 
 test('C2/C3/C4 锚点：账号不一致走退避；MOMENT_BUSY 保住 deferredDay；槽位用自己的 dayKey', () => {
-  assert.match(src('src/features/qzone-interactions.js'),
-    /#recordFailure\('QQ 登录账号与 qzone-interactions 状态文件不一致，本轮跳过'\)/);
+  assert.match(src('src/features/qzone-interactions-round.js'),
+    /recordFailure\(manager, 'QQ 登录账号与 qzone-interactions 状态文件不一致，本轮跳过'\)/);
   assert.match(src('src/features/daily-moments.js'),
     /error\?\.code === 'TIME_CONTROL_INACTIVE' \|\| error\?\.code === 'MOMENT_BUSY'\) this\.deferredDay = dayKey;/);
   assert.match(src('src/features/daily-moments.js'), /dayKey: slot\.dayKey, publish: cfg\.autoPublish === true/);

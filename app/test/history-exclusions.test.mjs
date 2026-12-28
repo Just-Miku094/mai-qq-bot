@@ -164,30 +164,22 @@ test('actual quoted-message resolver hides excluded source text', async (t) => {
   assert.equal(await fn('group:12345', 'test-mid'), null);
 });
 
-test('actual Qzone comment queue excludes forbidden posts, comments and undated HTML copies', (t) => {
+test('actual Qzone comment queue excludes forbidden posts, comments and undated HTML copies', async (t) => {
+  const { queueComments } = await import('../src/features/qzone-interactions-queue.js');
   const dir = fixture(t);
   closeOpenHistoryExclusions(dir, resumedAt);
-  const source = fs.readFileSync(new URL('../src/features/qzone-interactions.js', import.meta.url), 'utf8');
-  const begin = source.indexOf('  #queueComments(post) {');
-  const end = source.indexOf('\n  }', begin);
-  const method = source.slice(begin, end + 4).replace('#queueComments', 'queueComments');
-  const Manager = Function('DATA_DIR', 'historyAllowsSourceTime', 'qzoneCommentKey', 'cleanText',
-    `return class { ${method} };`)(dir, historyAllowsSourceTime,
-    (_post, comment) => comment.commentId, (s) => s);
-  const manager = new Manager();
-  manager.onebot = { selfId: 'self' };
-  manager.state = { comments: [] };
-  manager.now = () => resumedAt + 10;
+  const manager = { onebot: { selfId: 'self' }, state: { comments: [] }, now: () => resumedAt + 10 };
+  const enqueue = post => queueComments(manager, post, dir);
   const comments = [
     { uin: 'friend', commentId: 'old', time: cutoff / 1000, content: 'before fixture' },
     { uin: 'friend', commentId: 'excluded', time: (cutoff + 1) / 1000, content: 'excluded fixture' },
     { uin: 'friend', commentId: 'new', time: (resumedAt + 1) / 1000, content: 'after fixture' },
     { uin: 'friend', commentId: 'undated', time: 0, content: 'unknown fixture' }
   ];
-  manager.queueComments({ uin: 'self', tid: 'post', time: cutoff / 1000, comments });
-  assert.deepEqual(manager.state.comments.map((item) => item.key), ['old', 'new']);
+  enqueue({ uin: 'self', tid: 'post', time: cutoff / 1000, comments });
+  assert.deepEqual(manager.state.comments.map((item) => item.comment.commentId), ['old', 'new']);
   assert.deepEqual(manager.state.comments[0].context.map((item) => item.commentId), ['old', 'new']);
-  manager.queueComments({ uin: 'self', tid: 'excluded-post', time: (cutoff + 1) / 1000, comments });
+  enqueue({ uin: 'self', tid: 'excluded-post', time: (cutoff + 1) / 1000, comments });
   assert.equal(manager.state.comments.length, 2);
 });
 

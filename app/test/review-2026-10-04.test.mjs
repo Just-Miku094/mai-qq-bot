@@ -648,9 +648,9 @@ test('⑳b P2：整段裸 JSON（无 <tool_call> 包裹）里的字符串 argume
   assert.equal(native[0].function.name, 'x', '有原生 tool_calls 时不走文本解析');
 });
 test('㉑ B2：中止落在动作间隔等待里时，未执行的条目保持 unread（不记 unknown）', async () => {
-  const src = fs.readFileSync('src/features/qzone-interactions.js', 'utf8');
+  const src = fs.readFileSync('src/features/qzone-interactions-actions.js', 'utf8');
   // 两处「间隔等待之后、标记 acting 之前」都必须复查一次 abort
-  const pauses = [...src.matchAll(/await this\.#pauseBetweenActions\(/g)];
+  const pauses = [...src.matchAll(/await pauseBetweenActions\(/g)];
   assert.ok(pauses.length >= 2, `前置条件：至少两处间隔等待，实际 ${pauses.length}`);
   let checked = 0;
   for (const m of pauses) {
@@ -741,9 +741,9 @@ test('㉖ B4 正解：送达后的记账（appendSelf + onSent）十二条写路
 });
 
 test('㉗ R1：feed 路径中止早退要把 acting 退回 unread（与 reply 路径同口径）', async () => {
-  const src = fs.readFileSync('src/features/qzone-interactions.js', 'utf8');
+  const src = fs.readFileSync('src/features/qzone-interactions-actions.js', 'utf8');
   const feed = src.slice(src.indexOf('for (const action of plan.feedActions) {'));
-  // feed 循环把 status 置 'acting' 在**等待之前**，所以中止早退必须显式退回 unread；
+  // feed 循环等完间隔才标 acting，中止早退时保留 unread。
   // acting → unknown 的回收只在构造时那段恢复里，运行期无人回收 → 卡住既不重试也不上报。
   const resets = (feed.match(/item\.status = 'unread';/g) || []).length;
   assert.ok(resets >= 2, `feed 的两处等待后早退都要退回 unread（实际 ${resets}）`);
@@ -752,7 +752,7 @@ test('㉗ R1：feed 路径中止早退要把 acting 退回 unread（与 reply �
 // ── 第十一轮（自查）：两路独立审查的发现 ──
 
 test('㉘ P1：feed 的 like_comment 组合动作，评论已成功后点赞中止不许退回 unread', async () => {
-  const src = fs.readFileSync('src/features/qzone-interactions.js', 'utf8');
+  const src = fs.readFileSync('src/features/qzone-interactions-actions.js', 'utf8');
   // 点赞阶段的早退里必须有「评论已发过就不退回」的分支
   const likeStart = src.indexOf("if (wantsLike && !item.post.isLiked) {");
   const likeBody = src.slice(likeStart, likeStart + 1400);

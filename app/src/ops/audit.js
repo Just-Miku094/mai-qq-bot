@@ -349,7 +349,7 @@ const AUDIT_MARKERS = [
   ['多窗口工具函数', 1, 'src/core/proactive-runner.js', 'function proactiveWindowState'],
   ['补话安排', 1, 'src/core/proactive-runner.js', 'maybeScheduleFollowUp\\(agent, chatKey'],
   ['重连补课', 2, 'src/console/ingress.js', 'catchUpMissedMessages|scheduleCatchUp'],
-  ['空间互动失败退避', 2, 'src/features/qzone-interactions.js', 'failStreak|backoff'],
+  ['空间互动失败退避', 2, 'src/features/qzone-interactions-policy.js', 'failStreak|backoff'],
   // 重试实现早就改成"按可确认未送达的错误判断"，不再用 isTransient 命名 ——
   // 标记要跟着指向现在的实现，否则每次体检都误报一项。
   ['发送网络级重试', 1, 'src/onebot/sender.js', '能证明请求没被对方收到|1.5 秒后重试一次'],

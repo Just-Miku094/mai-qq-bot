@@ -107,6 +107,7 @@ const logs = [];
 const mgr = new QzoneInteractionManager({
   onebot,
   now: () => fakeNow,
+  random: () => 0.6, // Fixed interval mode adds exactly three minutes at the quiet-window boundary.
   sleep: () => Promise.resolve(),
   complete: async () => { modelCalls += 1; throw new Error('这一轮不该调模型'); },
   log: (...args) => logs.push(args.join(' '))
@@ -236,7 +237,7 @@ try {
   const quietTimer = peek();
   const quietMs = quietTimer ? minutes(quietTimer.ms) : -1;
   check('活跃时段外不调用接口', calls.feed === beforeQuiet.feed && calls.reply === beforeQuiet.reply, `feed=${calls.feed} reply=${calls.reply}`);
-  check('静默段排到 07:00 再检查（约 5 小时）', quietMs >= 295 && quietMs <= 301, `实际 ${quietMs} 分钟`);
+  check('静默段排到 07:00 加三分钟抖动和边界保护', quietTimer?.ms === 303 * 60000 + 1, `实际 ${quietMs} 分钟`);
   mgr.stop();
 } catch (error) {
   failed = true;
