@@ -2526,14 +2526,15 @@ it('换卡后 24 小时内，历史与交接口径会说明"旧口癖不作数"'
   });
 
   it('锚点（2026-10-10 反馈）：提醒走"逐字"框架，话术真源在 reminders.buildReminderNote', () => {
-    const orch = fs.readFileSync(new URL('../src/core/turn-executor.js', import.meta.url), 'utf8');
+    const orch = fs.readFileSync(new URL('../src/core/turn-executor-prompt.js', import.meta.url), 'utf8');
     assert.ok(orch.includes("const isReminderNote = String(wakeNote).startsWith('【定时提醒】');"), '要有提醒专用分支');
     assert.ok(orch.includes('? `${safeSlice(String(wakeNote), 600)}\\n`'), '提醒 note 要逐字进入（不套"给自己留过话"框架）');
     assert.ok(orch.includes('把提醒自然地说出来即可；说完就结束'), '提醒分支要有自己的收尾语');
     const runner = fs.readFileSync(new URL('../src/core/proactive-runner.js', import.meta.url), 'utf8');
     assert.ok(runner.includes('buildReminderNote(batch.map((pair) => pair.it), { now })') && runner.includes('reminderNoteCost(item)'),
       '话术与预算要共用 reminders 的唯一实现');
-    assert.ok(orch.includes('triggerEntries: (triggerEntries || []).map'),
+    const context = fs.readFileSync(new URL('../src/core/turn-executor-context.js', import.meta.url), 'utf8');
+    assert.ok(context.includes('triggerEntries: (triggerEntries || []).map'),
       '工具 ctx 要带本轮触发消息（remind 的 from 兜底要用）');
     const rem = fs.readFileSync(new URL('../src/core/reminders.js', import.meta.url), 'utf8');
     assert.ok(rem.includes('不要说是被提醒的人自己设的'), '缺归属时的"别猜"指令要留在话术真源里');

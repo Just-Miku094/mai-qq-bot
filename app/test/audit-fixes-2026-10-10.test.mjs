@@ -148,7 +148,7 @@ test('A3/A4 锚点：排程失败收尾后必须 return；无租约失败路径�
     '常规成功与生命周期事务失败后的补确认共用同一个入口');
   assert.equal((settlement.match(/completeRun\(session\.leaseId\)/g) || []).length, 2,
     '无租约运行的成功与失败都要清理已知外发');
-  assert.match(src('src/core/turn-executor.js'), /cfg\.groupGame\?\.enabled !== true && d\.name === 'group_game'/, 'D3：群游戏关掉要摘 group_game 工具');
+  assert.match(src('src/core/turn-executor-capabilities.js'), /cfg\.groupGame\?\.enabled !== true && d\.name === 'group_game'/, 'D3：群游戏关掉要摘 group_game 工具');
 });
 
 test('C2/C3/C4 锚点：账号不一致走退避；MOMENT_BUSY 保住 deferredDay；槽位用自己的 dayKey', () => {

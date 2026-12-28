@@ -210,7 +210,9 @@ test('提示词里的每个段头都能被弱化（清洗白名单不许落后�
     'src/core/turn-policy.js',
     'src/core/turn-commit.js',
     'src/core/turn-decision.js',
-    'src/core/turn-executor.js',
+    ...fs.readdirSync(path.join(repoRoot, 'src/core'))
+      .filter(file => /^turn-executor(?:-[\w-]+)?\.js$/.test(file))
+      .map(file => 'src/core/' + file),
     'src/core/memory-consolidation.js',
     'src/core/proactive-runner.js',
     'src/features/group-game.js',
