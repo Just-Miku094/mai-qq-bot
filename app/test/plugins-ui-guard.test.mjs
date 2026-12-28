@@ -7,10 +7,8 @@
 //   · 发布页是"左三步 + 右结构"两栏，窄了收成一列。
 import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import { pluginPage, pluginDom, pluginIndex } from './helpers/plugins-page.mjs';
 import { test } from 'node:test';
-
-const read = (rel) => fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
 
 /** 拿到包含某个选择器的那一个 @media 块（同一 query 在文件里有好几处 —— 只看第一个会拿错）。 */
 function mediaBlock(css, query, needle = '') {
@@ -50,24 +48,43 @@ test('窄屏筛选：收起规则的选择器要压过基础规则（否则窄�
   assert.ok(/display:\s*flex/.test(css.slice(base, css.indexOf('}', base))), '基础规则仍是 display:flex');
 });
 
-test('窄屏筛选：按钮在骨架里、点得动、选完自动收起', () => {
-  const js = read('ui/pages/plugins.js');
-  assert.ok(/data-plugin-filters="1"/.test(js), '工具栏要有「筛选」按钮');
-  assert.ok(/plugin-filter-toggle/.test(js), '按钮要带只在窄屏显示的类');
-  assert.ok(/filtersOpen = !filtersOpen;/.test(js), '点了要切换');
-  // 选完之后收起：四类筛选支路 + 清除筛选都要调它
-  const closes = js.match(/closeFiltersIfNarrow\(\);/g) || [];
-  assert.ok(closes.length >= 6, `标签/范围/分类/两个开关/清除共 6 处都要收起，实际 ${closes.length} 处`);
-  assert.ok(/window\.matchMedia\?\.\('\(max-width: 900px\)'\)\?\.matches/.test(js),
-    '只在窄屏收起（宽屏没有这个面板）');
+test('筛选按钮：六条筛选路径在 900px 自动收起，在 901px 保持展开', pluginDom, async t => {
+  for (const width of [900, 901]) {
+    const { $, click, calls } = await pluginPage(t, { width });
+    const toggle = $('.plugin-filter-toggle[data-plugin-filters="1"]');
+    const panel = $('.plugin-layout');
+    const check = open => {
+      assert.equal(panel.classList.contains('is-filters-open'), open);
+      assert.equal(toggle.getAttribute('aria-expanded'), String(open));
+    };
+    check(false);
+    for (const action of ['tag', 'range="installed"', 'category', 'only-installed', 'hide-revoked', 'clear']) {
+      await click('[data-plugin-filters]');
+      check(true);
+      await click(`#plugins-facets [data-plugin-${action}]`);
+      check(width > 900);
+      if (width > 900) await click('[data-plugin-filters]');
+      check(false);
+    }
+    assert.equal($('#plugins-facets [data-plugin-clear]'), null);
+    assert.equal(calls.length, 3, '筛选只重绘本地数据');
+  }
 });
 
-test('发布页：两栏（左三步 / 右结构），窄了收成一列', () => {
-  const js = read('ui/pages/plugins.js');
+test('发布页：步骤在左边、结构在右边', pluginDom, async t => {
+  const { $, $$, click } = await pluginPage(t);
+  const pane = $('[data-plugin-pane-body="publish"]');
+  assert.ok(pane.hidden);
+  await click('.plugin-publish-cta');
+  assert.equal(pane.hidden, false);
+  const grid = pane.querySelector('.plugin-publish-grid');
+  assert.deepEqual(Array.from(grid.children, el => el.className), ['plugin-steps', 'plugin-publish-side']);
+  assert.equal($$('.plugin-publish-grid .plugin-steps > li').length, 3);
+  assert.match(grid.lastElementChild.querySelector('.plugin-tree').textContent, /plugin\.json/);
+});
+
+test('发布页：两栏宽度可收，窄了收成一列', () => {
   const css = readConsoleCss();
-  assert.ok(/class="plugin-publish-grid"/.test(js), '步骤与右栏要在同一个两栏容器里');
-  assert.ok(/plugin-publish-side/.test(js) && /plugin-publish-tree|plugin-tree/.test(js),
-    '右栏要给出"生成的结构"');
   assert.ok(/\.plugin-publish-grid\s*\{[^}]*grid-template-columns:[^;]*minmax/.test(css),
     '两栏宽度要用 minmax 约束（右栏可收）');
   assert.ok(mediaBlock(css, '(max-width: 1000px)', '.plugin-publish-grid').includes('.plugin-publish-grid'),
@@ -86,7 +103,6 @@ test('整页限宽居中：页头/页签/卡片同一条内容列（宽屏不能
 
 test('极端宽度：320px 下页签整块换行、Hero 收成两列（不拆词、不横向滚动）', () => {
   const css = readConsoleCss();
-  const js = read('ui/pages/plugins.js');
   // 页签行必须允许换行：`white-space: nowrap`（不拆词）之后不配 wrap，flex 不会收缩 —— 实测
   // 320px 时整页横向滚动
   const tabs = /\.plugin-tabs\s*\{[^}]*flex-wrap:\s*wrap/.test(css);
@@ -98,42 +114,93 @@ test('极端宽度：320px 下页签整块换行、Hero 收成两列（不拆词
   assert.ok(narrow, '要有 640px 的 Hero 断点');
   assert.ok(/\.plugin-hero\s*\{[^}]*grid-template-columns:\s*auto\s+minmax\(0,\s*1fr\)/.test(narrow), 'Hero 收成两列');
   assert.ok(/\.plugin-detail-actions\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/.test(narrow), '动作区换到下一行');
-  // 图标 404 要回落到首字母：data-fallback + 捕获阶段的 error 监听（error 不冒泡）
-  assert.ok(/data-fallback=/.test(js), '图标要带 data-fallback');
-  assert.ok(/addEventListener\('error',[\s\S]{0,600}\}, true\)/.test(js), 'error 监听要用捕获阶段（error 不冒泡）');
 });
 
-test('索引来的文案进 innerHTML 前必须转义（升级按钮的 label 里含第三方版本号）', () => {
-  const js = read('ui/pages/plugins.js');
-  // 升级按钮的文案是 `升级到 v${indexEntry.version}`，而索引是第三方内容源
-  assert.match(js, /const text = esc\(label\);/, '动作按钮的 label 要先转义再拼（版本号会走到这里）');
-  assert.match(js, /data-plugin-action="\$\{esc\(action\)\}"/, '动作名也一视同仁地转义');
-  assert.equal(/data-plugin-action="\$\{action\}"/.test(js), false, '不许留下未转义的 action 插值');
-  // 能力图标查表要防原型链（capability 名是索引给的，`constructor` 会命中 Object.prototype）
-  assert.match(js, /Object\.hasOwn\(CAP_ICONS, cap\) \? CAP_ICONS\[cap\] : 'chip'/,
-    '权限图标要按自有属性查表，否则 constructor/toString 会渲染成空图标');
+test('图标 404：捕获不冒泡的 error 并回退到首字母', pluginDom, async t => {
+  const index = pluginIndex();
+  Object.assign(index.plugins[0], { name: 'alpha', icon: 'https://example.invalid/alpha.png' });
+  const { $, window } = await pluginPage(t, { index });
+  const img = $('.plugin-mono img');
+  const tile = img.parentElement;
+  assert.equal(img.dataset.fallback, 'A');
+  img.dispatchEvent(new window.Event('error', { bubbles: false }));
+  assert.equal(tile.querySelector('img'), null);
+  assert.equal(tile.textContent, 'A');
 });
 
-test('详情页 history：已经在详情里就 replace 而不是继续压栈（否则「返回目录」退回上一个插件）', () => {
-  const js = read('ui/pages/plugins.js');
-  assert.match(js, /if \(history\?\.state && 'pluginDetail' in history\.state\) history\.replaceState\(/,
-    '连续打开详情（相关插件）要用 replaceState，保持 history 里只有一条详情条目');
-  assert.match(js, /history\?\.pushState\?\.\(\{ pluginDetail: next \}, ''\)/,
-    '从目录进详情时才压栈');
+test('索引里的名称、版本、动作参数与原型链能力名按纯文本渲染', pluginDom, async t => {
+  const index = pluginIndex();
+  const marker = '"><b data-leak>probe</b>';
+  const id = 'alpha' + marker;
+  const version = '2.0.0-' + marker;
+  const capabilities = ['constructor', 'toString', 'unknown'];
+  Object.assign(index.plugins[0], { id, name: marker, tags: [marker], version, capabilities });
+  const state = { plugins: [{ id, enabled: true, installed: true, manifest: { version: '1.0.0', capabilities } }] };
+  const { $, $$, page, settle } = await pluginPage(t, { index, state });
+  const upgrade = $('#plugins-installed [data-plugin-action="upgrade"]');
+  assert.equal(upgrade.textContent, '升级到 v' + version);
+  assert.equal(upgrade.dataset.pluginId, id);
+  assert.equal($('#plugins-facets [data-plugin-tag]').parentElement.textContent.includes(marker), true);
+  assert.equal($('[data-leak]'), null);
+  assert.equal(page.capText(capabilities), capabilities.join(' · '));
+  const caps = $$('.plugin-caps-inline span[title]');
+  assert.deepEqual(caps.map(el => el.textContent.trim()), capabilities);
+  for (const el of caps) assert.ok(el.querySelector('svg rect'));
+  $$('.plugin-card').find(el => el.dataset.pluginOpen === id).click();
+  await settle();
+  assert.equal($('[data-leak]'), null);
+  assert.deepEqual($$('.pd-cap-name').map(el => el.textContent), capabilities);
+  assert.equal($$('.pd-cap-ico svg rect').length, capabilities.length);
 });
 
-test('popstate 回到目录时必须把面切回目录（否则渲染进 hidden 容器、界面毫无变化）', () => {
-  const js = read('ui/pages/plugins.js');
-  assert.match(js, /if \(pluginPane !== 'catalog'\) \{ pluginPane = 'catalog'; renderPane\(\); \}\s*\n\s*safeRenderIndex\(\);/,
-    '不论新状态有没有 pluginDetail，都要把面切回目录再渲染');
+test('详情页 history：从目录压一条，相关插件只替换，连续关闭只退一步', pluginDom, async t => {
+  const { click, window } = await pluginPage(t);
+  const history = window.history;
+  const actions = [];
+  for (const method of ['pushState', 'replaceState']) {
+    const original = history[method].bind(history);
+    history[method] = (state, ...rest) => {
+      actions.push([method, state.pluginDetail]);
+      return original(state, ...rest);
+    };
+  }
+  history.back = () => actions.push(['back']);
+  await click('.plugin-card[data-plugin-open="alpha"]');
+  await click('.plugin-related-item[data-plugin-open="beta"]');
+  assert.equal(history.state.pluginDetail, 'beta');
+  await click('[data-plugin-close]');
+  await click('[data-plugin-close]');
+  assert.deepEqual(actions, [['pushState', 'alpha'], ['replaceState', 'beta'], ['back']]);
 });
 
-test('插件页 history：别的页签按后退时 popstate 不处理（否则会静默吃掉一步历史）', () => {
-  const js = read('ui/pages/plugins.js');
-  assert.match(js, /const pluginView = document\.getElementById\('view-plugins'\);/,
-    'popstate 要先确认插件页在前台');
-  assert.match(js, /if \(!pluginView \|\| !pluginView\.classList\.contains\('active'\)\) return;/,
-    '不在前台就什么都不做');
+test('前台 popstate：从别的面恢复目录或详情时同步切回目录', pluginDom, async t => {
+  const { $, click, pop } = await pluginPage(t);
+  const catalog = $('[data-plugin-pane-body="catalog"]');
+  await click('.plugin-card');
+  for (const state of [null, { pluginDetail: 'beta' }]) {
+    await click('[data-plugin-pane="installed"]');
+    assert.ok(catalog.hidden);
+    pop(state);
+    assert.equal(catalog.hidden, false);
+    assert.equal($('[data-plugin-pane="catalog"]').getAttribute('aria-selected'), 'true');
+    assert.equal(Boolean($('.plugin-detail')), Boolean(state));
+  }
+});
+
+test('后台或已卸载插件页不响应 popstate', pluginDom, async t => {
+  const { $, click, pop, calls } = await pluginPage(t);
+  await click('.plugin-card');
+  await click('[data-plugin-pane="installed"]');
+  const view = $('#view-plugins');
+  const before = view.innerHTML;
+  view.classList.remove('active');
+  pop(null);
+  assert.equal(view.innerHTML, before);
+  view.removeAttribute('id');
+  view.classList.add('active');
+  pop({ pluginDetail: 'beta' });
+  assert.equal(view.innerHTML, before);
+  assert.equal(calls.length, 3);
 });
 
 test('列表视图窄屏可折行（320px 下不横向溢出）', () => {

@@ -228,3 +228,47 @@ test('再没有文件靠改写全局包裹渲染入口（要接管请走 QARegis
   assert.deepEqual(probe('window.QARegistry = {};'), ['window.QARegistry'], '赋值要被抓到');
   assert.deepEqual(probe("typeof window.addEventListener === 'function'"), [], '`===` 不是赋值');
 });
+
+// 只约束插件页，保留其余页面自己的拆分节奏。按物理行计，含模板、注释和空行。
+const pluginEntry = 'pages/plugins.js';
+const pluginFiles = files.filter(file => /^pages\/plugins?(?:[-/].+)?\.js$/.test(file));
+
+test('插件页入口 ≤250 行，局部模块各 ≤500 行', () => {
+  assert.ok(pluginFiles.includes(pluginEntry));
+  for (const file of pluginFiles) {
+    const text = fs.readFileSync(path.join(UI, file), 'utf8');
+    const lines = text.split(/\r?\n/).length - Number(text.endsWith('\n'));
+    assert.ok(lines <= (file === pluginEntry ? 250 : 500), file + ' 行数超限 ' + lines);
+  }
+});
+
+test('插件页局部依赖单向可达，新增模块按依赖顺序装入旧 VM', { skip: SKIP }, () => {
+  const graph = analyzeAll();
+  const visited = new Set();
+  const active = new Set();
+  const owners = new Map();
+  function walk(file) {
+    assert.ok(!active.has(file), '插件页循环依赖 ' + [...active, file].join(' → '));
+    if (visited.has(file)) return;
+    active.add(file);
+    const node = graph.get(file);
+    for (const name of node.topLevel.keys()) {
+      assert.ok(!owners.has(name), [file, owners.get(name), name].join(' / '));
+      owners.set(name, file);
+    }
+    for (const { target } of node.imports.values()) {
+      if (!pluginFiles.includes(target)) continue;
+      walk(target);
+      // 既有 settings 仅在调用时访问 pending 的函数，历史顺序继续兼容。
+      if (file === 'pages/plugin-settings.js' && target === 'pages/plugin-pending.js') continue;
+      assert.ok(files.indexOf(target) < files.indexOf(file), target + ' 必须先于 ' + file);
+    }
+    active.delete(file);
+    visited.add(file);
+  }
+  walk(pluginEntry);
+  assert.deepEqual([...visited].sort(), [...pluginFiles].sort());
+  assert.deepEqual([...graph.get(pluginEntry).exported].sort(), [
+    'bindPluginsSection', 'capText', 'loadPluginsPage', 'refreshPlugins', 'renderPluginsPage'
+  ]);
+});

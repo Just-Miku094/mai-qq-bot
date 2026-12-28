@@ -4,6 +4,7 @@
 // 才测得到 —— 把 child_process 换成桩，等于把被测的东西一起换掉了（本项目 2026-10 的既有教训：
 // "测试自洽性"要求禁止读真实机器状态，但也不能把被测对象本身换成假货）。
 // 隔离是否可用取决于本机 Node 有没有权限模型：这一条会在用例里显式断言，而不是默默跳过。
+import { pluginPage, pluginIndex, pluginDom } from './helpers/plugins-page.mjs';
 import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -516,45 +517,82 @@ test('控制台接线：路由的守卫与设置页的分区都在（锚点）',
   assert.ok(indexSrc.includes('id="plugins-page"'), '插件页的容器要在（静态节点，委托挂它）');
   const settings = fs.readFileSync(path.join(process.cwd(), 'ui', 'pages', 'settings.js'), 'utf8');
   assert.ok(!settings.includes("'plugins'"), '设置里不该再留一份插件分区（两处各维护一份必然分叉）');
-  const page = fs.readFileSync(path.join(process.cwd(), 'ui', 'pages', 'plugins.js'), 'utf8');
-  assert.ok(page.includes('id="plugins-head"'), '页面要有自己的锚点 id');
-  assert.ok(page.includes('第三方代码'), '信任声明要出现在界面上（不能只写在文档里）');
-  assert.ok(page.includes('拦不住网络'), '如实说明拦不住网络（Node 权限模型不管网络）');
-  assert.ok(page.includes('if (delegationBound) return;'), '委托只能绑一次（#plugins-page 长期存在，重绑会一次点击发两次请求）');
-  // 界面要回答"这是从哪来的"（来源记录）与"为什么装不了 / 为什么少了一条"——
-  // 这两件事只在日志里说等于没说（用户不会去看日志）
-  assert.ok(page.includes('来源：'), '已安装列表要显示来源记录');
-  assert.ok(page.includes('本机装不了'), '装不了的条目要标出来（而不是只留一个点不动的按钮）');
-  assert.ok(page.includes('被跳过'), '被跳过的条目与原因要列出来');
-  // 手动填地址（索引里没有的插件）：入口要在，且 sha256 形状当场校验（别等服务端报错）
-  assert.ok(page.includes('data-plugin-action="install-url"'), '手动安装的入口要在');
-  assert.ok(page.includes('sha256 要填 64 位十六进制'), '地址与 sha256 要在前端先校验一遍');
-  // P4 市场侧：搜索框、标签筛选、索引里有更新版本时的升级入口
-  assert.ok(page.includes('id="plugins-search"'), '要能搜插件');
-  assert.ok(page.includes('data-plugin-tag'), '标签筛选要在');
-  assert.ok(page.includes('data-plugin-action="upgrade"'), '索引里有新版本时要给升级入口');
-  // 撤回的已装插件必须有**卸载**入口：撤回的不给启停/回退是对的（它不会加载），但不给卸载
-  // 就只剩"上服务器手删目录"这条路（2026-10-16 审查 P2-2）
-  assert.ok(/if \(installed\) acts\.push\(\['danger', 'uninstall', '卸载'\]\);/.test(page),
-    '卸载不能跟着"非撤回"一起被挡掉');
-  // 详情页：主区必须切成**单列**（只隐藏分面栏不行 —— 它是网格第一项，一消失主区就落到那 190px 列里，
-  // 详情页整块被挤成 190px 宽，2026-10-16 用户实测"内容全挤一块"就是这个）。
-  assert.ok(page.includes("classList.add('is-detail')") && page.includes("classList.remove('is-detail')"),
-    '打开详情要切单列、关掉要切回来');
   const css = readConsoleCss();
   assert.ok(/\.plugin-layout\.is-detail\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/.test(css),
     'CSS 要有单列态（否则切了类也没用）');
-  assert.ok(page.includes('id="plugins-file"'), '要有从本地文件安装的入口（别人发我一个包怎么装）');
-  assert.ok(page.includes('data-plugin-action="install-file"'), '文件安装的按钮要在');
-  assert.ok(page.includes('id="plugins-file-install" data-plugin-action="install-file" disabled'), '没选文件时按钮要禁用');
-  assert.ok(page.includes('compareVersion'), '版本比较要自己实现（不引依赖）');
-  // 手动安装（文件/URL）遇到同 id 升级：必须处理 409 + diff，带哈希重试，不能只显示错误
-  assert.ok(page.includes("error?.code === 'E_UPGRADE_CONFIRM'"), '要认出升级确认错误');
-  assert.ok(page.includes('postPluginInstall'), '文件/URL 安装要走二次确认封装');
-  assert.match(page, /expectedDiffHash:\s*diff\.diffHash/, '确认后要带服务端给的 diffHash 重试');
   const html = fs.readFileSync(path.join(process.cwd(), 'ui', 'index.html'), 'utf8');
   assert.ok(html.includes('/pages/plugins.js'), '新页面模块要在 index.html 里加载');
 });
+
+test('插件页真实渲染与操作覆盖信任、版本、撤回、安装入口和详情布局', pluginDom, async t => {
+  const state = {
+    isolation: { supported: true, net: false },
+    plugins: ['alpha', 'beta'].map(id => ({
+      id, installed: true, manifest: { name: id, version: '1.9.9' }, revoked: id === 'beta'
+    }))
+  };
+  const index = pluginIndex();
+  index.plugins[0].version = 'v2.0.0-rc1';
+  index.plugins.push({ id: 'blocked', name: 'Blocked', compatible: false, reason: 'fixture-incompatible' });
+  index.skipped.push({ id: 'ignored', reason: 'fixture-skipped' });
+  const { $, $$, click, pop } = await pluginPage(t, { state, index });
+  assert.ok($('#plugins-head') && $('#plugins-search') && $('[data-plugin-tag]'));
+  assert.match($('#plugins-page').textContent, /第三方代码/);
+  assert.match($('#plugins-isolation').textContent, /拦不住网络/);
+  assert.match($('#plugins-installed').textContent, /来源：/);
+  assert.match($('#plugins-index').textContent, /被跳过[\s\S]*fixture-skipped/);
+  assert.ok($('#plugins-file'));
+  assert.equal($('#plugins-file-install[data-plugin-action="install-file"]').disabled, true);
+  assert.deepEqual($$('#plugins-installed [data-plugin-id="beta"][data-plugin-action]').map(
+    el => el.dataset.pluginAction
+  ), ['uninstall']);
+  await click('#plugins-index [data-plugin-open="alpha"]');
+  assert.ok($('.plugin-layout.is-detail'));
+  assert.ok($('#plugins-index [data-plugin-action="upgrade"][data-plugin-id="alpha"]'));
+  pop(null);
+  assert.ok($('.plugin-layout:not(.is-detail)'));
+  await click('#plugins-index [data-plugin-open="blocked"]');
+  assert.match($('#plugins-index').textContent, /本机装不了：fixture-incompatible/);
+});
+
+for (const code of ['E_UPGRADE_CONFIRM', 'E_UPGRADE_CONFIRM_STALE']) {
+  test('强制重建后手动安装只处理一次确认并原样回传权限摘要 ' + code, pluginDom, async t => {
+    const url = 'https://fixture.invalid/package';
+    const digest = 'a'.repeat(64);
+    const confirmations = [];
+    let attempts = 0;
+    const { page, $, click, calls } = await pluginPage(t, {
+      confirm: async text => { confirmations.push(text); return true; },
+      api: async path => {
+        if (path !== '/api/plugins/install') return;
+        if (++attempts === 1) {
+          throw Object.assign(new Error('fixture'), { code, data: { diff: {
+            diffHash: 'fixture-diff', summary: ['fixture-permission']
+          } } });
+        }
+        return { id: 'alpha' };
+      }
+    });
+    await page.loadPluginsPage({ force: true });
+    await page.loadPluginsPage({ force: true });
+    const selector = '[data-plugin-action="install-url"]';
+    $('#plugins-manual-url').value = url;
+    $('#plugins-manual-sha').value = digest.slice(1);
+    await click(selector);
+    assert.match($('#plugins-status').textContent, /sha256 要填 64 位十六进制/);
+    assert.equal($(selector).disabled, false);
+    assert.equal(attempts, 0);
+    $('#plugins-manual-sha').value = digest.toUpperCase();
+    await click(selector);
+    assert.equal(confirmations.length, 1);
+    assert.match(confirmations[0], /fixture-permission/);
+    assert.deepEqual(calls.filter(x => x.method === 'POST'), [
+      { path: '/api/plugins/install', method: 'POST', body: { url, sha256: digest } },
+      { path: '/api/plugins/install', method: 'POST', body: { url, sha256: digest, expectedDiffHash: 'fixture-diff' } }
+    ]);
+    assert.equal($(selector).disabled, false);
+  });
+}
 
 test('官方插件：三个示例的 manifest 都合法，且都**不自己发请求**（必须经宿主）', () => {
   for (const id of ['gh-activity', 'weather']) {

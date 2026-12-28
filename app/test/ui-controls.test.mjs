@@ -1,5 +1,6 @@
 // 新增控制台开关的接线守卫：控件 id、渲染端、保存端必须同时存在。
 // 这类缺口只有真机点保存才看得见（界面显示"已保存"、配置却没变），用静态断言兜住。
+import { pluginPage, pluginDom } from './helpers/plugins-page.mjs';
 import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -151,7 +152,6 @@ test('插件待批徽标：绝对定位不占行高、带 aria、可点进待批
   const html = read('ui/index.html');
   const css = readConsoleCss();
   const pendingUi = read('ui/pages/plugin-pending.js');
-  const pluginPage = read('ui/pages/plugins.js');
   // 徽标必须在 .tab-label 外面：放进 flex column 会多出一行，把左侧导航撑高
   assert.match(html, /<span class="tab-label"><b>插件<\/b><i>市场与已装的扩展<\/i><\/span><em class="pending-badge" data-pending-badge/);
   assert.match(css, /\.pending-badge \{ position: absolute; top: 6px; right: 8px;/);
@@ -159,6 +159,46 @@ test('插件待批徽标：绝对定位不占行高、带 aria、可点进待批
   assert.match(pendingUi, /aria-label/, '徽标要有可读标签');
   assert.match(pendingUi, /loadPendingBanner/, '插件页顶部汇总条要复用全量待批');
   assert.match(pendingUi, /data-pending-jump/, '点徽标要能自动跳到第一条待批');
-  assert.match(pluginPage, /plugins-pending-banner/, '插件页要有待批汇总容器');
-  assert.match(pluginPage, /scrollIntoView/, '进入详情后要滚到待批区块');
+});
+
+test('待批跳转：等待设置完成、只滚动匹配项，切换插件后迟到不滚', pluginDom, async t => {
+  for (const switchDetail of [false, true]) {
+    const gate = Promise.withResolvers();
+    const pending = [{ pluginId: 'alpha', id: 'q', pluginName: 'Alpha', label: '测试', expiresAt: 1800000000000 }];
+    const state = { plugins: ['alpha', 'beta'].map(id => ({
+      id, installed: true, manifest: { approvals: [{ action: 'sample' }] }
+    })) };
+    const { window, $, click, settle, calls } = await pluginPage(t, {
+      state, pending, api: path => {
+        if (path === '/api/plugins/settings?id=alpha') return gate.promise;
+        if (path === '/api/plugins/settings?id=beta') return { id: 'beta', pending: [{ ...pending[0], pluginId: 'beta' }] };
+      }
+    });
+    const scrolled = [];
+    window.HTMLElement.prototype.scrollIntoView = function (options) {
+      scrolled.push([this, options.block, options.behavior]);
+    };
+    assert.equal($('#plugins-pending-banner').hidden, false);
+    await click('#plugins-pending-banner [data-pending-jump]');
+    assert.equal(calls.at(-1).path, '/api/plugins/settings?id=alpha');
+    assert.equal(scrolled.length, 0);
+    if (switchDetail) {
+      await click('.plugin-related-item[data-plugin-open="beta"]');
+      assert.ok($('[data-pd-settings="beta"] .pd-approval-row.is-pending'), '另一个插件也有待批项，能检出迟到误滚');
+    }
+    gate.resolve({ id: 'alpha', pending });
+    await settle();
+    if (switchDetail) assert.equal(scrolled.length, 0);
+    else {
+      const row = $('[data-pd-settings="alpha"] .pd-approval-row.is-pending');
+      assert.ok(row);
+      assert.equal(scrolled.length, 1);
+      assert.equal(scrolled[0][0], row);
+      assert.deepEqual(scrolled[0].slice(1), ['center', 'smooth']);
+      await click('.plugin-related-item[data-plugin-open="beta"]');
+      await click('.plugin-related-item[data-plugin-open="alpha"]');
+      assert.equal(scrolled.length, 1);
+    }
+    assert.ok(calls.every(call => call.method === 'GET'));
+  }
 });
