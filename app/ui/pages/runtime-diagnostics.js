@@ -200,6 +200,128 @@ function diagBindExport(panel, raw) {
   });
 }
 
+const diagVideoRows = {
+  outcomes: {
+    ok: '识别成功', busy: '任务忙', denied: '策略拒绝', policyChanged: '策略变化',
+    duplicate: '重复请求', cooldown: '会话冷却', budget: '额度用尽', ticketUnavailable: '票库不可用',
+    tooLong: '时长超限', tooLarge: '体积超限', downloadTimeout: '下载超时', downloadFailed: '下载失败',
+    recognitionTimeout: '识别超时', unsupported: '能力不符', upstream: '上游不可用', accounting: '记账失败',
+    recognitionFailed: '识别失败', recalled: '已撤回', sourceInvalid: '来源失效', cancelled: '主动取消',
+    draining: '停服排空', deadline: '总时限到达', failed: '其他失败'
+  },
+  interruptions: { entry: '入口', ticket: '领票', download: '下载', recognition: '识别' },
+  tickets: { ok: '已领票', duplicate: '重复请求', cooldown: '会话冷却', budget: '额度用尽', unavailable: '票库不可用' },
+  download: { ok: '已下载', tooLong: '时长超限', tooLarge: '体积超限', timeout: '超时', failed: '其他失败', interrupted: '中断' },
+  recognition: { ok: '已识别', timeout: '超时', unsupported: '能力不符', upstream: '上游不可用',
+    accounting: '记账失败', failed: '其他失败', interrupted: '中断' }
+};
+const diagVideoStages = { total: '全程', ticket: '领票', download: '下载', recognition: '识别' };
+const diagVideoRecord = row => row && typeof row === 'object' && !Array.isArray(row);
+
+function diagVideoLatency(row) {
+  if (!diagVideoRecord(row) || !Object.hasOwn(row, 'count')) return null;
+  const { count, buckets } = row;
+  if (!diagIsCount(count) || !Array.isArray(buckets) || buckets.length !== diagBucketBounds.length + 1) return null;
+  const samples = Array.from({ length: buckets.length }, (_, i) => Object.hasOwn(buckets, i) ? buckets[i] : null);
+  if (!samples.every(diagIsCount) || samples.reduce((a, b) => a + b) !== count) return null;
+  let rank = Math.ceil(count * 0.95), i = 0;
+  while (i < diagBucketBounds.length && rank > samples[i]) rank -= samples[i++];
+  const overflow = i === diagBucketBounds.length;
+  const p95Ms = !count || overflow ? null : diagBucketBounds[i];
+  if (row.overflow !== overflow || row.p95Ms !== p95Ms) return null;
+  return { count, buckets: samples, p95Ms, overflow };
+}
+
+function diagVideoProcess(raw) {
+  if (!diagVideoRecord(raw)) return null;
+  const view = {};
+  for (const key of ['entered', 'active', 'ended', 'usageUnknown']) {
+    const n = raw[key];
+    if (!Object.hasOwn(raw, key) || !diagIsCount(n)) return null;
+    view[key] = n;
+  }
+  if (view.entered !== view.active + view.ended || view.usageUnknown > view.entered) return null;
+  for (const [group, labels] of Object.entries(diagVideoRows)) {
+    const row = raw[group];
+    if (!diagVideoRecord(row)) return null;
+    view[group] = {};
+    for (const key of Object.keys(labels)) {
+      const n = row[key];
+      if (!Object.hasOwn(row, key) || !diagIsCount(n)) return null;
+      view[group][key] = n;
+    }
+  }
+  const sum = group => Object.values(view[group]).reduce((a, b) => a + b, 0);
+  const interruptions = ['recalled', 'sourceInvalid', 'cancelled', 'draining', 'deadline']
+    .reduce((n, key) => n + view.outcomes[key], 0);
+  if (sum('outcomes') !== view.ended || sum('interruptions') !== interruptions) return null;
+  view.latency = {};
+  for (const key of ['total', 'ticket', 'download', 'recognition']) {
+    const sample = diagVideoLatency(raw.latency?.[key]);
+    const expected = key === 'total' ? view.ended : sum(key === 'ticket' ? 'tickets' : key);
+    if (!sample || sample.count !== expected || expected > view.entered) return null;
+    view.latency[key] = sample;
+  }
+  return view;
+}
+
+// Quota is durable, but the process view starts at zero on every restart.
+// A malformed field must not be interpreted as an empty ledger or a free ticket.
+function diagProjectVideo(raw) {
+  if (!diagVideoRecord(raw)) return null;
+  let quota = { state: 'unknown' }, counters = null;
+  try {
+    const ledger = raw.quota;
+    const { state, used, remaining } = diagVideoRecord(ledger) ? ledger : {};
+    if (state === 'missing') quota = { state };
+    if (state === 'ready' && Object.hasOwn(ledger, 'used') && Object.hasOwn(ledger, 'remaining')
+        && diagIsCount(used) && diagIsCount(remaining) && used + remaining === 12)
+      quota = { state, used, remaining };
+  } catch { /* Keep the independent process counters. */ }
+  try { counters = diagVideoProcess(raw.process); } catch { /* Keep the quota. */ }
+  return { quota, process: counters };
+}
+
+function diagVideoDetails(row) {
+  const cells = group => Object.entries(diagVideoRows[group])
+    .map(([key, label]) => `<div><dt>${label}</dt><dd>${row[group][key]}</dd></div>`).join('');
+  const stages = Object.entries(row.latency).map(([key, sample]) => {
+    const { count, buckets, p95Ms, overflow } = sample;
+    const tail = !count ? '—' : overflow ? '&gt; 60 秒' : '≤ ' + diagMs(p95Ms);
+    const title = diagVideoStages[key];
+    const counters = key === 'total' ? 'outcomes' : key === 'ticket' ? 'tickets' : key;
+    return `<details class="rt-stage rt-comm-group" data-rt="video-${key}">
+      <summary>${title} · P95 <b>${tail}</b><small>已结束 ${count} 次</small></summary>
+      <dl>${cells(counters)}</dl>
+      ${key === 'total' ? '<p>中止发生的阶段</p><dl>' + cells('interruptions') + '</dl>' : ''}
+      ${count ? diagBars(buckets, diagBucketBounds, count, '视频' + title) : '<p>暂无耗时样本</p>'}
+    </details>`;
+  }).join('');
+  return `<p>本次启动以来，识别成功表示已取得观察结果，消息发送另计。用量未知时无法确认费用。</p>
+    <div class="rt-grid">
+      ${diagMetric('进入点播', row.entered, '在途 ' + row.active + ' · 已结束 ' + row.ended)}
+      ${diagMetric('已领票', row.tickets.ok, '失败或中止也计入')}
+      ${diagMetric('识别成功', row.outcomes.ok, '用量未知 ' + row.usageUnknown)}
+    </div>
+    <p>展开全程查看最终结果。各阶段独立计时，次数不能相加。P95 显示所在区间的上界。</p>
+    <div class="rt-stages">${stages}</div>`;
+}
+
+function diagVideo(snapshot) {
+  let view;
+  try { view = diagProjectVideo(snapshot.video); } catch { return ''; }
+  if (!view) return '';
+  const { quota, process: row } = view;
+  const status = quota.state === 'ready' ? '剩余 ' + quota.remaining + ' / 12 票'
+    : quota.state === 'missing' ? '尚无票库' : '额度未知';
+  const caution = quota.state === 'unknown' || quota.remaining === 0;
+  return `<details class="rt-section" data-rt="video">
+    <summary>视频点播 <small class="${caution ? 'rt-caution' : ''}">${status}</small></summary>
+    <p>全局滚动 24 小时限 12 票，重启保留。同一会话冷却 30 秒，领票后不退票。</p>
+    ${row ? diagVideoDetails(row) : '<p>本次启动的点播统计暂不可用。</p>'}
+  </details>`;
+}
+
 function diagStage(key, stage, bounds) {
   const count = diagCount(stage?.count);
   const maxMs = stage?.maxMs;
@@ -253,6 +375,7 @@ function renderRuntimeDiagnostics(snapshot) {
     ${diagMetric('超时 / 拒绝', diagCount(failures.timeout) + ' / ' + drops, '容量、队列或磁盘限制', drops || failures.timeout ? 'rt-caution' : '')}
   </div>
   ${diagCommunications(diagProjectCommunication(snapshot.communications))}
+  ${diagVideo(snapshot)}
   <details class="rt-section" data-rt="media"><summary>媒体耗时与失败原因 <small>完成 ${diagCount(media.completed)} · 失败 ${diagCount(media.failed)}</small></summary>
     <div class="rt-reasons">${reasons || '暂无失败记录'}</div>
     <p>点开阶段查看分布。P95 表示第 95 百分位所在区间，区间包含上界。排队最多 ${diagMs(diagCount(limits.waitMs))}，字节数按阶段单独统计。</p>
@@ -319,4 +442,4 @@ async function loadRuntimeDiagnostics() {
   }
 }
 
-export { loadRuntimeDiagnostics, renderRuntimeDiagnostics, diagProjectCommunication };
+export { loadRuntimeDiagnostics, renderRuntimeDiagnostics, diagProjectCommunication, diagProjectVideo };

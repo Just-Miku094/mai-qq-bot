@@ -131,3 +131,102 @@ export function createVideoTickets({ dataDir, now = Date.now } = {}) {
     close() { closed = true; }
   });
 }
+
+// Diagnostics must never enter withFile, even on first use. A SQLite read-only
+// handle can still create -wal/-shm on its first query of a WAL-format file.
+// Check the actual SQLite descriptor before touching any page. A second raw
+// open+close of the file could release another SQLite handle's POSIX locks.
+function checkHeader(expected) {
+  const handles = fs.readdirSync('/proc/self/fd');
+  requireSafe(handles.length <= 4096);
+  let selected;
+  for (const name of handles) {
+    const fd = Number(name);
+    let st;
+    try { st = fs.fstatSync(fd); }
+    catch (error) {
+      if (error.code === 'EBADF') continue; // readdir's own handle is gone
+      throw error;
+    }
+    if (!same(st, expected)) continue;
+    requireSafe(selected === undefined && own(st));
+    selected = fd;
+  }
+  requireSafe(selected !== undefined);
+  const header = Buffer.alloc(20);
+  requireSafe(fs.readSync(selected, header, 0, header.length, 0) === header.length
+    && header.toString('latin1', 0, 16) === 'SQLite format 3\0'
+    && header[18] === 1 && header[19] === 1);
+}
+
+function readWindow(file, before, check, time) {
+  const db = openDatabase(file, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout=0');
+    check();
+    checkHeader(before);
+    check();
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; BEGIN');
+    requireSafe(db.prepare('PRAGMA journal_mode').get().journal_mode === 'delete');
+    const { page_count: pages } = db.prepare('PRAGMA page_count').get();
+    const { page_size: bytes } = db.prepare('PRAGMA page_size').get();
+    requireSafe(pages * bytes === before.size);
+    const tables = db.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name").all();
+    requireSafe(tables.length === schema.length && tables.every((t, i) => t.sql === schema[i]));
+    requireSafe(db.prepare('PRAGMA integrity_check(1)').get().integrity_check === 'ok');
+    requireSafe(db.prepare('SELECT COUNT(*) AS n FROM keyring WHERE id=1').get().n === 1);
+    const { total, invalid, used } = db.prepare(
+      'SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE at<0 OR at>?) AS invalid, '
+      + 'COUNT(*) FILTER (WHERE at>? AND at<=?) AS used FROM tickets'
+    ).get(time, time - DAY, time);
+    requireSafe(total <= LIMIT && invalid === 0);
+    check();
+    return { state: 'ready', used, remaining: LIMIT - used };
+  } finally {
+    // Closing ends the deferred read transaction, including on busy/corrupt.
+    db.close();
+  }
+}
+
+export function readVideoQuota(options = {}) {
+  try {
+    const { dataDir, now = Date.now } = options;
+    const time = now();
+    requireSafe(Number.isSafeInteger(time) && time >= 0);
+    requireSafe(process.platform === 'linux' && typeof dataDir === 'string' && path.isAbsolute(dataDir)
+      && !dataDir.split('/').includes('..'));
+    const base = path.resolve(dataDir);
+    requireSafe(base !== '/' && fs.realpathSync.native(base) === base);
+    return pinned(base, (_parent, baseRef, parent) => {
+      const root = path.join(base, 'video-watch');
+      const child = path.join(baseRef, 'video-watch');
+      const first = fs.lstatSync(child, { throwIfNoEntry: false });
+      if (!first) {
+        requireSafe(same(parent, fs.lstatSync(base)) && fs.realpathSync.native(base) === base);
+        return { state: 'missing' };
+      }
+      requireSafe(own(first, true));
+      return pinned(root, (_dir, ref, owner) => {
+        requireSafe(same(first, owner) && own(owner, true));
+        const file = path.join(ref, NAME);
+        const before = fs.lstatSync(file);
+        requireSafe(own(before) && before.size > 0 && before.size <= 512 * 1024);
+        const check = () => {
+          const after = fs.lstatSync(file);
+          const current = fs.lstatSync(child);
+          requireSafe(own(after) && same(before, after) && before.size === after.size
+            && before.ctimeMs === after.ctimeMs && own(current, true) && same(owner, current)
+            && owner.ctimeMs === current.ctimeMs && same(parent, fs.lstatSync(base))
+            && fs.realpathSync.native(file) === path.join(root, NAME));
+          for (const suffix of ['-journal', '-wal', '-shm']) {
+            requireSafe(!fs.lstatSync(file + suffix, { throwIfNoEntry: false }));
+          }
+        };
+        check();
+        const result = readWindow(file, before, check, time);
+        check();
+        return result;
+      });
+    });
+  } catch { return { state: 'unknown' }; }
+}

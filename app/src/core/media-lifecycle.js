@@ -16,7 +16,13 @@ export function openMediaIntake() {
   current = generation();
 }
 
-const stopped = () => new DOMException('媒体服务正在停止', 'AbortError');
+const stops = new WeakSet();
+export const isMediaStopped = reason => stops.has(reason);
+const stopped = () => {
+  const reason = new DOMException('媒体服务正在停止', 'AbortError');
+  stops.add(reason);
+  return reason;
+};
 
 export function closeMediaIntake() {
   const state = current;

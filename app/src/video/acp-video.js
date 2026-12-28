@@ -1,3 +1,4 @@
+import { noteVideoFault } from './metrics.js';
 // One short clip, one new session, no tools, no session reuse or provider fallback.
 import { addAbortListener } from 'node:events';
 import { mkdtemp, rmdir } from 'node:fs/promises';
@@ -32,6 +33,7 @@ export function createAcpVideo({command, timeoutMs=35000, recordUsage,
     function abort(code) {
       if (cancelled) return;
       cancelled=code;
+      if (code === 'timeout') noteVideoFault(signal,'timeout');
       if (sessionId) conn.notify('session/cancel',{sessionId});
       ctrl.abort();
     }

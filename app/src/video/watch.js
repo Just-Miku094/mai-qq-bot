@@ -1,3 +1,4 @@
+import { startVideoWatch } from './metrics.js';
 import { canRun } from '../core/access.js';
 import { budgetStatus } from '../core/budget.js';
 import { getConfig } from '../core/config.js';
@@ -44,45 +45,82 @@ export function createWatcher({
 } = {}) {
   let busy = false;
   return async function watch({agent,chatKey,entry,input,command,signal,check}) {
-    signal.throwIfAborted();
-    check();
-    if (busy) return {reason:'busy'};
-    busy = true;
-    let unknown = false;
+    const trace = startVideoWatch();
+    let unknown = false, acquired = false;
     try {
-      return await trackMedia(signal,async active => {
-        const limited = AbortSignal.any([active,AbortSignal.timeout(60000)]);
-        const verify = () => {
-          limited.throwIfAborted();
-          check();
-          if (!allowed(agent,chatKey,command)) throw new Error('unavailable');
-        };
-        verify();
-        const ticket = book({chatKey,mid:entry.mid});
-        if (ticket !== 'ok') return {reason:ticket};
-        const clip = await download({input,signal:limited,check:verify});
-        if (!clip?.buffer) return {reason:clip?.reason || 'unavailable'};
-        try {
-          verify();
-          const inspect = observer({command,
-            access:{assertOpen:verify,capture:error => defaultAcpAccess.capture(error)},
-            recordUsage:row => {
-              if (!row) { unknown=true; return; }
-              return agent.sessions.recordExternalUsage(row,{model:MODEL,feature:'video'});
-            }
-          });
-          const observation = await inspect({buffer:clip.buffer,signal:limited});
-          limited.throwIfAborted();
-          check();
-          return {observation, audio:clip.audio === true, unknown};
-        } finally { clip.buffer.fill(0); }
-      });
-    } catch (error) {
       signal.throwIfAborted();
       check();
+      if (busy) {
+        trace.busy();
+        return {reason:'busy'};
+      }
+      acquired = busy = true;
+      return await trackMedia(signal,async active => {
+        const deadline = AbortSignal.timeout(60000);
+        const limited = AbortSignal.any([active,deadline]);
+        const unbind = trace.bind(limited, deadline, agent);
+        const verify = () => {
+          limited.throwIfAborted();
+          try { check(); }
+          catch (error) {
+            trace.source(error);
+            throw error;
+          }
+          try {
+            if (!allowed(agent,chatKey,command)) throw new Error('unavailable');
+          } catch (error) {
+            trace.blocked(agent);
+            throw error;
+          }
+        };
+        try {
+          verify();
+          trace.begin('ticket');
+          const ticket = book({chatKey,mid:entry.mid});
+          trace.settle(ticket);
+          if (ticket !== 'ok') return {reason:ticket};
+          trace.begin('download');
+          const clip = await download({input,signal:limited,check:verify});
+          if (!clip?.buffer) {
+            const reason = clip?.reason || 'unavailable';
+            trace.settle(reason === 'ok' ? null : reason);
+            return {reason};
+          }
+          try {
+            trace.settle('ok');
+            verify();
+            trace.begin('recognition');
+            const inspect = observer({command,
+              access:{assertOpen:verify,capture:error => defaultAcpAccess.capture(error)},
+              recordUsage:row => {
+                if (!row) { unknown=true; return; }
+                return agent.sessions.recordExternalUsage(row,{model:MODEL,feature:'video'});
+              }
+            });
+            const observation = await inspect({buffer:clip.buffer,signal:limited});
+            limited.throwIfAborted();
+            check();
+            trace.settle(typeof observation === 'string' && observation.trim() ? 'ok' : null);
+            return {observation, audio:clip.audio === true, unknown};
+          } finally { clip.buffer.fill(0); }
+        } finally { unbind(); }
+      });
+    } catch (error) {
+      trace.fault(error,agent,signal);
+      if (!acquired) throw error;
+      try {
+        signal.throwIfAborted();
+        check();
+      } catch (source) {
+        trace.fault(source,agent,signal);
+        throw source;
+      }
       if (error?.code === 'DELIVERY_CANCELLED') throw error;
       return {reason:'unavailable',unknown};
-    } finally { busy = false; }
+    } finally {
+      if (acquired) busy = false;
+      trace.finish(unknown);
+    }
   };
 }
 

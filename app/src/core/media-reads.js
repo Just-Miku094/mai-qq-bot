@@ -3,6 +3,11 @@ import { withMediaConversation } from './media-budget.js';
 import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 
+// A plain DELIVERY_CANCELLED also covers lease, identity and policy changes.
+// Tag only the errors created by the two verified media recall paths.
+const recalls = new WeakSet();
+export const isMediaRecall = reason => recalls.has(reason);
+
 const readers = new WeakMap();
 const revisions = new WeakMap();
 
@@ -52,9 +57,11 @@ export async function withMediaSources({ store, chatKey, signal }, entries, read
   const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const cancel = mid => {
     if (!sources.has(mid) || combined.aborted) return;
-    controller.abort(Object.assign(new Error('原消息已撤回，停止读取附件'), {
+    const reason = Object.assign(new Error('原消息已撤回，停止读取附件'), {
       code: 'DELIVERY_CANCELLED', invalidIds: [...sources.get(mid)]
-    }));
+    });
+    recalls.add(reason);
+    controller.abort(reason);
   };
   if (!readers.has(db)) readers.set(db, new Map());
   const byChat = readers.get(db);

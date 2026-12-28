@@ -1,3 +1,4 @@
+import { readVideoDiagnostics } from './video-diagnostics.js';
 import { createCommunicationReader } from './communication-diagnostics.js';
 import { mediaWorkspaceStats } from '../core/media-workspace.js';
 import { RECONNECT_REASONS } from './reconnect.js';
@@ -57,7 +58,7 @@ function reconnectStats(connected, counters) {
   return data;
 }
 
-export function registerRuntimeDiagnostics(router, { json, getConfig, dataDir, onebot, getReconnectStats, communicationSources }) {
+export function registerRuntimeDiagnostics(router, { json, getConfig, dataDir, onebot, getReconnectStats, communicationSources, videoSources }) {
   const readCommunications = createCommunicationReader(dataDir, communicationSources);
   router.add('GET', '/api/runtime-diagnostics', async (_req, res) => {
     res.setHeader('cache-control', 'no-store');
@@ -65,6 +66,7 @@ export function registerRuntimeDiagnostics(router, { json, getConfig, dataDir, o
     if (res.destroyed || res.writableEnded) return;
     json(res, 200, {
       communications,
+      video: readVideoDiagnostics(dataDir, videoSources),
       uptimeMs: Math.floor(process.uptime() * 1000),
       databases: readDatabaseHealth(dataDir),
       media: mediaDiagnostics(),

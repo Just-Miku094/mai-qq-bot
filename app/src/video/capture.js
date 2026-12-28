@@ -1,3 +1,5 @@
+import { isMediaStopped } from '../core/media-lifecycle.js';
+import { noteVideoFault, observeDownloadLimit } from './metrics.js';
 import { cleanVideo } from './clean-video.js';
 import https from 'node:https';
 import { promises as dns } from 'node:dns';
@@ -73,13 +75,16 @@ async function singleHttps(raw, limit, signal, { headers, reserveBytes, short = 
         resolve({ buffer:body });
       }, fail);
     });
-    req.on('timeout', () => req.destroy(new Error('stop')));
+    req.on('timeout', () => {
+      noteVideoFault(signal, 'timeout');
+      req.destroy(new Error('stop'));
+    });
     req.on('error', fail);
     req.end();
   });
 }
 
-function downloader(fetchBinary, bvid, signal, check) {
+function downloader(fetchBinary, bvid, signal, check, tracker) {
   let left = TOTAL;
   return async function read(raw, kind, limit) {
     signal.throwIfAborted();
@@ -93,11 +98,14 @@ function downloader(fetchBinary, bvid, signal, check) {
       'User-Agent':'Stardust-QQBot/1.0', 'Accept-Encoding':'identity',
       Referer:'https://www.bilibili.com/video/' + bvid + '/'
     };
-    const limited = AbortSignal.any([signal, AbortSignal.timeout(kind === 'video' ? 8500 : 3500)]);
+    const limitSignal = AbortSignal.timeout(kind === 'video' ? 8500 : 3500);
+    const limited = AbortSignal.any([signal, limitSignal]);
+    const drop = observeDownloadLimit(tracker,limited,limitSignal);
     const { buffer } = await mediaStage('download', async () => {
       let result;
       try { check(); result = await fetchBinary(url, cap, limited, { headers, reserveBytes, check }); }
       catch { signal.throwIfAborted(); stop(); }
+      finally { drop(); }
       if (!Buffer.isBuffer(result?.buffer)) reject();
       if (limited.aborted || !int(result.buffer.length, 1, cap)) {
         result.buffer.fill(0);
@@ -141,16 +149,20 @@ export function canonicalRedirect(raw) {
   return match[1];
 }
 
-async function resolveInput(input,fetchBinary,signal,check) {
+async function resolveInput(input,fetchBinary,signal,check,tracker) {
   if (typeof input !== 'string') reject();
   if (/^BV[a-zA-Z0-9]{10}$/.test(input)) return input;
   if (!/^https:\/\/b23\.tv\/[a-zA-Z0-9]{4,32}$/.test(input)) reject();
-  const limited = AbortSignal.any([signal, AbortSignal.timeout(3500)]);
-  check();
-  const result=await fetchBinary(input,0,limited,{short:true, check,
-    headers:{'User-Agent':'Stardust-QQBot/1.0','Accept-Encoding':'identity'}});
-  limited.throwIfAborted();
-  return canonicalRedirect(result.location);
+  const timer = AbortSignal.timeout(3500);
+  const limited = AbortSignal.any([signal, timer]);
+  const drop = observeDownloadLimit(tracker,limited,timer);
+  try {
+    check();
+    const result=await fetchBinary(input,0,limited,{short:true, check,
+      headers:{'User-Agent':'Stardust-QQBot/1.0','Accept-Encoding':'identity'}});
+    limited.throwIfAborted();
+    return canonicalRedirect(result.location);
+  } finally { drop(); }
 }
 
 async function load(read, bvid, cid, duration, signal) {
@@ -177,11 +189,12 @@ async function load(read, bvid, cid, duration, signal) {
 export async function fetchClip({input,signal,fetchBinary=singleHttps,check=()=>{}}) {
   const limit = AbortSignal.timeout(22000);
   const linked = signal ? AbortSignal.any([signal, limit]) : limit;
+  const drop = observeDownloadLimit(signal,linked,limit);
   let clip;
   try {
     await withMediaBudget({bytes:TOTAL,signal:linked},async active => {
-      const bvid = await resolveInput(input,fetchBinary,active,check);
-      const read = downloader(fetchBinary,bvid,active,check);
+      const bvid = await resolveInput(input,fetchBinary,active,check,linked);
+      const read = downloader(fetchBinary,bvid,active,check,linked);
       const info = await json(read,'/x/web-interface/view?bvid=' + bvid,VIEW);
       if (info.bvid!==bvid || (info.state ?? 0)!==0 || info.redirect_url) reject();
       const {cid,duration} = part(info);
@@ -194,9 +207,10 @@ export async function fetchClip({input,signal,fetchBinary=singleHttps,check=()=>
     linked.throwIfAborted();
     check();
     return clip;
-  } catch {
+  } catch (error) {
+    if (isMediaStopped(error)) noteVideoFault(linked, 'draining');
     clip?.buffer?.fill(0);
     signal?.throwIfAborted();
     return {reason:'unavailable'};
-  }
+  } finally { drop(); }
 }
