@@ -679,10 +679,19 @@ test('㉒ A4：resolveHeld 要清 never-acked 的 sent 行，但排除仍在途�
     '在途租约（runs 里非终态的行）的证据必须排除：删了它 hasEffects=false → 整批消息回队重跑（P1）');
 });
 test('㉓ A5：discard 也要清节流时间戳（否则那个 Map 只涨不消）', async () => {
-  const src = fs.readFileSync('src/core/sessions.js', 'utf8');
-  const body = src.slice(src.indexOf('  discard(id) {'), src.indexOf('  discard(id) {') + 700);
-  assert.ok(body.includes('this._lastPersistAt?.delete(id);'),
-    'discard 与 finish 同款：会话没了，节流时间戳也要跟着清（否则反复丢弃 waiting 会让 Map 无界）');
+  const { SessionRegistry, sessionFile } = await import('../src/core/sessions.js');
+  const sessions = new SessionRegistry();
+  const pending = sessions.create({ chatKey: 'group:1', status: 'waiting' });
+  const { id } = pending;
+  sessions.update(id);
+  assert.equal(sessions._lastPersistAt.has(id), true);
+  assert.equal(sessions.discard(id), true);
+  assert.equal(sessions._lastPersistAt.has(id), false);
+  await sessions.drainWrites();
+  assert.equal(sessions._writeStates.has(id), false);
+  assert.equal(sessions.get(id), null);
+  assert.equal(fs.existsSync(sessionFile(id)), false);
+  assert.equal(sessions.listSummaries().some(row => row.id === id), false);
 });
 
 test('㉔ A3：整理写回前要并回「快照之后新增」的印象', async () => {
