@@ -4,6 +4,7 @@
 // 才测得到 —— 把 child_process 换成桩，等于把被测的东西一起换掉了（本项目 2026-10 的既有教训：
 // "测试自洽性"要求禁止读真实机器状态，但也不能把被测对象本身换成假货）。
 // 隔离是否可用取决于本机 Node 有没有权限模型：这一条会在用例里显式断言，而不是默默跳过。
+import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import { pluginPage, pluginIndex, pluginDom } from './helpers/plugins-page.mjs';
 import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
@@ -515,8 +516,6 @@ test('控制台接线：路由的守卫与设置页的分区都在（锚点）',
   const indexSrc = fs.readFileSync(path.join(process.cwd(), 'ui', 'index.html'), 'utf8');
   assert.ok(indexSrc.includes('data-tab="plugins"'), '主导航要有「插件」入口');
   assert.ok(indexSrc.includes('id="plugins-page"'), '插件页的容器要在（静态节点，委托挂它）');
-  const settings = fs.readFileSync(path.join(process.cwd(), 'ui', 'pages', 'settings.js'), 'utf8');
-  assert.ok(!settings.includes("'plugins'"), '设置里不该再留一份插件分区（两处各维护一份必然分叉）');
   const css = readConsoleCss();
   assert.ok(/\.plugin-layout\.is-detail\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/.test(css),
     'CSS 要有单列态（否则切了类也没用）');
@@ -754,4 +753,19 @@ test('P2-4 回归：隔离探测按**插件目录**分别做（缓存不许把�
   assert.equal(second.ok, false, '坏目录要如实报不可用');
   assert.match(second.error, /bad option/, '要把子进程的原话带出来，不然排查只能靠猜');
   resetIsolationProbe();
+});
+
+test('插件只走独立顶层页面，设置菜单无插件项，旧分区名回落至模型页', settingsDom, async t => {
+  const { $, $$, field, render } = settingsPage(t, 'api');
+  assert.ok($('[data-tab="plugins"]') && $('#plugins-page'));
+  assert.equal($$('#settings-sidebar [data-section="plugins"]').length, 0);
+  // 未知键的正文回退模型页，底栏的保存策略仍按未知键走直接保存。
+  const body = () => $$('#settings-form > :not(.save-bar)').map(el => el.outerHTML).join('');
+  const original = body();
+  assert.ok(original.length > 0);
+  render('plugins');
+  assert.equal(body() === original, true);
+  assert.equal(field('vision-scan-btn').tagName, 'BUTTON');
+  const page = await pluginPage(t);
+  assert.ok(page.$('#plugins-head') && page.$('#plugins-search'));
 });

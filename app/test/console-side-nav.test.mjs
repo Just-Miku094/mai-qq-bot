@@ -7,6 +7,7 @@
 // 选中块是 Framer spring(stiffness 380, damping 32)。这里分两段验：
 //   · 能真跑的 DOM 行为（滑块几何、title、ARIA、钉住后不再收起）用 happy-dom；
 //   · CSS 取值（宽度/曲线/时长/关闭动效）只能读源码 —— 但先剥注释，免得被注释满足。
+import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -290,7 +291,9 @@ test('侧栏自带"固定"按钮：与外观面板那个开关是同一个轴，
 
 test('滑块只有一份实现：主导航与设置页的分区菜单都走 core/nav-pill.js', () => {
   const sideNav = read('ui/core/side-nav.js');
-  const settings = read('ui/pages/settings.js');
+  const module = fs.existsSync(path.join(UI, 'pages', 'settings-sidebar.js'))
+    ? 'ui/pages/settings-sidebar.js' : 'ui/pages/settings.js';
+  const settings = read(module);
   for (const [name, src] of [['side-nav.js', sideNav], ['settings.js', settings]]) {
     assert.ok(/from '\.\.\/core\/nav-pill\.js'|from '\.\/nav-pill\.js'/.test(src),
       `${name} 要用共用的滑块实现（不许各写一套）`);
@@ -305,23 +308,48 @@ test('滑块只有一份实现：主导航与设置页的分区菜单都走 core
     '几何一律用 offsetTop/offsetHeight（不受 zoom 影响，与项自身的盒模型同源）');
 });
 
-test('设置页分区菜单：滑块就位、当前项带 aria-current、选区变化时只滚侧栏自己', () => {
-  const settings = stripComments(read('ui/pages/settings.js'));
-  // 当前项标记：一组同类元素里只标一个（Primer / MDN 的口径）
-  assert.ok(/aria-current="page"/.test(settings), '选中的分区要带 aria-current="page"');
-  // 滑块：接回上一次的节点，否则"换一项"是跳到终点而不是滑过去
-  assert.ok(/previous: menuPill/.test(settings), '重建 DOM 时要把上一次的滑块节点接回来');
-  assert.ok(/activeSelector: ':scope > \.settings-menu-item\.active'/.test(settings), '滑块要对准选中项');
-  // 只滚侧栏自己 + 只在换分区时滚一次（否则每次保存都把用户滚到的位置拽回来）
-  assert.ok(/revealedSection/.test(settings), '要有"只在换分区时滚动一次"的判据');
-  assert.ok(/sidebar\.scrollTop \+= revealDelta\(/.test(settings),
-    '滚动只能落在侧栏自己身上（用 scrollIntoView 会把外层表单一起带走）');
-  // 外观变更（字体/密度改行高）后滑块要重新对位
-  assert.ok(/addEventListener\('qqa:appearance', \(\) => \{[\s\S]{0,80}syncMenuPill\(\)/.test(settings),
-    '外观一变（行高变了）要把滑块重新对位');
-  // 离开再回到设置页时，"已经露过脸"的记忆要清掉：用户可能手动把菜单滚走了
-  assert.ok(/function resetMenuReveal\(/.test(settings), '要有 resetMenuReveal');
-  assert.ok(/resetMenuReveal, resolveTheme/.test(settings), 'resetMenuReveal 要导出');
+test('设置页分区菜单：复用滑块、外观变化重新定位、仅在换页时滚动一次', settingsDom, async t => {
+  const { window, doc, $, $$, clickSection, render } = settingsPage(t);
+  const sidebar = $('#settings-sidebar');
+  const active = '#settings-sidebar .settings-menu-item.active';
+  const pill = $('#settings-sidebar .settings-menu > .side-pill');
+  assert.ok(pill);
+  const prototype = window.HTMLElement.prototype;
+  const rect = prototype.getBoundingClientRect;
+  prototype.getBoundingClientRect = function () {
+    if (this === sidebar) return { top: 100, bottom: 500 };
+    if (this.matches(active)) return { top: 480, bottom: 515 };
+    return rect.call(this);
+  };
+  const outer = sidebar.parentElement;
+  outer.scrollTop = 17;
+  const start = sidebar.scrollTop;
+  await clickSection('mute');
+  assert.equal(sidebar.scrollTop, start + 23);
+  render('mute');
+  assert.equal(sidebar.scrollTop, start + 23);
+  window.resetMenuReveal();
+  render('mute');
+  assert.equal(sidebar.scrollTop, start + 46);
+  assert.equal(outer.scrollTop, 17);
+  assert.equal($$('#settings-sidebar [aria-current="page"]').length, 1);
+  const item = $(active);
+  assert.equal(item.getAttribute('aria-current'), 'page');
+  assert.equal(item.dataset.section, 'mute');
+  assert.ok($('#settings-sidebar .side-pill') === pill);
+  let reads = 0;
+  Object.defineProperties(item, {
+    offsetTop: { get() { reads++; return 132; } },
+    offsetHeight: { value: 43 }
+  });
+  doc.dispatchEvent(new window.Event('qqa:appearance'));
+  assert.equal(reads, 1);
+  assert.equal(pill.style.getPropertyValue('--side-pill-y'), '132px');
+  assert.equal(pill.style.getPropertyValue('--side-pill-h'), '43px');
+  assert.equal(sidebar.scrollTop, start + 46);
+});
+
+test('设置重进时 app 重置菜单并等待加载', () => {
   const app = stripComments(read('ui/app.js'));
   assert.ok(/resetMenuReveal\(\);\s*return loadSettings\(\);/.test(app),
     "switchTab('settings') 时清掉露脸记忆，返回加载任务供快捷入口等待");

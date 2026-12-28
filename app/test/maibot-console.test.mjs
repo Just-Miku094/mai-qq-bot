@@ -1,3 +1,4 @@
+import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -57,8 +58,24 @@ test('控制台面板源码：心智分流配线台与 2.8s 行内确认契约�
   for (const token of ['maibot-patchbay', 'helium-only', 'neon-helium-duo', 'hydrogen-full', 'bindInlineConfirm', 'pb-cables']) {
     assert.ok(panel.includes(token), `maibot-panel.js 缺少 ${token}`);
   }
-  const settings = fs.readFileSync('ui/pages/settings.js', 'utf8');
-  for (const id of ['discard-cfg-btn', 'reload-cfg-btn', 'cfg-sync-pill', 'syncSettingsSaveBar']) {
-    assert.ok(settings.includes(id), `settings.js 缺少 ${id}`);
-  }
+
+});
+
+test('保存条随未保存修改切换并可放弃修改', settingsDom, t => {
+  const { $, field, state } = settingsPage(t);
+  const initial = field('cfg-mt-images').checked;
+  const verify = dirty => {
+    assert.equal(state.settingsDirty, dirty);
+    assert.equal($('#settings-form .save-bar').dataset.dirty, dirty ? '1' : '0');
+    assert.equal(field('cfg-dirty-note').textContent, dirty ? '有未保存改动' : '');
+    assert.equal(field('cfg-sync-pill').textContent, dirty ? '' : '已同步生效配置');
+    assert.equal(field('discard-cfg-btn').disabled, !dirty);
+    assert.equal(field('reload-cfg-btn').disabled, false);
+  };
+  verify(false);
+  field('cfg-mt-images').click();
+  verify(true);
+  field('discard-cfg-btn').click();
+  verify(false);
+  assert.equal(field('cfg-mt-images').checked, initial);
 });

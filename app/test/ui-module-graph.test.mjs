@@ -272,3 +272,106 @@ test('插件页局部依赖单向可达，新增模块按依赖顺序装入旧 V
     'bindPluginsSection', 'capText', 'loadPluginsPage', 'refreshPlugins', 'renderPluginsPage'
   ]);
 });
+
+// Only the settings renderer and its extracted units belong to this limit.
+// Binding, saving and the rest of the console keep their own lifecycle.
+const settingsEntry = 'pages/settings.js';
+const settingsUnits = [
+  'api-form', 'cards', 'list-dialogs', 'message-access', 'model-dialogs',
+  'price-dialog', 'search-memory', 'sections', 'sidebar', 'system',
+  'thinking', 'thinking-controls', 'time'
+].map(name => 'pages/settings-' + name + '.js');
+
+test('设置渲染入口 ≤250 行，拆出的模块各 ≤500 行，清单不重不漏', () => {
+  for (const name of [settingsEntry, ...settingsUnits]) {
+    assert.equal(files.filter(file => file === name).length, 1, name);
+    const body = fs.readFileSync(path.join(UI, name), 'utf8');
+    const lines = body.split(/\r?\n/).length - Number(body.endsWith('\n'));
+    assert.ok(lines <= (name === settingsEntry ? 250 : 500), name + ' 行数超限 ' + lines);
+  }
+});
+
+test('设置子模块全部可达，无反向依赖、顶层调用或旧 VM 重名', { skip: SKIP }, () => {
+  const graph = analyzeAll();
+  const deps = name => graph.get(name).ast.body
+    .filter(n => n.type === 'ImportDeclaration').map(n => resolveSource(name, n.source.value));
+  const seen = new Set();
+  function walk(name) {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const unit = name !== settingsEntry;
+    for (const dest of deps(name)) {
+      if (unit) {
+        assert.ok(dest !== settingsEntry, name + ' 反向引用了设置入口');
+        assert.ok(settingsUnits.includes(dest) || /^core\/(api|dom|icons|constants|segment|nav-pill)\.js$/.test(dest),
+          name + ' 引入了非叶子依赖 ' + dest);
+      }
+      if (!settingsUnits.includes(dest)) continue;
+      assert.ok(files.indexOf(dest) < files.indexOf(name), '先加载依赖 ' + dest + ' 再加载 ' + name);
+      walk(dest);
+    }
+  }
+  walk(settingsEntry);
+  assert.deepEqual([...seen].sort(), [settingsEntry, ...settingsUnits].sort());
+  const owners = new Set();
+  for (const f of graph.values()) {
+    if (!seen.has(f.rel)) continue;
+    for (const name of f.topLevel.keys()) {
+      assert.ok(!owners.has(name), f.rel + ' 旧 VM 重名 ' + name);
+      owners.add(name);
+    }
+    if (f.rel === settingsEntry) continue;
+    for (const n of f.ast.body) {
+      if (n.type === 'VariableDeclaration') {
+        for (const declarator of n.declarations) {
+          const v = declarator.init;
+          assert.ok(v?.type === 'Literal' || (v?.type === 'ObjectExpression' &&
+            v.properties.every(p => p.type === 'Property' && !p.computed && p.value.type === 'Literal')));
+        }
+      } else if (n.type === 'ImportDeclaration') {
+        assert.ok(n.specifiers.length, f.rel + ' 顶层副作用导入');
+      } else {
+        assert.ok(n.type === 'FunctionDeclaration' || (n.type === 'ExportNamedDeclaration' && !n.declaration));
+      }
+    }
+  }
+  for (const f of graph.values()) {
+    if (seen.has(f.rel)) continue;
+    for (const name of f.topLevel.keys()) {
+      assert.ok(!owners.has(name), f.rel + ' 与设置页在旧 VM 中重名 ' + name);
+    }
+  }
+  const entry = graph.get(settingsEntry);
+  assert.ok(entry.ast.body.some(n => n.type === 'ImportDeclaration' &&
+    !n.specifiers.length && resolveSource(settingsEntry, n.source.value) === 'pages/vision-scan.js' &&
+    n.source.value === './' + path.posix.basename('pages/vision-scan.js')));
+  const signatures = {
+    resolveTheme: 1, startListPoller: 0, selectSettingsSection: 1, resetMenuReveal: 0,
+    renderSettingsImpl: 0, renderTimeRuleEditor: 0, syncThinkingUi: 3, openModelPicker: 0,
+    openModelAddModal: 3, openModelDeleteModal: 0, openWhitelistPicker: 1,
+    openBlocklistModal: 0, syncPriceDialogBilling: 0, openPriceDialog: 0
+  };
+  assert.deepEqual([...entry.exported].sort(), Object.keys(signatures).sort());
+  for (const [name, arity] of Object.entries(signatures)) {
+    const fn = entry.ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === name);
+    assert.ok(fn && !fn.generator, name);
+    assert.equal(fn.async, ['selectSettingsSection', 'openWhitelistPicker'].includes(name), name);
+    assert.equal(fn.params.length, name === 'openPriceDialog' ? 1 : arity, name);
+    if (name === 'openPriceDialog') {
+      const [arg] = fn.params;
+      assert.equal(arg.type, 'AssignmentPattern');
+      assert.deepEqual(arg.left.properties.map(p => p.key.name), ['model', 'vendor']);
+      assert.equal(arg.right.type, 'ObjectExpression');
+      assert.equal(arg.right.properties.length, 0);
+    } else assert.ok(fn.params.every(p => p.type === 'Identifier'), name);
+  }
+  // 计入无绑定的 import。检查从任何子模块出发都不能回到入口。
+  const visited = new Set();
+  function audit(name) {
+    assert.notEqual(name, settingsEntry);
+    if (visited.has(name)) return;
+    visited.add(name);
+    for (const target of deps(name)) audit(target);
+  }
+  for (const name of settingsUnits) audit(name);
+});

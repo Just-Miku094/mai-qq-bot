@@ -178,6 +178,18 @@ try {
     new vm.Script(srcCode, { filename: `ui/${srcFile}` }).runInContext(ctx);
   }
 
+  // 旧 VM 调用方直接读上下文对象。逐个与标识符比对，不能悄悄改成词法常量。
+  for (const name of [
+    'resolveTheme', 'startListPoller', 'selectSettingsSection', 'resetMenuReveal',
+    'renderSettingsImpl', 'renderTimeRuleEditor', 'syncThinkingUi', 'openModelPicker',
+    'openModelAddModal', 'openModelDeleteModal', 'openWhitelistPicker', 'openBlocklistModal',
+    'syncPriceDialogBilling', 'openPriceDialog'
+  ]) {
+    if (typeof ctx[name] !== 'function' || ctx[name] !== vm.runInContext(name, ctx)) {
+      throw new Error('旧 VM 无法通过上下文访问 ' + name);
+    }
+  }
+
   // 取出渲染函数并执行
   const sections = [
     'renderSettingsSection', 'renderApiSection', 'renderSearchSection', 'renderAsrSection',
@@ -4536,7 +4548,7 @@ try {
   }
 
   // ── 设置分区的"菜单 id ↔ 路由 key"一致性（2026-09-29）──
-  //    侧边栏菜单与 renderSettingsSection 的路由表是两份独立清单（同一文件里各写一遍）；
+  //    侧边栏菜单与 renderSettingsSection 的路由表是两份独立清单（菜单和分派须分别校验）；
   //    任一侧多写/写岔，点侧边栏就会**静默落回 API 页**（未知 key 会 `|| sections.api`），
   //    而所有渲染断言照样全绿。这里逐条走一遍菜单 id：都要有自己的输出、彼此不重复
   //    （重复＝两个菜单项指向同一个渲染函数），并且不能等于 API 页的兜底输出。
@@ -4563,7 +4575,14 @@ try {
     if (dup) failed.push(`${dup[0]}:与另一个分区输出完全相同`);
     if (!menuIds.includes('groupGame')) failed.push('菜单里没有 groupGame');
     if (!(outputs.get('groupGame') || '').includes('id="settings-groupgame"')) failed.push('groupGame 没渲染到自己的分区');
-    const okSecs = menuIds.length >= 15 && failed.length === 0;
+    const expectedMenu = [
+      'persona', 'chat', 'messageTypes', 'mute', 'allow', 'memory', 'api', 'search', 'asr',
+      'token-saver', 'moments', 'qzone-interactions', 'reminders', 'life-feed', 'groupGame',
+      'time-control', 'experiments', 'platform', 'onebot', 'mcp', 'knowledge', 'memes',
+      'moderation', 'appearance', 'desktop'
+    ];
+    if (JSON.stringify(menuIds) !== JSON.stringify(expectedMenu)) failed.push('菜单项或顺序变化');
+    const okSecs = outputs.size === expectedMenu.length && failed.length === 0;
     okSecs ? pass++ : fail++;
     console.log('  ' + (okSecs ? 'OK   ' : 'FAIL ')
       + `设置侧边栏 ${menuIds.length} 个菜单项都能路由到自己的分区`

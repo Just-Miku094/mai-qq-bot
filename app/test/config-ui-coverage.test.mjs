@@ -10,7 +10,9 @@
 // 局限：叶子名扫描对 `enabled`/`mode`/`groups`/`apiKeyHost` 这类通用名会假绿，
 // 所以本轮新增项另外由第 2 条的 required 控件与保存 selector 列表兜底；
 // 实际保存映射由 test/render-test.mjs 的“新增入口的保存映射”用例负责。
+import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import assert from 'node:assert/strict';
+import { parse } from 'espree';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -48,10 +50,19 @@ function walk(dir, out = []) {
   return out;
 }
 
-function stripComments(source) {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/(^|[^:])\/\/.*$/gm, '$1');
+// Parse comments file by file. A glob in a line comment (roles/*.md)
+// must never hide a control in a different module.
+function codeWithoutComments(file) {
+  const source = fs.readFileSync(file, 'utf8');
+  if (file.endsWith('.html')) return source.replace(/<!--[\s\S]*?-->/g, ' ');
+  const { comments } = parse(source, { ecmaVersion: 'latest', sourceType: 'module', comment: true, range: true });
+  const parts = [];
+  let from = 0;
+  for (const { range: [start, end] } of comments) {
+    parts.push(source.slice(from, start));
+    from = end;
+  }
+  return [...parts, source.slice(from)].join(' ');
 }
 
 function leafPaths(value, prefix = '', out = []) {
@@ -64,7 +75,7 @@ function leafPaths(value, prefix = '', out = []) {
 }
 
 test('默认配置的每个叶子键都能在控制台源码里找到，或显式声明为配置面', () => {
-  const uiCode = stripComments(walk(UI).map((file) => fs.readFileSync(file, 'utf8')).join('\n'));
+  const uiCode = walk(UI).map(codeWithoutComments).join('\n');
   const missing = leafPaths(DEFAULT_CONFIG).filter((full) => {
     const leaf = full.split('.').pop();
     return !uiCode.includes(leaf);
@@ -76,15 +87,6 @@ test('默认配置的每个叶子键都能在控制台源码里找到，或显�
 
 test('本轮补齐的设置入口都有稳定控件（删改会红）', () => {
   const required = {
-    'pages/settings.js': [
-      'cfg-api-timeout', 'cfg-run-timeout',
-      'cfg-denygroups', 'cfg-denyprivate',
-      'cfg-mt-enrich-timeout', 'cfg-catchup-count',
-      'cfg-search-maxresults', 'cfg-ds-needcontent', 'cfg-tavily-depth',
-      'cfg-mem-handoff-ttl', 'cfg-mem-handoff-max',
-      'cfg-mute-enabled', 'cfg-mute-dryrun', 'cfg-mute-max', 'cfg-mute-cooldown', 'cfg-mute-daily',
-      'vision-scan-btn'
-    ],
     'pages/chat.js': [
       'cfg-failure-notice', 'cfg-failure-notice-cooldown',
       'cfg-pro-followup-delay', 'cfg-pro-followup-cooldown',
@@ -162,10 +164,8 @@ test('新增控件的保存代码读取同一个 id（渲染删了/保存改名�
 });
 
 test('主动禁言：控制台限制项与保存映射都在', () => {
-  const settings = fs.readFileSync(path.join(UI, 'pages', 'settings.js'), 'utf8');
   const save = fs.readFileSync(path.join(UI, 'pages', 'settings-save.js'), 'utf8');
   for (const id of ['cfg-mute-enabled', 'cfg-mute-dryrun', 'cfg-mute-max', 'cfg-mute-cooldown', 'cfg-mute-daily']) {
-    assert.ok(settings.includes(`id="${id}"`), `缺少控件 ${id}`);
     assert.ok(save.includes(`'#${id}'`), `保存没有读取 ${id}`);
   }
   assert.match(save, /patch\.mute = \{/);
@@ -181,4 +181,54 @@ test('MCP 可写目录：渲染控件存在，保存不再硬编码清空 sandbo
   assert.match(save, /mode: \(networkIsolation \|\| permissionIsolation\) && sandboxMode === 'off' \? 'required' : sandboxMode/);
   assert.match(save, /network: networkIsolation \? 'none' : sandboxNetwork/);
   assert.doesNotMatch(save, /writablePaths:\s*\[\]/);
+});
+
+test('设置表单：从实际分区修改数值、选项、名单，再核对草稿映射', settingsDom, t => {
+  const { field, input, render, patch } = settingsPage(t, 'api');
+  assert.equal(field('vision-scan-btn').tagName, 'BUTTON');
+  input('cfg-api-timeout', 25);
+  input('cfg-run-timeout', 95);
+  assert.equal(patch().api.timeoutMs, 25000);
+  assert.equal(patch().api.runTimeoutMs, 95000);
+
+  render('allow');
+  input('cfg-denygroups', '11,22');
+  input('cfg-denyprivate', '33 44');
+  assert.deepEqual(patch().deny, { groups: ['11', '22'], private: ['33', '44'] });
+
+  render('messageTypes');
+  input('cfg-mt-enrich-timeout', 1300);
+  assert.equal(patch().messageTypes.enrichTimeoutMs, 1300);
+  render('onebot');
+  input('cfg-catchup-count', 70);
+  assert.equal(patch().onebot.catchupHistoryCount, 70);
+
+  render('search');
+  input('cfg-search-maxresults', 7);
+  input('cfg-tavily-depth', 'advanced');
+  const need = field('cfg-ds-needcontent');
+  const before = need.checked;
+  need.click();
+  const search = patch().webSearch;
+  assert.equal(search.deepseek.needContent, !before);
+  assert.equal(search.maxResults, 7);
+  assert.equal(search.tavily.searchDepth, 'advanced');
+
+  render('memory');
+  input('cfg-mem-handoff-ttl', 47);
+  input('cfg-mem-handoff-max', 2500);
+  assert.equal(patch().memory.handoffTtlMinutes, 47);
+  assert.equal(patch().memory.handoffMaxChars, 2500);
+
+  render('mute');
+  const enabled = field('cfg-mute-enabled').checked;
+  const dryRun = field('cfg-mute-dryrun').checked;
+  field('cfg-mute-enabled').click();
+  field('cfg-mute-dryrun').click();
+  input('cfg-mute-max', 23);
+  input('cfg-mute-cooldown', 91);
+  input('cfg-mute-daily', 4);
+  assert.deepEqual(patch().mute, {
+    enabled: !enabled, dryRun: !dryRun, maxMinutes: 23, cooldownMinutes: 91, dailyLimit: 4
+  });
 });

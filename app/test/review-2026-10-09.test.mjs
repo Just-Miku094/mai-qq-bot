@@ -1,5 +1,6 @@
 // 2026-10-09 全面审查里修掉的缺陷的**跨文件守卫用例**（行为用例在各自文件里，
 // 这里只放源码锚点/不变量 —— 与 review-2026-10-08-round3 同一分工）。
+import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -56,11 +57,6 @@ test('随版本对齐并入更新流程：挂在启动首检、默认开、overr
     '默认开：只有显式 false 才关（!== false 语义）');
   const core = read('src/core/snowluma-update.js');
   assert.ok(/export function baselineAlignDecision/.test(core), '决策函数在 core 层（可单测）');
-  const uiSettings = read('ui/pages/settings.js');
-  assert.ok(/id="cfg-snowluma-follow-baseline"/.test(uiSettings), '设置页要有「随版本对齐」开关');
-  // 精确到同一行：缺键（undefined）→ 勾选（2026-10-09 审查：原来的宽正则能匹配任意一行）
-  assert.ok(/id="cfg-snowluma-follow-baseline"[^>]*\$\{c\.autoUpdate\?\.snowluma\?\.followBaseline === false \? '' : 'checked'\}/.test(uiSettings),
-    '开关默认勾选（缺键即勾选）');
   const uiSave = read('ui/pages/settings-save.js');
   assert.ok(/followBaseline: chk\('#cfg-snowluma-follow-baseline'/.test(uiSave), '开关要能被保存');
 });
@@ -268,4 +264,22 @@ test('terminate-user 与 restart user@ 两颗雷都拆干净了：提示与文�
   assert.equal(/sudo systemctl restart user@/.test(md), false);
   assert.ok(/不要用\s*`?systemctl restart user@/.test(md), '文档要写明为什么不用 restart user@');
   assert.ok(/不要用\s*`?loginctl terminate-user/.test(md), '文档要写明为什么不用 terminate-user');
+});
+
+test('协议端随版本对齐：缺省、显式开关、容器禁用和保存映射', settingsDom, t => {
+  const { config, field, render, patch } = settingsPage(t);
+  for (const container of [false, true]) {
+    for (const followBaseline of [undefined, false, true]) {
+      config.runtime = { container };
+      config.autoUpdate = { snowluma: followBaseline === undefined ? {} : { followBaseline } };
+      render('onebot');
+      const toggle = field('cfg-snowluma-follow-baseline');
+      const original = followBaseline !== false;
+      assert.equal(toggle.checked, original);
+      assert.equal(toggle.disabled, container);
+      assert.equal(patch().autoUpdate.snowluma.followBaseline, original);
+      toggle.click();
+      assert.equal(patch().autoUpdate.snowluma.followBaseline, container ? original : !original);
+    }
+  }
 });

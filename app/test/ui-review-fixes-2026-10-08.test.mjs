@@ -8,6 +8,7 @@
 //   ① 匹配前先剥注释：注释里复述一遍旧写法（本项目注释习惯很好，很容易写到）会让
 //      "不许出现 X" 的断言被一条注释满足掉 —— 这条坑本仓踩过不止一次。
 //   ② 断言要指向"那个调用点"，不是"某个文件里出现过"：所以每条都给出足够长的上下文片段。
+import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
@@ -71,14 +72,44 @@ test('存档列表的行可键盘进入（role/tabindex + Enter/Space）', () =>
     '要有 Enter/Space 的 keydown 处理（与「会话」列表同一口径）');
 });
 
-test('思考档位重画后要重新给滑块定位（否则选中档是白字贴浅色轨道 = 看不见）', () => {
-  const src = stripComments(read('ui/pages/settings.js'));
-  const body = bodyOf(src, 'function syncThinkingUi(');
-  // 必须用 enhanceSeg：它才挂"点击后重新对位"与方向键监听；refreshSeg 只定位不挂监听，
-  // 重建出来的新节点上这些全是缺的（2026-10-08 二轮审查修正）。
-  assert.ok(/slot\.innerHTML\s*=/.test(body) && /enhanceSeg\(slot\)/.test(body),
-    'syncThinkingUi 重建分段控件后要 enhanceSeg(slot)（插滑块 + 挂监听 + 定位）');
-  assert.equal(/refreshSeg\(slot\)/.test(body), false, 'refreshSeg 不挂监听，别用它收尾');
+test('思考档位：重画后点击、键盘和焦点各响应一次', settingsDom, async t => {
+  const { window, doc, $, $$, field } = settingsPage(t, 'api');
+  const stops = { off: {}, low: {}, medium: {}, high: {} };
+  let old = $('#thinking-seg');
+  for (let round = 0; round < 2; round++) {
+    window.syncThinkingUi('https://fixture.invalid/model', stops, false);
+    const seg = field('thinking-seg');
+    assert.ok(seg !== old);
+    old = seg;
+    assert.equal($$('#thinking-seg > .seg-pill').length, 1);
+    const buttons = $$('#thinking-seg > .seg-item');
+    assert.deepEqual(buttons.map(b => b.dataset.v), Object.keys(stops));
+    const pill = $('#thinking-seg > .seg-pill');
+    buttons.forEach((b, i) => {
+      Object.defineProperties(b, {
+        offsetLeft: { value: 80 * i }, offsetWidth: { value: 78 }
+      });
+    });
+    let clicks = 0;
+    seg.addEventListener('click', () => { clicks++; });
+    for (const [key, target] of [['', 1], ['ArrowRight', 2], ['ArrowLeft', 1],
+      ['ArrowDown', 2], ['ArrowUp', 1], ['Home', 1], ['End', 1]]) {
+      // 现有实现中 Home 和 End 的步长等于总格数，取模后会再点当前项。
+      const start = clicks;
+      if (key) {
+        const event = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        $('#thinking-seg .selected').dispatchEvent(event);
+        assert.equal(event.defaultPrevented, true);
+        assert.ok(doc.activeElement === buttons[target]);
+      } else buttons[target].click();
+      await new Promise(resolve => window.requestAnimationFrame(resolve));
+      assert.equal(clicks, start + 1);
+      assert.equal($$('#thinking-seg .selected').length, 1);
+      assert.ok($('#thinking-seg .selected') === buttons[target]);
+      assert.equal(pill.style.getPropertyValue('--pill-x'), 80 * target + 'px');
+      assert.equal(pill.style.getPropertyValue('--pill-w'), '78px');
+    }
+  }
 });
 
 test('外观面板以"当前生效的外观"渲染，而不是已保存的配置（否则切走再切回会显示旧选择）', () => {

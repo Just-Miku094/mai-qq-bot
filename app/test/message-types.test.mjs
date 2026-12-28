@@ -1,6 +1,7 @@
 // 「消息类型」开关（issue #34，2026-10-15）：按类型决定机器人读不读这类内容。
 // 覆盖：默认值（都是开 —— 不偷偷改变现有部署的行为）、提示词口径随开关变、入站自动展开的
 // 判定（含"被 @ 强制展开"）、以及控制台那一侧的接线（缺一处就是"看得见却存不下"）。
+import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -170,15 +171,7 @@ test('入站：自动展开受开关控制，被 @ 时强制展开（锚点：�
     '跳过时要留一行日志（否则"为什么没展开"只能靠猜）');
 });
 
-test('控制台：侧栏入口、分区路由、控件、保存分支四件套齐全', () => {
-  const settings = src('ui/pages/settings.js');
-  assert.ok(settings.includes("['messageTypes', '消息类型']"), '侧栏要有入口');
-  assert.ok(settings.includes('messageTypes: () => renderMessageTypesSection(c)'), '分区路由要接上');
-  assert.ok(settings.includes('id="cfg-expand-forward"'), '合并转发开关要有控件');
-  assert.ok(settings.includes('id="cfg-video-frames"'), '视频画面开关要有控件');
-  assert.ok(settings.includes('id="cfg-mt-images"'), '图片查看开关要有控件');
-  assert.ok(settings.includes('id="cfg-mt-stickers"'), '表情查看开关要有控件');
-  assert.ok(settings.includes('图片输入'), '图片/表情要指到 api.vision 那个开关上（别造第二份真源）');
+test('控制台：保存分支保留四个独立控件的选择器', () => {
   const save = src('ui/pages/settings-save.js');
   assert.ok(save.includes("if (sec === 'messageTypes')"), '保存分支要在 messageTypes 段构造');
   // 两个 id 必须各归各的键：写成 chk('#cfg-video-frames') 去填 expandForward 时，
@@ -187,4 +180,26 @@ test('控制台：侧栏入口、分区路由、控件、保存分支四件套�
   assert.ok(save.includes("videoFrames: chk('#cfg-video-frames'"), 'videoFrames 要读自己的控件（对调即串台）');
   assert.ok(save.includes("images: chk('#cfg-mt-images'"), 'images 要读自己的控件');
   assert.ok(save.includes("stickers: chk('#cfg-mt-stickers'"), 'stickers 要读自己的控件（对调即串台）');
+});
+
+test('消息类型：从侧栏进入，逐个点击检查四个开关的草稿和图片输入提示', settingsDom, async t => {
+  const { $, field, config, patch, clickSection, render } = settingsPage(t, 'api');
+  await clickSection('messageTypes', '消息类型');
+  const controls = {
+    expandForward: 'cfg-expand-forward', videoFrames: 'cfg-video-frames',
+    images: 'cfg-mt-images', stickers: 'cfg-mt-stickers'
+  };
+  for (const [key, id] of Object.entries(controls)) {
+    const before = patch().messageTypes;
+    field(id).click();
+    assert.deepEqual(patch().messageTypes, { ...before, [key]: !before[key] });
+  }
+  for (const vision of [false, true]) {
+    config.api.vision = vision;
+    render('messageTypes');
+    const hint = $('#settings-form').textContent;
+    assert.match(hint, /模型 API.*图片输入/);
+    assert.ok(hint.includes('当前' + (vision ? '开' : '关')));
+    assert.equal($('#settings-form #cfg-vision'), null);
+  }
 });

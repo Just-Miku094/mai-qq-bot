@@ -1,5 +1,6 @@
 // 新增控制台开关的接线守卫：控件 id、渲染端、保存端必须同时存在。
 // 这类缺口只有真机点保存才看得见（界面显示"已保存"、配置却没变），用静态断言兜住。
+import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import { pluginPage, pluginDom } from './helpers/plugins-page.mjs';
 import { readConsoleCss } from './helpers/console-css.mjs';
 import assert from 'node:assert/strict';
@@ -12,7 +13,6 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (...p) => fs.readFileSync(path.join(repo, ...p), 'utf8');
 const chat = read('ui/pages/chat.js');
 const save = read('ui/pages/settings-save.js');
-const settings = read('ui/pages/settings.js');
 const voice = read('ui/pages/settings-voice.js');
 const moments = read('ui/pages/moments.js');
 const platform = read('ui/pages/platform.js');
@@ -52,13 +52,6 @@ test('聊天设置：回复纠正 / 拍一拍 / 自主节奏 / 数据保留控�
   assert.match(save, /patch\.humanize = \{/, '人类化开关必须接到保存端');
   assert.match(save, /memeUse: \{[\s\S]*?level:[\s\S]*?cfg-humanize-meme-level/,
     '梗密度必须写进 patch.humanize.memeUse.level');
-  // 卡片化只改外层结构：h3 分组必须真的走到 cardify，单勾选行才会变成右侧开关
-  assert.match(settings, /function cardifySettings/);
-  assert.match(settings, /function markSwitchRows/);
-  assert.match(settings, /cardifySettings\(box\)/);
-  assert.match(settings, /id="settings-search"/, '设置侧栏应有搜索入口');
-  assert.match(settings, /id="cfg-dirty-note"/, '保存条应显示未保存提示');
-  assert.match(settings, /function filterSettingsMenu/);
   assert.match(memory, /function relationshipText/, '人物记忆应展示关系档位');
   assert.match(memory, /relationshipText\(m\.relationship\)/);
   for (const id of ['cfg-mcp-enabled', 'mcp-add-server', 'mcp-reload', 'mcp-status',
@@ -102,9 +95,7 @@ test('聊天设置：回复纠正 / 拍一拍 / 自主节奏 / 数据保留控�
 });
 
 test('记忆 / 预算 / 图片生成 / 群游戏：新开关都接到保存端', () => {
-  assert.ok(settings.includes('id="cfg-mem-handoff"'));
   assert.ok(save.includes('handoffEnabled: chk('));
-  assert.ok(settings.includes('id="cfg-budget-notify"'));
   assert.ok(save.includes('notify: chk('));
   assert.ok(voice.includes('id="cfg-img-autosend"'));
   assert.ok(save.includes('autoSend: chk('));
@@ -123,10 +114,6 @@ test('平台能力：插件宿主高级项有控件、保存时只提交这几�
 });
 
 test('搜索设置：显示真实搜索链路，并提供搜索自测入口', () => {
-  for (const id of ['cfg-searchprovider', 'search-chain-summary', 'cfg-search-test-query', 'cfg-search-test-btn', 'cfg-search-test-meme']) {
-    assert.ok(settings.includes(`id="${id}"`), `缺少搜索控件 ${id}`);
-  }
-  assert.match(settings, /梗查询自动补充/);
   assert.match(read('ui/pages/search-test.js'), /\/api\/web-search\/test/);
   assert.match(read('src/console/routes/search.js'), /'\/api\/web-search\/test'/);
 });
@@ -135,8 +122,6 @@ test('群梗库：控制台有添加/列表/删除入口，并接到 API', () =>
   for (const id of ['settings-memes', 'memes-chat-search', 'memes-chat-options', 'memes-select-visible', 'memes-clear-selected', 'memes-chat-chips', 'memes-selected-count', 'meme-chatkey-manual', 'meme-term', 'meme-meaning', 'meme-usage', 'meme-aliases', 'memes-add', 'memes-list']) {
     assert.ok(extensions.includes(`id="${id}"`), `缺少梗库控件 ${id}`);
   }
-  assert.match(settings, /\['memes', '梗库'\]/);
-  assert.match(settings, /memes: \(\) => renderMemesSection\(c\)/);
   assert.match(read('src/console/routes/memes.js'), /'\/api\/memes'/);
   assert.match(read('src/memes/store.js'), /export function rememberMeme/);
 });
@@ -200,5 +185,49 @@ test('待批跳转：等待设置完成、只滚动匹配项，切换插件后�
       assert.equal(scrolled.length, 1);
     }
     assert.ok(calls.every(call => call.method === 'GET'));
+  }
+});
+
+test('设置：分卡、单勾选行、筛选与搜索分区同名元素', settingsDom, t => {
+  const { $, $$, field, render, window } = settingsPage(t);
+  assert.ok(field('cfg-mt-images').closest('.settings-card .checkbox-row.switch-row'));
+  assert.equal($$('#settings-form .settings-divider').length, 0);
+  assert.equal($$('#settings-form .save-bar').length, 1);
+  assert.ok($('#settings-form').lastElementChild.matches('.save-bar'));
+  render('search');
+  for (const id of ['cfg-searchprovider', 'search-chain-summary', 'cfg-search-test-query', 'cfg-search-test-btn', 'cfg-search-test-meme']) field(id);
+  assert.match($('#settings-form').textContent, /梗查询自动补充/);
+  assert.deepEqual($$('#settings-search').map(el => el.tagName), ['INPUT', 'H3']);
+  const input = $('#settings-search');
+  const filter = query => {
+    input.value = query;
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    return $$('.settings-menu-item').filter(el => !el.hidden).map(el => el.dataset.section);
+  };
+  assert.deepEqual(filter('  wEbsOcKet  '), ['onebot']);
+  assert.equal($('.settings-menu .side-pill').hidden, true);
+  assert.deepEqual(filter('见闻'), ['life-feed']);
+  for (const query of ['rss', 'life-feed']) {
+    assert.deepEqual(filter(query), []);
+    assert.equal($('#settings-search-empty').hidden, false);
+  }
+  assert.equal(filter('').length, 25);
+  assert.equal($('#settings-search-empty').hidden, true);
+});
+
+test('设置：交接开关和预算通知各自进草稿，梗库入口可打开', settingsDom, async t => {
+  const { field, render, patch, clickSection } = settingsPage(t);
+  await clickSection('memes', '梗库');
+  field('settings-memes');
+  field('memes-add');
+  field('memes-list');
+  for (const [section, id, value] of [
+    ['memory', 'cfg-mem-handoff', draft => draft.memory.handoffEnabled],
+    ['api', 'cfg-budget-notify', draft => draft.api.budget.notify]
+  ]) {
+    render(section);
+    const old = field(id).checked;
+    field(id).click();
+    assert.equal(value(patch()), !old);
   }
 });
