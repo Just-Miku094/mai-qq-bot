@@ -1029,3 +1029,37 @@
   }
   .pb-cables-wrap { display: none; }
 }
+
+/* Protected saves share one native dialog, including Escape and focus handling. */
+#cfg-review {
+  width: min(440px, calc(100vw - 32px));
+  max-height: min(86vh, 86dvh);
+  color: var(--text);
+  background: var(--bg-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-lg);
+  padding: clamp(16px, 4vw, 26px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+#cfg-review::backdrop { background: var(--overlay); backdrop-filter: blur(3px); }
+#cfg-review .cfg-review-label {
+  font-size: var(--fs-sm); letter-spacing: .07em; font-weight: 600;
+  color: color-mix(in srgb, var(--accent) 64%, var(--text));
+}
+#cfg-review h2 { font-size: 1.28rem; line-height: 1.4; margin: 5px 0 18px; }
+#cfg-review .cfg-review-list {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--bg) 92%, var(--accent));
+  padding: 14px;
+}
+#cfg-review h3 { font-size: var(--fs-sm); font-weight: 500; color: var(--muted); }
+#cfg-review p { font-size: var(--fs-md); margin: 4px 0 0; line-height: 1.55; }
+#cfg-review p + h3 { margin: 14px 0 0; }
+#cfg-review [role='status'] { color: var(--muted); font-size: var(--fs-sm); margin-block: 14px 22px; }
+#cfg-review footer { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+#cfg-review footer button { flex: 1 1 auto; min-height: 44px; }
+#cfg-review footer button[hidden] { display: none; }

@@ -20,10 +20,14 @@ function activeGroupModes(conversation) {
   return conversation.unifiedMode === false ? conversation.groupModes || {} : {};
 }
 
-function closeChangedThreads(before, after, { store, emit }) {
+export function threadModesChanged(before, after) {
   const a = before.conversation || {};
   const b = after.conversation || {};
-  if (a.mode === b.mode && equal(activeGroupModes(a), activeGroupModes(b))) return;
+  return a.mode !== b.mode || !equal(activeGroupModes(a), activeGroupModes(b));
+}
+
+function closeChangedThreads(before, after, { store, emit }) {
+  if (!threadModesChanged(before, after)) return;
   let closed = false;
   for (const key of store.listChats()) {
     if (conversationConfigForChat(key, before).mode === conversationConfigForChat(key, after).mode) continue;
@@ -34,24 +38,27 @@ function closeChangedThreads(before, after, { store, emit }) {
 
 const scheduledTasks = ['dailyMoments', 'lifeFeed', 'qzoneInteractions', 'groupDigest', 'adminBriefing'];
 
-function reschedule(before, after, deps) {
-  // A timer can still be sleeping until the old nextActiveAt after a disk reload.
+export function scheduleChanges(before, after) {
   const clockChanged = !equal(before.timeControl, after.timeControl);
-  if (clockChanged || !equal(before.proactive, after.proactive)) {
+  const ownerChanged = String(before.admin?.ownerUin || '') !== String(after.admin?.ownerUin || '');
+  const tasks = scheduledTasks.filter(name => {
+    // Changing only the writer cannot redraw the schedule or cancel a draft.
+    const schedule = (cfg) => name === 'dailyMoments' ? { ...cfg[name], writer: undefined } : cfg[name];
+    return clockChanged || !equal(schedule(before), schedule(after)) || (name === 'adminBriefing' && ownerChanged);
+  });
+  return { tasks, proactive: clockChanged || !equal(before.proactive, after.proactive) };
+}
+
+function reschedule(before, after, deps) {
+  const { tasks, proactive } = scheduleChanges(before, after);
+  if (proactive) {
     if (after.proactive?.enabled) deps.orchestrator.startProactiveLoop();
     else deps.orchestrator.stopProactiveLoop();
   }
-  const ownerChanged = String(before.admin?.ownerUin || '') !== String(after.admin?.ownerUin || '');
-  for (const name of scheduledTasks) {
-    // 单独改动态模型只影响下一次创作，不能重抽时刻或取消正在写的草稿。
-    const schedule = (cfg) => name === 'dailyMoments' ? { ...cfg[name], writer: undefined } : cfg[name];
-    if (clockChanged || !equal(schedule(before), schedule(after)) || (name === 'adminBriefing' && ownerChanged)) {
-      deps[name].reconfigure();
-    }
-  }
+  for (const name of tasks) deps[name].reconfigure();
 }
 
-function identitySourcesChanged(a, b) {
+export function identitySourcesChanged(a, b) {
   return ['allow', 'deny', 'blocklist'].some(key => !equal(a[key] || {}, b[key] || {}))
     || (a.allowAllWhenEmpty === true) !== (b.allowAllWhenEmpty === true);
 }
@@ -67,7 +74,7 @@ export function createConfigRuntime(deps) {
     throw new Error('registerConfigRoutes 依赖不完整');
   }
 
-  return async function applyRuntime(before, committed, { reload, mcpRequested }) {
+  return async function applyRuntime(before, committed, { reload, mcpRequested, protectedWrite = false }) {
     let next = committed;
     const committedGeneration = getConfigGeneration();
     let generation = committedGeneration;
@@ -137,7 +144,7 @@ export function createConfigRuntime(deps) {
         warn(label + '重排失败', error);
         return null;
       }
-      const canRevert = getConfigGeneration() === committedGeneration;
+      const canRevert = !protectedWrite && getConfigGeneration() === committedGeneration;
       const config = canRevert
         ? updateConfig({ [key]: { ...(next[key] || {}), enabled: false } })
         : getConfig();

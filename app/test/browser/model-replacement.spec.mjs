@@ -99,11 +99,13 @@ test('independent saves: general save excludes chains, each queue saves only its
     for (const channel of channels) await pick(channel, 1);
     const beforeMainSave = await read();
     await page.locator('#cfg-temperature').fill('0.4');
-    const mainResponse = page.waitForResponse((r) => r.url().endsWith('/api/config') && r.request().method() === 'POST');
+    const mainResponse = page.waitForResponse((r) => r.url().endsWith('/api/config/commit') && r.request().method() === 'POST');
     await page.locator('#save-cfg-btn').click();
+    await page.locator('#cfg-review-confirm').click();
+    await expect(page.locator('#cfg-save-result')).toHaveText('已保存 ✓');
     const main = await mainResponse;
     expect(main.ok()).toBeTruthy();
-    expect(main.request().postDataJSON()).not.toHaveProperty('modelReplacement');
+    expect(main.request().postDataJSON().patch).not.toHaveProperty('modelReplacement');
     expect((await read()).modelReplacement).toEqual(beforeMainSave.modelReplacement);
     for (const channel of channels) {
       await expect(page.locator(`#replacement-${channel}-0`)).toHaveValue(/^B/);
@@ -210,9 +212,11 @@ test('one trigger editor: channel dropdown, isolated saves, preserved drafts and
     // General save never contains or stores any trigger drafts.
     const beforeGeneral = await read();
     await page.locator('#cfg-temperature').fill('0.42');
-    const general = page.waitForResponse((r) => r.url().endsWith('/api/config') && r.request().method() === 'POST');
+    const general = page.waitForResponse((r) => r.url().endsWith('/api/config/commit') && r.request().method() === 'POST');
     await page.locator('#save-cfg-btn').click();
-    expect((await general).request().postDataJSON()).not.toHaveProperty('modelReplacement');
+    await page.locator('#cfg-review-confirm').click();
+    await expect(page.locator('#cfg-save-result')).toHaveText('已保存 ✓');
+    expect((await general).request().postDataJSON().patch).not.toHaveProperty('modelReplacement');
     expect((await read()).modelReplacement).toEqual(beforeGeneral.modelReplacement);
     await expect(page.locator('#replacement-trigger-http401')).toBeChecked();
     // Dirty ASR model rows are not saved or discarded by saving its rules.

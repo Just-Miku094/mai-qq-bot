@@ -7,7 +7,7 @@ import { api } from '../core/api.js';
 import { bindModelReplacementControls } from './model-replacement.js';
 import { ASR_SERVICES, MODEL_SERVICES_UI, QZONE_RUN_LABELS } from '../core/constants.js';
 import { askForConfirmation, bindSettingsSaveBarExtra, syncSettingsSaveBar, bindPeekToggle, requestExperimentOwnerUin, syncClampedInputs } from '../core/dom-util.js';
-import { bindKeyToggles, fetchRealKey } from './key-toggles.js';
+import { bindKeyToggles, enteredCredential } from './key-toggles.js';
 import { $, $$, esc } from '../core/dom.js';
 import {
   asrSlotOf, hostOfUrl, mulOf, paramActiveForProbability, segOfProbability, sliderDesc
@@ -26,7 +26,8 @@ import {
   replacePersonaSectionBody,
   personaBaseCardId, personaDraftDirty, personaSectionBody, savedPersonaId, syncPersonaButtons
 } from './persona.js';
-import { saveConfig } from './settings-save.js';
+import { collectConfigDraft, saveConfig } from './settings-save.js';
+import { bindConfigReview, supportsConfigReview } from './settings-review.js';
 import { bindMagpieBridgeEvents } from './settings-magpie.js';
 import { bindImageGenPreset, bindTtsControls, bindVoicePreview } from './settings-voice.js';
 import { bindHumanizePreset, bindHumanizeRecommend, bindProactiveWindowEditor, loadHumanizeState } from './chat.js';
@@ -202,7 +203,9 @@ function bindSettingsSaveAndSections() {
   if (state.settingsSection === 'time-control') bindTimeControlEvents();
   // 保存当前区块设置（通用保存按钮）。只有当前区块的字段才会被读取，不会 null 报错。
   const saveCfgBtn = $('#save-cfg-btn');
-  if (saveCfgBtn) saveCfgBtn.addEventListener('click', async () => {
+  if (saveCfgBtn && supportsConfigReview(state.settingsSection || 'api')) {
+    bindConfigReview(saveCfgBtn, collectConfigDraft, renderSettings);
+  } else if (saveCfgBtn) saveCfgBtn.addEventListener('click', async () => {
     // 人设页的分节编辑框不是唯一数据源：#cfg-roletext 才是。保存前先把正在编辑的
     // 那一节落回草稿，否则"边编辑边点保存"会存下旧正文（界面还提示"已保存"）。
     if (flushPersonaSectionEdit()) {
@@ -441,10 +444,6 @@ function bindSettingsSaveAndSections() {
         provider: item?.provider || 'openai',
         baseUrl: urlEl ? urlEl.value : (draft.asr?.baseUrl || ''),
         model: modelEl ? modelEl.value : (draft.asr?.model || ''),
-        appId: $('#cfg-asr-appid')?.value ?? draft.asr?.appId,
-        apiKey: ($('#cfg-asr-key')?.value || '') === '******' ? draft.asr?.apiKey : ($('#cfg-asr-key')?.value || draft.asr?.apiKey),
-        secretId: ($('#cfg-asr-secretid')?.value || '') === '******' ? draft.asr?.secretId : ($('#cfg-asr-secretid')?.value || draft.asr?.secretId),
-        secretKey: ($('#cfg-asr-secretkey')?.value || '') === '******' ? draft.asr?.secretKey : ($('#cfg-asr-secretkey')?.value || draft.asr?.secretKey),
         hasApiKey: Boolean($('#cfg-asr-key')?.value),
         hasSecretId: Boolean($('#cfg-asr-secretid')?.value),
         hasSecretKey: Boolean($('#cfg-asr-secretkey')?.value),
@@ -536,7 +535,7 @@ function bindSettingsSaveAndSections() {
       fetchModelsBtn.disabled = true;
       if (hintEl) { hintEl.hidden = false; hintEl.textContent = '正在从服务商拉取…'; }
       try {
-        const submitted = ($('#cfg-asr-key')?.value || '').trim();
+        const submitted = enteredCredential('#cfg-asr-key');
         const res = await api('/api/asr/models', {
           method: 'POST',
           body: JSON.stringify({ baseUrl: url, apiKey: submitted === '******' ? '' : submitted })
@@ -1102,7 +1101,7 @@ function bindSettingsListsAndGroups(c) {
   $('#price-feed-refresh-btn')?.addEventListener('click', async () => {
     const statusEl = $('#price-feed-status');
     // URL 改了还没保存就先拉会拉到旧地址 —— 先顺手保存配置再拉
-    try { await saveConfig({ quiet: true }); } catch { /* 保存失败也继续尝试拉取 */ }
+    try { await saveConfig({ quiet: true }); } catch (e) { if (statusEl) statusEl.textContent = e.message; return; }
     if (statusEl) statusEl.textContent = '正在拉取…';
     try {
       const r = await api('/api/model-prices/refresh', { method: 'POST', body: '{}' });
@@ -1153,14 +1152,6 @@ function bindSettingsModelsAndKeys(c) {
     const el = document.getElementById('provider-action-hint');
     if (el) el.textContent = state.lastProviderHint;
   }
-  // 拿当前 API Key 的真实值：如果输入框里是用户刚输入的新 Key（非掩码非空），优先用；否则向后端取
-  async function currentApiKey() {
-    const input = $('#cfg-apikey');
-    const raw = (input?.value || '').trim();
-    if (raw && raw !== '******') return raw;          // 用户明文输入的新 Key / 刚点过“显示”的明文
-    return await fetchRealKey('cfg-apikey');          // 掩码/空 → 用后端真实 Key
-  }
-
   // 连通性测试：抽成公共逻辑，两个入口共用
   // （健康卡片的 test-api-btn 与模型区块的 test-provider-btn 做的是同一件事）
   async function runConnectivityTest(btn, out, idleLabel) {
@@ -1173,9 +1164,7 @@ function bindSettingsModelsAndKeys(c) {
       const model = $('#cfg-model')?.value.trim() || '';
       // 只把"用户新输入的明文 Key"传给服务端；若是掩码/空则不传，
       // 让服务端用自己保存的 Key —— 不依赖明文读取端点，未设 token 时也能测试。
-      const input = $('#cfg-apikey');
-      const raw = (input?.value || '').trim();
-      const apiKey = (raw && raw !== '******') ? raw : '';
+      const apiKey = enteredCredential('#cfg-apikey');
       const r = await api('/api/providers/test-chat', {
         method: 'POST',
         body: JSON.stringify({ baseUrl, apiKey, model })
@@ -1202,7 +1191,7 @@ function bindSettingsModelsAndKeys(c) {
     if (!base) { setProviderHint('当前 Base URL 为空'); return; }
     btn.textContent = '拉取中…';
     try {
-      const key = await currentApiKey();
+      const key = enteredCredential('#cfg-apikey');
       const r = await api('/api/providers/fetch-models', {
         method: 'POST',
         body: JSON.stringify({ baseUrl: base, apiKey: key })
@@ -1268,7 +1257,7 @@ function bindSettingsModelsAndKeys(c) {
   if (confirmAddProviderBtn) confirmAddProviderBtn.addEventListener('click', async () => {
     const norm = (u) => String(u || '').trim().replace(/[/]+$/, '');
     const baseUrl = $('#cfg-baseurl').value.trim();
-    const rawKey = $('#cfg-apikey').value.trim();
+    const rawKey = enteredCredential('#cfg-apikey');
     const models = modelRows.map((r) => ({ id: r.id.trim(), name: (r.name || r.id).trim() })).filter((m) => m.id);
     const pid = $('#cfg-provider')?.value || '';
     // 先按选中项找；没有选中项（直接填地址的部署）就按地址匹配已有提供商——
@@ -1394,7 +1383,7 @@ function bindSettingsModelsAndKeys(c) {
     const pid = String(state.config?.api?.provider || '');
     const prov = (state.providers || []).find((x) => x && x.id === pid) || null;
     const sameProviderHost = !!(prov && hostOfUrl(prov.baseURL || '') === hostOfUrl(urlNow));
-    const rawKeyNow = String(document.querySelector('#cfg-apikey')?.value || '').trim();
+    const rawKeyNow = enteredCredential('#cfg-apikey');
     const keyKept = !rawKeyNow || rawKeyNow === '******';
     // 与后端 storedKeyAllowedFor 同口径（整条 URL 归一化，不只比主机）——否则同主机不同路径
     // 的地址后端不会发已存 Key、前端却不给指引，用户只看到裸 401（复审 2026-09-28）。

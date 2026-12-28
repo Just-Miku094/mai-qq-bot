@@ -112,6 +112,26 @@ const KEY_TOGGLES = [
   { btn: 'tts-reveal-key-btn', input: 'cfg-tts-key', note: 'tts-key-hint' }
 ];
 
+// A revealed credential is for display only. Scope it to this exact DOM node,
+// never to a reusable element id. Probes and commits share the same read rule.
+function enteredCredential(selector) {
+  const input = $(selector);
+  const raw = String(input?.value || '').trim();
+  return !raw || raw === '******' || raw === revealedValues.get(input)?.trim() ? '' : raw;
+}
+
+const pendingReveals = new WeakMap();
+function keyTargets(id) {
+  if (id.startsWith('cfg-asr-')) return ['cfg-asr-mode', 'cfg-asr-service', 'cfg-asr-baseurl'];
+  if (id === 'cfg-tts-key') return ['cfg-tts-service', 'cfg-tts-baseurl'];
+  if (id === 'cfg-img-key') return ['cfg-img-service', 'cfg-img-baseurl'];
+  if (id === 'cfg-apikey') return ['cfg-provider', 'cfg-baseurl', 'new-service-preset'];
+  if (id === 'cfg-fallback-apikey') return ['cfg-provider', 'cfg-baseurl', 'cfg-fallback-baseurl'];
+  if (id === 'cfg-obtoken') return ['cfg-wsurl'];
+  if (id === 'cfg-obhttptoken') return ['cfg-httpurl'];
+  return ['cfg-searchprovider'];
+}
+
 function bindKeyToggles() {
   for (const entry of KEY_TOGGLES) {
     const btn = $(`#${entry.btn}`);
@@ -119,6 +139,24 @@ function bindKeyToggles() {
     // （标记落在按钮上，重渲染后按钮是新的、标记自然消失）。
     if (!btn || btn.dataset.keyToggleBound === '1') continue;
     btn.dataset.keyToggleBound = '1';
+    const field = $('#' + entry.input);
+    if (field) {
+      field.addEventListener('input', () => pendingReveals.delete(field));
+      const invalidate = () => {
+        pendingReveals.delete(field);
+        if (btn.dataset.revealed !== '1') return;
+        if (field.value === revealedValues.get(field)) field.value = '';
+        field.type = 'password';
+        btn.dataset.revealed = '0';
+        btn.textContent = '显示';
+        preShowValues.delete(field);
+      };
+      for (const id of keyTargets(entry.input)) {
+        const target = $('#' + id);
+        target?.addEventListener('input', invalidate);
+        target?.addEventListener('change', invalidate);
+      }
+    }
     // 监听器本身是 async 并 await 处理函数：渲染测试要 await 这个返回值才看得到结果
     // （写成"发出去不管"的话，用例会读到还没写完的 DOM，表现为"点了没反应"）。
     btn.addEventListener('click', async () => {
@@ -136,9 +174,9 @@ function bindKeyToggles() {
  * 「显示」取回的明文按输入框缓存：隐藏时要拿它比对"用户是不是改过"，
  * 有缓存就不必再向受守卫端点要一次 —— 每次回读都是一次"把明文密钥投到前端"的动作。
  */
-const revealedValues = new Map();
+const revealedValues = new WeakMap();
 /** 「显示」之前框里是什么（掩码、空串、或用户已经输了一半的新 Key）：隐藏时还原它。 */
-const preShowValues = new Map();
+const preShowValues = new WeakMap();
 
 /**
  * 提示位：配了 note 就用模板里的元素；没配的当场挂一个。
@@ -177,15 +215,16 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
   // （test/render-test.mjs）不把 type="password" 属性映射成 .type 属性，读它永远得到
   // undefined，于是"显示"会走进隐藏分支（2026-10-01 实测踩到）。标记落在按钮上，
   // 设置页重渲染后按钮是新的、标记自然清零。
+  pendingReveals.delete(input);
   const show = btn.dataset.revealed !== '1';
   if (show) {
     const before = input.value || '';
-    const known = revealedValues.get(inputId) ?? '';
+    const known = revealedValues.get(input) ?? '';
     // 用户在这个框里输了一半（既不是空、也不是掩码、也不是上次显示出来的那串明文）时，
     // 只切明文让他看清自己输的，**不要**用服务端回读的值盖掉 —— 那是未保存的用户输入。
     const typedByUser = Boolean(before) && before !== '******' && before !== known;
     if (typedByUser) {
-      preShowValues.set(inputId, before);
+      preShowValues.set(input, before);
       input.type = 'text';
       btn.textContent = '隐藏';
       btn.dataset.revealed = '1';
@@ -194,15 +233,28 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
     // 先把明文取回来**再**翻按钮状态（2026-10-01 审查）：原来是先翻再 await，端点 401 /
     // 网络失败时按钮已经写着「隐藏」、框里却还是掩码，用户会以为"显示成功了但没值"，
     // 再点一下走的是隐藏分支、更莫名其妙。取不到就什么都不动，只把原因写进提示。
+    const pending = {};
+    pendingReveals.set(input, pending);
+    const config = state.config;
+    const provider = config?.api?.provider;
+    const targets = keyTargets(inputId).map(id => $('#' + id));
+    const values = targets.map(node => node?.value);
+    const currentRequest = () => pendingReveals.get(input) === pending && input.isConnected !== false
+      && input === $('#' + inputId) && btn === $('#' + btnId) && (input.value || '') === before
+      && config === state.config && provider === config?.api?.provider
+      && targets.every((node, index) => node?.value === values[index]);
     let real;
     try {
       real = await fetchRealKey(inputId);
-    } catch (error) {
-      if (noteEl) noteEl.textContent = `读取失败：${String(error?.message || error)}`;
+      if (!currentRequest()) return;
+    } catch {
+      if (currentRequest() && noteEl) noteEl.textContent = '读取失败，请核对权限后重试。';
       return;
+    } finally {
+      if (pendingReveals.get(input) === pending) pendingReveals.delete(input);
     }
-    preShowValues.set(inputId, before);
-    revealedValues.set(inputId, real);
+    preShowValues.set(input, before);
+    revealedValues.set(input, real);
     input.value = real;
     input.type = 'text';
     btn.textContent = '隐藏';
@@ -212,10 +264,10 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
   }
   // 切回密码态
   const current = input.value || '';
-  const real = revealedValues.get(inputId) ?? '';
-  const before = preShowValues.get(inputId) ?? '';
-  revealedValues.delete(inputId);
-  preShowValues.delete(inputId);
+  const real = revealedValues.get(input) ?? '';
+  const before = preShowValues.get(input) ?? '';
+  revealedValues.delete(input);
+  preShowValues.delete(input);
   input.type = 'password';
   if (current !== real) {
     // 显示期间内容被改过（用户粘了新 Key，或本来就是他自己输的）→ 原样保留。
@@ -231,4 +283,4 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
   btn.dataset.revealed = '0';
 }
 
-export { bindKeyToggles, fetchRealKey };
+export { bindKeyToggles, enteredCredential, fetchRealKey };

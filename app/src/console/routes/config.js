@@ -4,6 +4,7 @@ import { reloadConfig } from '../../core/config.js';
 import { configureModelReplacement, REPLACEMENT_CHANNELS } from '../../core/model-replacement-config.js';
 import { replacementTargetPatch } from '../../core/model-replacement-targets.js';
 import { isRemoteBinding, prepareConfigPatch } from '../config/prepare-patch.js';
+import { createCheckedSettings } from '../config/checked-settings.js';
 import { createConfigRuntime } from '../config/runtime.js';
 
 export function registerConfigRoutes(router, deps = {}) {
@@ -26,26 +27,30 @@ export function registerConfigRoutes(router, deps = {}) {
   // 保存/重载都会先改内存或磁盘、再做可能持续数秒的子系统重排；两个请求交错时，
   // 后完成的那个会拿自己的旧快照覆盖前一个的副作用。整条路由排队执行。
   let configWriteTail = Promise.resolve();
-  const serializeConfigWrite = (handler) => async (req, res) => {
+  const serializeConfigWrite = (handler) => async (req, res, body) => {
     const previous = configWriteTail;
     let release;
     configWriteTail = new Promise((resolve) => { release = resolve; });
     await previous.catch(() => {});
     try {
-      return await handler?.(req, res);
+      return await handler?.(req, res, body);
     } finally {
       release();
     }
   };
 
+  const checked = createCheckedSettings(deps, { applyRuntime, serializeConfigWrite });
   router.add('GET', '/api/config', async (req, res) => {
     const cfgNow = getConfig();
     // 不把任何真实 Key 暴露给前端：递归清空所有密钥类字段，用 hasKey 表示"有密钥"。
     // 注意：不要用手工逐字段列举——之前漏了 5 个搜索 Key 和 2 个 SnowLuma 令牌，
     // 加新 provider 时还会继续漏。这里按字段名模式统一处理。
     const safe = safeConfigWithAsrStatus(cfgNow);
+    checked.revisionHeader(res, cfgNow);
     return json(res, 200, safe);
   });
+  router.add('POST', '/api/config/preview', checked.preview);
+  router.add('POST', '/api/config/commit', checked.commit);
   // Only the named queue is writable here; never apply other form settings or
   // accept a client-supplied cursor. Share the config write lock with save/reload.
   router.add('POST', '/api/model-replacement', serializeConfigWrite(async (req, res) => {
@@ -115,6 +120,7 @@ export function registerConfigRoutes(router, deps = {}) {
       ok: false, error: result.error, config: safeConfigWithAsrStatus(result.config)
     });
     emit('status', { configUpdated: true });
+    checked.revisionHeader(res, result.config);
     return json(res, 200, {
       ok: true, config: safeConfigWithAsrStatus(result.config), configConflict: getConfigConflict()
     });
@@ -151,6 +157,7 @@ export function registerConfigRoutes(router, deps = {}) {
     const { config: next, warnings } = await applyRuntime(previous, reloadConfig(), { reload: true });
     auditWrite('config.reload', 'config', { req, changed: changedTopKeys(previous, next) });
     emit('status', { configUpdated: true });
+    checked.revisionHeader(res, next);
     return json(res, 200, {
       ok: true,
       config: safeConfigWithAsrStatus(next),

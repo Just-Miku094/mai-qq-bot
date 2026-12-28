@@ -51,6 +51,155 @@ function diagDatabaseRows(summary) {
   }).join('');
 }
 
+function diagBars(samples, bounds, count, title) {
+  const bars = samples.map((n, i) => {
+    const label = i === bounds.length ? '&gt; ' + diagMs(bounds.at(-1))
+      : (i ? diagMs(bounds[i - 1]) + ' 至 ' : '≤ ') + diagMs(bounds[i]);
+    return `<li><span>${label}</span><progress aria-hidden="true" max="${count}" value="${n}"></progress><b>${n}</b></li>`;
+  }).join('');
+  return `<ul aria-label="${title}耗时分布">${bars}</ul>`;
+}
+
+// The browser repeats the allowlist check. A raw response must never be
+// serialized to disk, even if the server learns new fields in a later release.
+const diagCommunicationLabels = {
+  preview: {
+    active: '试听中', ok: '已返回音频', disconnected: '取消或断网', shutdown: '停服中止',
+    timeout: '试听超时', limited: '请求受限', failed: '其他失败'
+  },
+  fish: {
+    count: '已结束', active: '处理中', peak: '并发峰值', dispatched: '发起合成',
+    success: '合成成功', releaseErrors: '租约释放异常'
+  },
+  failures: {
+    cancelled: '取消', timeout: '超时', window: '本地窗口拒绝', busy: '租约占用', backoff: '退避中',
+    database: '计数库异常', upstream429: '上游 429', http: '其他 HTTP 错误', oversized: '音频超限',
+    empty: '音频为空', transport: '传输失败', invalid: '请求异常'
+  },
+  voice: {
+    started: '发起动作', joined: '共用回执', blocked: '拒绝合并', active: '执行中',
+    peakActive: '并发峰值', dispatched: '发起合成', cancelled: '已取消', recalled: '撤回中止',
+    synthesisFailed: '合成失败', sent: '语音已发送', sendFailed: '语音发送失败', textFallback: '改发文字',
+    fallbackFailed: '文字发送失败', handedBack: '交回模型处理', followIncomplete: '后续动作未完成'
+  },
+  llm: {
+    started: '模型请求', ok: '请求成功', failed: '请求失败', cancelled: '已取消', deadline: '超出总时限',
+    attemptsExhausted: '次数用尽', auth: '鉴权失败', limited: '触发限流', depleted: '额度耗尽',
+    temporary: '上游暂时异常', deferred: '进入退避', blockedReplay: '阻止重放', attempts: '实际尝试',
+    retry: '常规重试', replacement: '替换通道', fallback: '临时兜底', parameter: '参数兼容',
+    resume: '恢复会话', moderation: '内容审核重试'
+  }
+};
+
+const diagCommunicationGroups = ['preview', 'fish', 'voice', 'llm'];
+const diagBucketBounds = [1, 5, 10, 25, 50, 100, 250, 500, 1000, 2000, 4000, 8000, 15000, 30000, 60000];
+const diagIsCount = n => Number.isSafeInteger(n) && n >= 0;
+
+function diagProjectGroup(group, source) {
+  const row = {};
+  for (const key of Object.keys(diagCommunicationLabels[group])) {
+    if (!source || !Object.hasOwn(source, key) || !diagIsCount(source[key])) return null;
+    row[key] = source[key];
+  }
+  if (group !== 'fish') return row;
+  const bounds = diagBucketBounds, incoming = source.boundsMs;
+  const buckets = source.latency?.buckets;
+  if (!Array.isArray(incoming) || incoming.length !== bounds.length ||
+      bounds.some((ms, i) => incoming[i] !== ms) || !Array.isArray(buckets) ||
+      buckets.length !== bounds.length + 1) return null;
+  const samples = Array.from({ length: bounds.length + 1 }, (_, i) => buckets[i]);
+  if (!samples.every(diagIsCount) || samples.reduce((a, b) => a + b) !== row.count) return null;
+  let rank = Math.ceil(row.count * 0.95), i = 0;
+  while (rank > samples[i]) rank -= samples[i++];
+  const overflow = i === bounds.length;
+  const p95Ms = !row.count || overflow ? null : bounds[i];
+  if (source.latency.overflow !== overflow || source.latency.p95Ms !== p95Ms) return null;
+  row.failures = diagProjectGroup('failures', source.failures);
+  if (!row.failures) return null;
+  row.boundsMs = bounds.slice();
+  row.latency = { buckets: samples, p95Ms, overflow };
+  return row;
+}
+
+function diagProjectCommunication(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const view = { pendingSettlements: diagIsCount(raw.pendingSettlements) ? raw.pendingSettlements : null };
+  for (const group of diagCommunicationGroups) view[group] = diagProjectGroup(group, raw[group]);
+  return view;
+}
+
+function diagFishDistribution(fish) {
+  if (!fish.count) return '<p>合成请求耗时 P95 暂无样本</p>';
+  const { buckets, overflow, p95Ms } = fish.latency;
+  const tail = overflow ? '&gt; ' + diagMs(fish.boundsMs.at(-1)) : '≤ ' + diagMs(p95Ms);
+  return `<details class="rt-stage" data-rt="fish-latency">
+    <summary>请求耗时 · P95 <b>${tail}</b></summary>
+    <p>按 ${fish.count} 次已结束的请求统计，包含本地拒绝和失败。每段包含上界。</p>
+    ${diagBars(buckets, fish.boundsMs, fish.count, 'Fish 请求')}
+  </details>`;
+}
+
+function diagCommunications(view) {
+  if (!view) return '';
+  const { preview, fish, voice, llm, pendingSettlements } = view;
+  const info = {
+    preview: ['控制台试听', preview && '返回音频 ' + preview.ok + ' · 取消或断网 ' + preview.disconnected,
+      '返回音频只代表服务端已响应，浏览器可能尚未播放。'],
+    fish: ['Fish 合成', fish && '已结束 ' + fish.count + ' · 上游 429 ' + fish.failures.upstream429,
+      '包含试听和聊天等来源。可区分本地限额、租约占用和上游拒绝。'],
+    voice: ['聊天语音', voice && '发送 ' + voice.sent + ' · 改发文字 ' + voice.textFallback,
+      '同一动作可以共用回执。合成成功后，语音仍可能发送失败。'],
+    llm: ['模型请求', llm && '请求 ' + llm.started + ' · 尝试 ' + llm.attempts,
+      '一次请求可能有多次出站尝试。进入退避后仍可能取消，不一定重试。']
+  };
+  const cells = (group, row) => Object.entries(diagCommunicationLabels[group])
+    .map(([key, label]) => `<div><dt>${label}</dt><dd>${row[key]}</dd></div>`).join('');
+  const groups = diagCommunicationGroups.map(group => {
+    const [label, summary, hint] = info[group];
+    const row = view[group];
+    return `<details class="rt-stage rt-comm-group" data-rt="comm-${group}">
+      <summary>${label} <small>${summary || '暂不可用'}</small></summary>
+      ${row ? `<p>${hint}</p>
+        <dl>${cells(group, row)}${group === 'fish' ? cells('failures', row.failures) : ''}</dl>
+        ${group === 'fish' ? diagFishDistribution(row) : ''}` : '<p>未取得有效计数，请稍后刷新。</p>'}
+    </details>`;
+  }).join('');
+  const pending = pendingSettlements ?? '暂不可用';
+  const enabled = pendingSettlements !== null || diagCommunicationGroups.some(key => view[key]);
+  return `<details class="rt-section" data-rt="communications">
+    <summary>语音与模型请求 <small class="${pendingSettlements ? 'rt-caution' : ''}">日账待结算 ${pending}</small></summary>
+    <p>四组按不同环节统计，同一请求可能计入多组。失败原因可重叠，不能直接相加或用于推算扣费。</p>
+    <div class="rt-stages">${groups}</div>
+    <p>待结算显示当前需要核对的凭据份数，重启后仍可保留。其余通信计数从本次启动开始累计。</p>
+    <div class="rt-comm-export">
+      <button type="button" class="btn btn-small" id="runtime-export"${enabled ? '' : ' disabled'}>导出通信统计</button>
+      <small role="status">仅导出上述匿名计数和耗时分布，JSON 格式。</small>
+    </div>
+  </details>`;
+}
+
+function diagBindExport(panel, raw) {
+  const button = panel.querySelector('#runtime-export');
+  if (!button) return;
+  const safe = JSON.stringify({ communications: diagProjectCommunication(raw) }, null, 2);
+  button.addEventListener('click', () => {
+    const link = document.createElement('a');
+    let url;
+    try {
+      url = URL.createObjectURL(new Blob([safe], { type: 'application/json' }));
+      link.href = url;
+      link.download = 'communications.json';
+      panel.append(link);
+      link.click();
+    } catch {
+      button.nextElementSibling.textContent = '导出失败，请检查浏览器下载权限。';
+    } finally {
+      link.remove();
+      if (url) setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  });
+}
+
 function diagStage(key, stage, bounds) {
   const count = diagCount(stage?.count);
   const maxMs = stage?.maxMs;
@@ -61,14 +210,9 @@ function diagStage(key, stage, bounds) {
   let tail = '—';
   if (valid && stage.overflow === true) tail = '&gt; ' + diagMs(bounds.at(-1));
   else if (valid && bounds.includes(stage.p95Ms)) tail = '≤ ' + diagMs(stage.p95Ms);
-  const bars = valid ? samples.map((n, i) => {
-    const label = i === bounds.length ? '&gt; ' + diagMs(bounds.at(-1))
-      : (i ? diagMs(bounds[i - 1]) + ' 至 ' : '≤ ') + diagMs(bounds[i]);
-    return `<li><span>${label}</span><progress aria-hidden="true" max="${count}" value="${n}"></progress><b>${n}</b></li>`;
-  }).join('') : '';
   return `<details class="rt-stage" data-rt="${key}"><summary>${runtimeStages[key]} · P95 <b>${tail}</b></summary>
     <p>${count} 次 · 失败 ${diagCount(stage?.failed)} 次 · 最长 ${longest} · ${diagMib(stage?.bytes)} MiB</p>
-    ${bars ? `<ul aria-label="${runtimeStages[key]}耗时分布">${bars}</ul>` : '<p>暂无分布数据</p>'}
+    ${valid ? diagBars(samples, bounds, count, runtimeStages[key]) : '<p>暂无分布数据</p>'}
     </details>`;
 }
 
@@ -108,6 +252,7 @@ function renderRuntimeDiagnostics(snapshot) {
     ${diagMetric('源文件占用', diagMib(media.reservedBytes) + ' MiB', '峰值 ' + diagMib(media.peakReservedBytes) + ' / ' + diagMib(limits.bytes) + ' MiB')}
     ${diagMetric('超时 / 拒绝', diagCount(failures.timeout) + ' / ' + drops, '容量、队列或磁盘限制', drops || failures.timeout ? 'rt-caution' : '')}
   </div>
+  ${diagCommunications(diagProjectCommunication(snapshot.communications))}
   <details class="rt-section" data-rt="media"><summary>媒体耗时与失败原因 <small>完成 ${diagCount(media.completed)} · 失败 ${diagCount(media.failed)}</small></summary>
     <div class="rt-reasons">${reasons || '暂无失败记录'}</div>
     <p>点开阶段查看分布。P95 表示第 95 百分位所在区间，区间包含上界。排队最多 ${diagMs(diagCount(limits.waitMs))}，字节数按阶段单独统计。</p>
@@ -162,6 +307,7 @@ async function loadRuntimeDiagnostics() {
     const report = await api('/api/runtime-diagnostics', { signal: ac?.signal, cache: 'no-store' });
     const open = new Set([...panel.querySelectorAll('details[open]')].map(el => el.dataset.rt));
     panel.innerHTML = renderRuntimeDiagnostics(report);
+    diagBindExport(panel, report.communications);
     panel.querySelectorAll('details').forEach(el => { el.open = open.has(el.dataset.rt); });
     status.textContent = '只读快照 · ' + new Date().toLocaleTimeString('zh-CN', { hour12: false }) + ' · 进程已运行 ' + diagAge(report.uptimeMs) + ' · 计数随重启重置';
   } catch {
@@ -173,4 +319,4 @@ async function loadRuntimeDiagnostics() {
   }
 }
 
-export { loadRuntimeDiagnostics, renderRuntimeDiagnostics };
+export { loadRuntimeDiagnostics, renderRuntimeDiagnostics, diagProjectCommunication };

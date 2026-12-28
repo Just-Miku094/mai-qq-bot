@@ -1,3 +1,4 @@
+import { createCommunicationReader } from './communication-diagnostics.js';
 import { mediaWorkspaceStats } from '../core/media-workspace.js';
 import { RECONNECT_REASONS } from './reconnect.js';
 // A separate authenticated projection. Never spread configuration, HTTP errors or protocol events.
@@ -56,10 +57,14 @@ function reconnectStats(connected, counters) {
   return data;
 }
 
-export function registerRuntimeDiagnostics(router, { json, getConfig, dataDir, onebot, getReconnectStats }) {
+export function registerRuntimeDiagnostics(router, { json, getConfig, dataDir, onebot, getReconnectStats, communicationSources }) {
+  const readCommunications = createCommunicationReader(dataDir, communicationSources);
   router.add('GET', '/api/runtime-diagnostics', async (_req, res) => {
     res.setHeader('cache-control', 'no-store');
+    const communications = await readCommunications();
+    if (res.destroyed || res.writableEnded) return;
     json(res, 200, {
+      communications,
       uptimeMs: Math.floor(process.uptime() * 1000),
       databases: readDatabaseHealth(dataDir),
       media: mediaDiagnostics(),

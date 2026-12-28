@@ -5,6 +5,7 @@
 'use strict';
 
 
+import { enteredCredential } from './key-toggles.js';
 import { api } from '../core/api.js';
 import { ASR_SERVICES } from '../core/constants.js';
 import { $, esc } from '../core/dom.js';
@@ -194,7 +195,7 @@ function renderAsrSection(c) {
     <div class="checkbox-row"><input type="checkbox" id="cfg-tts-enabled" ${c.tts?.enabled === true ? 'checked' : ''} />
       <label for="cfg-tts-enabled">允许机器人发语音（send_voice 工具；默认关）</label></div>
     <div class="field"><label for="cfg-tts-service">服务预设</label>
-      <select id="cfg-tts-service"><option value="">（加载中…）</option></select>
+      <select id="cfg-tts-service" data-preset-status="loading"><option value="">（加载中…）</option></select>
       <div class="hint" id="tts-preset-hint"></div></div>
     <div class="field"><label for="cfg-tts-baseurl">服务地址</label>
       <input type="text" id="cfg-tts-baseurl" value="${esc(c.tts?.baseUrl || '')}" placeholder="https://api.siliconflow.cn/v1" /></div>
@@ -288,7 +289,7 @@ function renderAsrSection(c) {
       </select>
       <div class="hint">只影响 generate_image 自动发送的图；表情库手动发表情不受影响。</div></div>
     <div class="field"><label for="cfg-img-service">服务预设</label>
-      <select id="cfg-img-service"><option value="">（加载中…）</option></select>
+      <select id="cfg-img-service" data-preset-status="loading"><option value="">（加载中…）</option></select>
       <div class="hint" id="img-preset-hint"></div></div>
     <div class="field"><label for="cfg-img-baseurl">服务地址（填到 /v1，不要带 /images/generations）</label>
       <input type="text" id="cfg-img-baseurl" value="${esc(c.imageGen?.baseUrl || '')}" placeholder="留空 = 与聊天模型同一家（同域时才复用它的 Key）" /></div>
@@ -347,17 +348,21 @@ async function bindImageGenPreset() {
     const r = await api('/api/imagegen/presets');
     services = Array.isArray(r?.services) ? r.services : [];
   } catch { presetsOk = false; }
+  if (svc.isConnected === false) return;
   if (!services.length) presetsOk = false;
   const hostOf = (u) => { try { return new URL(String(u || '').trim()).host.toLowerCase(); } catch { return ''; } };
   const match = (url) => {
     const h = hostOf(url);
     return h ? (services.find((s) => (s.hosts || []).includes(h)) || null) : null;
   };
-  const apply = (s, { resetModel = false } = {}) => {
+  const apply = (s, { resetModel = false, initial = false } = {}) => {
     if (!s) return;
     // 自定义那家没有预设地址：别把上一家的地址留在框里（否则会一直解析回上一家）
-    if (s.baseUrl) { if (baseInput) baseInput.value = s.baseUrl; }
-    else if (baseInput && match(baseInput.value)) baseInput.value = '';
+    // 首次预设异步到达时，手填地址、模型与密钥优先。主动切换时才重置归属。
+    if (!initial) {
+      if (s.baseUrl) { if (baseInput) baseInput.value = s.baseUrl; }
+      else if (baseInput && match(baseInput.value)) baseInput.value = '';
+    }
     const defModel = s.models?.[0]?.id || '';
     if (modelInput) {
       const curModel = String(modelInput.value || '').trim();
@@ -372,7 +377,9 @@ async function bindImageGenPreset() {
     if (hint) hint.textContent = s.note || '';
     const needsKey = Array.isArray(s.creds) && s.creds.length > 0;
     if (keyInput) {
-      keyInput.disabled = !needsKey;
+      // 免 Key 预设迟到时仍允许清空手填草稿，收集端不提交不归属此服务的凭据。
+      svc.dataset.presetStatus = needsKey ? 'ready' : 'no-key';
+      keyInput.disabled = !needsKey && !(initial && keyInput.value);
       keyInput.placeholder = needsKey ? '留空 = 与模型同域时复用模型 Key' : '这家不需要 Key';
     }
     if (keyLabel) keyLabel.textContent = needsKey ? 'API Key（掩码 = 用这家存过的；留空 = 这家还没存过，要填）' : 'API Key（这家不需要）';
@@ -381,8 +388,8 @@ async function bindImageGenPreset() {
     // 会把这家存过的那把取回；没存过就留空等着填。掩码/留空都不会把别家的 Key 发出去。
     const targetHost = hostOf(s.baseUrl || baseInput?.value || '');
     const keyHosts = Array.isArray(state.config?.imageGen?.keyHosts) ? state.config.imageGen.keyHosts : [];
-    if (keyInput && needsKey) {
-      keyInput.value = targetHost && keyHosts.includes(targetHost) ? '******' : '';
+    if (keyInput && (!initial || !keyInput.value)) {
+      keyInput.value = needsKey && targetHost && keyHosts.includes(targetHost) ? '******' : '';
     }
   };
   if (!presetsOk) {
@@ -390,13 +397,14 @@ async function bindImageGenPreset() {
     // 于是 match() 认不出用户已存的地址 → current 落到 services[0] → apply() 把已存的
     // 地址静默改成 pollinations（保存后就真改了配置）。2026-10-01 审查。
     svc.innerHTML = '<option value="">（预设表拉取失败）</option>';
+    svc.dataset.presetStatus = 'failed';
     if (hint) hint.textContent = '没能从服务端取到服务预设表：已保存的地址、模型与 Key 都不受影响，刷新页面重试即可。';
     return;
   }
   svc.innerHTML = services.map((x) => `<option value="${esc(x.id)}">${esc(x.label)}</option>`).join('');
   const current = match(baseInput?.value) || services.find((s) => s.id === 'custom') || services[0];
   if (current) svc.value = current.id;
-  apply(current, { resetModel: !String(modelInput?.value || '').trim() });
+  apply(current, { initial: true });
   svc.addEventListener('change', () => apply(services.find((x) => x.id === svc.value), { resetModel: true }));
 }
 
@@ -421,10 +429,16 @@ async function bindTtsControls() {
   try {
     const r = await api('/api/tts/presets');
     services = Array.isArray(r?.services) ? r.services : [];
-  } catch { /* 拉不到就用最小回退 */ }
+  } catch { /* 保持原配置，交由下方失败分支处理 */ }
+  if (svc.isConnected === false) return;
   if (!services.length) {
-    services = [{ id: 'siliconflow', label: '硅基流动', provider: 'openai', creds: ['key'], baseUrl: 'https://api.siliconflow.cn/v1', hosts: ['api.siliconflow.cn'], models: [{ id: 'FunAudioLLM/CosyVoice2-0.5B', voices: ['anna', 'bella', 'claire', 'diana'] }] }];
+    // 不猜服务商。回退到任一厂商都可能让新 Key 和别家的地址错配。
+    svc.innerHTML = '<option value="">（预设表拉取失败）</option>';
+    svc.dataset.presetStatus = 'failed';
+    if (presetHint) presetHint.textContent = '语音服务预设加载失败。请保留草稿，重新加载后再检查。';
+    return;
   }
+  delete svc.dataset.presetStatus;
   // 地址 → 服务：域名与路径都要认。火山 v1 与豆包 2.0 同域名（靠 /api/v1 与 /api/v3 区分），
   // 只按域名会认错家，保存时 Key 就会存到别家名下（2026-09-28 加豆包时补的）
   const matchService = (url) => {
@@ -501,9 +515,9 @@ async function bindTtsControls() {
       ? conf.tts.keyServices
       : (conf.tts?.hasApiKey ? [conf.tts?.currentService] : []);
   };
-  const refreshKeyField = (service) => {
+  const refreshKeyField = (service, initial) => {
     const node = document.querySelector('#cfg-tts-key');
-    if (!node) return;
+    if (!node || (initial && node.value)) return;
     const stored = storedKeyServices();
     node.value = service && stored.includes(service.id) ? '******' : '';
   };
@@ -650,7 +664,7 @@ async function bindTtsControls() {
     if (presetHint) presetHint.textContent = service.note || '';
     showProviderFields(service);
     validateVolcFields();
-    refreshKeyField(service);
+    refreshKeyField(service, !resetModel);
   };
   // 手打这三个框时也实时校验（不只在校验器里跑一次）
   for (const sel of ['#cfg-tts-appid', '#cfg-tts-cluster', '#cfg-tts-resourceid']) {
@@ -711,8 +725,7 @@ async function bindTtsControls() {
   if (fetchBtn) fetchBtn.addEventListener('click', async () => {
     if (modelsHint) { modelsHint.hidden = false; modelsHint.textContent = '拉取中…'; }
     try {
-      const keyNode = q('#cfg-tts-key');
-      const rawKey = keyNode?.value?.trim() || '';
+      const rawKey = enteredCredential('#cfg-tts-key');
       const r = await api('/api/tts/models', {
         method: 'POST',
         body: JSON.stringify({

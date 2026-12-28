@@ -11,6 +11,13 @@ const BOOT_TOKEN = (() => {
   try { return new URL(location.href).searchParams.get('token') || ''; } catch { return ''; }
 })();
 
+// Keep the form revision with its own GET result. A background refresh can never
+// silently rebase a draft that belongs to another snapshot.
+const configRevisions = new WeakMap();
+function configRevision(config) {
+  return configRevisions.get(config) || '';
+}
+
 async function api(path, options = {}) {
   const res = await fetch(path, {
     ...options,
@@ -36,8 +43,13 @@ async function api(path, options = {}) {
     error.data = data;
     throw error;
   }
+  if (path === '/api/config' || path === '/api/config/reload') {
+    const cfg = options.method === 'POST' ? data?.config : data;
+    const revision = res.headers?.get?.('X-Config-Revision');
+    if (cfg && typeof cfg === 'object' && revision) configRevisions.set(cfg, revision);
+  }
   return data;
 }
 
 
-export { api };
+export { api, configRevision };

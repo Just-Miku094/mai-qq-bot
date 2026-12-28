@@ -18,7 +18,22 @@ test('daily writer has an independent route and can return to the shared write s
     original.runtime.dailyWriter = { ...defaults, mode: 'auto', ...writer };
     original.api.model = defaults.model;
     original.dailyMoments.writer = writer;
-    await route.fulfill({ json: route.request().method() === 'POST' ? { ok: true, config: original } : original });
+    await route.fulfill({ headers: { 'x-config-revision': 'fixture-get' }, json: route.request().method() === 'POST' ? { ok: true, config: original } : original });
+  });
+  await page.route('**/api/config/preview', async route => {
+    const draft = route.request().postDataJSON();
+    expect(draft.section).toBe('moments');
+    expect(draft.revision).toBe('fixture-get');
+    expect(draft.patch.dailyMoments.writer).toEqual({ mode: 'follow' });
+    await route.fulfill({ json: { ok: true, revision: 'fixture-reviewed', changedSections: ['dailyMoments'], impacts: ['writer'] } });
+  });
+  await page.route('**/api/config/commit', async route => {
+    const draft = route.request().postDataJSON();
+    expect(draft.revision).toBe('fixture-reviewed');
+    expect(draft.patch.api).toBeUndefined();
+    expect(draft.patch.dailyMoments.enabled).not.toBe(true);
+    writer = draft.patch.dailyMoments.writer;
+    await route.fulfill({ json: { ok: true, committed: true } });
   });
   await page.goto('/');
   await switchTo(page, 'settings');
@@ -37,6 +52,8 @@ test('daily writer has an independent route and can return to the shared write s
   await page.locator('#daily-writer-follow').check();
   await expect(page.locator('#daily-writer-model')).toBeHidden();
   await page.locator('#save-cfg-btn').click();
+  await page.locator('#cfg-review-confirm').click();
+  await expect(page.locator('#cfg-save-result')).toHaveText('已保存 ✓');
   await expect.poll(() => writer).toEqual({ mode: 'follow' });
   await page.reload();
   await switchTo(page, 'settings');

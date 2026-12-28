@@ -129,7 +129,12 @@ const sandbox = {
   window: null,
   localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   location: { href: 'http://127.0.0.1/', protocol: 'http:', host: '127.0.0.1' },
-  fetch: async () => ({ ok: true, json: async () => ({}), text: async () => '' }),
+  fetch: async (path) => ({
+    ok: true,
+    json: async () => ['/api/tts/presets', '/api/imagegen/presets'].includes(path)
+      ? { services: [{ id: 'custom', label: 'Custom', provider: 'openai', creds: ['key'] }] } : {},
+    text: async () => ''
+  }),
   EventSource: function () {
     this.addEventListener = (type, fn) => { (sseRegistry[type] ||= []).push(fn); };
     this.close = () => {};
@@ -1203,6 +1208,8 @@ try {
     const imgCfg = { ...cfg, imageGen: { ...cfg.imageGen, enabled: true, model: 'gpt-image-1', hasApiKey: true } };
     vm.runInContext(`state.config = ${JSON.stringify(imgCfg)};`, ctx);
     ctx.bindSettingsEvents(imgCfg);   // 重新绑一次（每次 renderSettings 都会绑）
+    // Let the preset selector settle before revealing a key for that service.
+    await new Promise(resolve => setImmediate(resolve));
     const revealBtn = document.querySelector('#cfg-img-reveal-key-btn');
     const handlers = revealBtn?._listeners?.click || [];
     let fetched = null;
@@ -1394,6 +1401,8 @@ try {
   //    "保持不变"，盖下去等于静默丢弃（旧的双按钮实现就是这么干的）。
   {
     ctx.bindSettingsEvents(cfg);
+    // Let the preset selector settle before revealing a key for that service.
+    await new Promise(resolve => setImmediate(resolve));
     const ttsBtn = document.querySelector('#tts-reveal-key-btn');
     const ttsHandlers = ttsBtn?._listeners?.click || [];
     const ttsInput = document.querySelector('#cfg-tts-key');
@@ -1537,17 +1546,7 @@ try {
     // 用 document.querySelector 取桩（store 里没有的会惰性创建），与 harness 其它用例一致
     for (const [sel, value] of Object.entries(item.values)) document.querySelector(sel).value = value;
     document.querySelector('#cfg-asr').checked = true;
-    let posted = null;
-    const fetchBefore = sandbox.fetch;
-    sandbox.fetch = async (url, options) => {
-      if (String(url).includes('/api/config') && options?.method === 'POST') {
-        posted = JSON.parse(options.body);
-        return { ok: true, status: 200, json: async () => ({ config: { ...(cfg), asr: posted.asr } }), text: async () => '' };
-      }
-      return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
-    };
-    try { await ctx.saveConfig({ quiet: true }); } catch (error) { mapNotes.push(`${item.name}: saveConfig 抛错 ${error?.message}`); }
-    sandbox.fetch = fetchBefore;
+    const posted = ctx.collectConfigDraft().patch;
     for (const [key, want] of Object.entries(item.expect)) {
       const got = posted?.asr?.[key];
       if (got !== want) { mapOk = false; mapNotes.push(`${item.name}.${key}=${JSON.stringify(got)}（期望 ${JSON.stringify(want)}）`); }
@@ -1644,17 +1643,7 @@ try {
     document.querySelector('#cfg-asr-mode').value = 'api';
     document.querySelector('#cfg-asr-service').value = 'volc';
     document.querySelector('#cfg-asr-max').value = '';
-    let posted = null;
-    const before = sandbox.fetch;
-    sandbox.fetch = async (url, options) => {
-      if (String(url).includes('/api/config') && options?.method === 'POST') {
-        posted = JSON.parse(options.body);
-        return { ok: true, status: 200, json: async () => ({ config: { ...cfg, asr: posted.asr } }), text: async () => '' };
-      }
-      return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
-    };
-    try { await ctx.saveConfig({ quiet: true }); } catch { /* 看 patch */ }
-    sandbox.fetch = before;
+    const posted = ctx.collectConfigDraft().patch;
     const emptyOk = posted?.asr?.maxPerHour === 20;
     emptyOk ? pass++ : fail++;
     console.log('  ' + (emptyOk ? 'OK   ' : 'FAIL ') + '设置页：每小时上限清空时保持原值（不会变成 1）'
@@ -1751,6 +1740,7 @@ try {
     const saveIn = async (sec) => {
       vm.runInContext(`state.settingsSection = ${JSON.stringify(sec)};`, ctx);
       posts.length = 0;
+      if (ctx.supportsConfigReview(sec)) return ctx.collectConfigDraft().patch;
       try { await ctx.saveConfig({ quiet: true }); } catch (error) { errs.push(`${sec}: ${error?.message || error}`); }
       return posts[posts.length - 1] || {};
     };
@@ -2000,17 +1990,7 @@ try {
       document.querySelector('#cfg-asr-service').value = 'volc';
       document.querySelector('#cfg-asr-max').value = item.input;
       document.querySelector('#cfg-asr').checked = true;
-      let posted = null;
-      const before = sandbox.fetch;
-      sandbox.fetch = async (url, options) => {
-        if (String(url).includes('/api/config') && options?.method === 'POST') {
-          posted = JSON.parse(options.body);
-          return { ok: true, status: 200, json: async () => ({ config: { ...cfg, asr: posted.asr } }), text: async () => '' };
-        }
-        return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
-      };
-      try { await ctx.saveConfig({ quiet: true }); } catch { /* 看 patch */ }
-      sandbox.fetch = before;
+      const posted = ctx.collectConfigDraft().patch;
       if (posted?.asr?.maxPerHour !== item.want) { clampOk = false; notes.push(`${item.label}: 存成 ${posted?.asr?.maxPerHour}（期望 ${item.want}）`); }
     }
     clampOk ? pass++ : fail++;
@@ -2035,17 +2015,7 @@ try {
     document.querySelector('#cfg-asr-service').value = 'groq';
     document.querySelector('#cfg-asr-key').value = '';       // 输入框是空的（不再显示 ******）
     document.querySelector('#cfg-asr').checked = true;
-    let posted2 = null;
-    const fetchBefore2 = sandbox.fetch;
-    sandbox.fetch = async (url, options) => {
-      if (String(url).includes('/api/config') && options?.method === 'POST') {
-        posted2 = JSON.parse(options.body);
-        return { ok: true, status: 200, json: async () => ({ config: { ...(cfg), asr: posted2.asr } }), text: async () => '' };
-      }
-      return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
-    };
-    try { await ctx.saveConfig({ quiet: true }); } catch { /* 断言看 patch */ }
-    sandbox.fetch = fetchBefore2;
+    const posted2 = ctx.collectConfigDraft().patch;
     const noRepin = !posted2?.asr?.apiKey                    // 不能把明文 Key 带上（留空 = 保持不变）
       && (posted2?.asr?.apiKeyHost === undefined || posted2?.asr?.apiKeyHost === 'api.siliconflow.cn');
     noRepin ? pass++ : fail++;
@@ -3944,7 +3914,8 @@ try {
     for (const [sec, keys] of cases) {
       vm.runInContext(`state.settingsSection = '${sec}';`, ctx);
       posts.length = 0;
-      await vm.runInContext('saveConfig({ quiet: true })', ctx);
+      if (ctx.supportsConfigReview(sec)) posts.push(ctx.collectConfigDraft().patch);
+      else await vm.runInContext('saveConfig({ quiet: true })', ctx);
       const body = posts.length ? posts[posts.length - 1] : {};
       const has = keys.every((k) => Object.prototype.hasOwnProperty.call(body, k));
       // 越界也要查：在 A 页保存不该带上 B 页的键（因为它们读不到 DOM，会写成空值/清空配置）
@@ -4057,6 +4028,7 @@ try {
     const saveIn = async (sec) => {
       vm.runInContext(`state.settingsSection = '${sec}';`, ctx);
       posts2.length = 0;
+      if (ctx.supportsConfigReview(sec)) return ctx.collectConfigDraft().patch;
       await vm.runInContext('saveConfig({ quiet: true })', ctx);
       return posts2[posts2.length - 1] || {};
     };

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { prepareDailyWriter } from './daily-writer.js';
 import path from 'node:path';
 import { CONFIG_FILE, DATA_DIR } from './paths.js';
@@ -55,6 +56,37 @@ function configConflict(message, conflict) {
 let lastDiskText = null;
 let lastConfigConflict = null;
 let pendingExternalDiskText = null;
+// The revision must describe the file that produced the *installed* config.
+// A separate loadConfig() call can inspect another file without installing it.
+let installedDiskText = null;
+
+export function peekInitializedConfig() {
+  return currentConfig;
+}
+
+function unavailable() {
+  return Object.assign(new Error('Configuration snapshot unavailable'), { httpStatus: 503 });
+}
+
+// Never load, migrate, back up, or acknowledge an external file in a preview.
+// An absent file is a legitimate baseline for a fresh installation.
+function checkedDiskText() {
+  if (!currentConfig) throw unavailable();
+  let text = null;
+  try {
+    if (!fs.statSync(CONFIG_FILE).isFile()) throw unavailable();
+    text = fs.readFileSync(CONFIG_FILE, 'utf8');
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw unavailable();
+  }
+  if (text !== installedDiskText) throw configConflict('配置已更改，请重新加载', null);
+  return text;
+}
+
+export function initializedSnapshot() {
+  const diskText = checkedDiskText();
+  return { config: structuredClone(currentConfig), diskText };
+}
 
 /** 最近一次检测到的外部修改冲突（控制台用；不随保存清空）。 */
 export function getConfigConflict() {
@@ -91,20 +123,30 @@ function backupExternalConfigIfNeeded() {
 }
 
 /** 统一的配置落盘：冲突备份 + 原子写 + 0600 + 更新 lastDiskText。 */
-function writeConfigFile(config, { force = false } = {}) {
+function writeConfigFile(config, { force = false, protectedWrite = false } = {}) {
   const text = JSON.stringify(config, null, 2);
-  const backupPath = backupExternalConfigIfNeeded();
+  if (protectedWrite) checkedDiskText();
+  const backupPath = protectedWrite ? null : backupExternalConfigIfNeeded();
   if (backupPath && !force) {
     throw configConflict('config.json 已被外部修改，本次保存未写入；请选择重新加载或确认覆盖', {
       ...lastConfigConflict
     });
   }
   fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
-  const tmp = `${CONFIG_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, text, { mode: 0o600, flush: true });
-  fs.renameSync(tmp, CONFIG_FILE);
+  const tmp = `${CONFIG_FILE}.${process.pid}.tmp.${randomUUID()}`;
+  try {
+    fs.writeFileSync(tmp, text, { mode: 0o600, flag: 'wx', flush: true });
+    // An editor may have replaced the file while the temporary copy flushed.
+    if (protectedWrite) checkedDiskText();
+    fs.renameSync(tmp, CONFIG_FILE);
+  } catch (error) {
+    if (error?.code !== 'EEXIST') {
+      try { fs.unlinkSync(tmp); } catch { /* nothing was created or already gone */ }
+    }
+    throw error;
+  }
   try { fs.chmodSync(CONFIG_FILE, 0o600); } catch { /* 保留已成功写入 */ }
-  lastDiskText = text;
+  lastDiskText = installedDiskText = text;
   pendingExternalDiskText = null;
 }
 
@@ -176,7 +218,10 @@ function notifyTimeControlChange() {
 
 /** 取当前生效配置（未初始化时从磁盘读）。 */
 export function getConfig() {
-  if (!currentConfig) currentConfig = loadConfig();
+  if (!currentConfig) {
+    currentConfig = loadConfig();
+    installedDiskText = lastDiskText || null;
+  }
   return currentConfig;
 }
 
@@ -239,12 +284,12 @@ function clampMemberNotes(value) {
   return out;
 }
 
-/** 更新并持久化配置（深合并到当前值：对象字段递归合并、数组整体替换；
+/** 从调用方提供的快照规划配置（深合并到当前值：对象字段递归合并、数组整体替换；
  *  映射型字段（如 api.modelPrices）要"删掉旧键"时传 `{ __replace__: X }` 整体替换）。 */
-export function updateConfig(patch, { force = false } = {}) {
+export function planLegacyConfigUpdate(current, patch) {
   // 人设段传了 null / 数组 / 标量（手写 API 调用、坏客户端）时当"没改人设"处理：
   // 直接把这个键从 patch 里摘掉，免得它在合并/迁移里被当成"恢复默认人设"，甚至抛错。
-  const safePatch = isPlainObject(patch) ? { ...patch } : {};
+  const safePatch = isPlainObject(patch) ? structuredClone(patch) : {};
   if ('persona' in safePatch && !isPlainObject(safePatch.persona)) delete safePatch.persona;
   // 按群人设同理：标量/数组/null 当"这次没改"处理，别让一次坏请求把所有群的覆盖清空
   if ('personaPerChat' in safePatch && !isPlainObject(safePatch.personaPerChat)) delete safePatch.personaPerChat;
@@ -277,10 +322,10 @@ export function updateConfig(patch, { force = false } = {}) {
     if (patchFbKeyRaw === '******') delete patchFbBody.apiKey;
   }
   // 归属钉的基准必须用"改动前"的值：保存路径里 next 已经被合并成新地址了。
-  const prevFallback = getConfig().api?.fallback || {};
+  const prevFallback = current.api?.fallback || {};
   const prevFallbackHost = String(prevFallback.apiKeyHost || '').trim().toLowerCase();
-  const next = migrateConfig(deepMerge(getConfig(), safePatch));
-  prepareDailyWriter(getConfig(), next, safePatch);
+  const next = migrateConfig(deepMerge(current, safePatch), { quiet: true });
+  prepareDailyWriter(current, next, safePatch);
   // ── 兜底模型的凭据归属与可用性 ──
   // Key 只在"这次提交了新的非掩码 Key"时改绑到本次目标主机；其他保存只沿用旧绑定。
   // 换了主机却没重填 Key 时保留旧绑定，运行期会因主机不一致拒绝切兜底（见 llm.js 的 pickFallback），
@@ -321,7 +366,6 @@ export function updateConfig(patch, { force = false } = {}) {
   if (pidNow && String(next.providerKeys?.[pidNow] || '').trim() && String(next.api?.apiKey || '').trim()) {
     next.api.apiKey = '';
   }
-  const oldTimeControl = JSON.stringify(getConfig().timeControl);
   // 人设绑定与正文的优先级，只在配置保存这一层定：
   //   1) patch 里写了 roleText 但没给 templateId = 手写正文 → 自动解绑，正文按你写的来；
   //   2) patch 里给了 templateId（控制台选卡）→ 卡文件说了算，正文按 roles/*.md 刷新；
@@ -691,15 +735,13 @@ export function updateConfig(patch, { force = false } = {}) {
   if (!['127.0.0.1', 'localhost', '::1'].includes(next.server.host) && !String(next.server.token || '').trim()) {
     throw invalidConfig('A console token is required for LAN access');
   }
-  const previousConfig = currentConfig;
-  currentConfig = next;
 
   // ── 响应概率：以滑条位置为唯一真相 ──
   // 滑条上的数字就是概率（0~100）；前端只负责上报位置，档位与概率一律由这里派生，
   // 这样即使前端算错、或者有人直接调接口只传位置，配置也不会自相矛盾。
   // 老配置的迁移在 migrateConfig（读盘时）做；这里的 legacy 分支只兜住"没走读盘"的配置
   // （测试用 setRuntimeConfig 注入的那类）—— 正常配置到这里时已经带 sliderMode 标记了。
-  const storeNow = currentConfig?.store || {};
+  const storeNow = next.store || {};
   const migrated = storeNow.sliderMode !== 'probability';
   const probability = migrated
     ? (storeNow.contextSliderPos !== undefined && storeNow.contextSliderPos !== null
@@ -711,7 +753,7 @@ export function updateConfig(patch, { force = false } = {}) {
   for (const [groupId, pos] of Object.entries(storeNow.groupSliderPos || {})) {
     groupSliderPos[groupId] = migrated ? legacySliderToProbability(pos) : clampProbability(pos);
   }
-  currentConfig.store = {
+  next.store = {
     ...storeNow,
     sliderMode: 'probability',
     contextSliderPos: probability,
@@ -720,16 +762,29 @@ export function updateConfig(patch, { force = false } = {}) {
     groupSliderPos
   };
 
-  // 统一落盘：写前检测外部修改并备份磁盘版本；tmp 带 pid + flush 原子写 + 0600
-  //（btrfs 上 mode 会丢，写后 chmod 兜底，Issue #11）。写失败回滚内存，避免运行时
-  // 已经在用“没落盘的新配置”、重启后又回退。
-  try {
-    writeConfigFile(currentConfig, { force });
-  } catch (error) {
-    currentConfig = previousConfig;
-    throw error;
+  return next;
+}
+
+// Always plan again against the live snapshot. Do not install a draft or
+// expose it to time-control listeners until the single atomic rename succeeds.
+export function updateConfig(patch, options = {}) {
+  const current = options.protectedWrite ? peekInitializedConfig() : getConfig();
+  if (!current) throw unavailable();
+  const oldTimeControl = JSON.stringify(current.timeControl);
+  const next = (options.plan || planLegacyConfigUpdate)(current, patch);
+  writeConfigFile(next, options);
+  clearTimeout(saveTimers.get('cfg'));
+  saveTimers.delete('cfg');
+  currentConfig = next;
+  options.onInstalled?.(next);
+  if (oldTimeControl !== JSON.stringify(next.timeControl)) {
+    if (!options.protectedWrite) notifyTimeControlChange();
+    else {
+      for (const listener of timeControlListeners) {
+        try { listener(); } catch { options.onTimeControlWarning?.(); }
+      }
+    }
   }
-  if (oldTimeControl !== JSON.stringify(next.timeControl)) notifyTimeControlChange();
   return currentConfig;
 }
 
@@ -742,6 +797,7 @@ export function setRuntimeConfig(cfg) {
 /** 放弃内存快照，重新读盘（冲突弹窗的“重新加载磁盘配置”）。 */
 export function reloadConfig() {
   currentConfig = loadConfig();
+  installedDiskText = lastDiskText || null;
   lastConfigConflict = null;
   pendingExternalDiskText = null;
   notifyTimeControlChange();

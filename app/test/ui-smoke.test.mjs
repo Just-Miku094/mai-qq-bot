@@ -721,12 +721,25 @@ test('真实 DOM 冒烟：数字字段填 0 要存成 0（不被 `|| 默认值` 
     const orig = window.fetch;
     window.fetch = async (url, options = {}) => {
       if ((options?.method || 'GET').toUpperCase() === 'POST') {
+        if (url === '/api/config/preview') {
+          assert.equal(JSON.parse(options.body).patch.api.temperature, 0);
+          return { ok: true, json: async () => ({ ok: true, changedSections: ['api'], revision: 'reviewed' }) };
+        }
+        if (url === '/api/config/commit') {
+          const { patch, revision } = JSON.parse(options.body);
+          assert.equal(revision, 'reviewed');
+          posts.push({ url, body: JSON.stringify(patch) });
+          return { ok: true, json: async () => ({ ok: true, committed: true }) };
+        }
         posts.push({ url: String(url), body: options?.body });
         // 保存成功后 saveConfig 会做 `state.config = data.config` 并重渲染 —— 这里必须把
         // 一份**形状完整的配置**还回去，否则 state.config 变成 {}，接着渲染另一个分区就抛
         // "Cannot read properties of undefined"（实测踩到）。借原始桩的配置形状最省事。
         const shape = await orig('/api/config').then((r) => r.json());
         return { ok: true, status: 200, json: async () => ({ config: shape }) };
+      }
+      if (url === '/api/config') {
+        return { ...await orig(url, options), headers: { get: () => 'initial' } };
       }
       return orig(url, options);   // GET 照旧：换掉会让设置页读不到 state.config
     };
@@ -741,6 +754,10 @@ test('真实 DOM 冒烟：数字字段填 0 要存成 0（不被 `|| 默认值` 
     temp.value = '0';
     doc.querySelector('#save-cfg-btn').click();
     await settle(220);
+
+    assert.equal(posts.filter(p => p.url.includes('/api/config')).length, 0);
+    doc.querySelector('#cfg-review-confirm').click();
+    await settle(150);
 
     // ② 聊天设置：批次间隔 0 / 触发概率 0 / 按字数附加间隔 0
     doc.querySelector('.settings-menu-item[data-section="chat"]').click();

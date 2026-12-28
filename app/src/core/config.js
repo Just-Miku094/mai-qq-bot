@@ -342,8 +342,14 @@ export function imageGenMaxPerHour(cfg = getConfig()) {
   return Number.isFinite(n) && n > 0 ? Math.min(100, Math.round(n)) : 6;
 }
 
-export function updateConfig(patch, options = {}) {
-  const current = stabilize(legacy.getConfig());
+// Contains credentials and the exact disk baseline. Only for internal revision
+// binding and planning; never serialize this object into a response or log.
+export function readConfigSnapshot() {
+  return { ...legacy.initializedSnapshot(), generation: configGeneration };
+}
+
+export function planConfigUpdate(snapshot, patch) {
+  const current = applyStableFeaturePolicy(structuredClone(snapshot));
   const rawPatch = structuredClone(
     patch && typeof patch === 'object' ? patch : {}
   );
@@ -388,21 +394,20 @@ export function updateConfig(patch, options = {}) {
   mirrorAdminIntoLegacyPatch(compatiblePatch, requestedAdmin.ownerUin);
   ensureAdminPrivateAccess(compatiblePatch, current, requestedAdmin.ownerUin);
 
-  lastStabilizedRef = null;
-  try {
-    const updated = legacy.updateConfig(compatiblePatch, options);
-    // legacy.updateConfig 已经同步落过盘（含外部修改检测/原子写）；这里只在稳定特性策略
-    // 真的改写了配置时再补一次保存。原来的 finally 无条件 scheduleConfigSave 会让每次保存
-    // 都多写一次盘，连"校验失败被 400 拒绝"的请求也会在 400ms 后整体重写 config.json，
-    // 可能在用户没保存任何东西时撞出 .conflict 备份。
-    const stabilized = stabilize(updated, { persist: true });
-    bumpConfigGeneration();
-    return stabilized;
-  } finally {
-    // An unrelated validation error must never leave promoted infrastructure
-    // gated off in the in-memory legacy object.
-    lastStabilizedRef = applyStableFeaturePolicy(legacy.getConfig());
-  }
+  // Restore production gates before persistence, with no intermediate file
+  // containing disabled features and no second, delayed write.
+  return applyStableFeaturePolicy(legacy.planLegacyConfigUpdate(current, compatiblePatch));
+}
+
+export function updateConfig(patch, options = {}) {
+  return legacy.updateConfig(patch, {
+    ...options,
+    plan: planConfigUpdate,
+    onInstalled(next) {
+      lastStabilizedRef = next;
+      bumpConfigGeneration();
+    }
+  });
 }
 
 export function setRuntimeConfig(config) {

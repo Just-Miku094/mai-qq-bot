@@ -99,7 +99,7 @@ function warnDroppedBlacklistRules(dropped, shapeInvalid) {
     + (shapeInvalid ? '（blacklistKeywords 必须是数组）' : '')
     + (detail ? `：${detail}` : ''));
 }
-function migrateConfig(parsed) {
+function migrateConfig(parsed, { quiet = false } = {}) {
   // 顶层必须是对象：手改坏的 config.json 可能是 null / 5 / "x" / true（都是合法 JSON）。
   // 放它过去，下面 out.persona = … 那一步就会抛（Cannot create property 'persona' on number '5'），
   // 被 loadConfig 的 catch 吞掉后静默退回默认值、还会被持久化 —— 用户配置整份没了。
@@ -167,7 +167,7 @@ function migrateConfig(parsed) {
     const rawBlacklist = out.store.blacklistKeywords;
     const cleaned = sanitizeBlacklistKeywordRulesWithReport(listOf(rawBlacklist));
     out.store.blacklistKeywords = cleaned.rules;
-    warnDroppedBlacklistRules(cleaned.dropped, rawBlacklist !== undefined && !Array.isArray(rawBlacklist));
+    if (!quiet) warnDroppedBlacklistRules(cleaned.dropped, rawBlacklist !== undefined && !Array.isArray(rawBlacklist));
   }
   // 人设段必须是对象：手改坏的 config.json 里可能是 "persona": "小鲸鱼" 这类标量或数组，
   // 放它过去会在保存时炸（Cannot create property 'behaviorProfile' on string），

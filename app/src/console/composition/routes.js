@@ -147,7 +147,7 @@ export function createConsoleRoutes({
     dailyMoments, lifeFeed, qzoneInteractions, groupDigest, adminBriefing,
     safeConfigWithAsrStatus,
     syncIncidentPilot, syncIdentityPilot, syncSlangPilot,
-    getConfigConflict, getBoundServerHost,
+    getConfigConflict, getBoundServerHost, isStopping,
     dataDir: DATA_DIR, configLog: moduleLog('config'), mcpLog: moduleLog('mcp'), stableJson
   });
 

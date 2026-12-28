@@ -206,6 +206,7 @@ test('图片生成：自定义请求参数保存后回显', async ({ page }) => 
   await expect(area).toBeAttached();
   await area.fill('{"output_watermark": {"enabled": false}}');
   await page.click('#save-cfg-btn');
+  await page.click('#cfg-review-confirm');
   await expect(page.locator('#cfg-save-result')).toHaveText('已保存 ✓');
 
   const read = async () => (await (await page.request.get('/api/config')).json()).imageGen.extraBody;
@@ -222,6 +223,7 @@ test('图片生成：自定义请求参数保存后回显', async ({ page }) => 
   await expect(page.locator('#cfg-img-send-as')).toHaveValue('sticker');
   await page.selectOption('#cfg-img-send-as', 'image');
   await page.click('#save-cfg-btn');
+  await page.click('#cfg-review-confirm');
   await expect(page.locator('#cfg-save-result')).toHaveText('已保存 ✓');
   await expect.poll(async () => (await (await page.request.get('/api/config')).json()).imageGen.sendAs).toBe('image');
 });
@@ -490,6 +492,7 @@ test('兜底模型：控制台可见、可保存，Key 不回显', async ({ page
   await page.fill('#cfg-fallback-apikey', 'fallback-e2e-key');
   await enabled.check();
   await page.click('#save-cfg-btn');
+  await page.click('#cfg-review-confirm');
   await expect(page.locator('#cfg-save-result')).toHaveText('已保存 ✓');
 
   const read = async () => (await (await page.request.get('/api/config')).json()).api.fallback;

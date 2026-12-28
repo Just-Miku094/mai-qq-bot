@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getConfig } from '../core/config.js';
+import { getConfig, peekInitializedConfig } from '../core/config.js';
 import { idList } from '../core/list.js';
 
 // ── 白名单判断（移植自原版 allowed()） ───────────────────────────────────
@@ -78,7 +78,7 @@ function ipMatchesRule(ip, rule) {
 }
 
 function isTrustedProxy(req) {
-  const list = getConfig()?.server?.trustedProxies;
+  const list = (peekInitializedConfig() ?? getConfig())?.server?.trustedProxies;
   if (!Array.isArray(list) || !list.length) return false;
   const peer = normalizeIp(req.socket?.remoteAddress);
   return Boolean(peer) && list.some((rule) => ipMatchesRule(peer, rule));
@@ -95,7 +95,7 @@ function forwardedClientIp(req) {
   // - 多级代理（CDN → nginx）：最右是中间代理，必须按 trustedProxies 继续往左剥，
   //   否则所有访客共用一个限流桶；
   // - 客户端自带的伪造段在最左边，不会被选中。
-  const rules = getConfig()?.server?.trustedProxies;
+  const rules = (peekInitializedConfig() ?? getConfig())?.server?.trustedProxies;
   const trusted = Array.isArray(rules) ? rules : [];
   for (let i = chain.length - 1; i >= 0; i -= 1) {
     if (!trusted.some((rule) => ipMatchesRule(chain[i], rule))) return chain[i];

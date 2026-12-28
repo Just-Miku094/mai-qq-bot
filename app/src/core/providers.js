@@ -1,5 +1,6 @@
 // 多提供商模型目录：统一使用 OpenAI 兼容接口，由控制台维护。
-import { getConfig, updateConfig } from './config.js';
+import { getConfig, peekInitializedConfig, updateConfig } from './config.js';
+import { deepMerge, isPlainObject } from './config-merge.js';
 import { assertTimeAllowed, watchTimeWindow } from './time-gate.js';
 import { readJsonBounded } from './http-body.js';
 import { modelServiceOfBaseUrl, modelServiceById, resolveThinkingPatch, normalizeThinkingIntent, effectiveThinkingRaw, hostOf } from './provider-presets.js';
@@ -10,20 +11,70 @@ export function currentProviders() {
   return (cfg.providers || []).map((p) => withResolvedKey(p, cfg));
 }
 
+function catalogEntry(config, id) {
+  if (typeof id !== 'string' || !id || id !== id.trim() || id === '__replace__'
+    || Object.hasOwn(Object.prototype, id) || !Array.isArray(config?.providers)) return null;
+  const entries = config.providers.filter(p => p?.id === id);
+  return entries.length === 1 ? entries[0] : null;
+}
+
+function rejectKey() {
+  throw Object.assign(new Error('提供商密钥归属无效'), { httpStatus: 400, code: 'INVALID_PROVIDER_KEY' });
+}
+
+function matchesEndpoint(provider, url) {
+  const base = normalizeBaseUrl(provider?.baseURL ?? provider?.baseUrl);
+  return Boolean(base && base === normalizeBaseUrl(url));
+}
+
+// Key changes are constructed from the authoritative catalog only. A stale
+// inline key must not shadow a clear or resurface on the next catalog rebuild.
+function catalogKeyPatch(config, provider, key) {
+  const keys = { ...(config.providerKeys || {}) };
+  if (key) keys[provider.id] = key;
+  else delete keys[provider.id];
+  const patch = { providerKeys: { __replace__: keys } };
+  if (provider.apiKey) {
+    patch.providers = config.providers.map(p => p === provider ? { ...p, apiKey: '' } : p);
+  }
+  return patch;
+}
+
+// The settings form edits the *current* entry. Switching providers has a
+// separate command; never re-bind a stored credential to a draft address.
+export function withProviderKeyIntent(current, patch, intent) {
+  if (!isPlainObject(patch) || ['providers', 'providerKeys', 'dshProviderKeys'].some(k => Object.hasOwn(patch, k))) rejectKey();
+  const out = structuredClone(patch);
+  if (intent == null && !Object.hasOwn(out, 'api')) return out;
+  if (!isPlainObject(out.api)) rejectKey();
+  const prev = current.api || {};
+  const api = deepMerge({ api: prev }, { api: out.api }).api;
+  const pid = api.provider ?? '';
+  if (pid !== (prev.provider ?? '') || normalizeBaseUrl(api.baseUrl) !== normalizeBaseUrl(prev.baseUrl)) rejectKey();
+  if (intent == null) {
+    if (pid && api.apiKey && api.apiKey !== prev.apiKey) rejectKey();
+    return out;
+  }
+  if (!isPlainObject(intent) || Object.keys(intent).some(k => k !== 'providerId' && k !== 'apiKey')
+    || typeof intent.apiKey !== 'string' || intent.providerId !== pid) rejectKey();
+  const provider = catalogEntry(current, pid);
+  const key = intent.apiKey.trim();
+  if (!provider || !matchesEndpoint(provider, api.baseUrl) || !key || key === '******'
+    || Object.hasOwn(out.api.__replace__ ?? out.api, 'apiKey')) rejectKey();
+  return { ...out, ...catalogKeyPatch(current, provider, key) };
+}
+
 /** 给指定提供商设置 API Key（密钥与公开目录元数据分开存储）。 */
 export function setProviderKey(providerId, apiKey) {
-  // 掩码 = "没改这一项"，不是"把 Key 设成 ******"。不挡的话掩码会落进 providerKeys，
-  // 读取侧当它不存在（回退内联）、归档侧当它存在（跳过）—— 两边口径一反就丢 Key
-  //（2026-10-04 复审 P3）。官方界面提交前会过滤，这里从入口也堵一道。
+  // Unknown, ambiguous or reserved id: no loading, deferred saves, or writes.
+  const cfg = peekInitializedConfig();
+  const provider = catalogEntry(cfg, providerId);
+  if (!provider) return null;
   const key = String(apiKey ?? '').trim();
-  if (key === '******') return currentProviders().find((p) => p.id === providerId) || null;
-  const keys = { ...(getConfig().providerKeys || {}) };
-  if (key) keys[providerId] = key;
-  else delete keys[providerId];
-  // 必须走 __replace__ 整体替换：deepMerge 只遍历 override 的键，普通传对象时
-  // 被删掉的 id 会从旧配置原样复活 —— "清 Key"实际没清，明文还留在 config.json。
-  updateConfig({ providerKeys: { __replace__: keys } });
-  return currentProviders().find((p) => p.id === providerId) || null;
+  if (key === '******') return withResolvedKey(provider, cfg);
+  if (key && cfg.api?.provider === providerId && !matchesEndpoint(provider, cfg.api.baseUrl)) rejectKey();
+  const updated = updateConfig(catalogKeyPatch(cfg, provider, key));
+  return withResolvedKey(catalogEntry(updated, providerId), updated);
 }
 
 // ── 手动管理提供商/模型（设置页“模型 API”） ──────────────────────────────

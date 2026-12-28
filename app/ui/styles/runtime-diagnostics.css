@@ -83,3 +83,33 @@
 @media (hover: hover) {
   #runtime-panel summary:hover { color: var(--accent); }
 }
+
+#runtime-panel .rt-comm-group dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  column-gap: 18px;
+  margin: 0 0 10px;
+}
+#runtime-panel .rt-comm-group dl > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+#runtime-panel .rt-comm-group dd { margin: 0; font-weight: 630; }
+#runtime-panel .rt-comm-group .rt-stage {
+  padding: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+#runtime-panel .rt-comm-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+#runtime-panel .rt-comm-export button { min-height: 40px; }

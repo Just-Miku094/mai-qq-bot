@@ -7,7 +7,7 @@ import zlib from 'node:zlib';
 import { appendAudit } from '../core/audit-log.js';
 import {
   DATA_DIR, asrApiKey, asrAvailable, asrConfigured, asrKeyHost, asrKeySlots, asrKeySource, asrLocalBin,
-  asrLocalModel, asrSecretId, asrSecretKey, findWhisperBinSync, getConfig, imageGenAvailable, imageGenKeyHosts
+  asrLocalModel, asrSecretId, asrSecretKey, findWhisperBinSync, getConfig, peekInitializedConfig, imageGenAvailable, imageGenKeyHosts
 } from '../core/config.js';
 import { redactText } from '../core/redact.js';
 import { isContainerRuntime } from '../core/runtime.js';
@@ -54,9 +54,9 @@ function createConsoleHttp({
   const server = http.createServer((req, res) => {
     // 停服第一步就拒绝新请求：否则停服窗口内到达的配置/插件写请求可能在
     // pluginRegistry.stop() 之后又触发 reconfigure，把插件子进程重新拉起来。
-    if (isStopping()) {
+    if (isStopping() || !peekInitializedConfig()) {
       try {
-        res.writeHead(503, { 'content-type': 'application/json', connection: 'close' });
+        res.writeHead(503, { 'content-type': 'application/json', 'cache-control': 'no-store', connection: 'close' });
         res.end(JSON.stringify({ error: '服务正在停止' }));
       } catch { /* 连接已断 */ }
       return;
@@ -165,7 +165,7 @@ function createConsoleHttp({
   let boundServerHost = '';
 
   function authorize(req) {
-    const token = String(getConfig().server?.token ?? '');
+    const token = String(peekInitializedConfig()?.server?.token ?? '');
     const origin = String(req.headers.origin || '');
     if (origin && origin !== `http://${req.headers.host}` && origin !== `https://${req.headers.host}`) return false;
     if (!token) {
@@ -311,7 +311,7 @@ function createConsoleHttp({
    *   2. 请求来自本机控制台：Origin/Referer 指向本服务，或带 x-console-token 头
    */
   function keyEndpointAllowed(req) {
-    const token = String(getConfig().server?.token ?? '');
+    const token = String(peekInitializedConfig()?.server?.token ?? '');
     if (token && authorize(req)) return true;
     if (token) {
       const url = new URL(req.url, 'http://127.0.0.1');
@@ -400,7 +400,7 @@ function createConsoleHttp({
     metrics,
     // 审计（#5）：鉴权成功后由 router 记下本次凭据指纹（sha256 前 8 位），写接口埋点直接
     // 读 req.consoleTokenFp —— 与鉴权同一次取值，不在每个埋点里各自重算。
-    tokenFp: () => tokenFpOf(getConfig().server?.token)
+    tokenFp: () => tokenFpOf(peekInitializedConfig()?.server?.token)
   });
   // 存储占用接口（/api/storage、/api/storage/compress）。按领域拆在 console/storage.js，
   // 这里只注册，不再往本文件里加 handler。

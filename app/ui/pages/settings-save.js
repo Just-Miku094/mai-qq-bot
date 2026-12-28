@@ -26,6 +26,8 @@ import { buildPerChatPatch } from './persona-per-chat.js';
 import { ALL_GATE_KEYS, QUOTA_ROWS, gateCheckboxId, gateDefaultOn, hydratePlatformGates, privateFileMaxKiBValue } from './platform.js';
 import { currentPersonaId } from './persona.js';
 import { captureTimeControlRule } from './settings-bind.js';
+import { enteredCredential } from './key-toggles.js';
+import { supportsConfigReview } from './settings-review.js';
 import { syncThinkingUi } from './settings.js';
 // 外观的数值夹紧搬到 ui/core/appearance.js 的 resolveAppearance —— 它已经是那条唯一入口，
 // 这里再夹一遍等于同一个规则写两处，撤掉（原来只有圆角/缩放两处用它）。
@@ -75,7 +77,12 @@ function parseJsonField(raw, fallback, label) {
   try { return JSON.parse(text); } catch { throw new Error(`${label} 不是合法 JSON`); }
 }
 
-async function saveConfig({ quiet = false } = {}) {
+function reviewInputError(text) {
+  return Object.assign(new Error(text), { reviewHint: text });
+}
+
+function collectConfigDraft() {
+  let keyIntent;
   const c = state.config;
   // 只在当前区块的元素存在时才读取，避免“每个区块保存时读取其他区块元素”导致的 null 报错。
   const el = (sel) => document.querySelector(sel);
@@ -208,7 +215,6 @@ async function saveConfig({ quiet = false } = {}) {
   }
 
   if (sec === 'time-control') {
-    captureTimeControlRule();
     patch.timeControl = {
       ...structuredClone(state.timeControlDraft),
       enabled: chk('#tc-enabled'),
@@ -583,7 +589,7 @@ async function saveConfig({ quiet = false } = {}) {
         if (v) return { ...map, [host]: v };
         return map;
       })(),
-      // 自定义档位映射：非法 JSON 保留原值；清空要"真删"——deepMerge 只并集不删键，
+      // 自定义档位映射：非法 JSON 拒绝提交；清空要"真删"——deepMerge 只并集不删键，
       // 必须走 __replace__ 整体替换（否则删掉的键/清空动作永远不生效，实测）。
       thinkingParams: (() => {
         const node = document.querySelector('#cfg-thinking-params');
@@ -593,14 +599,12 @@ async function saveConfig({ quiet = false } = {}) {
         try {
           const o = JSON.parse(raw);
           if (o && typeof o === 'object' && !Array.isArray(o)) return { __replace__: o };
-          throw new Error('not-object');
+          throw reviewInputError('not-object');
         } catch {
-          const h = document.querySelector('#cfg-thinking-params-hint');
-          if (h) { h.textContent = 'JSON 解析失败：已保留原值。格式示例：{"low":{"reasoning_effort":"low"}}'; h.className = 'hint error'; }
-          return c.api.thinkingParams || {};
+          throw reviewInputError('自定义档位映射须为 JSON 对象');
         }
       })(),
-      // 高级逃生口：非法 JSON 保留原值；同样要能"清空"（__replace__）——否则配错一个会让所有
+      // 高级逃生口：非法 JSON 拒绝提交；同样要能"清空"（__replace__）——否则配错一个会让所有
       // 请求 400 的 extraBody 从界面上永远清不掉（实测）。
       extraBody: (() => {
         const node = document.querySelector('#cfg-extra-body');
@@ -610,11 +614,9 @@ async function saveConfig({ quiet = false } = {}) {
         try {
           const o = JSON.parse(raw);
           if (o && typeof o === 'object' && !Array.isArray(o)) return { __replace__: o };
-          throw new Error('not-object');
+          throw reviewInputError('not-object');
         } catch {
-          const h = document.querySelector('#cfg-extra-body-hint');
-          if (h) { h.textContent = 'JSON 解析失败：已保留原值。格式示例：{"reasoning":{"enabled":false}}'; h.className = 'hint error'; }
-          return c.api.extraBody || {};
+          throw reviewInputError('模型请求参数须为 JSON 对象');
         }
       })(),
       temperature: numKeep(val('#cfg-temperature', c.api.temperature), c.api.temperature, 0, 2, 0.8),
@@ -678,10 +680,10 @@ async function saveConfig({ quiet = false } = {}) {
     const fbEnabled = chk('#cfg-fallback-enabled', fb.enabled === true);
     const fbBaseUrl = val('#cfg-fallback-baseurl', fb.baseUrl || '').trim();
     const fbModel = val('#cfg-fallback-model', fb.model || '').trim();
-    const fbKeyInput = (document.querySelector('#cfg-fallback-apikey')?.value || '').trim();
+    const fbKeyInput = enteredCredential('#cfg-fallback-apikey');
     const fbKeyEntered = Boolean(fbKeyInput) && fbKeyInput !== '******';
     if (fbEnabled && !fbModel) {
-      throw new Error('启用兜底模型需要先填模型 id');
+      throw reviewInputError('启用兜底模型需要先填模型 id');
     }
     if (fbEnabled) {
       // 留空 Base URL = 跟随主渠道；Key 归属按"这次要发的地址"判断。
@@ -691,11 +693,11 @@ async function saveConfig({ quiet = false } = {}) {
       const crossHost = Boolean(targetHost && primaryHost && targetHost !== primaryHost);
       // 存过 Key，但它是给旧主机存的：换地址后必须重填，不能把旧 Key 发给新主机。
       if (fb.hasApiKey && savedHost && targetHost && targetHost !== savedHost && !fbKeyEntered) {
-        throw new Error('兜底地址换了主机，请重新填这一家的 API Key');
+        throw reviewInputError('兜底地址换了主机，请重新填这一家的 API Key');
       }
       // 跨服务商且没有可用的独立 Key：运行期本来就不会切兜底，保存时别谎报成功。
       if (crossHost && !fbKeyEntered && (!fb.hasApiKey || !savedHost || targetHost !== savedHost)) {
-        throw new Error('跨服务商使用兜底模型必须单独填 API Key');
+        throw reviewInputError('跨服务商使用兜底模型必须单独填 API Key');
       }
     }
     patch.api.fallback = {
@@ -705,29 +707,25 @@ async function saveConfig({ quiet = false } = {}) {
       ...(Number(fb.timeoutMs) > 0 ? { timeoutMs: Number(fb.timeoutMs) } : {}),
       ...(fbKeyEntered ? { apiKey: fbKeyInput } : {})
     };
-    // 当前 API Key：只有用户在框里输入了非掩码的新值才走 /api/providers/set-key；
-    // 掩码/留空都表示不改。
-    const apiKeyInput = $('#cfg-apikey');
-    const enteredApiKey = (apiKeyInput?.value || '').trim();
+    // A directory key belongs to the provider on this form, not a newly typed
+    // endpoint. Submit the intent only with the reviewed settings.
+    const enteredApiKey = enteredCredential('#cfg-apikey');
     if (enteredApiKey && enteredApiKey !== '******') {
-      const pid = c.api?.provider;
-      if (pid) {
-        // 目录提供商的 Key 单独存（不能覆盖别的提供商的 Key）
-        await api('/api/providers/set-key', {
-          method: 'POST',
-          body: JSON.stringify({ providerId: pid, apiKey: enteredApiKey })
-        });
-      } else {
-        patch.api.apiKey = enteredApiKey;
+      const normalize = (url) => String(url || '').trim().replace(/\/+$/, '');
+      if (normalize(val('#cfg-baseurl', c.api?.baseUrl)) !== normalize(c.api?.baseUrl)) {
+        throw reviewInputError('服务地址已变更，请先使用「确认添加 / 保存」核对服务商。');
       }
+      const providerId = c.api?.provider;
+      if (providerId) keyIntent = { providerId, key: enteredApiKey };
+      else patch.api.apiKey = enteredApiKey;
     }
   }
 
   if (sec === 'asr') {
+    const presetStatus = document.querySelector('#cfg-tts-service')?.dataset?.presetStatus;
+    if (presetStatus === 'loading') throw reviewInputError('语音服务预设加载中，请稍后再检查。');
+    if (presetStatus === 'failed') throw reviewInputError('语音服务预设加载失败，草稿未提交。请备妥草稿再重新加载。');
     // 语音识别的 Key 与搜索的 Key 各自独立：****** = 保持原 Key 不变，明文/新输入才更新
-    const enteredAsrKey = val('#cfg-asr-key', '').trim();
-    const enteredAsrSecretId = val('#cfg-asr-secretid', '').trim();
-    const enteredAsrSecretKey = val('#cfg-asr-secretkey', '').trim();
     // 界面上只有两个模式 + 一个服务预设；这里把它们翻译成真实配置：
     //   免费本机 → provider=local；API Key → 火山=volc，其余=openai（地址来自预设或手填）
     const asrMode = val('#cfg-asr-mode', String(c.asr?.provider || 'local') === 'local' ? 'local' : 'api');
@@ -739,6 +737,12 @@ async function saveConfig({ quiet = false } = {}) {
     if (asrMode === 'local') asrProviderNext = 'local';
     else if (pickedService) asrProviderNext = pickedService.provider;
     else asrProviderNext = String(c.asr?.provider || 'openai');   // 预设控件没渲染时保留原值
+    // Hidden API fields still exist in local mode. Only the active service's
+    // visible credential types are eligible for a replacement.
+    const asrField = kind => asrProviderNext !== 'local' && pickedService?.creds?.includes(kind);
+    const enteredAsrKey = asrField('key') ? enteredCredential('#cfg-asr-key') : '';
+    const enteredAsrSecretId = asrField('secretId') ? enteredCredential('#cfg-asr-secretid') : '';
+    const enteredAsrSecretKey = asrField('secretKey') ? enteredCredential('#cfg-asr-secretkey') : '';
     patch.asr = {
       ...(c.asr || {}),
       enabled: chk('#cfg-asr', c.asr?.enabled !== false),
@@ -761,7 +765,7 @@ async function saveConfig({ quiet = false } = {}) {
       // 少数几家要两个/三个凭据（百度/腾讯/讯飞）；掩码 ****** 表示保持原值不变。
       // 新填/替换凭据时都记下"是给哪家存的"：换了服务/地址后后端不再拿旧凭据去请求别家
       // （2026-09-26 审查，跨服务串用已实测）
-      appId: val('#cfg-asr-appid', c.asr?.appId || '').trim(),
+      ...(asrField('appId') ? { appId: val('#cfg-asr-appid', c.asr?.appId || '').trim() } : {}),
       ...(enteredAsrSecretId && enteredAsrSecretId !== '******'
         ? { secretId: enteredAsrSecretId, secretIdProvider: asrProviderNext } : {}),
       ...(enteredAsrSecretKey && enteredAsrSecretKey !== '******'
@@ -779,8 +783,7 @@ async function saveConfig({ quiet = false } = {}) {
     };
       patch.tts = (() => {
         const t = c.tts || {};
-        const keyNode = document.querySelector('#cfg-tts-key');
-        const rawKey = keyNode ? keyNode.value.trim() : '';
+        const rawKey = enteredCredential('#cfg-tts-key');
         return {
           ...t,
           enabled: chk('#cfg-tts-enabled', t.enabled === true),
@@ -811,8 +814,13 @@ async function saveConfig({ quiet = false } = {}) {
       // 图片生成：与 tts 同页（同一个 if 分支内），Key 语义也一样（掩码/空 = 保持原值）
       patch.imageGen = (() => {
         const g = c.imageGen || {};
-        const keyNode = document.querySelector('#cfg-img-key');
-        const rawKey = keyNode ? keyNode.value.trim() : '';
+        const rawKey = enteredCredential('#cfg-img-key');
+        const imageStatus = document.querySelector('#cfg-img-service')?.dataset?.presetStatus;
+        if (rawKey && rawKey !== '******') {
+          if (imageStatus === 'no-key') throw reviewInputError('当前图片服务不需要密钥，请清空图片密钥或切换服务。');
+          if (imageStatus === 'loading') throw reviewInputError('图片服务预设加载中，请稍后再检查。');
+          if (imageStatus === 'failed') throw reviewInputError('图片服务预设加载失败，请备妥草稿再重新加载。');
+        }
         return {
           ...g,
           enabled: chk('#cfg-img-enabled', g.enabled === true),
@@ -831,14 +839,9 @@ async function saveConfig({ quiet = false } = {}) {
             try {
               const o = JSON.parse(raw);
               if (o && typeof o === 'object' && !Array.isArray(o)) return { __replace__: o };
-              throw new Error('not-object');
+              throw reviewInputError('not-object');
             } catch {
-              const h = document.querySelector('#cfg-img-extra-body-hint');
-              if (h) {
-                h.textContent = 'JSON 解析失败：已保留原值。格式示例：{"output_watermark": {"enabled": false}}';
-                h.className = 'hint error';
-              }
-              return g.extraBody || {};
+              throw reviewInputError('图片请求参数须为 JSON 对象');
             }
           })(),
           maxPerHour: normalizeImageGenMax(val('#cfg-img-max', g.maxPerHour), 6),   // 与运行期 imageGenMaxPerHour 同口径
@@ -858,13 +861,13 @@ async function saveConfig({ quiet = false } = {}) {
 
   if (sec === 'search') {
     // 搜索 API Key：****** = 保持原 Key 不变；明文或新输入才更新
-    const enteredDsKey = val('#cfg-ds-searchkey', '').trim();
-    const enteredZhipuKey = val('#cfg-zhipu-key', '').trim();
-    const enteredBochaKey = val('#cfg-bocha-key', '').trim();
-    const enteredBaiduKey = val('#cfg-baidu-key', '').trim();
-    const enteredMetasoKey = val('#cfg-metaso-key', '').trim();
-    const enteredDoubaoKey = val('#cfg-doubao-key', '').trim();
-    const enteredTavilyKey = val('#cfg-tavily-key', '').trim();
+    const enteredDsKey = enteredCredential('#cfg-ds-searchkey');
+    const enteredZhipuKey = enteredCredential('#cfg-zhipu-key');
+    const enteredBochaKey = enteredCredential('#cfg-bocha-key');
+    const enteredBaiduKey = enteredCredential('#cfg-baidu-key');
+    const enteredMetasoKey = enteredCredential('#cfg-metaso-key');
+    const enteredDoubaoKey = enteredCredential('#cfg-doubao-key');
+    const enteredTavilyKey = enteredCredential('#cfg-tavily-key');
     patch.webSearch = {
       ...c.webSearch,
       enabled: chk('#cfg-websearch', c.webSearch?.enabled !== false),
@@ -1429,12 +1432,8 @@ async function saveConfig({ quiet = false } = {}) {
     // 这两个令牌的"保持不变"是**留空**（服务端不认 ****** 这个哨兵，真提交会把令牌
     // 改成字面量 ******），所以掩码一律当"没改"。控制台的「显示/隐藏」在隐藏时
     // 已把输入框还原成空，这里再兜一层，防别的路径把掩码留在框里。
-    const tokenOf = (sel) => {
-      const raw = val(sel, '').trim();
-      return raw === '******' ? '' : raw;
-    };
-    const wsToken = tokenOf('#cfg-obtoken');
-    const httpToken = tokenOf('#cfg-obhttptoken');
+    const wsToken = enteredCredential('#cfg-obtoken');
+    const httpToken = enteredCredential('#cfg-obhttptoken');
     // 心跳策略：只有三个合法值；界面里是下拉框，兜底仍按 auto（服务端也有一层兜底）。
     const hb = val('#cfg-wsheartbeat', 'auto').trim();
     // 补课窗口：留空/非法 = 不改（清空输入框就变成"一律不回复"太吓人），0 才是显式的"只补记录"。
@@ -1455,6 +1454,18 @@ async function saveConfig({ quiet = false } = {}) {
     };
   }
 
+  return { section: sec, patch, ...(keyIntent ? { keyIntent } : {}) };
+}
+
+async function saveConfig({ quiet = false } = {}) {
+  // Secondary actions (price refresh, publishing) must never submit a reviewed
+  // section silently. When clean they operate on saved settings only.
+  if (supportsConfigReview(state.settingsSection || 'api')) {
+    if (state.settingsDirty) throw new Error('请先检查并保存当前分区的改动。');
+    return null;
+  }
+  if (state.settingsSection === 'time-control') captureTimeControlRule();
+  const { patch } = collectConfigDraft();
   const postConfig = (force = false) => api(`/api/config${force ? '?force=1' : ''}`, {
     method: 'POST', body: JSON.stringify(patch)
   });
@@ -1487,7 +1498,7 @@ async function saveConfig({ quiet = false } = {}) {
   state.thinkingTouchedHost = '';
   // 思考区（摘要/提示/段位）跟着新配置立即刷新——否则"改了但摘要还是旧值"（2026-09-27 实测）。
   if (document.getElementById('thinking-seg-slot')) {
-    syncThinkingUi(val('#cfg-baseurl', state.config?.api?.baseUrl) || state.config?.api?.baseUrl || '');
+    syncThinkingUi($('#cfg-baseurl')?.value || state.config?.api?.baseUrl || '');
   }
   syncGraduatedFeatureNavigation(state.config);
   if (!quiet) setStatusLabel('#model-label', `模型：${state.config.api.model || '未设置'}`);
@@ -1495,4 +1506,4 @@ async function saveConfig({ quiet = false } = {}) {
 }
 
 
-export { saveConfig };
+export { collectConfigDraft, saveConfig };

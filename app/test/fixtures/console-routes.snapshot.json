@@ -1183,6 +1183,18 @@
   },
   {
     "method": "POST",
+    "path": "/api/config/preview",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/config/commit",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
     "path": "/api/model-replacement",
     "auth": true,
     "keyEndpoint": false

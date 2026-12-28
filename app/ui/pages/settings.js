@@ -38,6 +38,7 @@ import { bindAppearanceControls, renderAppearanceBlock } from './settings-appear
 import { loadSessions } from './sessions.js';
 import { renderMagpieBridgeCard } from './settings-magpie.js';
 import { bindCrossSectionControls, bindSettingsEvents, isSplitThinking } from './settings-bind.js';
+import { supportsConfigReview } from './settings-review.js';
 import { renderAsrSection } from './settings-voice.js';
 import {
   bindExtensionSettings, hydrateExtensionStatus, renderKnowledgeSection, renderMcpSection, renderMemesSection, renderModerationSection
@@ -371,10 +372,10 @@ function renderSettingsSection(c) {
   return `
     ${render()}
     <div class="save-bar" data-dirty="${state.settingsDirty ? '1' : '0'}">
-      <span id="cfg-sync-pill" class="save-bar-sync">${state.settingsDirty ? '' : '已同步生效配置'}</span><span id="cfg-dirty-note" class="muted">${state.settingsDirty ? '有未保存改动' : ''}</span><span id="cfg-save-result" class="muted"></span>
+      <span id="cfg-sync-pill" class="save-bar-sync">${state.settingsDirty ? '' : '已同步生效配置'}</span><span id="cfg-dirty-note" class="muted">${state.settingsDirty ? '有未保存改动' : ''}</span><span id="cfg-save-result" class="muted" role="status"></span>
       <button type="button" class="btn btn-small" id="reload-cfg-btn" title="从服务器重新读取磁盘生效配置">${iconSvg('refresh', { size: 14 })}<span>重读配置</span></button>
       <button type="button" class="btn btn-small" id="discard-cfg-btn" ${state.settingsDirty ? '' : 'disabled'} title="放弃本页未保存的编辑">${iconSvg('undo', { size: 14 })}<span>放弃改动</span></button>
-      <button class="btn btn-primary" id="save-cfg-btn">保存设置</button>
+      <button type="button" class="btn btn-primary" id="save-cfg-btn" title="${supportsConfigReview(sec) ? '先检查影响，再确认保存' : '直接保存，此分区暂不支持预检'}">${supportsConfigReview(sec) ? '检查变更' : '保存设置'}</button>
     </div>`;
 }
 

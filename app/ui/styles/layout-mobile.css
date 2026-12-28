@@ -244,7 +244,7 @@
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
-    /* 导航坞占位只留在滚动区外侧。内边距和 sticky 同时抬高会遮住表单中部。 */
+    /* 即使键盘暂时隐藏导航坞，也保留滚动区外的占位。避免失焦时按钮在按下和抬起之间移动。 */
     padding: 14px 14px 0;
     margin-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
     scroll-padding-bottom: 64px;
@@ -254,9 +254,6 @@
     bottom: 0;
     padding: 20px 0 12px;
     z-index: 50;
-  }
-  html[data-ac6-kbd='1'] #view-settings .settings-pane {
-    margin-bottom: 0;
   }
 
   /* 单栏各视图统一宽松呼吸感与底部安全留白 */
