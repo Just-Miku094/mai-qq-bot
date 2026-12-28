@@ -189,6 +189,7 @@ export function createConsoleLifecycle({
 
   function stopProducers(run) {
     pluginState.pluginsStarted = false;
+    http.stopVoicePreviews?.();
     clearTimeControlTimer();
     clearInterval(freshnessTimer);
     clearInterval(sseHeartbeat);

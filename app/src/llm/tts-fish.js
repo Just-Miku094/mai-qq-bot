@@ -137,8 +137,10 @@ export async function synthesizeFish({
   text,
   emotion = '',
   signal = null,
+  deadlineAt,
   fetchFn = fetch
 } = {}) {
+  signal?.throwIfAborted();
   const url = fishEndpointOf(cfg?.baseUrl);
   const key = String(cfg?.apiKey || '').trim();
   const model = String(cfg?.model || FISH_DEFAULT_MODEL).trim() || FISH_DEFAULT_MODEL;
@@ -179,7 +181,7 @@ export async function synthesizeFish({
   const releaseTimeGuard = watchTimeWindow(error => guard.abort(error));
   try {
     return await requestFishAudio({
-      dataDir: DATA_DIR, url, key, model, payload, timeoutMs: cfg?.timeoutMs, fetchFn,
+      dataDir: DATA_DIR, url, key, model, payload, timeoutMs: cfg?.timeoutMs, deadlineAt, fetchFn,
       signal: signal ? AbortSignal.any([signal, guard.signal]) : guard.signal
     });
   } finally {

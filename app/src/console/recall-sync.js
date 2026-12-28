@@ -5,6 +5,7 @@ import { cancelMessageReads, rotateRecallRevision } from '../core/media-reads.js
 import { notifyProjectionRecall } from '../core/projection-guard.js';
 import { invalidateSource } from '../living-memory/fact-repair.js';
 import { noticeStamp } from './notice-dedup.js';
+import { notifyVoiceRecall } from '../tools/voice-flight.js';
 import { getConfig } from '../core/config.js';
 
 const RECALLED_TEXT = '[消息已撤回]';
@@ -48,6 +49,7 @@ export function markRecalled(store, chatKey, mid) {
   invalidateSource(store, chatKey, row.mid ?? mid);
   if (row.eventKind !== 'recalled') rotateRecallRevision(store, chatKey);
   cancelMessageReads(store, chatKey, row.mid ?? mid);
+  notifyVoiceRecall(store, chatKey);
   return { id: row.id, mid: String(mid), previousState: row.state };
 }
 

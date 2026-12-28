@@ -136,6 +136,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'session/new' || method === 'session/resume') return reply({ id, result: { sessionId: 'simulated' } });
   if (method !== 'session/prompt') return reply({ id, result: {} });
   if (mode === 'challenge') return reply({ id, result: { text: '⚠️ Verification Required\\nprivate-link' } });
+  if (mode === 'cooldown') return reply({ id, error: { code: -32001, message: 'private-link', data: { status: 503, headers: { 'Retry-After': '600' } } } });
   if (mode === 'rpc') return reply({ id, error: { code: -32001, message: 'private-link', data: { status: 403 } } });
   if (mode === 'limit') return reply({ id, error: { code: 429, message: 'RESOURCE_EXHAUSTED', data: { details: [{ retryDelay: '700s' }] } } });
   if (mode === 'notice') return reply({ id, result: { text: '⚠ Rate limit exceeded' } });
@@ -207,4 +208,17 @@ test('手动用量收到验证后也暂停，统计与日志不含错误明细',
   assert.doesNotMatch(JSON.stringify(defaultAcpAccess.status()), /private-link/);
   await assert.rejects(acpChatCompletion({ api: fakeApi('other'), messages }), { code: VERIFICATION });
   assert.deepEqual(requests(), ['']);
+});
+
+test('A temporary ACP failure cannot reopen its budget via a backup when Retry-After is too long', async t => {
+  reset(t);
+  const cfg = structuredClone(DEFAULT_CONFIG);
+  cfg.api = fakeApi('cooldown');
+  setRuntimeConfig(cfg);
+  let http = 0;
+  t.mock.method(globalThis, 'fetch', async () => { http++; throw new Error('unexpected'); });
+  await assert.rejects(chatCompletionWithRetry({ messages, requestBudget: { timeoutMs: 5000 } }), { code: 'LLM_RETRY_DEADLINE' });
+  assert.equal(http, 0);
+  assert.equal(requests().filter(x => x === 'session/prompt').length, 1);
+  assert.equal(defaultAcpAccess.status(), null);
 });

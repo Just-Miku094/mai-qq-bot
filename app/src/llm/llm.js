@@ -18,7 +18,8 @@ import { MAGPIE_PROVIDER_ID, resolveMagpieApiKey } from '../core/magpie-provider
 import { isAcpApi, acpChatCompletion } from '../maibot/acp-client.js';
 import { isAcpAccessStop } from '../maibot/acp-access.js';
 import { resolveModelPrice, priceAt } from '../pricing/model-prices.js';
-import { setTimeout as delay } from 'node:timers/promises';
+import { requestBudget, retryAfterMs, accessDenied, cancelled, exhaustedQuota, limited } from './llm-resilience.js';
+export { llmRequestStats } from './llm-resilience.js';
 import { assertTimeAllowed, watchTimeWindow } from '../core/time-gate.js';
 import { readJsonBounded, readTextBounded } from '../core/http-body.js';
 import { createLogger } from '../core/logger.js';
@@ -103,34 +104,17 @@ function effectiveApi() {
   return { ...cfg.api, apiKey: resolveApiKey(cfg) };
 }
 
-/**
- * 判断一个错误是否值得重试。
- *
- * 可重试（多半是暂时性的，再试一次可能就好）：
- *   - 网络层失败 / 超时 / 连接被重置
- *   - HTTP 5xx（服务端出问题）
- *   - HTTP 429（限流，等一会儿再来）
- *   - 响应解析失败（偶发的空响应/截断）
- *
- * 不重试（重试也不会变好，只会浪费额度）：
- *   - HTTP 4xx：401 密钥错、400 请求体错、403 无权限、404 模型不存在
- *   - 主动中止（abort）
- */
-// [local-adapter:v0.9.16-fast-fail]
-// Local policy: capacity/502/timeout errors leave the per-model retry loop
-// immediately. The replacement-trigger branch below still runs first, so
-// v0.9.16's configSnapshot and model-replacement queue semantics are intact.
+// Local transport capacity failures may go to an already configured temporary fallback.
 function isCapacityDead(error) {
   const msg = String(error?.message ?? error ?? '');
   return /auth_unavailable|no capacity available|MODEL_CAPACITY_EXHAUSTED|RESOURCE_EXHAUSTED/i.test(msg)
-    || /HTTP\s*50[23]/i.test(msg)
     || /模型请求超时|ACP .* timed out/i.test(msg)
     || /节点连接抖动|并发限流/i.test(msg);
 }
 
 export function isRetryableError(error) {
-  if (isAcpAccessStop(error)) return false;
-  if (error?.code === 'TIME_CONTROL_INACTIVE') return false;
+  if (isAcpAccessStop(error) || error?.noReplay || cancelled(error) || accessDenied(error) || exhaustedQuota(error)) return false;
+  if (Number.isInteger(error?.status)) return error.status === 429 || error.status === 408 || (error.status >= 500 && error.status <= 599);
   const msg = String(error?.message ?? error ?? '');
 
   // 主动中止（用户/系统取消）：重试没有意义
@@ -158,19 +142,6 @@ export function isRetryableError(error) {
   return false;
 }
 
-/**
- * 带重试的单次对话请求。
- *
- * 只在**可重试**的错误上重试（网络抖动、5xx、429），
- * 4xx（密钥错、参数错）直接抛出 —— 重试不会让它变好。
- * 退避策略：1s → 2s（指数退避，避免雪崩）。
- *
- * 注意：这里重试的是**同一轮**请求，messages 不变，所以是幂等的，
- * 不会造成重复发言。会话级的整体重试在 orchestrator 里做。
- *
- * @param {object} args 同 chatCompletion
- * @param {number} [retries=2] 最多额外重试几次（默认 2，即总共最多 3 次尝试）
- */
 /**
  * 按用途决定要不要"思考"，并翻译成当前渠道认识的参数形状（见 src/core/provider-presets.js）。
  * 配置：api.thinking 支持 'on'/'off'（全局）、'low'/'medium'/'high'/'max'（档位）、
@@ -251,51 +222,42 @@ export function trimForModerationRetry(messages) {
   return lastUser ? [...systems, lastUser] : systems;
 }
 
-/** 同一个模型内部的"带重试 + 审核拦截重试"完整走法；抽出来给主模型和兜底模型共用。 */
-async function runCompletionWithRetries(args, retries) {
-  let lastError = null;
+// A fresh route does not refill dispatches or reset the monotonic deadline.
+async function runCompletionWithRetries(args, retries, budget, kind = 'initial') {
   let moderationRetried = false;
-  for (let attempt = 0; attempt <= retries; attempt++) {
+  for (let attempt = 0; ; attempt++) {
+    let response;
     try {
-      args.signal?.throwIfAborted();
-      const response = await chatCompletion(args);
-      if (!moderationRetried && isModerationRefusal(response)) {
-        if (attempt >= retries) return response;   // 最后一轮还被拦：把拦截结果如实返回（重试预算已耗尽）
-        moderationRetried = true;
-        args = { ...args, messages: trimForModerationRetry(args.messages) };
-        llmRuntimeStats.retries += 1;
-        log.warn('[llm] 服务商审核拦截整次请求，改用精简上下文重试一次');
-        await delay(600, undefined, { signal: args.signal });
-        continue;
-      }
-      return response;
+      response = await completeOnce(args, budget, kind);
     } catch (error) {
-      lastError = error;
-      // A configured permanent-switch condition goes straight to the queue;
-      // ordinary rate limits retain the existing backoff and fallback behavior.
+      budget.check();
+      budget.record(error);
+      // Never expose a 401/403/429 to the generic replacement engine. Only an
+      // explicitly enabled 402 route without quota or access denial may advance.
       const queue = args.configSnapshot?.modelReplacement?.chat;
-      // Keep the upstream queue branch first. A configured replacement trigger
-      // must still advance the queue before local fast-fail is considered.
-      if (error?.code === 'DELIVERY_CANCELLED' || args.signal?.aborted || (queue && isModelReplacementError(error, queue.triggers))
-        || isCapacityDead(error)
-        || attempt >= retries || !isRetryableError(error)) throw error;
-      const wait = 1000 * Math.pow(2, attempt);   // 1s, 2s
-      llmRuntimeStats.retries += 1;
-      log.warn(`[llm] 请求失败（第 ${attempt + 1} 次尝试），${wait}ms 后重试：${error?.message ?? error}`);
-      await delay(wait, undefined, { signal: args.signal });
+      const eligible = budget.canRepeat(error);
+      if (error?.modelRequest && error.status === 402 && error.modelErrorCode === 'model_unavailable'
+          && eligible && queue?.enabled && budget.canSwitch()
+          && isModelReplacementError(error, queue.triggers)) {
+        if (error.retryAfterMs > 0) await budget.wait(error);
+        if (budget.canRepeat(error)) {
+          args.beforeRequest?.();
+          budget.check();
+          throw error;
+        }
+      }
+      if (error?.modelRequest) error.modelRequest = false;
+      if (!eligible || isCapacityDead(error) || attempt >= retries || !isRetryableError(error)) throw error;
+      await budget.wait(error);
+      kind = 'retry';
+      continue;
     }
+    if (moderationRetried || !isModerationRefusal(response) || attempt >= retries || !budget.canRepeat()) return response;
+    moderationRetried = true;
+    args = { ...args, messages: trimForModerationRetry(args.messages) };
+    await budget.wait(null, 600);
+    kind = 'moderation';
   }
-  throw lastError;
-}
-
-/** 主模型不可用时，是否值得换兜底模型再试：可重试类故障，外加认证/欠费/权限类（换服务商可能就能用）。 */
-function isFallbackWorthy(error) {
-  if (isAcpAccessStop(error)) return false;
-  if (isRetryableError(error)) return true;
-  const msg = String(error?.message ?? error ?? '');
-  if (/HTTP\s*(401|402|403)/i.test(msg)) return true;
-  if (/unauthorized|forbidden|invalid api.?key|incorrect api.?key|余额|欠费/i.test(msg)) return true;
-  return false;
 }
 
 /** 从配置取兜底模型覆盖项；没配 / 已停用 / 调用方自带 overrides（专用模型场景）时不兜底。 */
@@ -337,39 +299,55 @@ function pickFallback(args) {
   };
 }
 
-/**
- * 带重试 + 兜底模型的对话请求。
- * 主模型彻底失败（重试耗尽 / 认证欠费类错误），或两轮都被服务商审核拦下时，
- * 自动改用 config.api.fallback 里配置的备用模型再试一次（只切一次，不递归）。
- */
+// Keep direct single-shot callers single-shot, while also bounding the legacy
+// parameter compatibility resend and any ACP session reseed.
+function withBudget(args, run) {
+  const initial = args.overrides || args.configSnapshot?.api || getConfig().api;
+  const budget = requestBudget(args, initial?.timeoutMs);
+  return budget.run(() => run({ ...args, signal: budget.signal }, budget));
+}
+
+export async function chatCompletion(args) {
+  return withBudget(args, completeOnce);
+}
+
 export async function chatCompletionWithRetry(args, retries = 2) {
   llmRuntimeStats.requests += 1;
+  try {
+    return await withBudget(args, (input, budget) => completeWithFallback(input, retries, budget));
+  } catch (error) {
+    llmRuntimeStats.failures += 1;
+    throw error;
+  }
+}
+
+async function completeWithFallback(args, retries, budget) {
   let response = null;
   let primaryError = null;
   // 替换链可能把请求切到另一个 host；vendor 必须按**本次实际端点**记，
   // 不能沿用会话开始时的主渠道（否则花费/预算按错价计算）。
-  const initialBase = String(getConfig()?.api?.baseUrl || '');
+  const snapshot = getConfig();
+  const initialBase = String(snapshot?.api?.baseUrl || '');
+  let first = true;
   try {
     // 独立写作失败不得推进聊天的永久替换队列。现有临时兜底仍按自己的通道执行。
     response = args.overrides || (args.purpose === 'write' && args.dailyWriter)
-      ? await runCompletionWithRetries(args, retries)
-      : await withModelReplacement('chat', getConfig(), (cfg) => {
-        return runCompletionWithRetries({ ...args, configSnapshot: cfg }, retries);
+      ? await runCompletionWithRetries({ ...args, configSnapshot: args.configSnapshot || snapshot }, retries, budget)
+      : await withModelReplacement('chat', snapshot, (cfg) => {
+        const kind = first ? 'initial' : 'replacement';
+        first = false;
+        return runCompletionWithRetries({ ...args, configSnapshot: cfg }, retries, budget, kind);
       }, { signal: args.signal });
   } catch (error) {
     primaryError = error;
     llmRuntimeStats.primaryErrors += 1;
   }
 
-  const shouldFallback = primaryError
-    ? isFallbackWorthy(primaryError)
-    : isModerationRefusal(response);
+  const shouldFallback = budget.canSwitch() && budget.canRepeat(primaryError)
+    && (primaryError ? isRetryableError(primaryError) : isModerationRefusal(response));
   const fb = shouldFallback ? pickFallback(args) : null;
-  if (!fb || args.signal?.aborted || primaryError?.code === 'DELIVERY_CANCELLED') {
-    if (primaryError) {
-      llmRuntimeStats.failures += 1;
-      throw primaryError;
-    }
+  if (!fb) {
+    if (primaryError) throw primaryError;
     // 兜底不可用时把**本次结果**如实返回；null 只能来自内部异常路径（throw null 已被上面堵死），
     // 但调用方（orchestrator 等）会直接读 response.model / .message —— 这里显式兜一层，别让它崩在调用方。
     if (!response) throw new Error('模型请求没有返回结果');
@@ -378,23 +356,14 @@ export async function chatCompletionWithRetry(args, retries = 2) {
     return changed ? { ...response, channelChanged: true } : response;
   }
 
-  const why = primaryError
-    ? `失败（${String(primaryError?.message ?? primaryError).slice(0, 90)}）`
-    : '两轮都被审核拦截';
-  log.warn(`[llm] 主模型${why}，改用兜底模型 ${fb.model}`);
-  llmRuntimeStats.fallbackUses += 1;
-  try {
-    const fbResponse = await runCompletionWithRetries({ ...args, overrides: fb }, 1);
-    // 2026-10-06 复审 P3：标记本次是否真的换了渠道（兜底端点与**本次请求最初**的主渠道 host 不同）。
-    // 同渠道换模型不算换渠道 —— vendor 不变；跨渠道时调用方把成本记到实际渠道名下。
-    // 比较基准必须是 initialBase：替换链可能已经把当前 api.baseUrl 改到目标渠道了。
-    const channelChanged = Boolean(fbResponse.originBaseUrl)
-      && hostOf(fbResponse.originBaseUrl) !== hostOf(initialBase);
-    return { ...fbResponse, viaFallback: true, channelChanged };
-  } catch (error) {
-    llmRuntimeStats.failures += 1;
-    throw error;
-  }
+  if (primaryError) await budget.wait(primaryError);
+  const fbResponse = await runCompletionWithRetries({ ...args, overrides: fb }, 1, budget, 'fallback');
+  // 2026-10-06 复审 P3：标记本次是否真的换了渠道（兜底端点与**本次请求最初**的主渠道 host 不同）。
+  // 同渠道换模型不算换渠道 —— vendor 不变；跨渠道时调用方把成本记到实际渠道名下。
+  // 比较基准必须是 initialBase：替换链可能已经把当前 api.baseUrl 改到目标渠道了。
+  const channelChanged = Boolean(fbResponse.originBaseUrl)
+    && hostOf(fbResponse.originBaseUrl) !== hostOf(initialBase);
+  return { ...fbResponse, viaFallback: true, channelChanged };
 }
 
 /**
@@ -614,7 +583,7 @@ function cleanContentForRequest(content) {
   return content;
 }
 
-export async function chatCompletion({
+async function completeOnce({
   messages,
   tools = null,
   toolChoice = 'auto',
@@ -629,9 +598,9 @@ export async function chatCompletion({
   configSnapshot = null,
   dailyWriter = null,
   beforeRequest = null
-}) {
+}, budget, kind = 'initial') {
+  budget.reserve();
   assertTimeAllowed();
-  llmRuntimeStats.attempts += 1;
   const writer = !overrides && purpose === 'write' ? dailyWriter : null;
   const primary = overrides || (configSnapshot ? { ...configSnapshot.api, apiKey: resolveApiKey(configSnapshot) } : effectiveApi());
   const api = writer ? applyDailyWriter(primary, writer) : primary;
@@ -729,6 +698,26 @@ export async function chatCompletion({
     else signal.addEventListener('abort', abort, { once: true });
   }
   const releaseTimeGuard = watchTimeWindow((error) => controller.abort(error));
+  // A stalled non-cooperating transport must not keep our watchdog alive.
+  const release = () => {
+    clearTimeout(timer);
+    releaseTimeGuard();
+    signal?.removeEventListener('abort', abort);
+  };
+  controller.signal.addEventListener('abort', release, { once: true });
+  let dispatched = false;
+  function dispatch(repeatKind) {
+    controller.signal.throwIfAborted();
+    beforeRequest?.();
+    controller.signal.throwIfAborted();
+    if (dispatched) budget.reserve();
+    const route = dispatched ? repeatKind : kind;
+    budget.dispatch(route);
+    dispatched = true;
+    llmRuntimeStats.attempts++;
+    if (route === 'fallback') llmRuntimeStats.fallbackUses++;
+    else if (route !== 'initial' && route !== 'replacement') llmRuntimeStats.retries++;
+  }
 
   try {
     controller.signal.throwIfAborted();
@@ -743,7 +732,13 @@ export async function chatCompletion({
         purpose,
         ambientGroup,
         signal: controller.signal,
-        beforeRequest,
+        beforeRequest: () => dispatch('resume'),
+        beforeRetry: async error => {
+          if (limited(error) || !budget.canRepeat(error)) throw error;
+          budget.record(error);
+          beforeRequest?.();
+          await budget.wait(error);
+        },
         requireSelection: Boolean(writer),
         sessionKey: sessionKey || cacheKey || ''
       });
@@ -761,24 +756,36 @@ export async function chatCompletion({
     const useAnthropic = isAnthropicApi(api);
     const send = (payload) => {
       // Also covers parameter fallback inside one HTTP attempt.
-      beforeRequest?.();
+      dispatch('parameter');
       return useAnthropic
       ? fetch(joinUrl(anthropicBase(api.baseUrl), '/v1/messages'), {
-        method: 'POST',
+        method: 'POST', redirect: 'manual',
         headers: anthropicHeaders(api.apiKey),
         body: JSON.stringify(toAnthropicPayload(payload)),
         signal: controller.signal
       })
       : fetch(joinUrl(api.baseUrl, '/chat/completions'), {
-        method: 'POST',
+        method: 'POST', redirect: 'manual',
         headers: { 'content-type': 'application/json', ...authHeaders(api.apiKey, api.baseUrl, api.model) },
         body: JSON.stringify(payload),
         signal: controller.signal
       });
     };
+    // A truncated or oversized rejection does not turn a 401/429 into a
+    // transport failure. Never follow a redirect with a second unmetered POST.
+    const rejection = async response => {
+      try { return await readTextBounded(response, CHAT_RESPONSE_MAX_BYTES); }
+      catch {
+        controller.signal.throwIfAborted();
+        const error = modelHttpError('模型 API HTTP ' + response.status, response.status);
+        error.retryAfterMs = retryAfterMs(response.headers?.get?.('retry-after'));
+        error.noReplay = true;
+        throw error;
+      }
+    };
     let res = await send(body);
     if (!res.ok) {
-      let text = await readTextBounded(res, CHAT_RESPONSE_MAX_BYTES);
+      let text = await rejection(res);
       // 模型级差异：个别模型/网关不认识思考参数会整次 400 —— 一个可选参数不该让消息发不出去。
       // 去掉"我们自己加的"思考参数重试一次（extraBody 是用户显式填的，不动）。
       const patchKeys = thinking.patch ? Object.keys(thinking.patch) : [];
@@ -788,19 +795,37 @@ export async function chatCompletion({
       // "invalid_request_error"，会误判成参数被拒——白重试一次还打误导日志（审查 2026-09-28）。
       const paramRejected = res.status === 400 && patchKeys.length
         && /thinking|reasoning/i.test(text);
-      if (paramRejected) {
+      if (paramRejected && budget.canRepeat() && !accessDenied(new Error(text)) && !exhaustedQuota(new Error(text))) {
+        const wait = retryAfterMs(res.headers?.get?.('retry-after'));
+        if (wait > 0) await budget.wait({ retryAfterMs: wait });
         const retryBody = { ...body };
         for (const k of patchKeys) delete retryBody[k];
         if (!thinkingParamRejectedWarned.has(api.model)) {
           thinkingParamRejectedWarned.add(api.model);
-          log.warn('[llm] 模型拒绝思考参数，已去掉后重试（每个模型提示一次）：', api.model, '|', text.slice(0, 160));
+          log.warn('[llm] 模型拒绝思考参数，已去掉后重试（每个模型提示一次）。');
         }
         res = await send(retryBody);
-        if (!res.ok) text = await readTextBounded(res, CHAT_RESPONSE_MAX_BYTES);
+        if (!res.ok) text = await rejection(res);
       }
-      if (!res.ok) throw modelHttpError(`模型 API HTTP ${res.status}：${text.slice(0, 500)}`, res.status, text);
+      if (!res.ok) {
+        const error = modelHttpError('模型 API HTTP ' + res.status, res.status, text);
+        error.depleted = exhaustedQuota(new Error(text));
+        error.denied = accessDenied(new Error(text));
+        error.noReplay = error.denied || (res.status >= 300 && res.status < 400);
+        error.retryAfterMs = retryAfterMs(res.headers?.get?.('retry-after'));
+        throw error;
+      }
     }
     const rawData = await readJsonBounded(res, CHAT_RESPONSE_MAX_BYTES);
+    if (rawData?.error && !rawData.choices?.length) {
+      // A proxy may return an error envelope under HTTP 200. Its contents
+      // cannot be treated as a retryable parse error or exposed to callers.
+      const detail = new Error(JSON.stringify(rawData.error));
+      const denied = accessDenied(detail);
+      const depleted = exhaustedQuota(detail);
+      const status = denied ? 403 : depleted ? 402 : limited(detail) ? 429 : 400;
+      throw Object.assign(new Error('模型 API 响应异常'), { status, denied, depleted, noReplay: true });
+    }
     const data = useAnthropic ? fromAnthropicResponse(rawData, api.model) : rawData;
     const choice = data?.choices?.[0];
     if (!choice) throw new Error('模型 API 响应缺少 choices');
@@ -811,16 +836,24 @@ export async function chatCompletion({
       originBaseUrl: String(api.baseUrl || '')
     };
   } catch (error) {
-    if (error?.code === 'DELIVERY_CANCELLED' || isAcpAccessStop(error)) throw error;
+    if (Number.isInteger(error?.status) && !error?.modelRequest && !error?.noReplay && !error?.sideEffectsCommitted
+        && !error?.hasSideEffects && !cancelled(error) && !isAcpAccessStop(error) && isAcpApi(api)) {
+      // Preserve retry hints, never expose the raw RPC body to the wake ledger.
+      const wait = error.data?.headers?.['retry-after'] ?? error.data?.headers?.['Retry-After'] ?? error.data?.retryAfter;
+      throw Object.assign(new Error('ACP 请求失败'), {
+        status: error.status, denied: accessDenied(error), depleted: exhaustedQuota(error),
+        retryAfterMs: retryAfterMs(wait)
+      });
+    }
+    if (Number.isInteger(error?.status) || accessDenied(error) || exhaustedQuota(error) || cancelled(error) || isAcpAccessStop(error) || error?.noReplay || error?.sideEffectsCommitted || error?.hasSideEffects) throw error;
     if (controller.signal.reason?.code === 'TIME_CONTROL_INACTIVE') throw controller.signal.reason;
     if (signal?.aborted) throw signal.reason ?? new Error('Run cancelled');
     if (controller.signal.aborted) throw new Error(`模型请求超时（${timeoutMs}ms）`);
     if (/模型 API HTTP/.test(String(error.message))) throw error;
     throw new Error(`模型请求失败：${error?.cause?.message ?? error?.message ?? error}`);
   } finally {
-    releaseTimeGuard();
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', abort);
+    controller.signal.removeEventListener('abort', release);
+    release();
   }
 }
 

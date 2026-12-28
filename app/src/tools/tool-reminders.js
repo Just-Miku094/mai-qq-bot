@@ -9,6 +9,7 @@ import { formatVoiceHistoryLabel } from '../maibot/voice-resonance.js';
 import { normalizeMid, resolveMessageTarget } from './message-target.js';
 import { actionDone, actionGate, err, ok, sendErr } from './tool-common.js';
 import { checkVoiceQuota, recurringRemindersByContext, reminderSnapshot, voiceQuota } from './tool-quotas.js';
+import { countVoiceEvent, joinVoiceFlight, runVoiceFlight } from './voice-flight.js';
 
 const attemptedVoice = new WeakSet();
 
@@ -255,89 +256,103 @@ function reminderToolDefs() {
         if (spokenText.length > 80) return err('语音内容太长啦（防风控硬上限 ≤80 字，无论自己说还是别人给的文段都不能念长段，请浓缩成 1~2 句短语音或改用 send_message 打字）');
         const humanGate = actionGate(ctx, 'voice');
         if (!humanGate.ok) return err(humanGate.reason, { reportIncident: false });
-        if (attemptedVoice.has(ctx)) return err('本轮已经尝试过语音，不再合成或补发同一句。', { reportIncident: false });
         if (ctx.signal?.aborted) return err('本轮已取消。', { reportIncident: false });
         // 合成和投递分别记账。请求前可无损停止，已请求的 Fish 次数必须保留。
         const current = () => ctx.deliveryCurrent?.(args.replyToMessageId) !== false;
         if (!current()) return staleVoice();
+        if (attemptedVoice.has(ctx)) return joinVoiceFlight(ctx, args, cfg) ?? err('本轮已经尝试过语音，不再合成或补发同一句。', { reportIncident: false });
         const at = Date.now();
         const voiceGate = checkVoiceQuota(cfg.tts, ctx.chatKey, true, at);
         if (!voiceGate.ok) {
           return err('这轮只用 send_message 自然打字，不重试、不提限额。', { reportIncident: false });
         }
         attemptedVoice.add(ctx);
-        let audio = null;
-        try {
-          audio = await synthesizeSpeech({ cfg: cfg.tts, text, emotion: String(args.emotion ?? '').trim(), signal: ctx.signal });
-        } catch (error) {
-          if (error?.code === 'FISH_LIMIT' && !error.requested) voiceQuota.refund(ctx.chatKey, at);
-          if (ctx.signal?.aborted) return err('本轮已取消，不再改发文字。', { reportIncident: false });
-          if (!current()) return staleVoice();
-          const why = String(error?.message ?? error).slice(0, 120);
-          if (/[\u3040-\u30ff]/.test(spokenText)) {
-            return err(`语音合成失败（${why}），未将日语语音台词直接当文字发出；请改用 send_message 用中文自然回复对方。`, { reportIncident: false });
+        return runVoiceFlight(ctx, args, cfg, current, async ({ signal, fetchFn, dispatched, recalled }) => {
+          let audio = null;
+          try {
+            audio = await synthesizeSpeech({ cfg: cfg.tts, text, emotion: String(args.emotion ?? '').trim(), signal, fetchFn });
+          } catch (error) {
+            if (!dispatched()) voiceQuota.refund(ctx.chatKey, at);
+            if (recalled()) return staleVoice();
+            if (signal.aborted) return err('本轮已取消，不再改发文字。', { reportIncident: false });
+            if (!current()) return staleVoice();
+            countVoiceEvent('synthesisFailed');
+            const why = error?.code === 'FISH_LIMIT' ? '服务限流' : '合成服务不可用';
+            if (/[\u3040-\u30ff]/.test(spokenText)) {
+              countVoiceEvent('handedBack');
+              return err(`语音合成失败（${why}），未将日语语音台词直接当文字发出；请改用 send_message 用中文自然回复对方。`, { reportIncident: false });
+            }
+            try {
+              const target = resolveMessageTarget(ctx, args);
+              const result = await ctx.sender.sendTextBatch(ctx.chatKey, [spokenText], {
+                runId: ctx.session?.leaseId, signal,
+                replyToMessageId: normalizeMid(target.replyToMessageId) || null,
+                atUserId: normalizeMid(target.atUserId) || null
+              });
+              const status = recordVoiceText(ctx, result);
+              if (status === 'unconfirmed') {
+                countVoiceEvent('fallbackFailed');
+                return err('语音合成失败，文字发送未确认，不要声称已发出或自动重发。');
+              }
+              countVoiceEvent('textFallback');
+              traceReceipt('textFallback');
+              if (status === 'partial') {
+                traceReceipt('fallbackPartial');
+                return { ...ok({ sent: true, fallback: 'text', partial: true, warning: '语音未发出，只有部分文字发送成功，不要重复已发内容。' }), partialFailure: true };
+              }
+              return ok({ sent: true, fallback: 'text', warning: `语音合成失败（${why}），已改用文字发出；不需要再回复这条结果。` });
+            } catch (sendError) {
+              countVoiceEvent('fallbackFailed');
+              return sendErr(sendError, {}, `${why}；改发文字也失败了。`);
+            }
           }
           try {
+            if (recalled()) return staleVoice();
+            if (signal.aborted) return err('本轮已取消，不再发送语音。', { reportIncident: false });
+            if (!current()) return staleVoice();
             const target = resolveMessageTarget(ctx, args);
-            const result = await ctx.sender.sendTextBatch(ctx.chatKey, [spokenText], {
-              runId: ctx.session?.leaseId, signal: ctx.signal,
-              replyToMessageId: normalizeMid(target.replyToMessageId) || null,
-              atUserId: normalizeMid(target.atUserId) || null
-            });
-            const status = recordVoiceText(ctx, result);
-            if (status === 'unconfirmed') return err('语音合成失败，文字发送未确认，不要声称已发出或自动重发。');
-            traceReceipt('textFallback');
-            if (status === 'partial') {
-              traceReceipt('fallbackPartial');
-              return { ...ok({ sent: true, fallback: 'text', partial: true, warning: '语音未发出，只有部分文字发送成功，不要重复已发内容。' }), partialFailure: true };
+            const replyId = normalizeMid(target.replyToMessageId) || null;
+            const atId = normalizeMid(target.atUserId) || null;
+            const seconds = estimateVoiceDurationSeconds(audio.buffer, spokenText);
+            const historyLabel = formatVoiceHistoryLabel(text, args.meaning);
+            const voiceRes = await ctx.sender.voice(ctx.chatKey, { file: `base64://${audio.buffer.toString('base64')}`, seconds, label: historyLabel }, { runId: ctx.session?.leaseId, signal, replyToMessageId: replyId, atUserId: atId });
+            countVoiceEvent('sent');
+            traceReceipt('voiceSent');
+            actionDone(ctx, 'voice');
+            if (ctx.session) {
+              ctx.session.visibleReply = true;
+              if (Array.isArray(ctx.session.sent)) ctx.session.sent.push({ type: 'voice', text: `[语音${seconds}秒:${historyLabel}]`, at: Date.now(), messageId: voiceRes?.message_id ?? null });
             }
-            return ok({ sent: true, fallback: 'text', warning: `语音合成失败（${why}），已改用文字发出；不需要再回复这条结果。` });
-          } catch (sendError) {
-            return sendErr(sendError, {}, `${why}；改发文字也失败了：${String(sendError?.message ?? sendError).slice(0, 120)}`);
+            const follow = String(args.followText ?? '').trim().slice(0, 200);
+            let followStatus = '';
+            if (follow && (signal.aborted || !current())) followStatus = 'cancelled';
+            else if (follow) {
+              try {
+                const fRes = await ctx.sender.sendTextBatch(ctx.chatKey, [follow], { runId: ctx.session?.leaseId, signal, replyToMessageId: replyId, atUserId: atId });
+                followStatus = recordVoiceText(ctx, fRes);
+              } catch { followStatus = 'unconfirmed'; }
+            }
+            if (followStatus && followStatus !== 'sent') {
+              countVoiceEvent('followIncomplete');
+              traceReceipt('followIncomplete');
+              return {
+                ...ok({ sent: true, seconds, followStatus, warning: '语音已发出，附言未确认完整发送。不要重发语音，也不要声称附言已完整送达。' }),
+                partialFailure: true
+              };
+            }
+            const response = ok({ sent: true, seconds, ...(followStatus ? { followStatus } : {}), note: '语音已发出；不需要再回复这条结果。' });
+            if (args.done === true && ctx.session) {
+              const finishSummary = safeSlice(String(args.summary ?? '').replace(/\s+/g, ' ').trim() || historyLabel, 300);
+              ctx.session.finishReason = finishSummary;
+              if (getConfig().memory?.handoffEnabled !== false && !ctx.session.handoffDraft) ctx.session.handoffDraft = { summary: finishSummary };
+              response.autoFinished = true;
+            }
+            return response;
+          } catch (error) {
+            countVoiceEvent('sendFailed');
+            return sendErr(error, {}, '未确认语音送达，不要声称已发送或自动重试。');
           }
-        }
-        try {
-          if (ctx.signal?.aborted) return err('本轮已取消，不再发送语音。', { reportIncident: false });
-          if (!current()) return staleVoice();
-          const target = resolveMessageTarget(ctx, args);
-          const replyId = normalizeMid(target.replyToMessageId) || null;
-          const atId = normalizeMid(target.atUserId) || null;
-          const seconds = estimateVoiceDurationSeconds(audio.buffer, spokenText);
-          const historyLabel = formatVoiceHistoryLabel(text, args.meaning);
-          const voiceRes = await ctx.sender.voice(ctx.chatKey, { file: `base64://${audio.buffer.toString('base64')}`, seconds, label: historyLabel }, { runId: ctx.session?.leaseId, signal: ctx.signal, replyToMessageId: replyId, atUserId: atId });
-          traceReceipt('voiceSent');
-          actionDone(ctx, 'voice');
-          if (ctx.session) {
-            ctx.session.visibleReply = true;
-            if (Array.isArray(ctx.session.sent)) ctx.session.sent.push({ type: 'voice', text: `[语音${seconds}秒:${historyLabel}]`, at: Date.now(), messageId: voiceRes?.message_id ?? null });
-          }
-          const follow = String(args.followText ?? '').trim().slice(0, 200);
-          let followStatus = '';
-          if (follow && (ctx.signal?.aborted || !current())) followStatus = 'cancelled';
-          else if (follow) {
-            try {
-              const fRes = await ctx.sender.sendTextBatch(ctx.chatKey, [follow], { runId: ctx.session?.leaseId, signal: ctx.signal, replyToMessageId: replyId, atUserId: atId });
-              followStatus = recordVoiceText(ctx, fRes);
-            } catch { followStatus = 'unconfirmed'; }
-          }
-          if (followStatus && followStatus !== 'sent') {
-            traceReceipt('followIncomplete');
-            return {
-              ...ok({ sent: true, seconds, followStatus, warning: '语音已发出，附言未确认完整发送。不要重发语音，也不要声称附言已完整送达。' }),
-              partialFailure: true
-            };
-          }
-          const response = ok({ sent: true, seconds, ...(followStatus ? { followStatus } : {}), note: '语音已发出；不需要再回复这条结果。' });
-          if (args.done === true && ctx.session) {
-            const finishSummary = safeSlice(String(args.summary ?? '').replace(/\s+/g, ' ').trim() || historyLabel, 300);
-            ctx.session.finishReason = finishSummary;
-            if (getConfig().memory?.handoffEnabled !== false && !ctx.session.handoffDraft) ctx.session.handoffDraft = { summary: finishSummary };
-            response.autoFinished = true;
-          }
-          return response;
-        } catch (error) {
-          return sendErr(error, {}, `${String(error?.message ?? error).slice(0, 120)}（未确认语音送达，不要声称已发送或自动重试。）`);
-        }
+        });
       }
     },
   ];

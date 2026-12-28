@@ -132,7 +132,17 @@ async function synthesizeSpeechOnce(args = {}) {
   // Key 按"当前这家"取（keys 映射 → 旧的单 apiKey 兜底），再交给适配器
   const resolved = { ...(args.cfg || {}), apiKey: ttsKeyFor(args?.cfg, ttsServiceOf(args?.cfg)?.id) };
   const next = { ...args, cfg: resolved };
-  if (provider === 'fish') return synthesizeFish(next);
+  if (provider === 'fish') {
+    // Fish dispatch owns one paid ticket. Never advance the TTS replacement
+    // chain on an HTTP error, including errors thrown by a custom transport.
+    try { return await synthesizeFish(next); }
+    catch (error) {
+      if (error?.modelRequest !== true || next.signal?.aborted) throw error;
+      throw Object.assign(new Error('Fish Audio 语音合成失败'), {
+        status: error.status, requested: error.requested === true
+      });
+    }
+  }
   if (provider === 'mimo') return synthesizeMimo(next);
   if (provider === 'doubao') return synthesizeDoubao(next);
   if (provider === 'volc' || provider === 'volcengine') return synthesizeVolc(next);

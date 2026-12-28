@@ -33,10 +33,12 @@ export function bindDelivery({
   });
   // No stable ACP session for a prompt with revocable facts. The ordinary
   // execution path is unchanged for unrelated turns, including media-only turns.
-  const complete = args => !projectionRefs.length ? chatCompletionWithRetry(args)
+  // Recheck the live lease on every physical attempt, including retries after backoff.
+  const complete = args => !projectionRefs.length
+    ? chatCompletionWithRetry({ ...args, beforeRequest: delivery.assertCurrent })
     : withProjectionRequest({
       store: agent.store, chatKey, refs: projectionRefs, signal, extraMids: ctx.mediaSources,
-      assertRelated: ctx.mediaSources.size ? delivery.assertCurrent : null
+      assertRelated: delivery.assertCurrent
     }, options => chatCompletionWithRetry({ ...args, ...options, sessionKey: '', cacheKey: '' }));
   Object.defineProperty(ctx, 'assertProjection', {
     value: () => { if (projectionRefs.length) delivery.assertCurrent(); }

@@ -112,7 +112,8 @@ export function createConsoleRoutes({
   });
 
   registerVisionProbe(router, { json, readBody, visionScan, emit });
-  registerMediaSettingsRoutes(router, { json, readBody, getConfig, keyEndpointAllowed });
+  const previews = new AbortController();
+  registerMediaSettingsRoutes(router, { stopSignal: previews.signal, json, readBody, getConfig, keyEndpointAllowed });
 
   registerPriceRoutes(router, {
     json, readBody, getConfig, updateConfig, auditWrite, modelPricesPayload
@@ -164,6 +165,7 @@ export function createConsoleRoutes({
     getSlangPilot: () => pilots.slangPilot, auditWrite, effects, incidentPilotStatus
   });
   return {
+    stopVoicePreviews: () => previews.abort(),
     server, router, auditWrite, httpTasks, setBoundServerHost,
     warmPluginIndexForRevocation, startPluginIndexRefresh, stopPluginIndexRefresh
   };

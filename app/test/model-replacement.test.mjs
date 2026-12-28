@@ -189,13 +189,13 @@ test('chat integration: chain runs before existing fallback; explicit per-task o
     const model = JSON.parse(req.body).model;seen.push(model);
     return model === 'C'
       ? new Response(JSON.stringify({ model, choices: [{ message: { role: 'assistant', content: 'ok' } }] }))
-      : new Response('no', { status: 403 });
+      : Response.json({ error: { code: 'model_unavailable' } }, { status: 402 });
   });
   const out = await chatCompletionWithRetry({ messages: [{ role: 'user', content: 'test' }] }, 0);
   assert.equal(out.model, 'C');assert.deepEqual(seen, ['D', 'A', 'B', 'C']);assert.equal(getConfig().api.model, 'C');
   assert.equal(out.channelChanged, true, '跨 host 替换必须标记 channelChanged，供会话按实际渠道记 vendor');
   updateConfig(fixture());seen.length = 0;
-  await assert.rejects(chatCompletionWithRetry({ messages: [], overrides: { ...getConfig().api, apiKey: 'key-D' } }, 0), /403/);
+  await assert.rejects(chatCompletionWithRetry({ messages: [], overrides: { ...getConfig().api, apiKey: 'key-D' } }, 0), /402/);
   assert.deepEqual(seen, ['D']);assert.equal(getConfig().modelReplacement.chat.nextIndex, 0);
 });
 
@@ -291,7 +291,7 @@ test('manual credential rotation invalidates an in-flight old 403 without consum
 });
 
 
-test('chat integration: after final replacement also returns 403, existing fallback runs without restoring the exhausted chain', async (t) => {
+test('chat integration: after final replacement returns transient 503, existing fallback runs without restoring the exhausted chain', async (t) => {
   const cfg = fixture();
   cfg.api.fallback = { enabled: true, baseUrl: 'https://fallback.example/v1', model: 'fallback-model', apiKey: 'fallback-key' };
   updateConfig(cfg);
@@ -300,11 +300,12 @@ test('chat integration: after final replacement also returns 403, existing fallb
     const model = JSON.parse(req.body).model;seen.push(model);
     return model === 'fallback-model'
       ? new Response(JSON.stringify({ model, choices: [{ message: { role: 'assistant', content: 'fallback ok' } }] }))
-      : new Response('no', { status: 403 });
+      : Response.json({ error: { code: 'model_unavailable' } }, { status: model === 'C' ? 503 : 402 });
   });
   const out = await chatCompletionWithRetry({ messages: [{ role: 'user', content: 'test' }] }, 0);
   assert.deepEqual(seen, ['D', 'A', 'B', 'C', 'fallback-model']);
   assert.equal(out.viaFallback, true);
+  assert.equal(out.channelChanged, true);
   assert.equal(getConfig().api.model, 'C');
   assert.equal(getConfig().modelReplacement.chat.enabled, false);
   assert.equal(getConfig().modelReplacement.chat.nextIndex, 3);
@@ -365,7 +366,7 @@ for (const channel of ['chat', 'asr', 'tts', 'imageGen']) {
   });
 }
 
-test('chat quota429 bypasses transient retry and switches; ordinary429 uses fallback without consuming chain', async (t) => {
+test('chat never changes credentials on quota or ordinary 429, even with enabled fallback', async (t) => {
   updateConfig(fixture('chat', ['A'])); const seen = [];
   t.mock.method(globalThis, 'fetch', async (_url, req) => {
     const model = JSON.parse(req.body).model; seen.push(model);
@@ -373,8 +374,9 @@ test('chat quota429 bypasses transient retry and switches; ordinary429 uses fall
       ? new Response(JSON.stringify({ error: { message: 'x'.repeat(600), code: 'insufficient_quota' } }), { status: 429 })
       : new Response(JSON.stringify({ model, choices: [{ message: { role: 'assistant', content: 'ok' } }] }));
   });
-  assert.equal((await chatCompletionWithRetry({ messages: [{ role: 'user', content: 'test' }] })).model, 'A');
-  assert.deepEqual(seen, ['D', 'A']);
+  await assert.rejects(chatCompletionWithRetry({ messages: [{ role: 'user', content: 'test' }] }), /429/);
+  assert.deepEqual(seen, ['D']);
+  assert.equal(getConfig().modelReplacement.chat.nextIndex, 0);
   const cfg = fixture('chat', ['A']);
   cfg.api.fallback = { enabled: true, baseUrl: 'https://fallback.example/v1', model: 'F', apiKey: 'fallback-key' };
   updateConfig(cfg); seen.length = 0;
@@ -383,8 +385,8 @@ test('chat quota429 bypasses transient retry and switches; ordinary429 uses fall
     return model === 'D' ? new Response(JSON.stringify({ error: { code: 'rate_limit_exceeded' } }), { status: 429 })
       : new Response(JSON.stringify({ model, choices: [{ message: { role: 'assistant', content: 'ok' } }] }));
   });
-  assert.equal((await chatCompletionWithRetry({ messages: [{ role: 'user', content: 'test' }] }, 0)).viaFallback, true);
-  assert.deepEqual(seen, ['D', 'F']); assert.equal(getConfig().modelReplacement.chat.nextIndex, 0);
+  await assert.rejects(chatCompletionWithRetry({ messages: [{ role: 'user', content: 'test' }] }, 0), /429/);
+  assert.deepEqual(seen, ['D']); assert.equal(getConfig().modelReplacement.chat.nextIndex, 0);
 });
 
 test('media adapters pass structured quota codes, retaining generation-only safety', async () => {
@@ -453,7 +455,7 @@ test('image task-poll errors never resubmit a billable creation for any selected
 });
 
 
-test('final model quota429 goes to fallback without repeated futile calls or restarting the chain', async (t) => {
+test('quota429 after a permitted replacement never restarts or falls back', async (t) => {
   const cfg = fixture('chat', ['A']);
   cfg.api.fallback = { enabled: true, baseUrl: 'https://fallback.example/v1', model: 'F', apiKey: 'fallback-key' }; updateConfig(cfg);
   const seen = [];
@@ -461,12 +463,12 @@ test('final model quota429 goes to fallback without repeated futile calls or res
     const model = JSON.parse(req.body).model; seen.push(model);
     return model === 'F'
       ? new Response(JSON.stringify({ model, choices: [{ message: { role: 'assistant', content: 'ok' } }] }))
-      : new Response(JSON.stringify({ error: { code: 'insufficient_quota' } }), { status: 429 });
+      : model === 'D'
+        ? Response.json({ error: { code: 'model_unavailable' } }, { status: 402 })
+        : Response.json({ error: { code: 'insufficient_quota' } }, { status: 429 });
   });
-  const out = await chatCompletionWithRetry({ messages: [{ role: 'user', content: 'test' }] });
-  assert.equal(out.viaFallback, true);
-  assert.equal(out.channelChanged, true, '替换后的兜底也必须相对最初主渠道标记渠道变化');
-  assert.deepEqual(seen, ['D', 'A', 'F']); assert.equal(getConfig().api.model, 'A');
+  await assert.rejects(chatCompletionWithRetry({ messages: [{ role: 'user', content: 'test' }] }), /429/);
+  assert.deepEqual(seen, ['D', 'A']); assert.equal(getConfig().api.model, 'A');
   assert.equal(getConfig().modelReplacement.chat.enabled, false);
 });
 

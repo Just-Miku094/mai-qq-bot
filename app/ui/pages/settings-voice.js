@@ -7,7 +7,7 @@
 
 import { api } from '../core/api.js';
 import { ASR_SERVICES } from '../core/constants.js';
-import { esc } from '../core/dom.js';
+import { $, esc } from '../core/dom.js';
 import { extraBodyText } from '../core/dom-util.js';
 import { asrServiceOf, asrServiceOptions, normalizeAsrMax } from '../core/format.js';
 import { state } from '../core/state.js';
@@ -271,7 +271,7 @@ function renderAsrSection(c) {
       <input type="text" id="tts-test-text" placeholder="自定义试听台词（留空按情绪配词）" class="magpie-value" />
       <button class="btn btn-small" id="tts-test-btn" type="button">试听</button>
       <audio id="tts-test-player" controls class="voice-sample" hidden></audio>
-      <span id="tts-test-result" class="muted"></span>
+      <span id="tts-test-result" role="status" aria-live="polite" class="muted"></span>
     </div>
     <h3 id="settings-imagegen">图片生成（按张计费）</h3>
     <div class="checkbox-row"><input type="checkbox" id="cfg-img-enabled" ${c.imageGen?.enabled === true ? 'checked' : ''} />
@@ -738,4 +738,80 @@ async function bindTtsControls() {
 }
 
 
-export { bindImageGenPreset, bindTtsControls, renderAsrSection };
+function bindVoicePreview() {
+  const button = $('#tts-test-btn');
+  const out = $('#tts-test-result');
+  const player = $('#tts-test-player');
+  if (!button || !out || !player) return;
+  const ttsEmotionSamples = {
+    '': 'おはよう！今日は何して遊ぶ？',
+    playful: 'おはよう！今日も甘えに来たの？',
+    whisper: 'もう夜遅いよ。早くおやすみ、そばにいてあげるから',
+    soft: '今日もお疲れさま。無理しないで、少し休んでね',
+    shy: 'そんなに見つめられると……ちょっと恥ずかしいよ',
+    happy: 'ほら、タイミング完璧でしょ？もっと褒めてもいいよ',
+    tired: 'ん……もう眠いよ、あと五分だけ寝かせて'
+  };
+  let pending;
+  button.addEventListener('click', async () => {
+    if (pending) return pending();
+    const emotion = String($('#tts-test-emotion')?.value || '').trim();
+    const customText = String($('#tts-test-text')?.value || '').trim();
+    const text = customText || ttsEmotionSamples[emotion] || ttsEmotionSamples[''];
+    const controller = new AbortController();
+    const { signal } = controller;
+    const clearAudio = () => {
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+      player.hidden = true;
+    };
+    const cleanup = () => {
+      observer.disconnect();
+      window.removeEventListener('pagehide', cancel);
+      if (pending !== cancel) return;
+      pending = null;
+      button.textContent = '试听';
+    };
+    const cancel = () => {
+      controller.abort();
+      clearAudio();
+      out.textContent = '已取消试听';
+      cleanup();
+    };
+    const observer = new MutationObserver(() => {
+      if (!button.isConnected || !button.getClientRects().length) cancel();
+    });
+    pending = cancel;
+    clearAudio();
+    window.addEventListener('pagehide', cancel);
+    observer.observe(document.body, { childList: true, subtree: true });
+    for (let el = button; el; el = el.parentElement) {
+      if (el !== document.body) observer.observe(el, { attributes: true, attributeFilter: ['class', 'hidden', 'style', 'data-section'] });
+    }
+    out.textContent = '合成中…';
+    button.textContent = '取消试听';
+    try {
+      const r = await api('/api/tts/test', { method: 'POST', signal, body: JSON.stringify({ text, emotion }) });
+      if (signal.aborted) return;
+      if (!r.ok || !r.audio) throw new Error();
+      const mime = ['wav', 'flac', 'ogg', 'aac'].includes(r.format) ? r.format : 'mpeg';
+      player.src = `data:audio/${mime};base64,${r.audio}`;
+      player.hidden = false;
+      try {
+        await player.play();
+        if (!signal.aborted) out.textContent = '已合成并播放';
+      } catch {
+        if (!signal.aborted) out.textContent = '已合成，请点播放';
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      const messages = { 429: '语音请求较多，请稍后再试', 503: '服务正在停止', 504: '试听超时' };
+      out.textContent = messages[error.status] || '试听失败，请确认已启用并保存语音设置';
+    } finally {
+      cleanup();
+    }
+  });
+}
+
+export { bindImageGenPreset, bindTtsControls, bindVoicePreview, renderAsrSection };

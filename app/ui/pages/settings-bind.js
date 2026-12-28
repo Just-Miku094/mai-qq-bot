@@ -28,7 +28,7 @@ import {
 } from './persona.js';
 import { saveConfig } from './settings-save.js';
 import { bindMagpieBridgeEvents } from './settings-magpie.js';
-import { bindImageGenPreset, bindTtsControls } from './settings-voice.js';
+import { bindImageGenPreset, bindTtsControls, bindVoicePreview } from './settings-voice.js';
 import { bindHumanizePreset, bindHumanizeRecommend, bindProactiveWindowEditor, loadHumanizeState } from './chat.js';
 import { bindSearchTest } from './search-test.js';
 import { hydrateExtensionStatus } from './settings-extensions.js';
@@ -479,40 +479,7 @@ function bindSettingsSaveAndSections() {
     bindTtsControls();
     bindImageGenPreset();
 
-    // 语音回复试听：支持自选情绪与台词，在浏览器里直接播放/回放（不占群聊）
-    const ttsTestBtn = $('#tts-test-btn');
-    const ttsEmotionSamples = {
-      '': 'おはよう！今日は何して遊ぶ？',
-      playful: 'おはよう！今日も甘えに来たの？',
-      whisper: 'もう夜遅いよ。早くおやすみ、そばにいてあげるから',
-      soft: '今日もお疲れさま。無理しないで、少し休んでね',
-      shy: 'そんなに見つめられると……ちょっと恥ずかしいよ',
-      happy: 'ほら、タイミング完璧でしょ？もっと褒めてもいいよ',
-      tired: 'ん……もう眠いよ、あと五分だけ寝かせて'
-    };
-    if (ttsTestBtn) ttsTestBtn.addEventListener('click', async () => {
-      const out = $('#tts-test-result');
-      const emotion = String($('#tts-test-emotion')?.value || '').trim();
-      const customText = String($('#tts-test-text')?.value || '').trim();
-      const text = customText || ttsEmotionSamples[emotion] || ttsEmotionSamples[''];
-      const player = $('#tts-test-player');
-      if (out) out.textContent = '合成中…';
-      try {
-        const r = await api('/api/tts/test', { method: 'POST', body: JSON.stringify({ text, emotion }) });
-        if (r.ok && r.audio) {
-          const src = `data:audio/${r.format === 'wav' ? 'wav' : 'mpeg'};base64,${r.audio}`;
-          if (player) {
-            player.src = src;
-            player.hidden = false;
-            await player.play().catch(() => { /* ignore autoplay policy */ });
-          } else {
-            const audio = new Audio(src);
-            await audio.play().catch(() => { /* ignore autoplay policy */ });
-          }
-          if (out) out.textContent = '已合成并播放';
-        } else if (out) out.textContent = r.error || '合成失败';
-      } catch (e) { if (out) out.textContent = `失败：${e.message}`; }
-    });
+    bindVoicePreview();
 
     // 图片生成：Key 提示（写清"不同域不复用模型 Key"这条守卫）+「显示」+「试画一张」
     {

@@ -319,7 +319,12 @@ export class AdminBriefingManager {
         temperature: 0.7,
         purpose: 'write',
         signal: controller?.signal
+      }).catch(error => {
+        // Cancellation can now win even if a transport ignores abort.
+        if (controller?.signal.aborted && error === controller.signal.reason) return null;
+        throw error;
       });
+      if (!r && controller?.signal.aborted) return { skipped: 'stopped' };
       try {
         const usage = emptyUsage();
         addUsage(usage, r?.usage);

@@ -361,8 +361,8 @@ const AUDIT_MARKERS = [
   ['多气泡鼓励', 1, 'src/llm/prompt.js', '别把一轮压成一句点评'],
   ['一轮说完', 1, 'src/llm/prompt.js', '有想法就一轮里说完'],
   ['贴纸选图提示', 1, 'src/onebot/stickers.js', '选图很简单'],
-  ['审核拦截重试', 1, 'src/llm/llm.js', '审核拦截整次请求'],
-  ['兜底模型接入', 1, 'src/llm/llm.js', '改用兜底模型'],
+  ['审核拦截重试', 1, 'src/llm/llm.js', 'trimForModerationRetry.*args[.]messages'],
+  ['兜底模型接入', 1, 'src/llm/llm.js', 'fbResponse = await runCompletionWithRetries'],
   // 这条以前查 config.json（实例当前人设）：管理员改过人设就不含这句话，于是永远误报。
   // 改查随版本发布的内置卡，才对应"这个补丁在不在"的本意。
   ['人设·别当评委', 1, 'roles/xiaojingyu.md', '不要总结、不要升华'],

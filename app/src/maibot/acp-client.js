@@ -531,8 +531,9 @@ export async function acpChatCompletion(opts = {}) {
     if (err?.code === 'DELIVERY_CANCELLED') throw err;
     // 验证、拒绝访问和限流的优先级高于任何重试和模型切换。
     const failure = defaultAcpAccess.capture(err);
-    if (opts.signal?.aborted || isAcpAccessStop(failure)
+    if (opts.signal?.aborted || failure?.noReplay || isAcpAccessStop(failure)
       || !shouldFailoverAcpErrorToClaude(failure, { api: baseOpts.api, quota })) throw failure;
+    await opts.beforeRetry?.(failure);
     const failoverApi = buildClaudeFailoverApi(baseOpts.api);
     recordCognitiveFailover(routed.model, failoverApi.model);
     console.warn('[acp] 上游服务暂不可用，尝试一次备用模型');
@@ -548,7 +549,8 @@ async function acpChatCompletionOnce({
   thinking = null,
   signal = null,
   sessionKey = '',
-  beforeRequest = null
+  beforeRequest = null,
+  beforeRetry = null
 } = {}) {
   const cfg = normalizeAcpConfig(api);
   const hasTools = Array.isArray(tools) && tools.length > 0;
@@ -746,9 +748,10 @@ async function acpChatCompletionOnce({
       } catch (resumeErr) {
         if (resumeErr?.code === 'DELIVERY_CANCELLED') throw resumeErr;
         const failure = defaultAcpAccess.capture(resumeErr);
-        if (isAcpAccessStop(failure)) throw failure;
+        if (failure?.noReplay || isAcpAccessStop(failure)) throw failure;
         // Fallback transparently to a fresh full seed if resume failed before any tool call was captured.
         if (signal?.aborted || (mcpServer && mcpServer.getToolCalls().length > 0)) throw resumeErr;
+        await beforeRetry?.(failure);
         defaultAcpSessionPool.invalidate(sessionKey, { isFallback: true });
         effectiveMode = 'seed';
         effectiveSnapshot = collectSeedSnapshot(messages, imagesSupported);
@@ -810,7 +813,11 @@ async function acpChatCompletionOnce({
   } catch (err) {
     workerTainted = true;
     if (err?.code === 'DELIVERY_CANCELLED') throw err;
-    throw defaultAcpAccess.capture(err);
+    const failure = defaultAcpAccess.capture(err);
+    if (mcpServer?.getToolCalls().length && !isAcpAccessStop(failure)) {
+      throw Object.assign(new Error('ACP tool result already captured'), { noReplay: true });
+    }
+    throw failure;
   } finally {
     if (markedInFlight) defaultAcpSessionPool.markInFlight(sessionKey, false);
     clearTimeout(cancelAfterCaptureTimer);

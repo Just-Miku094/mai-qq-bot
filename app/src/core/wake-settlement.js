@@ -1,3 +1,4 @@
+import { terminalModelFailure } from '../llm/llm-resilience.js';
 import { isRetryableError } from '../llm/llm.js';
 import { isAcpAccessStop } from '../maibot/acp-access.js';
 import { budgetStatus } from './budget.js';
@@ -73,12 +74,14 @@ export function failWake(agent, chatKey, { lease, session, error, signal, comple
       } else if (timeClosed && !agent.store.hasEffects(lease.id)) {
         agent.store.ackLease(lease.id);
       } else {
-        const retryable = !completed && !timeClosed && !uncertain && !isAcpAccessStop(error)
+        // Only an interrupted service drain may resume a clean batch on restart.
+        const interrupted = agent.draining && signal?.reason?.message === 'Run cancelled';
+        const retryable = !completed && !terminalModelFailure(error) && !error?.noReplay && !timeClosed && !uncertain && !isAcpAccessStop(error)
           && signal?.reason?.message !== 'Run deadline exceeded'
-          && (isRetryableError(error) || signal?.aborted === true);
+          && (signal?.aborted ? Boolean(interrupted) : isRetryableError(error));
         // failLease 在事务内检查外发记录。held 或写库失败时不再追加兜底。
         const held = agent.store.failLease(lease.id, message, { retryable });
-        mayNotify = held === false && !completed && !uncertain && !timeClosed;
+        mayNotify = held === false && !signal?.aborted && !completed && !uncertain && !timeClosed;
       }
     } else if (session?.leaseId) {
       // 主动运行不持有输入租约。仅清理已结束的发送，保留未知记录。

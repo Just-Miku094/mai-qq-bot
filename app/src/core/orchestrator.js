@@ -33,7 +33,8 @@ import { log } from './turn-policy.js';
 import { abortWaiting, discardWaiting, previewWaiting, promoteWaiting } from './waiting-session.js';
 import { WakeScheduler } from './wake-scheduler.js';
 import { unavailableTarget } from './delivery-guard.js';
-import { createEventBus, todayKey } from './util.js';
+import { createEventBus, todayKey, settleWithDeadline } from './util.js';
+import { pendingModelTransports } from '../llm/llm-resilience.js';
 
 export {
   followUpPlan, proactiveWindows, proactiveWindowState, proactiveProbability, proactiveScopes,
@@ -809,8 +810,10 @@ export class Orchestrator {
   }
 
   async abortAll() {
+    const transports = [...this.controllers.values(), this.memoryAbort]
+      .flatMap(controller => pendingModelTransports(controller.signal));
     this.beginShutdown();
-    await Promise.allSettled([...this.runTasks]);
+    await Promise.allSettled([...this.runTasks, settleWithDeadline(transports, 1500)]);
   }
 
   statusSummary() {

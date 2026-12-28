@@ -321,7 +321,7 @@ test('llm：跨渠道兜底响应带 channelChanged/originBaseUrl，vendor 解�
   globalThis.fetch = async (url) => {
     urls.push(String(url));
     if (String(url).includes('primary.example')) {
-      return new Response('{"error":{"message":"Unauthorized"}}', { status: 401, headers: { 'content-type': 'application/json' } });
+      return new Response('{"error":{"message":"unavailable"}}', { status: 503, headers: { 'content-type': 'application/json' } });
     }
     return Response.json({ choices: [{ message: { content: 'ok' } }], usage: { total_tokens: 5 } });
   };
@@ -344,7 +344,7 @@ test('llm：跨渠道兜底响应带 channelChanged/originBaseUrl，vendor 解�
   globalThis.fetch = async (url) => {
     if (String(url).includes('primary.example') && primaryFails > 0) {
       primaryFails -= 1;
-      return new Response('{"error":{"message":"Unauthorized"}}', { status: 401, headers: { 'content-type': 'application/json' } });
+      return new Response('{"error":{"message":"unavailable"}}', { status: 503, headers: { 'content-type': 'application/json' } });
     }
     return Response.json({ choices: [{ message: { content: 'ok' } }], usage: { total_tokens: 5 } });
   };

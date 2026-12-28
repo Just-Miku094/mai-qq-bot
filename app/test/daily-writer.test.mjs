@@ -115,7 +115,7 @@ test('temporary HTTP fallback does not advance the permanent chat queue or apply
   const sent = [];
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
     sent.push(JSON.parse(init.body).model);
-    return sent.length === 1 ? new Response('unavailable', { status: 403 }) : Response.json({ choices: [{ message: { content: 'ok' } }] });
+    return sent.length === 1 ? new Response('unavailable', { status: 503 }) : Response.json({ choices: [{ message: { content: 'ok' } }] });
   });
   const response = await chatCompletionWithRetry({ messages, purpose: 'write', dailyWriter: request() }, 0);
   assert.deepEqual(sent, ['writer', 'spare']);

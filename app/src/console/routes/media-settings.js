@@ -1,7 +1,7 @@
 // 语音（TTS）与图片生成（ImageGen）设置/试听/试画路由
 // （从 console/app.js 拆出，2026-10-31 结构整治 M3）。
 // 明文 Key 端点沿用 keyEndpointAllowed：只允许本机控制台或带令牌的请求。
-import { synthesizeSpeech } from '../../llm/tts.js';
+import { createVoicePreview } from './voice-preview.js';
 import { generateImage, imageGenEffectiveHost, resolveImageGenAuth } from '../../llm/image-gen.js';
 import { TTS_SERVICES, ttsServiceOfBaseUrl, ttsKeyFor } from '../../llm/tts-presets.js';
 import { IMAGEGEN_SERVICES } from '../../llm/image-gen-presets.js';
@@ -69,23 +69,7 @@ export function registerMediaSettingsRoutes(router, deps = {}) {
       return json(res, 400, { ok: false, error: String(error?.message ?? error) });
     }
   });
-  router.add('POST', '/api/tts/test', async (req, res) => {
-    const cfgNow = getConfig();
-    try {
-      const body = await readBody(req);
-      const text = String(body.text ?? '').trim().slice(0, 80) || 'おはよう！今日は何して遊ぶ？';
-      const emotion = String(body.emotion ?? '').trim().slice(0, 32);
-      if (cfgNow.tts?.enabled !== true) return json(res, 400, { ok: false, error: '语音回复未启用（勾上并保存后再试听）' });
-      const { buffer, format } = await synthesizeSpeech({ cfg: cfgNow.tts, text, emotion });
-      return json(res, 200, { ok: true, format, audio: buffer.toString('base64') });
-    } catch (error) {
-      if (error?.code === 'FISH_LIMIT') {
-        res.setHeader('Retry-After', String(Math.ceil(error.retryAfterMs / 1000)));
-        return json(res, 429, { ok: false, error: error.message });
-      }
-      return json(res, 400, { ok: false, error: String(error?.message ?? error) });
-    }
-  });
+  router.add('POST', '/api/tts/test', createVoicePreview(deps));
 
   // 显示「图片生成」当前生效的明文 Key（与 TTS/模型 API 同一道守卫：本机控制台或带令牌）。
   // 2026-09-30 审查：界面上有「显示」按钮却没有这条路由，点了没反应、已存的 Key 读不回来。
