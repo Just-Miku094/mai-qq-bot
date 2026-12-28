@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { SESSIONS_DIR, sessionFile, trySessionFiles, groupBySession, readAnySession } from './sessions-archive.js';
+import { tryArchiveLock } from './sessions-archive-lock.js';
+import { isSettlementPending } from './sessions-settlement.js';
+import { archiveStat, assertArchiveDirectory, assertUnchanged, MAX_ARCHIVE_BYTES, readArchive } from './sessions-archive-io.js';
+import { check, replace, retire, snapshot } from './sessions-durable.js';
 import { summary, compareSummaryDesc } from './sessions-summary.js';
 
 // 摘要索引（追加式 JSONL）。隐藏名 + 不是 .json 后缀，不会被留档扫描当成会话文件。
@@ -50,7 +54,14 @@ export function loadIndex(registry) {
     const meta = rec.f;
     if (meta && Number.isFinite(Number(meta.size))) {
       let stat;
-      try { stat = fs.statSync(pick(entry).file); } catch { continue; }
+      try {
+        stat = fs.lstatSync(pick(entry).file);
+        if (!stat.isFile() || stat.nlink !== 1 || (process.getuid && stat.uid !== process.getuid())) {
+          records.delete(id);
+          dirty = true;
+          continue;
+        }
+      } catch { continue; }
       if (stat.size === Number(meta.size) && Math.abs(stat.mtimeMs - Number(meta.mtimeMs)) < 2) continue;
     }
     // 没有元信息 = 上次写盘失败后的索引行（或 stat 失败）：必须读文件确认，不能信任摘要。
@@ -79,18 +90,14 @@ export function loadIndex(registry) {
     const data = readAnySession(entry);
     if (!data?.id) continue;
     if (data.status === 'running' || data.status === 'waiting') {
+      const original = JSON.stringify(data);
       data.status = 'aborted';
       data.waitUntil = null;
       // endedAt 也要补：控制台的详情头用它区分"· 结束"与"· 进行中"，
       // 只改 status 会出现"中止徽标 + 进行中"同屏矛盾（2026-09-29 审查 P2）。
       data.endedAt = data.endedAt ?? Date.now();
       data.abortedAt = Date.now();
-      const repaired = writeSessionFileSync(sessionFile(id), data);
-      if (repaired && entry.gz) {
-        // 读的是压缩归档、写回的是明文：删掉旧归档，避免下次又读到 running 的旧副本。
-        // 写回失败时绝不能删 —— 那份 .gz 是唯一还能读的副本。
-        try { fs.rmSync(entry.gz.file, { force: true }); } catch { /* ignore */ }
-      }
+      const repaired = repairArchive(id, data, original);
       if (!repaired) {
         // 写回失败：内存里虽然改成了 aborted，但磁盘上仍是 running。
         // 不能把"已修正"写进索引（否则下次启动 stat 匹配、永远不再重试），
@@ -114,7 +121,7 @@ export function loadIndex(registry) {
 /** 读追加式索引日志；不存在/全是坏行返回 null（触发全量重建）。 */
 function readIndexLog() {
   let text = '';
-  try { text = fs.readFileSync(INDEX_FILE, 'utf8'); } catch { return null; }
+  try { text = snapshot(INDEX_FILE, MAX_ARCHIVE_BYTES)?.raw.toString('utf8') || ''; } catch { return null; }
   const map = new Map();   // id -> { s, f }
   let lines = 0;
   for (const line of text.split('\n')) {
@@ -138,7 +145,7 @@ function compactIndex(registry) {
   try {
     fs.mkdirSync(SESSIONS_DIR, { recursive: true, mode: 0o700 });
     const tmp = `${INDEX_FILE}.${process.pid}.tmp`;
-    try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+    assertArchiveDirectory();
     const body = registry.index.map((entry) => {
       // 记录里的 f=null 是"写盘失败、必须重读"的标记，不能被重新 stat 出来的
       // "旧文件元信息"覆盖（那会让下次启动误以为摘要仍然有效）。
@@ -146,11 +153,8 @@ function compactIndex(registry) {
       const f = rec ? rec.f : fileMeta(entry.id);
       return JSON.stringify({ v: INDEX_FORMAT, s: entry, ...(f ? { f } : {}) });
     }).join('\n');
-    fs.writeFileSync(tmp, body ? `${body}\n` : '', { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmp, INDEX_FILE);
-    // chmod 目标必须是 rename 之后的 INDEX_FILE：对 tmp 做会 ENOENT，
-    // 被 catch 吞掉后 _indexLines 永不复位 → 之后每次 append 都全量重写索引。
-    try { fs.chmodSync(INDEX_FILE, 0o600); } catch { /* 平台不支持就算了 */ }
+    const previous = fs.lstatSync(INDEX_FILE, { throwIfNoEntry: false }) ? { stat: archiveStat(INDEX_FILE) } : null;
+    replace(INDEX_FILE, Buffer.from(body ? `${body}\n` : ''), previous, tmp);
     registry._indexLines = registry.index.length;
   } catch (error) {
     // 索引写不了不影响正确性：下次启动退化为全量扫描
@@ -162,7 +166,8 @@ function compactIndex(registry) {
 export function fileMeta(id) {
   for (const file of [sessionFile(id), `${sessionFile(id)}.gz`]) {
     try {
-      const stat = fs.statSync(file);
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.nlink !== 1 || (process.getuid && stat.uid !== process.getuid())) continue;
       return { size: stat.size, mtimeMs: Math.round(stat.mtimeMs) };
     } catch { /* 试下一形态 */ }
   }
@@ -187,7 +192,11 @@ export function appendIndex(registry, summary, meta) {
     fs.mkdirSync(SESSIONS_DIR, { recursive: true, mode: 0o700 });
     const f = meta === undefined ? fileMeta(summary.id) : meta;
     const line = JSON.stringify({ v: INDEX_FORMAT, s: summary, ...(f ? { f } : {}) });
-    fs.appendFileSync(INDEX_FILE, `${line}\n`, { mode: 0o600 });
+    assertArchiveDirectory();
+    if (fs.lstatSync(INDEX_FILE, { throwIfNoEntry: false })) archiveStat(INDEX_FILE);
+    const flag = fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT |
+      (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+    fs.appendFileSync(INDEX_FILE, `${line}\n`, { mode: 0o600, flag });
     registry._indexLines = (registry._indexLines || 0) + 1;
     const id = String(summary.id);
     const rec = registry._indexRecords?.get(id);
@@ -203,17 +212,27 @@ export function appendIndex(registry, summary, meta) {
  * 不走 persist：它会在"非运行态"时累加今日用量，而启动回收不是一次真实运行，
  * 每重启一次就把这轮用量重复记一次。
  */
-function writeSessionFileSync(file, session) {
+function repairArchive(id, data, original) {
+  const release = tryArchiveLock(id);
+  if (!release) return false;
   try {
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.${process.pid}.tmp`;
-    try { fs.rmSync(tmp, { force: true }); } catch { /* 不存在就算了 */ }
-    fs.writeFileSync(tmp, JSON.stringify(session), { encoding: 'utf8', mode: 0o600, flush: true });
-    fs.renameSync(tmp, file);
-    fs.chmodSync(file, 0o600);
+    assertArchiveDirectory();
+    if (isSettlementPending(id)) return false;
+    const file = sessionFile(id);
+    const plain = snapshot(file, MAX_ARCHIVE_BYTES);
+    const gz = file + '.gz';
+    const compressed = fs.lstatSync(gz, { throwIfNoEntry: false })
+      ? readArchive(gz, true, plain?.raw.length) : null;
+    if (plain && compressed) check(plain.raw.equals(compressed.raw));
+    check(JSON.stringify(JSON.parse((plain || compressed).raw.toString('utf8'))) === original);
+    if (compressed) assertUnchanged(gz, compressed.stat);
+    const final = Buffer.from(JSON.stringify(data));
+    check(final.length <= MAX_ARCHIVE_BYTES);
+    replace(file, final, plain, file + '.' + process.pid + '.tmp');
+    if (compressed) retire(gz, compressed);
     return true;
-  } catch (error) {
-    console.error('[sessions] 写留档失败:', error?.message ?? error);
+  } catch {
+    console.error('[sessions] 会话恢复失败，保留原件或已验证的修复副本');
     return false;
-  }
+  } finally { release(); }
 }

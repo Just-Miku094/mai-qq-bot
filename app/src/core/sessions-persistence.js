@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { sessionFile, SESSIONS_DIR } from './sessions-archive.js';
-import { bumpTodayUsage } from './sessions-usage.js';
+import { commitTerminal } from './sessions-settlement.js';
+import { settlementDelta } from './sessions-usage.js';
 
 /**
  * 运行中会话的落盘节流：每个会话在配置的节流间隔内最多排一次写入。
@@ -103,6 +104,7 @@ function flushAsync(registry, writes, s, state) {
 
 export function persist(s) {
   try {
+    if (s.status !== 'running' && s.status !== 'waiting') return commitTerminal(s, settlementDelta(s));
     // 会话 JSON 含完整聊天记录、系统提示词与逐轮模型输入输出：目录 0700 / 文件 0600，
     // 与 config.json 的口径一致（原来不带 mode，权限正确性全靠 data/ 恰好是 0700）。
     // rename 后显式 chmod：btrfs 上 writeFileSync 的 mode 会丢失（Issue #11）。
@@ -114,7 +116,6 @@ export function persist(s) {
     fs.writeFileSync(tmp, JSON.stringify(s), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, sessionFile(s.id));
     fs.chmodSync(sessionFile(s.id), 0o600);
-    if (s.status !== 'running' && s.status !== 'waiting') bumpTodayUsage(s);
     return true;
   } catch (error) {
     console.error('[sessions] 持久化失败:', error?.message ?? error);

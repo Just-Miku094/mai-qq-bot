@@ -251,14 +251,17 @@ test('finish 写盘失败：索引不写"匹配的元信息"，下次启动重�
   const file = sessionFile(s.id);
 
   // 让 finish 的同步写失败（磁盘满/被占用）：只拦这个会话的 tmp 写
-  const realWrite = fs.writeFileSync;
-  fs.writeFileSync = function patched(target, ...rest) {
+  const realOpen = fs.openSync;
+  let injected = false;
+  fs.openSync = function patched(target, ...rest) {
     if (String(target).startsWith(file) && String(target).endsWith('.tmp')) {
+      injected = true;
       throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
     }
-    return realWrite.call(fs, target, ...rest);
+    return realOpen.call(fs, target, ...rest);
   };
-  try { reg.finish(s.id, 'done'); } finally { fs.writeFileSync = realWrite; }
+  try { reg.finish(s.id, 'done'); } finally { fs.openSync = realOpen; }
+  assert.ok(injected);
 
   // 磁盘上仍是 create 时的 running 快照
   assert.equal(readSessionFile(file).status, 'running', '前提：finish 没写成功');

@@ -1,55 +1,109 @@
 import fs from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
-import { readSessionFile } from './session-files.js';
-import { trySessionFiles } from './sessions-archive.js';
+import { trySessionFiles, sessionFile } from './sessions-archive.js';
 import { refreshIndexMeta } from './sessions-index.js';
+import { tryArchiveLock } from './sessions-archive-lock.js';
+import { isSettlementPending } from './sessions-settlement.js';
+import {
+  archiveStat, assertArchiveDirectory, assertUnchanged, decodeSession, isTerminal,
+  MAX_ARCHIVE_BYTES, readArchive, sameInode, syncArchiveDirectory
+} from './sessions-archive-io.js';
 
 const gzipAsync = promisify(zlib.gzip);
+const unsafe = () => { throw new Error('Session archive conflict'); };
 
-// Reuse an existing gzip in place, otherwise hand the caller a single compression job.
-// Keep counter updates in their original order, even when the last stat fails.
-export function prepareCompression(registry, entry, cutoff, totals) {
-  const stat = fs.statSync(entry.file);
-  if (stat.mtimeMs >= cutoff) return;
-  const data = readSessionFile(entry.file);
-  if (!data?.id) return;
-  if (data.status === 'running' || data.status === 'waiting') return;
-  const ended = Number(data.endedAt) || Number(data.startedAt) || 0;
-  if (ended >= cutoff) return;
-  // 目录里已经有同名 .gz（上次 rename 后崩溃、没删掉明文）：直接删明文即可
-  const target = `${entry.file}.gz`;
-  if (fs.existsSync(target)) {
-    fs.rmSync(entry.file, { force: true });
-    refreshIndexMeta(registry, entry.id);
-    totals.compressed += 1;
-    totals.bytesBefore += stat.size;
-    totals.bytesAfter += fs.statSync(target).size;
-    return;
-  }
-  return { stat, target, job: gzipAsync(fs.readFileSync(entry.file), { level: 9 }) };
+function canArchive(registry, id) {
+  return !registry.current.has(id) && !registry._writeStates.has(id) && !isSettlementPending(id);
 }
 
-export function commitCompression(registry, entry, { stat, target }, gz, totals) {
-  const tmp = `${target}.${process.pid}.tmp`;
-  try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
-  fs.writeFileSync(tmp, gz, { mode: 0o600 });
-  fs.chmodSync(tmp, 0o600);
-  fs.renameSync(tmp, target);
-  // 保留原文件时间：不留的话保留期（按 mtime 预筛）与用量扫描（按 mtime 跳过窗口外）
-  // 都会把"刚压过的旧归档"当成最近写过，90 天保留期实际被拉长，用量重算每次多读一批。
-  try { fs.utimesSync(target, stat.atime, stat.mtime); } catch { /* ignore */ }
-  // 与 discard() 抢跑：读文件之后它可能已被删掉。这时刚写出的 .gz 必须一起删，
-  // 否则一个"从未真正开始"的会话会在下次启动时以压缩归档的形态重新出现。
-  if (!fs.existsSync(entry.file)) {
-    try { fs.rmSync(target, { force: true }); } catch { /* ignore */ }
-    return;
+function verifySource(entry, source) {
+  assertUnchanged(entry.file, source.stat);
+  const fresh = readArchive(entry.file);
+  if (!fresh.raw.equals(source.raw)) unsafe();
+  assertUnchanged(entry.file, source.stat);
+}
+
+function verifiedCopy(file, source, sync = false) {
+  const checked = readArchive(file, true, source.raw.length, sync);
+  if (!checked.raw.equals(source.raw)) unsafe();
+  return checked.stat;
+}
+
+// Use an exclusive temporary inode and a no-replace link in the same directory.
+// An unsupported hard link or directory sync simply leaves the original intact.
+function publish(registry, entry, source, gz, target) {
+  if (!gz.length || gz.length > MAX_ARCHIVE_BYTES) unsafe();
+  const tmp = target + '.' + process.pid + '.' + randomBytes(12).toString('hex') + '.arc.tmp';
+  assertArchiveDirectory();
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  let inode;
+  try {
+    try {
+      inode = fs.fstatSync(fd, { bigint: true });
+      fs.writeFileSync(fd, gz);
+      fs.fchmodSync(fd, 0o600);
+      fs.futimesSync(fd, Number(source.stat.atimeNs) / 1e9, Number(source.stat.mtimeNs) / 1e9);
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+    const staged = verifiedCopy(tmp, source);
+    if (!sameInode(staged, inode) || Number(staged.size) !== gz.length) unsafe();
+    verifySource(entry, source);
+    if (!canArchive(registry, entry.id)) unsafe();
+    assertUnchanged(tmp, staged);
+    fs.linkSync(tmp, target);
+    registry._statsCache = null;
+  } finally {
+    // linkSync changes the link count and ctime. Only remove our own inode.
+    if (inode && sameInode(inode, fs.lstatSync(tmp, { bigint: true }))) fs.unlinkSync(tmp);
   }
-  fs.rmSync(entry.file, { force: true });
-  refreshIndexMeta(registry, entry.id);
-  totals.compressed += 1;
-  totals.bytesBefore += stat.size;
-  totals.bytesAfter += gz.length;
+  const published = verifiedCopy(target, source);
+  if (!sameInode(inode, published)) unsafe();
+  return published;
+}
+
+export async function compressEntry(registry, entry, cutoff, totals) {
+  const release = tryArchiveLock(entry.id);
+  if (!release) return;
+  let reason = 'failed';
+  try {
+    const id = entry.id;
+    if (entry.compressed || entry.file !== sessionFile(id)) return;
+    assertArchiveDirectory();
+    if (Number(archiveStat(entry.file).mtimeNs) / 1e6 >= cutoff || !canArchive(registry, id)) return;
+    const source = readArchive(entry.file);
+    const data = decodeSession(source.raw, id);
+    const ended = Number(data.endedAt) || Number(data.startedAt);
+    if (!isTerminal(data.status) || !(ended > 0 && ended < cutoff)
+        || Number(source.stat.mtimeNs) / 1e6 >= cutoff) return;
+    const target = entry.file + '.gz';
+    let result;
+    if (fs.lstatSync(target, { throwIfNoEntry: false })) {
+      reason = 'conflicts';
+      result = verifiedCopy(target, source, true);
+    } else {
+      const gz = await gzipAsync(source.raw, { level: 9 });
+      verifySource(entry, source);
+      if (!canArchive(registry, id)) return;
+      result = publish(registry, entry, source, gz, target);
+    }
+    syncArchiveDirectory();
+    verifySource(entry, source);
+    if (!canArchive(registry, id)) return;
+    assertUnchanged(target, result);
+    assertUnchanged(entry.file, source.stat);
+    fs.unlinkSync(entry.file);
+    registry._statsCache = null;
+    syncArchiveDirectory();
+    refreshIndexMeta(registry, id);
+    totals.compressed++;
+    totals.bytesBefore += source.raw.length;
+    totals.bytesAfter += Number(result.size);
+  } catch {
+    // Never collapse a bad existing copy into a successful compression.
+    totals[reason] = (totals[reason] || 0) + 1;
+  } finally { release(); }
 }
 
 /**
@@ -72,7 +126,7 @@ export function storageStats(registry, fresh) {
   };
   for (const entry of files) {
     let stat;
-    try { stat = fs.statSync(entry.file); } catch { continue; }
+    try { stat = fs.lstatSync(entry.file); if (!stat.isFile() || stat.nlink !== 1 || (process.getuid && stat.uid !== process.getuid())) continue; } catch { continue; }
     fileCount += 1;
     bytes += stat.size;
     if (entry.compressed) { compressedFiles += 1; compressedBytes += stat.size; }

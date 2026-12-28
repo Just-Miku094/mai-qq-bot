@@ -1,17 +1,19 @@
 // 会话（运行）记录：每次 agent 处理 = 一个会话，完整留档供 UI 查看。
 // 文件：data/sessions/<id>.json（老归档压缩后为 <id>.json.gz）；索引落盘在
 // data/sessions/.sessions-index.jsonl（追加式摘要日志），启动只读它，不再全量解析留档。
+import { recoverSettlements } from './sessions-settlement.js';
+import { assertArchiveDirectory } from './sessions-archive-io.js';
 import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
+import { discardSession, rememberWaiting, observeWaiting, forgetWaiting } from './sessions-discard.js';
 import { todayUsage, recordExternalUsage } from './sessions-usage.js';
 import { clampDays, clampMb, clampPersistMs } from './sessions-policy.js';
 import { summary as summarize, triggerEntriesToText } from './sessions-summary.js';
 import { SESSIONS_DIR, cleanupTmp, readStored, trySessionFiles } from './sessions-archive.js';
 import { loadIndex, appendIndex, fileMeta } from './sessions-index.js';
 import { enforceKeepFiles, pruneSessions } from './sessions-retention.js';
-import { prepareCompression, commitCompression, storageStats } from './sessions-storage.js';
-import { persist, persistThrottled, invalidateWrite, discardWrite } from './sessions-persistence.js';
+import { compressEntry, storageStats } from './sessions-storage.js';
+import { persist, persistThrottled, invalidateWrite } from './sessions-persistence.js';
 
 // 留档文件枚举/读取口径单独成模块（见 core/session-files.js）：ops 与其他读盘方
 // 也要用同一套 `.json` / `.json.gz` 规则，但不能为此 import 本模块（会连带 config 副作用）。
@@ -56,6 +58,11 @@ export class SessionRegistry {
     this._writeStates = new Map(); // id -> { gen, busy, dirty, dead }
     this._statsCache = null;
     fs.mkdirSync(SESSIONS_DIR, { recursive: true, mode: 0o700 });
+    try { assertArchiveDirectory(); } catch {
+      console.error('[sessions] 留档目录不安全，跳过启动维护');
+      return;
+    }
+    recoverSettlements();
     cleanupTmp();
     loadIndex(this);
     this.pruneSessions();   // 与运行台账同款：构造时清一次（常驻期间每日调度再跑）
@@ -105,6 +112,7 @@ export class SessionRegistry {
       usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0, calls: 0 }
     };
     this.current.set(session.id, session);
+    rememberWaiting(this, session);
     const persisted = persist(session);
     const summary = summarize(session);
     this.index.unshift(summary);
@@ -137,6 +145,7 @@ export class SessionRegistry {
   update(id) {
     const s = this.current.get(id);
     if (s) {
+      observeWaiting(s);
       persistThrottled(this, this.#writes, s);
       const idx = this.index.findIndex((e) => e.id === id);
       if (idx >= 0) this.index[idx] = summarize(s);
@@ -156,6 +165,7 @@ export class SessionRegistry {
   finish(id, status) {
     const s = this.current.get(id);
     if (!s) return null;
+    forgetWaiting(s);
     s.status = status;
     s.endedAt = Date.now();
     this.current.delete(id);
@@ -191,7 +201,7 @@ export class SessionRegistry {
    *
    * 只在每日保留期调度里跑（启动不压：1312 个文件 gzip 要 1–2 秒，会拖慢启动）。
    * 每次最多处理 maxFiles 个，避免一次占满事件循环；没压完的下一轮继续。
-   * 顺序是"写 .gz → rename → 删明文"：任何一步崩溃都至少留一份完整文件，
+   * 顺序是"独占临时文件 → 同步校验 → 不覆盖发布 → 复核后删明文"：任何一步崩溃都至少留一份完整文件，
    * 下次启动按 id 去重时优先明文，压缩会在下一轮重试。
    */
   async compressSessions(olderThanDays = this.compressAfterDays, { maxFiles = 100 } = {}) {
@@ -205,8 +215,7 @@ export class SessionRegistry {
       if (totals.compressed >= maxFiles) break;
       if (entry.compressed) continue;
       try {
-        const pending = prepareCompression(this, entry, cutoff, totals);
-        if (pending) commitCompression(this, entry, pending, await pending.job, totals);
+        await compressEntry(this, entry, cutoff, totals);
       } catch { /* 单个文件失败不影响其余 */ }
     }
     if (totals.compressed) this._statsCache = null;
@@ -229,29 +238,7 @@ export class SessionRegistry {
    *    已经跑过并消耗了 token 的会话要走 finish，别用这个抹掉用量记录。
    */
   discard(id) {
-    if (!id) return false;
-    const s = this.current.get(id);
-    // 已运行过的不允许丢弃（会抹掉用量/成本记录，导致对不上账）
-    if (s && s.status !== 'waiting') return false;
-    this.current.delete(id);
-    // 与 finish() 同款：节流时间戳要随会话一起清（2026-10-04 全面复审 P3）。
-    // 丢弃不写文件、也不进 index，_lastPersistAt 就成了唯一没人回收的按会话键 ——
-    // 反复丢弃 waiting 会话（预算降级、时间窗、block 都会走这条路）就只涨不消
-    //（实测 50 次丢弃后 Map size = 50，无界）。
-    this._lastPersistAt?.delete(id);
-    // 作废在途异步写并标记 dead：否则它可能在删除之后把文件重新 rename 出来
-    discardWrite(this, id);
-    this._indexRecords?.delete(String(id));
-    const before = this.index.length;
-    this.index = this.index.filter((e) => e.id !== id);
-    for (const suffix of ['.json', '.json.gz']) {
-      try {
-        const f = path.join(SESSIONS_DIR, `${id}${suffix}`);
-        if (fs.existsSync(f)) fs.unlinkSync(f);
-      } catch { /* ignore */ }
-    }
-    this._statsCache = null;
-    return this.index.length < before;
+    return discardSession(this, id);
   }
 
   listSummaries(limit = 100) {
@@ -266,7 +253,7 @@ export class SessionRegistry {
   /**
    * 非会话类模型调用（记忆整理、群日报等）计入今日台账：这些调用照样花钱，此前完全没有账
    * —— 控制台"今日花费"与预算判定都偏乐观（2026-10-07 复审 P3）。
-   * 与 bumpTodayUsage 共用同一份文件与估价口径，但不计 runs（不是一次会话运行）。
+   * 与 settlementDelta 共用同一份文件与估价口径，但不计 runs（不是一次会话运行）。
    */
   recordExternalUsage(usage, { model = '', vendor = '', feature = 'external' } = {}) {
     return recordExternalUsage(usage, { model, vendor, feature });

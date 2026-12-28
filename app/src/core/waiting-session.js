@@ -1,3 +1,4 @@
+import { forgetWaiting } from './sessions-discard.js';
 import { applyWaitingConversation } from './turn-decision.js';
 
 function updateTrigger(session, trigger, triggerSummary) {
@@ -15,9 +16,9 @@ function waiting(sessions, id) {
 
 export function discardWaiting(agent, sessionId) {
   const session = waiting(agent.sessions, sessionId);
-  if (!session) return;
-  agent.sessions.discard(sessionId);
+  if (!session || session.id !== sessionId || agent.sessions.discard(sessionId) !== true) return false;
   agent.emit('session-end', { sessionId, chatKey: session.chatKey, status: 'discarded', discarded: true });
+  return true;
 }
 
 export function abortWaiting(agent, sessionId, error = '') {
@@ -31,8 +32,7 @@ export function abortWaiting(agent, sessionId, error = '') {
 export function previewWaiting(agent, chatKey, batch, predicted, ms) {
   if (predicted.shouldRespond === false) {
     const id = batch.waitingSessionId;
-    batch.waitingSessionId = null;
-    discardWaiting(agent, id);
+    if (discardWaiting(agent, id) || !waiting(agent.sessions, id)) batch.waitingSessionId = null;
   } else {
     const trigger = agent.store.peekUnread(chatKey, 3);
     const first = trigger[0];
@@ -60,6 +60,7 @@ export function promoteWaiting(sessions, sessionId, chatKey, trigger, summary) {
   const session = waiting(sessions, sessionId);
   if (!session || session.chatKey !== chatKey) return null;
   updateTrigger(session, trigger, summary);
+  forgetWaiting(session);
   session.status = 'running';
   session.waitUntil = null;
   return session;
