@@ -1,0 +1,126 @@
+diff --git a/src/living-memory/focus.js b/src/living-memory/focus.js
+--- a/src/living-memory/focus.js
++++ b/src/living-memory/focus.js
+@@ -4,6 +4,8 @@ import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
+ import { discussionSummary, matchingExcerpt } from './excerpt.js';
+ import { namedSummary } from './quantity.js';
+ import { sourceRows } from './evidence.js';
++import { safeExcerptText } from './excerpt.js';
++import { matchesFact } from './fact-match.js';
+ import { redactionReason } from './util.js';
+
+ const fold = s => sanitizeUserText(s).normalize('NFKC').toLowerCase();
+@@ -30,13 +32,58 @@ export function recallClues(raw) {
+   return { terms: [...terms], anchors: [...anchors], text };
+ }
+
++
++// Lab B. Only a complete quoted title, lost during clue cleaning or reduced
++// to one short bigram, can trigger this additional candidate.
++function narrowTitle(own, cfg) {
++  const m = own.match(/^([^《》]*)《([\p{Script=Han}]{2,})》([^《》]*)$/u);
++  if (!m || !safeExcerptText(own, cfg) || !narrowSafe(own)) return '';
++  const [, lead, title, tail] = m;
++  if (!/我(?:的|上次|之前|说|提|聊|问|当时|以前|曾|那次|上回|昨天|前天|刚)/u.test(lead)
++    || /[他她谁]|别人|群友|大家|群里|群内|同学|朋友|对方|网友|还是|以及|同时|分别|和|另|再加/u.test(lead + tail)
++    || !/^[\p{Script=Han}，,、？? ]*$/u.test(lead + tail)
++    || (title.length !== 2 && recallClues(title).text === title)) return '';
++  return title;
++}
++
++function narrowSafe(text) {
++  return !/[\p{N}\p{Cf}〇零一二三四五六七八九十百千万亿两廿卅壹贰叁肆伍陆柒捌玖拾佰仟萬億]|半价|多少|几个|几次|价格|数量|编号|号码|地址|门牌|住在|小区|街道|隐私|秘密|撤回|作废|更正|纠正|口误|记错|说错|不是|并非|可能|也许|好像|据说|听说|或者|玩笑|不确定|版本?|外传|续集|续篇|重制|加强|增强|分馆|分店|北馆|南馆|补丁|扩展|插件|前传|番外|新款|旧款/u.test(text.normalize('NFKC'));
++}
++
++function narrowEvidence({card, rows, title, q, cfg, messageStore, excluded}) {
++  if (!messageStore?.db || card.type !== 'fact' || !card.entities.includes(title) || !card.tags.includes(title)
++    || card.participants.length !== 1 || card.participants[0] !== q.senderName || q.senderName.includes(title)
++    || !Number.isSafeInteger(card.source?.createdAt) || card.source.createdAt <= 0) return false;
++  const claim = card.summary;
++  const literal = '《' + title + '》';
++  if (!claim.startsWith(literal) || !/^[\p{Script=Han}]+[。！!]?$/u.test(claim.slice(literal.length))
++    || claim !== card.content || card.keyFacts.some(s => s !== claim) || card.relations?.length
++    || /他|她|别人|对方|群友|朋友|改成|改为|说过|转述/u.test(claim)) return false;
++  const body = [claim, ...card.entities, ...card.tags, ...card.topics, ...card.participants].join('\n');
++  if (!safeRecallText(body, cfg) || !safeExcerptText(body, cfg) || !narrowSafe(body)) return false;
++  if (rows.some(r => r !== card && r.scopeKey === card.scopeKey &&
++    [r.summary, r.content, r.entities, r.tags, r.keyFacts, r.topics, r.participants].flat()
++      .some(s => typeof s === 'string' && s.includes(title)))) return false;
++  const at = card.source.createdAt;
++  const sources = sourceRows(messageStore, card.scopeKey, q, at, cfg, excluded);
++  const hits = sources.filter(r => r.own.includes(title));
++  if (sources.length >= 40 || hits.length !== 1 || hits[0].quoted
++    || hits[0].own !== claim.normalize('NFKC') || !matchesFact(claim.normalize('NFKC'), hits[0].own)) return false;
++  // Don't revive a disputed claim. A later same-title message, correction,
++  // withdrawal or reply leaves the original 104 decision untouched.
++  return !messageStore.db.prepare("SELECT 1 FROM messages WHERE chat_key=? AND self=0 AND id<? AND ts>=? " +
++    "AND (sender_id=? OR sender_name=?) AND mid IS NOT ? AND (instr(text,?) OR event_kind='recalled' " +
++    "OR instr(reply,?) OR instr(text,'说错') OR instr(text,'纠正') OR instr(text,'更正') OR instr(text,'撤回')) LIMIT 1")
++    .get(q.chatKey, q.id, hits[0].ts, q.senderId, q.senderName, hits[0].mid, title, hits[0].mid);
++}
++
+ function values(text) {
+   return fold(text).match(/(?<![a-z0-9_.:/-])\d{2,4}(?![a-z0-9_.:/-]|年|月|日)/g) || [];
+ }
+
+ // A value can break ties only in a clause containing the subject. A bare
+ // number, an unrelated sentence or a tag can never establish that link.
+-function strength(card, { terms, anchors, text }, number) {
++function strength(card, { terms, anchors, text }, number, verifiedTitle = false) {
+   const detail = fold([card.summary, card.content, ...card.keyFacts].join('\n')).replace(nonValues, ' ');
+   const metadata = fold([...card.topics, ...card.tags, ...card.entities].join('\n'));
+   const latin = /[a-z]/.test(text) ? new Set(detail.match(/[a-z0-9_-]+/g)) : null;
+@@ -45,7 +92,7 @@ function strength(card, { terms, anchors, text }, number) {
+     return detail.includes(t) ? 1 : metadata.includes(t) ? 0.65 : 0;
+   });
+   const hits = weights.filter(Boolean).length;
+-  if (!hits || (hits < 2 && terms.length > 1 && !terms.some((t, i) => weights[i] && /^[a-z]/.test(t)))) return null;
++  if (!hits || (!verifiedTitle && hits < 2 && terms.length > 1 && !terms.some((t, i) => weights[i] && /^[a-z]/.test(t)))) return null;
+   const named = metadata.split('\n').some(a => /^[\p{Script=Han}]{3,}$/u.test(a) && text.includes(a) && detail.includes(a));
+   const exact = named || anchors.some(a => detail.includes(a));
+   const linked = number && !/不是|更正|说错|不确定|不对|开玩笑/.test(text)
+@@ -131,6 +178,8 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
+       excerpt = named = undefined;
+       const frequency = terms.map(() => 0);
+       const pool = [];
++      const title = personal && own === text && rows.length < 800 && narrowTitle(own, cfg);
++      const addTerm = title && !terms.includes(title);
+       for (const card of rows) {
+         if (card.scopeKey !== chatKey || card.status !== 'active' || (card.expiresAt && card.expiresAt <= Date.now())
+           || ![card.participants, card.topics, card.tags, card.entities, card.keyFacts].every(Array.isArray)
+@@ -139,6 +188,13 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
+         const at = card.source?.createdAt;
+         if ((at && at >= q.ts) || (excluded && (!Number.isSafeInteger(at) || at <= 0 || isExcludedHistoryTime(excluded, at)))) continue;
+         let item = strength(card, query, number);
++        if (!item && title && narrowEvidence({card, rows, title, q, cfg, messageStore, excluded})) {
++          // Use all original clues plus the literal (once). Never remove a
++          // competing term, invent a value match or add a scoring bonus.
++          item = strength(card, { terms: addTerm ? [...terms, title] : terms,
++            anchors: [...query.anchors, title], text: own }, '', true);
++          if (item) item.narrow = true;
++        }
+         if (!item) continue;
+         if (/本轮点名|卡片摘录|提问者参与过|不得归到提问者|不代表提问者/.test(fold(card.summary))) continue;
+         const fields = [card.summary, card.content, ...card.keyFacts, ...card.topics, ...card.tags, ...card.entities];
+@@ -147,15 +203,18 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
+           item = summaryMatch(card, query, cfg);
+           if (!item) continue;
+         }
+-        item.weights.forEach((weight, i) => { if (weight) frequency[i]++; });
++        if (!item.narrow) item.weights.forEach((weight, i) => { if (weight) frequency[i]++; });
+         pool.push(item);
+       }
+       const idf = frequency.map(n => 1 + Math.log((1 + rows.length) / (1 + n)));
+       const total = idf.reduce((a, b) => a + b, 0);
++      // The sole additional title has document frequency one. Existing
++      // candidates retain their complete original IDF vector and denominator.
++      const extra = addTerm ? 1 + Math.log((1 + rows.length) / 2) : 0;
+       const old = new Map(entries.map(e => [e.id, e.retrieval]));
+       const ranked = [];
+-      for (const { card, weights, exact, linked, named, summaryOnly } of pool) {
+-        const coverage = weights.reduce((sum, w, i) => sum + w * idf[i], 0) / total;
++      for (const { card, weights, exact, linked, named, summaryOnly, narrow } of pool) {
++        const coverage = weights.reduce((sum, w, i) => sum + w * (idf[i] ?? extra), 0) / (narrow ? total + extra : total);
+         const retrieval = (!summaryOnly && old.get(card.id)) || { lexical: 0, semantic: 0, rrf: 0 };
+         const score = (exact ? 0.45 + 0.31 * coverage : 0.76 * coverage)
+           + (named ? 0.06 : 0) + (linked ? 0.11 : 0)

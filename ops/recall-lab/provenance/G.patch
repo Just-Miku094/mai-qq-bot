@@ -1,0 +1,315 @@
+diff --git a/src/living-memory/excerpt.js b/src/living-memory/excerpt.js
+--- a/src/living-memory/excerpt.js
++++ b/src/living-memory/excerpt.js
+@@ -1,3 +1,4 @@
++import { factSentences } from './fact-match.js';
+ import { sanitizeUserText } from '../core/util.js';
+ import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
+ import { redactionReason } from './util.js';
+@@ -89,7 +90,7 @@ function clauseFrom(field, anchor, name, cfg) {
+
+ // Called only after the original identity and source checks. This is an
+ // unverified card paraphrase, never an authored quote or numeric evidence.
+-export function matchingExcerpt({ card, rows, query, text, speaker, sources, cfg }) {
++export function matchingExcerpt({ card, rows, query, text, speaker, sources, cfg, literalTopic = '' }) {
+   if (!card || card.type !== 'fact' || card.retrieval.summaryOnly || !card.summary?.trim()
+     || !sources?.length || rows.length >= 800 || !query.anchors.length) return '';
+   const name = normalize(speaker);
+@@ -102,7 +103,7 @@ export function matchingExcerpt({ card, rows, query, text, speaker, sources, cfg
+   // Technical memory addresses are never output as supplemental text.
+   if (location.test(all) || (all.includes('地址') && !technical.test(all))) return '';
+   const summary = normalize(card.summary);
+-  const anchors = relevantAnchors(query, name).filter(a => !summary.includes(a)
++  const anchors = relevantAnchors(query, name).filter(a => (literalTopic || !summary.includes(a))
+     && fields.some(s => normalize(s).includes(a)));
+   if (!anchors.length) return '';
+   const anchor = anchors[0];
+@@ -137,3 +138,34 @@ export function matchingExcerpt({ card, rows, query, text, speaker, sources, cfg
+   if ([...matches.keys()].some(s => !s.endsWith(key))) return '';
+   return summary.includes(key) ? '' : clause;
+ }
++
++// A shared topic is not a shared claim. Require a single complete sentence
++// on the card, then use the existing excerpt checks only as a veto. Return
++// the original field verbatim, never a cleaned, split or attributed clause.
++export function literalProposal(args) {
++  const { card, query, text, sources, cfg, speaker } = args;
++  if (!sources.length || sources.length >= 40 || card.type !== 'fact' || card.retrieval.summaryOnly
++    || !query.anchors.length || !/我(?:上次|之前|那次|上回|当时|以前|说|提|聊)/u.test(text)
++    || /群里|群内|群聊|全群|大家|别人|他人|朋友|群友|[他她]|谁|或者|还是|分别/u.test(text)) return null;
++  const titles = card.entities.filter(e => /^[\p{Script=Han}]{4,}$/u.test(e)
++    && text.includes(e) && card.summary.includes(e) && !speaker.includes(e)
++    && query.anchors.some(a => e.includes(a)));
++  if (titles.length !== 1) return null;
++  const [topic] = titles;
++  const fields = [card.content, ...card.keyFacts];
++  const whole = [card.summary, ...fields, ...card.tags, ...card.topics, ...card.entities].join('\n');
++  const veto = s => quantity.test(s) || dispute.test(s) || correction.test(s) || location.test(s)
++    || /[\p{Cf}\u034f]|转述|原话|声称|隐私|秘密|号码|编号|地址|本轮点名|提问者参与过|不得归到提问者|不代表提问者|前传|后传|外传|续集|版|[a-z](?:款|型|组)|分馆|分店|重制|加强|扩展|旧款|新款/iu.test(s);
++  if ([text, whole, normalize(whole)].some(veto)) return null;
++  const sentences = new Set(fields.flatMap(s => factSentences(s)).filter(s => s.includes(topic)));
++  if (sentences.size !== 1) return null;
++  const [sentence] = sentences;
++  const clause = matchingExcerpt({ ...args, literalTopic: topic });
++  if (!clause || sentence.replace(/[。！!]+$/u, '') !== clause || !supports(sentence, normalize(text), topic)) return null;
++  const mentions = sources.filter(row => row.own.includes(topic));
++  if (mentions.length !== 1) return null;
++  const [source] = mentions;
++  if (source.quoted || !safe(source.own, cfg) || veto(source.own)
++    || !factSentences(source.own).includes(sentence.normalize('NFKC'))) return null;
++  return { sentence, topic, mid: source.mid };
++}
+diff --git a/src/living-memory/fact-projection.js b/src/living-memory/fact-projection.js
+--- a/src/living-memory/fact-projection.js
++++ b/src/living-memory/fact-projection.js
+@@ -235,8 +235,18 @@ function project(entry, options) {
+       if (parts.join('') !== card.summary) named = '「本轮点名：' + title + '」';
+     }
+   }
+-  const excerpt = focus?.excerptFor?.(entry.id) || '';
+-  const extra = excerpt && verify(excerpt, ['content', 'keyFacts']);
++  let excerpt = focus?.excerptFor?.(entry.id) || '';
++  let extra = excerpt && verify(excerpt, ['content', 'keyFacts']);
++  if (options.allowLiteral && !evidence && !discussion && !named && !excerpt) {
++    const proposal = focus?.literalFor?.(entry.id);
++    if (proposal && withoutQuantities(proposal.sentence) === proposal.sentence) {
++      const ref = verify(proposal.sentence, ['content', 'keyFacts']);
++      if (ref && ref.mid === proposal.mid && readSource(messages, ref) === proposal.sentence) {
++        excerpt = proposal.sentence;
++        extra = ref;
++      }
++    }
++  }
+   if (!parts.length && !extra && !named) return null;
+   const item = slim(entry, withoutQuantities(parts.join('')), extra ? excerpt : '', discussion ? 'discussion' : speaker);
+   refs.set(item, { required, extra, named });
+diff --git a/src/living-memory/focus.js b/src/living-memory/focus.js
+--- a/src/living-memory/focus.js
++++ b/src/living-memory/focus.js
+@@ -1,9 +1,11 @@
+ import { authoredMessageText, sanitizeUserText } from '../core/util.js';
+ import { isExcludedHistoryTime, readHistoryExclusions } from '../core/history-exclusions.js';
+ import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
+-import { discussionSummary, matchingExcerpt } from './excerpt.js';
++import { discussionSummary, matchingExcerpt, literalProposal } from './excerpt.js';
+ import { namedSummary } from './quantity.js';
+ import { sourceRows } from './evidence.js';
++import { safeExcerptText } from './excerpt.js';
++import { matchesFact } from './fact-match.js';
+ import { redactionReason } from './util.js';
+
+ const fold = s => sanitizeUserText(s).normalize('NFKC').toLowerCase();
+@@ -30,13 +32,87 @@ export function recallClues(raw) {
+   return { terms: [...terms], anchors: [...anchors], text };
+ }
+
++
++// Lab B. Only a complete quoted title, lost during clue cleaning or reduced
++// to one short bigram, can trigger this additional candidate.
++// Additional vetoes only. Do not infer an attribute from naming the work.
++function sameRequest(question, name, sentence) {
++  const text = question.normalize('NFKC').replace(/\s+/gu, '');
++  const parts = text.split(name);
++  if (parts.length !== 2) return false;
++  const [lead, rest] = parts;
++  if (!/^(?:还记得|你还记得)?我(?:上次|之前|上回|那次|以前|当时)?(?:说|聊|提|讲)(?:过)?的《?$/u.test(lead)) return false;
++  if (lead.endsWith('《') !== rest.startsWith('》')) return false;
++  const ask = rest.replace(/^》/, '').replace(/^,/, '').replace(/[?!。]+$/u, '');
++  if (/^(?:呢|吗|有印象吗|还记得吗|还记得|记得吗|说过什么|说了什么)?$/u.test(ask)) return true;
++  if (/^(?:图案是(?:什么|啥)|画了(?:什么|啥)|印了(?:什么|啥))(?:来着|呢|吗)?$/u.test(ask)) {
++    return /(?:印|画|绘|绣)(?:有|着|了)|图案是/u.test(sentence);
++  }
++  if (/^(?:用的?|是)?(?:什么|啥)(?:颜色|配色)(?:来着|呢|吗)?$/u.test(ask)) {
++    return /(?:配色|颜色|[蓝红黄绿白黑紫橙粉灰银金青]色)/u.test(sentence);
++  }
++  return false;
++}
++
++// Deliberately bounded. More recent unidentified activity is not evidence.
++function superseded(messages, q, topic, mid) {
++  if (!messages?.db) return true;
++  const origin = messages.db.prepare('SELECT id,ts FROM messages WHERE chat_key=? AND mid=? AND sender_id=?')
++    .get(q.chatKey, mid, q.senderId);
++  if (!origin || origin.id >= q.id || origin.ts >= q.ts) return true;
++  const later = messages.db.prepare('SELECT id,sender_id,sender_name,text,reply,event_kind,state FROM messages ' +
++    'WHERE chat_key=? AND id>? AND id<? ORDER BY id LIMIT 129').all(q.chatKey,origin.id,q.id);
++  if (later.length > 128) return true;
++  return later.some(row => (row.sender_id === q.senderId || row.sender_name === q.senderName) &&
++    (row.event_kind !== 'message' || row.state !== 'acked' || row.reply || !row.text ||
++     row.text.normalize('NFKC').includes(topic) ||
++     /改|纠正|其实|说反|不对|变了|口误|刚才|撤回|有误|错了|不是|记错|更正|作废|换成/u.test(row.text)));
++}
++
++function narrowTitle(own, cfg) {
++  const m = own.match(/^([^《》]*)《([\p{Script=Han}]{2,})》([^《》]*)$/u);
++  if (!m || !safeExcerptText(own, cfg) || !narrowSafe(own)) return '';
++  const [, lead, title, tail] = m;
++  if (!/我(?:的|上次|之前|说|提|聊|问|当时|以前|曾|那次|上回|昨天|前天|刚)/u.test(lead)
++    || /[他她谁]|别人|群友|大家|群里|群内|同学|朋友|对方|网友|还是|以及|同时|分别|和|另|再加/u.test(lead + tail)
++    || !/^[\p{Script=Han}，,、？? ]*$/u.test(lead + tail)
++    || (title.length !== 2 && recallClues(title).text === title)) return '';
++  return title;
++}
++
++function narrowSafe(text) {
++  return !/[\p{N}\p{Cf}〇零一二三四五六七八九十百千万亿两廿卅壹贰叁肆伍陆柒捌玖拾佰仟萬億]|半价|多少|几个|几次|价格|数量|编号|号码|地址|门牌|住在|小区|街道|隐私|秘密|撤回|作废|更正|纠正|口误|记错|说错|不是|并非|可能|也许|好像|据说|听说|或者|玩笑|不确定|版本?|外传|续集|续篇|重制|加强|增强|分馆|分店|北馆|南馆|补丁|扩展|插件|前传|番外|新款|旧款/u.test(text.normalize('NFKC'));
++}
++
++function narrowEvidence({card, rows, title, q, cfg, messageStore, excluded}) {
++  if (!messageStore?.db || card.type !== 'fact' || !card.entities.includes(title) || !card.tags.includes(title)
++    || card.participants.length !== 1 || card.participants[0] !== q.senderName || q.senderName.includes(title)
++    || !Number.isSafeInteger(card.source?.createdAt) || card.source.createdAt <= 0) return false;
++  const claim = card.summary;
++  const literal = '《' + title + '》';
++  if (!claim.startsWith(literal) || !/^[\p{Script=Han}]+[。！!]?$/u.test(claim.slice(literal.length))
++    || claim !== card.content || card.keyFacts.some(s => s !== claim) || card.relations?.length
++    || /他|她|别人|对方|群友|朋友|改成|改为|说过|转述/u.test(claim)) return false;
++  const body = [claim, ...card.entities, ...card.tags, ...card.topics, ...card.participants].join('\n');
++  if (!safeRecallText(body, cfg) || !safeExcerptText(body, cfg) || !narrowSafe(body)) return false;
++  if (rows.some(r => r !== card && r.scopeKey === card.scopeKey &&
++    [r.summary, r.content, r.entities, r.tags, r.keyFacts, r.topics, r.participants].flat()
++      .some(s => typeof s === 'string' && s.includes(title)))) return false;
++  const at = card.source.createdAt;
++  const sources = sourceRows(messageStore, card.scopeKey, q, at, cfg, excluded);
++  const hits = sources.filter(r => r.own.includes(title));
++  if (sources.length >= 40 || hits.length !== 1 || hits[0].quoted
++    || hits[0].own !== claim.normalize('NFKC') || !matchesFact(claim.normalize('NFKC'), hits[0].own)) return false;
++  return sameRequest(q.text, title, claim) && !superseded(messageStore,q,title,hits[0].mid);
++}
++
+ function values(text) {
+   return fold(text).match(/(?<![a-z0-9_.:/-])\d{2,4}(?![a-z0-9_.:/-]|年|月|日)/g) || [];
+ }
+
+ // A value can break ties only in a clause containing the subject. A bare
+ // number, an unrelated sentence or a tag can never establish that link.
+-function strength(card, { terms, anchors, text }, number) {
++function strength(card, { terms, anchors, text }, number, verifiedTitle = false) {
+   const detail = fold([card.summary, card.content, ...card.keyFacts].join('\n')).replace(nonValues, ' ');
+   const metadata = fold([...card.topics, ...card.tags, ...card.entities].join('\n'));
+   const latin = /[a-z]/.test(text) ? new Set(detail.match(/[a-z0-9_-]+/g)) : null;
+@@ -45,7 +121,7 @@ function strength(card, { terms, anchors, text }, number) {
+     return detail.includes(t) ? 1 : metadata.includes(t) ? 0.65 : 0;
+   });
+   const hits = weights.filter(Boolean).length;
+-  if (!hits || (hits < 2 && terms.length > 1 && !terms.some((t, i) => weights[i] && /^[a-z]/.test(t)))) return null;
++  if (!hits || (!verifiedTitle && hits < 2 && terms.length > 1 && !terms.some((t, i) => weights[i] && /^[a-z]/.test(t)))) return null;
+   const named = metadata.split('\n').some(a => /^[\p{Script=Han}]{3,}$/u.test(a) && text.includes(a) && detail.includes(a));
+   const exact = named || anchors.some(a => detail.includes(a));
+   const linked = number && !/不是|更正|说错|不确定|不对|开玩笑/.test(text)
+@@ -121,16 +197,24 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
+   const { terms } = query;
+   if (!terms.length) return none;
+   const numbers = values(text);
+-  let excerpt, named;
++  let excerpt, named, literal;
+   const groupTopic = /群里|群内|群聊|全群|大家|大伙|群友/.test(own);
+   const number = numbers.length === 1 && text.match(/\p{N}+/gu)?.length === 1 ? numbers[0] : '';
+   return {
+     namedFor: id => named && named.id === id ? named.text : '',
+     excerptFor: id => excerpt && excerpt.id === id ? excerpt.text : '',
++    literalFor: id => {
++      if (literal?.id !== id) return null;
++      const hit = literal.propose();
++      return hit && sameRequest(q.text,hit.topic,hit.sentence)
++        && !superseded(messageStore,q,hit.topic,hit.mid) ? hit : null;
++    },
+     rank(entries, rows) {
+-      excerpt = named = undefined;
++      excerpt = named = literal = undefined;
+       const frequency = terms.map(() => 0);
+       const pool = [];
++      const title = personal && own === text && rows.length < 800 && narrowTitle(own, cfg);
++      const addTerm = title && !terms.includes(title);
+       for (const card of rows) {
+         if (card.scopeKey !== chatKey || card.status !== 'active' || (card.expiresAt && card.expiresAt <= Date.now())
+           || ![card.participants, card.topics, card.tags, card.entities, card.keyFacts].every(Array.isArray)
+@@ -139,6 +223,13 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
+         const at = card.source?.createdAt;
+         if ((at && at >= q.ts) || (excluded && (!Number.isSafeInteger(at) || at <= 0 || isExcludedHistoryTime(excluded, at)))) continue;
+         let item = strength(card, query, number);
++        if (!item && title && narrowEvidence({card, rows, title, q, cfg, messageStore, excluded})) {
++          // Use all original clues plus the literal (once). Never remove a
++          // competing term, invent a value match or add a scoring bonus.
++          item = strength(card, { terms: addTerm ? [...terms, title] : terms,
++            anchors: [...query.anchors, title], text: own }, '', true);
++          if (item) item.narrow = true;
++        }
+         if (!item) continue;
+         if (/本轮点名|卡片摘录|提问者参与过|不得归到提问者|不代表提问者/.test(fold(card.summary))) continue;
+         const fields = [card.summary, card.content, ...card.keyFacts, ...card.topics, ...card.tags, ...card.entities];
+@@ -147,15 +238,21 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
+           item = summaryMatch(card, query, cfg);
+           if (!item) continue;
+         }
+-        item.weights.forEach((weight, i) => { if (weight) frequency[i]++; });
++        if (!item.narrow) item.weights.forEach((weight, i) => { if (weight) frequency[i]++; });
+         pool.push(item);
+       }
++      if (pool.some(item => !item.narrow)) {
++        for (let i=pool.length-1;i>=0;i--) if (pool[i].narrow) pool.splice(i,1);
++      }
+       const idf = frequency.map(n => 1 + Math.log((1 + rows.length) / (1 + n)));
+       const total = idf.reduce((a, b) => a + b, 0);
++      // The sole additional title has document frequency one. Existing
++      // candidates retain their complete original IDF vector and denominator.
++      const extra = addTerm ? 1 + Math.log((1 + rows.length) / 2) : 0;
+       const old = new Map(entries.map(e => [e.id, e.retrieval]));
+       const ranked = [];
+-      for (const { card, weights, exact, linked, named, summaryOnly } of pool) {
+-        const coverage = weights.reduce((sum, w, i) => sum + w * idf[i], 0) / total;
++      for (const { card, weights, exact, linked, named, summaryOnly, narrow } of pool) {
++        const coverage = weights.reduce((sum, w, i) => sum + w * (idf[i] ?? extra), 0) / (narrow ? total + extra : total);
+         const retrieval = (!summaryOnly && old.get(card.id)) || { lexical: 0, semantic: 0, rrf: 0 };
+         const score = (exact ? 0.45 + 0.31 * coverage : 0.76 * coverage)
+           + (named ? 0.06 : 0) + (linked ? 0.11 : 0)
+@@ -208,6 +305,14 @@ export function createRecallFocus({ chatKey, triggerEntries, recentContext, data
+           eligible.push({ ...entry, retrieval: { ...entry.retrieval, attribution: 'background' } });
+         }
+       }
++      // Defer until the first eligible card has also passed score, scope,
++      // diversity, identity, revision and original projection checks.
++      const head = eligible[0];
++      if (head && eligible.length === 1 && personal && !groupTopic && own === text && !excerpt && !named
++        && !head.retrieval.summaryOnly && (directChat || head.retrieval.attribution === 'speaker')) {
++        literal = { id: head.id, propose: () => literalProposal({ card: head, rows, query, text,
++          speaker: q.senderName, sources: speakerRows(head), cfg }) };
++      }
+       return eligible;
+     }
+   };
+diff --git a/src/living-memory/runtime.js b/src/living-memory/runtime.js
+--- a/src/living-memory/runtime.js
++++ b/src/living-memory/runtime.js
+@@ -144,8 +144,10 @@ function renderContext(entries, maxChars, evidence, detailOnly = false, excerpt
+         ? wrap('已核对提问者当时的原话，仅限这项记录｜' + detail)
+         : wrap([head, detail, '仅为同一话题线索，不能据此断定是同一对象或已解决新问题。'].filter(Boolean).join(' '));
+       line = detailOnly || used + rich.length + separator <= maxChars ? rich : wrap(evidence.sentence);
+-    } else if (excerpt && !lines.length && entry.retrieval?.attribution === 'speaker') {
+-      const text = base + ' · 卡片摘录：' + excerpt;
++    } else if (excerpt && !lines.length && (entry.retrieval?.attribution === 'speaker'
++      || entry.scopeKey?.startsWith('private:'))) {
++      // Private cards without a visible summary already use content as base.
++      const text = !label && !entry.summary ? excerpt : base + ' · 卡片摘录：' + excerpt;
+       // An excerpt is optional and must fit in full, along with the existing summaries.
+       if (text.length <= 420) {
+         const rich = wrap(text);
+@@ -365,7 +367,8 @@ export class LivingMemoryRuntime {
+       const projection = projectionCollector();
+       const options = { chatKey, messages: messageStore, store: service.store, cfg: this.getConfig(),
+         q: evidenceTrigger || (triggerEntries.length === 1 ? triggerEntries[0] : null),
+-        focus, evidence: result.evidence, dataDir: this.dataDir };
++        focus, evidence: result.evidence, dataDir: this.dataDir,
++        allowLiteral: !evidenceTrigger && !localOnly && !forceSemantic && cfg.mode === 'active' && triggerEntries.length === 1 };
+       if (localOnly) {
+         const evidence = result.evidence;
+         const hit = evidence?.mids?.length && candidates.find(item => item.id === evidence.id && item.retrieval?.corroborated);
+@@ -400,7 +403,7 @@ export class LivingMemoryRuntime {
+           return { ...entry, retrieval: { ...entry.retrieval, attribution } };
+         });
+       }
+-      const top = group && !evidence && !evidenceTrigger && triggerEntries.length === 1 ? entries[0] : null;
++      const top = (group || privateLookup) && !evidence && !evidenceTrigger && triggerEntries.length === 1 ? entries[0] : null;
+       const excerpt = top ? projection.excerpt(top) : '';
+       const named = top ? projection.named(top) : '';
+       const context = renderContext(entries, cfg.maxInjectChars, evidence, false, excerpt, named,
