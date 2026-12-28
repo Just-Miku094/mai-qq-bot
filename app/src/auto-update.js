@@ -56,7 +56,7 @@ export function autoUpdatePaths(dataDir) {
   };
 }
 
-export function readAutoUpdateState(dataDir) {
+function readStoredState(dataDir) {
   return readObject(autoUpdatePaths(dataDir).state, {
     version: 1,
     status: 'idle',
@@ -90,8 +90,39 @@ export function readAutoUpdateState(dataDir) {
   });
 }
 
+// A probe reuses the progress fields. Retain only the original alert's routing
+// context and a closed reason code, never a second copy of command output.
+const ALERT_PHASES = new Set(['startup', 'launch', 'connectivity', 'checking', 'testing', 'deploying']);
+const ALERT_REASONS = new Map([
+  ['timeout', '更新命令超时'], ['source', '来源校验失败'], ['test', '候选版本测试失败'],
+  ['launch', '更新服务启动失败'], ['network', '网络请求失败'], ['other', '更新失败']
+]);
+
+function alertContext(state, saved) {
+  const source = saved || state;
+  const mode = ['scheduled', 'manual'].includes(source.mode) ? source.mode : 'unknown';
+  const phase = ALERT_PHASES.has(source.phase) ? source.phase : 'unknown';
+  const revision = source.targetRevision;
+  const targetRevision = typeof revision === 'string' && /^[a-f0-9]{12}(?:[a-f0-9]{28})?$/.test(revision)
+    ? revision.slice(0, 12) : '';
+  let reason = 'other';
+  if (saved) reason = ALERT_REASONS.has(saved.reason) ? saved.reason : 'other';
+  else if (state.error === 'Update command timeout') reason = 'timeout';
+  else if (/^HTTP [0-9]{3}$/.test(state.error)) reason = 'network';
+  else if (/^Source validation failed:/.test(state.error)) reason = 'source';
+  else if (phase === 'launch') reason = 'launch';
+  else if (phase === 'testing') reason = 'test';
+  return { mode, phase, targetRevision, reason };
+}
+
+export function readAutoUpdateState(dataDir) {
+  const state = readStoredState(dataDir);
+  delete state.pendingFailure;
+  return state;
+}
+
 export function writeAutoUpdateState(dataDir, patch) {
-  const current = readAutoUpdateState(dataDir);
+  const current = readStoredState(dataDir);
   const next = {
     ...current,
     ...patch,
@@ -106,7 +137,15 @@ export function writeAutoUpdateState(dataDir, patch) {
       ...(patch.notification || {})
     }
   };
+  delete next.pendingFailure;
+  // Keep this during an in-flight send too: beforeWrite can put it back in pending.
+  if ((current.notification?.pending || current.notification?.deliveryUnknown)
+      && (next.notification.pending || next.notification.deliveryUnknown)
+      && (current.pendingFailure || patch.mode === 'probe')) {
+    next.pendingFailure = alertContext(current, current.pendingFailure);
+  }
   writeObject(autoUpdatePaths(dataDir).state, next);
+  delete next.pendingFailure;
   return next;
 }
 
@@ -531,13 +570,14 @@ export class AutoUpdateManager {
         }
       } : {})
     });
-    const result = this.runSystemctl([
-      '--no-block',
-      'start',
-      `${this.serviceName()}.service`
-    ]);
+    let result;
+    try {
+      result = this.runSystemctl(['--no-block', 'start', `${this.serviceName()}.service`]);
+    } catch (error) {
+      if (!probeOnly) throw error;
+    }
     if (result?.status !== 0) {
-      const message = cleanText(result?.stderr || '无法启动自动更新服务');
+      const message = probeOnly ? '无法启动自动更新连通性检查' : cleanText(result?.stderr || '无法启动自动更新服务');
       if (probeOnly) {
         writeAutoUpdateState(this.dataDir, {
           status: 'idle',
@@ -545,15 +585,13 @@ export class AutoUpdateManager {
           phase: 'complete',
           completedAt: Date.now(),
           error: '',
-          autoDisabled: false,
           connectivity: {
             status: 'failed',
             checkedAt: Date.now(),
             attempts: 0,
             latencyMs: 0,
             error: message
-          },
-          notification: { pending: false }
+          }
         });
         throw updateError(message);
       }
@@ -643,8 +681,8 @@ export class AutoUpdateManager {
   }
 
   async #notifyPending() {
-    const state = readAutoUpdateState(this.dataDir);
-    if (!state.notification?.pending || !this.notify || !this.notifyAvailable()) return state;
+    const { pendingFailure, ...state } = readStoredState(this.dataDir);
+    if (!state.notification?.pending || state.notification.deliveryUnknown || !this.notify || !this.notifyAvailable()) return state;
     const ownerUin = String(
       state.notification.ownerUin || autoUpdateOwner(this.config())
     ).trim();
@@ -656,7 +694,8 @@ export class AutoUpdateManager {
         }
       });
     }
-    const mode = state.mode === 'manual' ? '手动更新' : '定时更新';
+    const alert = pendingFailure ? alertContext(state, pendingFailure) : state;
+    const mode = alert.mode === 'manual' ? '手动更新' : alert.mode === 'scheduled' ? '定时更新' : '未知';
     const currentEnabled = this.config().autoUpdate?.enabled === true;
     const action = state.autoDisabled === true
       ? '自动更新已停止。'
@@ -666,11 +705,11 @@ export class AutoUpdateManager {
     const text = [
       '【QQ Agent 更新部署失败】',
       `方式：${mode}`,
-      `阶段：${state.phase || 'unknown'}`,
-      ...(state.targetRevision
-        ? [`目标版本：${String(state.targetRevision).slice(0, 12)}`]
+      `阶段：${alert.phase || 'unknown'}`,
+      ...(alert.targetRevision
+        ? [`目标版本：${String(alert.targetRevision).slice(0, 12)}`]
         : []),
-      `结果：${cleanText(state.error || '未知错误', 600)}`,
+      `结果：${pendingFailure ? ALERT_REASONS.get(alert.reason) : cleanText(state.error || '未知错误', 600)}`,
       '',
       action,
       '处理入口：控制台 → 控制 → 更新部署'

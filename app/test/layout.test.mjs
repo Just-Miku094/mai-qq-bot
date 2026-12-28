@@ -75,7 +75,7 @@ test('按硬编码路径部署/更新的入口文件没被挪走', () => {
   for (const rel of ['src/server.js', 'src/auto-update.js', 'scripts/auto-update.mjs', 'scripts/configure-linux.mjs', 'scripts/install-service.mjs', 'scripts/manage.mjs']) {
     assert.ok(fs.existsSync(path.join(repoRoot, rel)), `${rel} 被移动了，会让旧版更新器的校验失败`);
   }
-  const updater = fs.readFileSync(path.join(repoRoot, 'scripts/auto-update.mjs'), 'utf8');
+  const updater = fs.readFileSync(path.join(repoRoot, 'scripts/auto-update/archive.mjs'), 'utf8');
   for (const rel of ['src/server.js', 'scripts/auto-update.mjs']) {
     assert.ok(updater.includes(`'${rel}'`), `auto-update.mjs 里的校验清单应包含 ${rel}`);
   }

@@ -33,6 +33,7 @@ function writeDeployment(appDir, dataDir) {
 
 function runUpdater({ appDir, dataDir, binDir = '', env = {}, timeout = 15000 }) {
   return spawnSync(process.execPath, [
+    '--import', path.join(repo, 'test/helpers/updater-fake.mjs'),
     path.join(repo, 'scripts/auto-update.mjs'),
     '--app-dir', appDir,
     '--data-dir', dataDir,
@@ -67,7 +68,7 @@ const published = options.published !== false;
 // 第二条下载通道（API 解析 tag→sha + codeload 源码包）用的桩数据
 const revision = options.revision || 'c'.repeat(40);
 const tarballPath = options.tarballPath || '';
-// 按调用序号让 /commits/ 返回 503（1 起算），用来测"瞬时 5xx 要重试"
+// 按调用序号让 /git/ref/ 返回 503（1 起算），用来测"瞬时 5xx 要重试"
 const failCommitsAt = Array.isArray(options.failCommitsAt) ? options.failCommitsAt : [];
 let commitsCalls = 0;
 const server = http.createServer((req, res) => {
@@ -102,8 +103,14 @@ const server = http.createServer((req, res) => {
     }));
     return;
   }
-  // GET /repos/<owner>/<repo>/commits/<ref>：tag 与分支都解析成同一个 sha
-  if (/\\/repos\\/[^/]+\\/[^/]+\\/commits\\//.test(url)) {
+  if (url.includes('/git/ref/tags/')) {
+    commitsCalls += 1;
+    res.writeHead(failCommitsAt.includes(commitsCalls) ? 503 : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ref: 'refs/tags/' + tag, object: { type: 'commit', sha: revision } }));
+    return;
+  }
+  // Ref namespaces must remain distinct even if both point at one commit.
+  if (url.includes('/git/ref/heads/')) {
     commitsCalls += 1;
     if (failCommitsAt.includes(commitsCalls)) {
       res.writeHead(503, { 'content-type': 'application/json' });
@@ -111,13 +118,13 @@ const server = http.createServer((req, res) => {
       return;
     }
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ sha: revision }));
+    res.end(JSON.stringify({ ref: 'refs/heads/' + url.split('/heads/')[1], object: { type: 'commit', sha: revision } }));
     return;
   }
   // codeload 源码包：/<owner>/<repo>/tar.gz/<sha>
   if (/\\/tar\\.gz\\//.test(url)) {
     if (!tarballPath || !url.includes(revision)) {
-      res.writeHead(404, { 'content-type': 'application/json' });
+      res.writeHead(503, { 'content-type': 'application/json' });
       res.end('{}');
       return;
     }
@@ -328,7 +335,7 @@ test('updater tests a checkout and delegates deployment with the exact revision'
   fs.writeFileSync(path.join(dataDir, 'deployed-revision'), `${previousRevision}\n`);
   writeDeployment(appDir, dataDir);
   fs.writeFileSync(path.join(candidate, 'package.json'), JSON.stringify({
-    name: 'qq-agent',
+    name: 'qq-agent', version: '9.9.9',
     type: 'module'
   }));
   fs.writeFileSync(path.join(candidate, 'package-lock.json'), '{}');
@@ -594,8 +601,8 @@ test('git 通道不通时改用 API + codeload 源码包完成部署', async (t)
   const marker = path.join(root, 'deployed.txt');
   const previousRevision = 'a'.repeat(40);
   const targetRevision = 'c'.repeat(40);
-  // codeload 的压缩包顶层目录形如 <owner>-<repo>-<短 sha>，解包时要被 strip 掉
-  const topDir = `sakurawwwxh-qq-agent-plus-${targetRevision.slice(0, 7)}`;
+  // codeload 的压缩包顶层目录形如 <repo>-<完整提交>，解包时要被 strip 掉
+  const topDir = `qq-agent-plus-${targetRevision}`;
   const tree = path.join(packDir, topDir);
   for (const directory of [
     appDir,
@@ -628,7 +635,7 @@ test('git 通道不通时改用 API + codeload 源码包完成部署', async (t)
 
   // 假的源码树（内容要求与 git 通道那条用例一致：validateCheckout + 语法检查 + 一个能过的用例）
   fs.writeFileSync(path.join(tree, 'package.json'), JSON.stringify({
-    name: 'qq-agent-plus',
+    name: 'qq-agent-plus', version: '9.9.9',
     type: 'module'
   }));
   fs.writeFileSync(path.join(tree, 'package-lock.json'), '{}');
@@ -749,7 +756,7 @@ test('API 通道取源码失败时回退 git，并先 fetch 再 checkout', async
   writeDeployment(appDir, dataDir);
 
   fs.writeFileSync(path.join(candidate, 'package.json'), JSON.stringify({
-    name: 'qq-agent-plus',
+    name: 'qq-agent-plus', version: '9.9.9',
     type: 'module'
   }));
   fs.writeFileSync(path.join(candidate, 'package-lock.json'), '{}');
@@ -790,7 +797,8 @@ case "$cmd" in
     printf 'fatal: unable to access: Failed to connect to github.com\\n' >&2
     exit 128
     ;;
-  fetch|rev-parse) ;;
+  fetch) ;;
+  rev-parse) printf '%s' '${targetRevision}' ;;
   cat-file) exit 1 ;;
   checkout)
     cp -R "$FAKE_CANDIDATE"/. "$work"/
@@ -843,7 +851,7 @@ test('API 解析 tag 遇到瞬时 5xx 会按配置重试（不再一次抖动就
   const marker = path.join(root, 'deployed.txt');
   const previousRevision = 'a'.repeat(40);
   const targetRevision = 'e'.repeat(40);
-  const topDir = `sakurawwwxh-qq-agent-plus-${targetRevision.slice(0, 7)}`;
+  const topDir = `qq-agent-plus-${targetRevision}`;
   const tree = path.join(packDir, topDir);
   for (const directory of [
     appDir,
@@ -875,7 +883,7 @@ test('API 解析 tag 遇到瞬时 5xx 会按配置重试（不再一次抖动就
   writeDeployment(appDir, dataDir);
 
   fs.writeFileSync(path.join(tree, 'package.json'), JSON.stringify({
-    name: 'qq-agent-plus',
+    name: 'qq-agent-plus', version: '9.9.9',
     type: 'module'
   }));
   fs.writeFileSync(path.join(tree, 'package-lock.json'), '{}');
@@ -917,7 +925,7 @@ esac
   const fakeNpm = path.join(binDir, 'npm');
   fs.writeFileSync(fakeNpm, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
 
-  // 第 1 次 /commits/ 是连通性探活（必须成功），第 2 次是 tag 解析（刻意 503 一次）
+  // 第 1 次 /git/ref/ 是连通性探活（必须成功），第 2 次是 tag 解析（刻意 503 一次）
   const github = await startFakeGitHub({
     status: 'ahead',
     revision: targetRevision,
@@ -946,30 +954,29 @@ esac
   assert.equal(state.transport, 'api');
 });
 
-// 2026-10-01 第五轮审查（P2）：判定"可以接管"与抢互斥文件之间会被调度挂起，期间并发赢家
-// 可能已经建好新锁并跑起来 —— 拿到互斥后必须**再判一次**，否则会删掉别人正在用的锁、
-// 两边同时往下走（与 deploy.sh 的 take_over_lock 同一个道理）。
-// 这条是结构断言：要在行为上稳定复现这个窗口得靠调度时序，做不到确定性复现。
-// 变异对照：删掉互斥内的 lockJudgement() 调用 → 本条必红。
-// 2026-10-01 第六轮审查补强：原先只钉了"互斥 → 重判"，没钉"重判 → 删锁"—— 把删旧锁挪到
-// 重判之前同样全绿，而那正是要防的窗口。现在把三步的相对次序都钉住。
-test('auto-update：拿到接管互斥后再判一次锁的状态，判定逻辑只有一处', () => {
-  const source = fs.readFileSync(path.join(repo, 'scripts/auto-update.mjs'), 'utf8');
-  const takeOverAt = source.indexOf('function autoUpdateTryTakeOver()');
-  const acquireAt = source.indexOf('function acquireLock()');
-  assert.ok(takeOverAt > 0 && acquireAt > takeOverAt, '两个函数都要在（脚本结构变了就更新这条用例）');
-  const body = source.slice(takeOverAt, acquireAt);
-  const mutexAt = body.indexOf("fs.openSync(mutex, 'wx', 0o600)");
-  const recheckAt = body.indexOf('lockJudgement().takeable');
-  const removeAt = body.indexOf('fs.unlinkSync(paths.lock)');
-  const recreateAt = body.indexOf("lockHandle = fs.openSync(paths.lock, 'wx'");
-  assert.ok(mutexAt > 0 && recheckAt > mutexAt, '互斥拿到手之后必须再判一次锁是否仍可接管');
-  assert.ok(removeAt > 0 && recreateAt > 0, '删锁与重建锁两个锚点都要在（删的是陈旧锁、建的是自己的锁）');
-  assert.ok(recheckAt < removeAt, '重判必须排在删锁之前：反了就会删掉并发赢家刚建好的锁');
-  assert.ok(removeAt < recreateAt, '先删陈旧锁再重建（顺序反了等于把刚建的锁又删掉）');
-  // 判定只留一份：acquireLock 与互斥内各写一套迟早漂开（口径必须完全一致）
-  assert.equal((source.match(/function lockJudgement\(\)/g) || []).length, 1, 'lockJudgement 只定义一次');
-  assert.ok((source.match(/lockJudgement\(\)/g) || []).length >= 2, 'acquireLock 与互斥内都要调用它');
+test('takeover rechecks the owner inside the barrier before removing the previous lock', async t => {
+  const { createLocks } = await import('../scripts/auto-update/locks.mjs');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'update-recheck-'));
+  t.after(() => fs.rmSync(dataDir, {recursive:true,force:true}));
+  const paths = autoUpdatePaths(dataDir);
+  fs.writeFileSync(paths.lock, '');
+  fs.utimesSync(paths.lock, 1, 1);
+  const winner = JSON.stringify({ pid: process.pid, startedAt: Date.now() });
+  let atBarrier = false;
+  const open = fs.openSync;
+  fs.openSync = function(file, flags, ...rest) {
+    const fd = open(file, flags, ...rest);
+    if (file === paths.lock + '.takeover' && flags === 'wx') {
+      atBarrier = true;
+      fs.writeFileSync(paths.lock, winner);
+    }
+    return fd;
+  };
+  const locks = createLocks({ paths, dataDir });
+  try { assert.throws(() => locks.acquireLock(), {code:'UPDATE_BUSY'}); }
+  finally { fs.openSync = open; locks.releaseLock(); }
+  assert.equal(atBarrier, true);
+  assert.equal(fs.readFileSync(paths.lock, 'utf8'), winner);
 });
 
 test('并发更新：抢锁失败的一方不碰胜出方的锁与源码包（2026-09-29 审查 P1）', fakeShellOnly, async (t) => {
@@ -1004,7 +1011,7 @@ test('并发更新：抢锁失败的一方不碰胜出方的锁与源码包（20
   }));
   fs.writeFileSync(path.join(dataDir, 'deployed-revision'), `${previousRevision}\n`);
   writeDeployment(appDir, dataDir);
-  fs.writeFileSync(path.join(candidate, 'package.json'), JSON.stringify({ name: 'qq-agent', type: 'module' }));
+  fs.writeFileSync(path.join(candidate, 'package.json'), JSON.stringify({ name: 'qq-agent', version: '9.9.9', type: 'module' }));
   fs.writeFileSync(path.join(candidate, 'package-lock.json'), '{}');
   fs.writeFileSync(path.join(candidate, 'src/server.js'), '');
   fs.writeFileSync(path.join(candidate, 'scripts/auto-update.mjs'), '');
@@ -1051,6 +1058,7 @@ esac
     QQ_AGENT_GITHUB_API: github.base
   };
   const args = [
+    '--import', path.join(repo, 'test/helpers/updater-fake.mjs'),
     path.join(repo, 'scripts/auto-update.mjs'),
     '--app-dir', appDir,
     '--data-dir', dataDir,

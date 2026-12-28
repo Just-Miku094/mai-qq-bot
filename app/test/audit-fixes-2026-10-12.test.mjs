@@ -309,9 +309,14 @@ test('P3 锚点：stagedWake 白名单作废 / abortAll 停提醒循环与唤醒
   assert.match(state, /renameSync\(tmp, file\)/, '主动开话题时间戳要原子写');
 });
 
-test('P3 锚点：更新器 busy 文案 / no-update 带原因 / codeload 摘要入日志', () => {
-  const u = src('scripts/auto-update.mjs');
-  assert.ok(u.includes('Another deployment may be running'), 'busy 正则要认 deploy.sh 那条文案');
+test('P3 锚点：更新器 busy 文案 / no-update 带原因 / codeload 摘要入日志', async () => {
+  const u = ['commands', 'runner', 'api'].map(name => src('scripts/auto-update/' + name + '.mjs')).join('\n');
+  const { isDeploymentBusy } = await import('../scripts/auto-update/commands.mjs');
+  for (const line of ['is running (pid 8, started now).', 'may be running.',
+    'is running (the lock was refreshed while taking over).', 'is taking over a stale lock; retry in a moment.']) {
+    assert.equal(isDeploymentBusy('Another deployment ' + line + '\n'), true);
+    assert.equal(isDeploymentBusy('failure\nAnother deployment ' + line), false);
+  }
   assert.ok(u.includes("reason: String(notice?.reason || 'unknown')"), 'no-update 要把原因写进 state');
   assert.ok(u.includes('源码包 sha256='), 'codeload 通道要记录摘要（注释不再自称与 git 同信任）');
 });
