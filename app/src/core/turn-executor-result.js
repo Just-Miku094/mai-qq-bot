@@ -1,9 +1,13 @@
+import { isVideoTurn } from '../video/turn.js';
 import { redactText, hasInlineImage, lastSentText, log, safeSlice } from './turn-executor-deps.js';
 import { safeParse } from './turn-executor-tools.js';
 
 export function projectTranscript({
   conversationCfg, messages, transcriptStart, session, projectionRefs, staleTranscript
 }) {
+  if (isVideoTurn(session)) return {
+    transientRecall: true, providerTranscriptDelta: [], forceThreadRollover: 'multimodal-context'
+  };
   const providerTranscriptDelta = conversationCfg.mode === 'lifecycle'
     ? structuredClone(messages.slice(transcriptStart))
     : [];

@@ -1,3 +1,4 @@
+import { selectVideoTools } from '../video/turn.js';
 import {
   traceExpression, knowledgeEnabled, buildSystemPrompt, ttsConfigured, visionEnabled,
   voiceTurnPlan, checkVoiceQuota, buildToolDefs, platformToolAllowed, toOpenAiTools, asrAvailable,
@@ -106,6 +107,9 @@ export function selectTurnTools({
     }
     return true;
   });
+  const video = canSeeImages && selectVideoTools(toolDefs, cfg, {
+    kind, triggerEntries, proactive, manual, paced, selfId: voiceContext.selfId, selfNickname
+  });
   const tts = toolDefs.some((tool) => tool.name === 'send_voice');
   traceExpression({
     textPreferred, coolingDown, discussion, limited, writing, balance, tts, hint: voiceHint.includes('send_voice'),
@@ -116,8 +120,8 @@ export function selectTurnTools({
   // 的契约，见 test/experimental-tool-scheduler.test.mjs），而是每轮现取现追加。
   // 授权由注册表自己收口（总开关 / enabledIds / 进程状态 / manifest 声明，默认拒）——
   // 内置工具的默认是"放行"（platformToolAllowed 对未登记工具返回 true），插件绝不能沿用那个默认。
-  const pluginToolDefs = agent.getPlugins?.()?.toolDefsFor?.() ?? [];
-  const mcpToolDefs = agent.getMcp?.()?.toolDefsFor?.() ?? [];
+  const pluginToolDefs = video ? [] : agent.getPlugins?.()?.toolDefsFor?.() ?? [];
+  const mcpToolDefs = video ? [] : agent.getMcp?.()?.toolDefsFor?.() ?? [];
   const builtinToolDefs = toolDefs;   // 前缀哈希用它（见下），插件/MCP 工具只按名字参与
   if (pluginToolDefs.length) toolDefs.push(...pluginToolDefs);
   if (mcpToolDefs.length) toolDefs.push(...mcpToolDefs);

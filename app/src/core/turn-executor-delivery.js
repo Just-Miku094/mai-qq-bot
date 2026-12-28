@@ -1,3 +1,4 @@
+import { bindVideoSession, videoCompletion } from '../video/turn.js';
 import {
   timedPhase, completeChat, briefReplyHint, createReadEvidenceHint, createMidRunGuard,
   transcribeMessageAudio, withProjectionRequest, createDeliveryGuard, isDirectedAtBot
@@ -13,6 +14,7 @@ export function prepareInbox({
     chatKey, selfId: cfg.onebot?.selfId || ctx.selfId, selfNickname, botName: persona.botName,
     proactive, manual, paced, triggerEntries: entries
   });
+  bindVideoSession(session, builtinToolDefs);
   const evidenceFor = createReadEvidenceHint();
   const midRunGuard = createMidRunGuard({
     briefHintFor,
@@ -58,7 +60,10 @@ export function bindDelivery({
     accountNickname: agent.onebot.selfNickname || ''
   });
   const ambientGroup = kind === 'group' && !directedTurn;
-  return { delivery, complete, markActivity, ambientGroup };
+  const video = videoCompletion({
+    agent, session, chatKey, delivery, projectionRefs, ctx, signal, complete: chatCompletionWithRetry
+  });
+  return { delivery, complete: video || complete, markActivity, ambientGroup };
 }
 
 function chatCompletionWithRetry(...args) {
