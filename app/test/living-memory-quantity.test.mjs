@@ -184,9 +184,13 @@ test('a name from the current question fills only its own masked slot, never num
   const card = namedCard(title);
   const { run } = fixture(t, title, card);
   const r = await run(nameQuestion(title));
-  assert.ok(r.text.includes('小雾提到「本轮点名：风铃十二」的灯塔,票价是…元'));
+  assert.ok(r.text.includes('「本轮点名：风铃十二」'));
   assert.equal(r.text.split(title).length, 2);
-  assert.equal(r.entries[0].summary, card.summary);
+  // The original said only the name. Even a price with its digits masked
+  // would still manufacture facts about the lighthouse, tickets and snacks.
+  assert.equal(r.entries[0].summary, '');
+  assert.doesNotMatch(JSON.stringify(r.entries.map(e => [e.summary, e.content])) + r.text, /灯塔|票价|点心|86|七盒/);
+  assert.deepEqual(r.projectionRefs.map(r => r.mid), ['-11']);
   withheld(r);
   for (const text of ['我之前说的风铃十二多少钱？', '还记得我之前说的风铃吗？', '那件事后来怎么说来着？',
     '还记得我说的风铃十二和风铃十三吗？', '还记得我之前说的风铃十三吗？']) {

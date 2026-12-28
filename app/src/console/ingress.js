@@ -200,6 +200,7 @@ function createIngress({
         finalize?.('wake');
         return true;
       }
+      if (stored?.mid != null && store.deliverySource?.(chatKey, stored.mid, true)?.eventKind === 'recalled') return true;
       return options.round && !options.round.current();
     };
     if (stopped()) return;
@@ -741,6 +742,11 @@ function createIngress({
     // none may turn the owner's excluded account activity into new memory.
     if (historyExcludesOneBotEvent(DATA_DIR, event)) return Promise.resolve();
     const key = event?.group_id ? `group:${event.group_id}` : `private:${event?.user_id}`;
+    // A withdrawn fact must stop authorizing generation immediately, even
+    // when a previous message is blocked in an asynchronous command handler.
+    if (event?.post_type === 'notice' && ['group_recall', 'friend_recall'].includes(event.notice_type)) {
+      return ingestOneBotEvent(event, false);
+    }
     const arrivedInactive = !isTimeActive(key);
     const task = (ingress.get(key) || Promise.resolve()).then(() => ingestOneBotEvent(event, arrivedInactive));
     const tail = task.catch(() => log('[ingest] event failed')).finally(() => {

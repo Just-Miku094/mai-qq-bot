@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { mergeMedia } from './store-media.js';
-import { entry, normalizeMid, MESSAGE_BY_ID, MESSAGE_BY_MID, NEXT_ID } from './store-message.js';
+import { entry, rememberCorrection, retiredMessage, normalizeMid, MESSAGE_BY_ID, MESSAGE_BY_MID, NEXT_ID } from './store-message.js';
 import { transaction } from './store-transaction.js';
 
 export function importJson(store, dataDir) {
@@ -41,7 +41,7 @@ function append(store, chatKey, m, state) {
     if (elsewhere) return { ...entry(elsewhere), duplicate: true, crossChat: true };
   }
   if (mid !== null) {
-    const existing = db.prepare(MESSAGE_BY_MID).get(chatKey, mid);
+    const existing = db.prepare(MESSAGE_BY_MID).get(chatKey, mid) || retiredMessage(db, chatKey, mid);
     if (existing) {
       // 晚到的回显、发图回执或游戏标记都不能覆盖撤回占位。
       if (existing.event_kind === 'recalled') return { ...entry(existing), duplicate: true };
@@ -103,7 +103,9 @@ function append(store, chatKey, m, state) {
         .run(Number(removed.changes), chatKey);
     }
   }
-  return entry(db.prepare(MESSAGE_BY_ID).get(chatKey, id));
+  const added = entry(db.prepare(MESSAGE_BY_ID).get(chatKey, id));
+  if (added?.reply && state !== 'deferred') rememberCorrection(db, chatKey, added);
+  return added;
 }
 
 export function appendIncoming(store, chatKey, message, { recordOnly, deferred }) {

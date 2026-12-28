@@ -394,3 +394,39 @@ test('a cancelled catch-up never publishes incomplete chat counters or its late 
   assert.deepEqual([stats.failed, stats.partialFailed], [0, 0]);
   assert.doesNotMatch(JSON.stringify([stats, f.logs]), /fixture|private:42|group:2|888/);
 });
+
+test('pruned withdrawals survive restart and replay without blocking the same id in another group', async t => {
+  const f = setup(t);
+  f.store.setMaxPerChat(1);
+  for (const group of [1, 0]) {
+    const key = group ? 'group:1' : 'private:42';
+    await f.send(recall(6, group));
+    const retired = f.store.findByMid(key, '6');
+    assert.equal(retired.eventKind, 'recalled');
+    f.store.appendIncoming(key, { mid: 7, text: 'after' }, { recordOnly: true });
+    assert.ok(!f.store.getMessage(key, retired.id));
+  }
+  await f.close();
+  const g = setup(t, f.dataDir);
+  g.onebot.call = async (_, p) => ({ messages: [message(6, p.group_id || 0)] });
+  await g.replay();
+  await g.replay();
+  assert.deepEqual(g.wakes, ['group:2/6']);
+  for (const key of ['group:1', 'private:42']) {
+    assert.equal(g.store.findByMid(key, 6).eventKind, 'recalled');
+    assert.equal(g.store.db.prepare("SELECT count(*) n FROM messages WHERE chat_key=? AND mid='6'").get(key).n, 0);
+  }
+});
+
+test('withdrawal preempts an awaited group command before dispatch', { timeout: 3000 }, async t => {
+  const f = setup(t), entered = Promise.withResolvers(), gate = Promise.withResolvers();
+  f.adminServices.handleGroupMessage = async () => { entered.resolve(); await gate.promise; return false; };
+  const pending = f.send(message(9));
+  try {
+    await entered.promise;
+    await f.send(recall(9));
+    assert.equal(f.store.findByMid('group:1', 9).eventKind, 'recalled');
+  } finally { gate.resolve(); }
+  await pending;
+  assert.deepEqual(f.wakes, []);
+});

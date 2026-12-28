@@ -28,13 +28,20 @@ function fixture(t) {
   });
   const say = (mid, ts, text, props) => messageStore.appendIncoming(chatKey,
     { ...user, mid, ts, text, ...props }, { recordOnly: true });
-  say(-1, ago, '在研究装配方案');
+  say(-1, ago, '在研究装配方案。' + fact.summary);
   const q = say(2, Date.now(), '还记得我上次提到的环轨推进器吗？', { mentionsSelf: true });
   const add = (data = {}, id = 'target') => store.upsertMemory({ ...fact, ...data }, { id });
   const recall = (text = q.text, opts = {}) =>
     runtime.recall({ chatKey, triggerEntries: [{ ...q, text }], messageStore, ...opts });
   return { add, q, say, cfg, recall, store, service, dataDir, messageStore };
 }
+
+test('a related topic alone cannot prove the stored summary', async t => {
+  const { add, recall, messageStore } = fixture(t);
+  add();
+  messageStore.db.exec("UPDATE messages SET text='在研究装配方案' WHERE id=1");
+  assert.deepEqual((await recall()).entries, []);
+});
 
 test('one lexical window: a hidden key fact beats context noise without injecting the value', async t => {
   const { add, recall, store, messageStore } = fixture(t);

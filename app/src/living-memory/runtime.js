@@ -10,6 +10,10 @@ import { withoutQuantities } from './quantity.js';
 import { recordProjection } from './projection-stats.js';
 import { corroborateFact, localQuotedValue } from './evidence.js';
 import { createRecallFocus, safeRecallText } from './focus.js';
+import { captureStatement, prepareCapture, storeCapturedCard } from './fact-capture.js';
+import { withProjectionRequest } from '../core/projection-guard.js';
+import { cardProjector, projectCards, pinEvidence, projectionCollector, viewCurrent } from './fact-projection.js';
+import { startFactMaintenance } from './fact-repair.js';
 import { explainRecall } from './explain.js';
 
 const MAX_PENDING_TURNS = 40;
@@ -116,7 +120,7 @@ const labels = {
   background: '背景资料，不得归到提问者名下'
 };
 
-function renderContext(entries, maxChars, evidence, detailOnly = false, excerpt = '', named = '', candidateCount = null) {
+function renderContext(entries, maxChars, evidence, detailOnly = false, excerpt = '', named = '', candidateCount = null, projection = null) {
   const lines = [];
   let attachedExcerpt = false, verifiedQuantity = false;
   const shared = entries?.some(entry => entry.retrieval?.attribution === 'discussion');
@@ -158,6 +162,7 @@ function renderContext(entries, maxChars, evidence, detailOnly = false, excerpt 
       }
     }
     if (used + line.length + separator > maxChars) break;
+    if (projection && !projection.add(entry, attachedExcerpt && !lines.length)) continue;
     if (evidence?.quantity === true && entry.id === evidence.id) verifiedQuantity = true;
     lines.push(line);
     used += line.length + separator;
@@ -176,8 +181,9 @@ function overlapRatio(left, right) {
   return (2 * shared) / (a.size + b.size);
 }
 
-function selectDiverseMemories(entries, { maxItems, minScore, diversity }) {
+function selectDiverseMemories(entries, { maxItems, minScore, diversity }, project) {
   const selected = [];
+  const visible = [];
   const typeCounts = new Map();
   for (const entry of entries || []) {
     if (selected.length >= maxItems) break;
@@ -189,10 +195,15 @@ function selectDiverseMemories(entries, { maxItems, minScore, diversity }) {
     const typeLimit = ['profile', 'preference', 'rule'].includes(type) ? 1 : 2;
     if ((typeCounts.get(type) || 0) >= typeLimit) continue;
     if (selected.some((existing) => overlapRatio(existing, entry) >= diversity)) continue;
+    // Check only contenders, before counting a slot. Diversity and scores
+    // still use the original candidate, not the shorter visible projection.
+    const item = project(entry);
+    if (!item) continue;
     selected.push(entry);
+    visible.push(item);
     typeCounts.set(type, (typeCounts.get(type) || 0) + 1);
   }
-  return selected;
+  return visible;
 }
 
 function buildRecallQuery(triggerEntries, recentContext, cfg) {
@@ -210,12 +221,13 @@ function emptyStats() {
 }
 
 export class LivingMemoryRuntime {
-  constructor({ getConfig, dataDir, log = () => {}, emit = () => {}, service = null, recordUsage = null } = {}) {
+  constructor({ getConfig, dataDir, log = () => {}, emit = () => {}, service = null, recordUsage = null, messageStore = null } = {}) {
     this.getConfig = typeof getConfig === 'function' ? getConfig : (() => ({}));
     this.dataDir = path.resolve(String(dataDir || process.env.QQ_AGENT_DATA_DIR || 'data'));
     this.databaseFile = path.join(this.dataDir, 'living-memory', 'living-memory.sqlite');
     this.log = log;
     this.emit = emit;
+    this.messageStore = messageStore;
     this.service = service;
     this.recordUsage = typeof recordUsage === 'function' ? recordUsage : null;
     this.pending = new Map();
@@ -257,7 +269,18 @@ export class LivingMemoryRuntime {
       // 保留期是运行时配置：控制台改完立即生效，不用重启进程。
       this.service.store.turnRetentionDays = cfg.turnRetentionDays;
     }
+    if (this.messageStore && !this.stopFactMaintenance) {
+      this.stopFactMaintenance = startFactMaintenance(this.messageStore, this.service.store, {
+        getConfig: this.getConfig, dataDir: this.dataDir, log: this.log
+      });
+    }
     return this.service;
+  }
+
+  startFactRepair() {
+    if (this.stopped || !this.messageStore || !this.config().enabled) return;
+    // Opening an existing database can fail. Repair is never an authority for reads.
+    try { this.#service({ create: false }); } catch { this.log('[living-memory] 凭据维护暂不可用'); }
   }
 
   async recall(options = {}) {
@@ -273,7 +296,7 @@ export class LivingMemoryRuntime {
   }
 
   async #recall({ chatKey, triggerEntries = [], recentContext = [], signal = null, forceSemantic = false,
-    messageStore = null, evidenceTrigger = null, localOnly = false, remainingChars = 540 } = {}) {
+    messageStore = this.messageStore, evidenceTrigger = null, localOnly = false, remainingChars = 540 } = {}) {
     const cfg = this.config();
     if (!this.applies(chatKey)) return { text: '', entries: [], mode: 'disabled' };
     if (signal?.aborted) return { text: '', entries: [], mode: 'aborted' };
@@ -317,7 +340,7 @@ export class LivingMemoryRuntime {
             && JSON.stringify(fresh.topics) === JSON.stringify(prior.topics)
             && JSON.stringify(fresh.tags) === JSON.stringify(prior.tags)
             && JSON.stringify(fresh.participants) === JSON.stringify(prior.participants)
-            && (!fresh.expiresAt || fresh.expiresAt > Date.now()) ? hit : null;
+            && (!fresh.expiresAt || fresh.expiresAt > Date.now()) ? pinEvidence(hit, fresh, messageStore, service.store, evidenceTrigger || triggerEntries[0]) : null;
         } catch {
           this.log('[living-memory] 历史证据不可用，保留常规召回');
           return null;
@@ -339,26 +362,30 @@ export class LivingMemoryRuntime {
       });
       if (signal?.aborted) return { text: '', entries: [], mode: 'aborted' };
       const candidates = Array.isArray(result?.entries) ? result.entries : [];
+      const projection = projectionCollector();
+      const options = { chatKey, messages: messageStore, store: service.store, cfg: this.getConfig(),
+        q: evidenceTrigger || (triggerEntries.length === 1 ? triggerEntries[0] : null),
+        focus, evidence: result.evidence, dataDir: this.dataDir };
       if (localOnly) {
         const evidence = result.evidence;
         const hit = evidence?.mids?.length && candidates.find(item => item.id === evidence.id && item.retrieval?.corroborated);
-        const text = renderContext(hit ? [hit] : [], budget, evidence, true, '', '', candidates.length);
-        return { text, entries: text ? [hit] : [], mode: cfg.mode, evidenceMids: text ? evidence.mids : [],
-          ...(text ? { evidenceSentence: evidence.sentence } : {}) };
+        const text = renderContext(projectCards(hit ? [hit] : [], options), budget, evidence, true, '', '', candidates.length, projection);
+        return projection.finish({ text, entries: projection.entries, mode: cfg.mode, evidenceMids: text ? evidence.mids : [],
+          ...(text ? { evidenceSentence: evidence.sentence } : {}) }, messageStore, chatKey);
       }
       let entries = forceSemantic
-        ? candidates.slice(0, cfg.maxRecallItems)
+        ? projectCards(candidates.slice(0, cfg.maxRecallItems), options)
         : selectDiverseMemories(candidates, {
           maxItems: cfg.autoInjectMaxItems,
           minScore: cfg.autoInjectMinScore,
           diversity: cfg.autoInjectDiversity
-        });
+        }, cardProjector(options));
       const evidence = result.evidence && entries.some(e => e.id === result.evidence.id) ? result.evidence : null;
       const group = !forceSemantic && cfg.mode === 'active' && /^group:\d+$/.test(chatKey);
       if (group) {
         const settings = this.getConfig();
         entries = entries.filter(entry => {
-          if (entry.id === evidence?.id) return true;
+          if (entry.id === evidence?.id || (!entry.summary && (projection.excerpt(entry) || projection.named(entry)))) return true;
           if (!entry.summary?.trim() || !safeRecallText(entry.summary, settings)
             || /本轮点名|卡片摘录|提问者参与过|不得归到提问者|不代表提问者/.test(sanitizeUserText(entry.summary))) return false;
           // Mixed bursts, replies and hybrid retrieval may bypass lexical focus.
@@ -374,15 +401,19 @@ export class LivingMemoryRuntime {
         });
       }
       const top = group && !evidence && !evidenceTrigger && triggerEntries.length === 1 ? entries[0] : null;
-      const excerpt = top ? focus?.excerptFor?.(top.id) : '';
-      const named = top ? focus?.namedFor?.(top.id) : '';
+      const excerpt = top ? projection.excerpt(top) : '';
+      const named = top ? projection.named(top) : '';
       const context = renderContext(entries, cfg.maxInjectChars, evidence, false, excerpt, named,
-        !forceSemantic && cfg.mode === 'active' ? candidates.length : null);
+        !forceSemantic && cfg.mode === 'active' ? candidates.length : null, projection);
+      entries = projection.entries;
       const view = { at: Date.now(), query: cleanText(query, 1000), entries, mode: result?.mode || 'unknown', vectorError: result?.vectorError || '' };
-      this.lastRecall.set(chatKey, view);
-      this.emit('living-memory-update', { chatKey, phase: 'recall', count: entries.length, mode: view.mode });
-      return { text: cfg.mode === 'active' ? context : '', entries, mode: cfg.mode, audit: view,
-        ...(context && evidence ? { evidenceMids: evidence.mids, evidenceSentence: evidence.sentence } : {}) };
+      const checked = projection.finish({ text: cfg.mode === 'active' ? context : '', entries, mode: cfg.mode, audit: view,
+        ...(cfg.mode === 'active' && context && evidence && entries.some(e => e.id === evidence.id)
+          ? { evidenceMids: evidence.mids, evidenceSentence: evidence.sentence } : {}) }, messageStore, chatKey);
+      if (!checked.audit) this.lastRecall.delete(chatKey);
+      else this.lastRecall.set(chatKey, view);
+      this.emit('living-memory-update', { chatKey, phase: 'recall', count: checked.entries.length, mode: view.mode });
+      return checked;
     } catch (error) {
       if (localOnly) return { text: '', entries: [], mode: 'unavailable' };
       this.log(`[living-memory] 召回跳过：${error?.message || error}`);
@@ -401,13 +432,9 @@ export class LivingMemoryRuntime {
   captureIncoming({ chatKey, message } = {}) {
     const cfg = this.config();
     if (cfg.autoCapture === false || cfg.captureAllMessages !== true || !message || message.self) return;
-    const text = cleanText(message.text, 1200);
-    // 与落库层同一个敏感判定：手机号/证件号也在入口挡住，不再只认关键词。
-    if (!text || redactionReason(text)) return;
-    void this.#queueCapture(chatKey, '', [{
-      role: 'user', text, senderName: cleanText(message.senderName, 80),
-      senderId: cleanText(message.senderId, 40), ts: Number(message.ts) || Date.now()
-    }]).catch((error) => {
+    const line = captureStatement(this.messageStore, chatKey, message, cleanText);
+    if (!line?.text || redactionReason(line.text)) return;
+    void this.#queueCapture(chatKey, '', [line]).catch((error) => {
       this.log(`[living-memory] 采集跳过：${error?.message || error}`);
     });
   }
@@ -418,7 +445,8 @@ export class LivingMemoryRuntime {
     if (!this.applies(chatKey) || cfg.autoCapture === false) return;
     const allCapture = cfg.captureAllMessages === true;
     const lines = [
-      ...(allCapture ? [] : (triggerEntries || []).filter((entry) => !entry?.self).map((entry) => ({ role: 'user', text: cleanText(entry?.text, 1200), senderName: cleanText(entry?.senderName, 80), senderId: cleanText(entry?.senderId, 40), ts: Number(entry?.ts) || Date.now() }))),
+      ...(allCapture ? [] : (triggerEntries || []).filter((entry) => !entry?.self)
+        .map(entry => captureStatement(this.messageStore, chatKey, entry, cleanText)).filter(Boolean)),
       ...(sent || []).map((entry) => ({ role: 'assistant', text: cleanText(entry?.text || entry?.content || '', 1200), senderName: '机器人', senderId: 'self', ts: Date.now() }))
     ].filter((entry) => entry.text && !redactionReason(entry.text));
     // With passive capture enabled, user lines were already queued at ingress;
@@ -450,6 +478,7 @@ export class LivingMemoryRuntime {
     } catch (error) {
       this.log(`[living-memory] 来源回合写入跳过：${error?.message || error}`);
     }
+    if (!turnId) return;
     const bucket = this.pending.get(chatKey) || [];
     bucket.push({ sessionId: cleanText(sessionId, 120), turnId, lines, at: Date.now() });
     // 长时间失败的批次不能无限堆在内存里；保留最近 40 轮，超出的最旧优先丢。
@@ -461,6 +490,18 @@ export class LivingMemoryRuntime {
     }
     clearTimeout(this.timers.get(chatKey));
     const timer = setTimeout(() => { void this.flush(chatKey); }, cfg.captureIdleMs);
+    timer.unref?.();
+    this.timers.set(chatKey, timer);
+  }
+
+  #restoreBatch(chatKey, turns, delay, attempts = 0) {
+    if (this.stopped || !turns.length) return;
+    const current = this.pending.get(chatKey) || [];
+    const next = [...turns, ...current].slice(-MAX_PENDING_TURNS);
+    next.attempts = Math.max(attempts, current.attempts || 0);
+    this.pending.set(chatKey, next);
+    clearTimeout(this.timers.get(chatKey));
+    const timer = setTimeout(() => { void this.flush(chatKey); }, delay);
     timer.unref?.();
     this.timers.set(chatKey, timer);
   }
@@ -479,10 +520,14 @@ export class LivingMemoryRuntime {
   async #flush(chatKey) {
     clearTimeout(this.timers.get(chatKey));
     this.timers.delete(chatKey);
-    const batch = this.pending.get(chatKey) || [];
+    const queued = this.pending.get(chatKey) || [];
     this.pending.delete(chatKey);
     if (this.stopped) return { created: 0, stopped: true };
-    if (!batch.length || !this.applies(chatKey) || this.config().autoCapture === false) return { created: 0 };
+    if (!queued.length || !this.applies(chatKey) || this.config().autoCapture === false) return { created: 0 };
+    const messageStore = this.messageStore;
+    const { visible: batch, waiting, refs: sourceRefs } = prepareCapture(messageStore, queued, MAX_TRANSCRIPT_CHARS);
+    this.#restoreBatch(chatKey, waiting, 60_000, queued.attempts);
+    if (!batch.length || (messageStore && !sourceRefs.length)) return { created: 0 };
     // 先拿住 service：模型调用可能跨过 stop()，drain() 会等这个在途任务结束再关库；
     // 不能等模型返回后再 #service() —— 那时 stopped=true 会白丢已经付费的提炼结果。
     const service = this.#service();
@@ -494,19 +539,21 @@ export class LivingMemoryRuntime {
       createdAt: Date.now()
     };
     try {
-      const response = await chatCompletion({
-        messages: [{ role: 'system', content: cardsPrompt(batch) }],
-        temperature: 0.1,
-        maxTokens: 1600,
-        purpose: 'judge'
-      });
+      const response = await withProjectionRequest({ store: messageStore, chatKey, refs: sourceRefs },
+        options => chatCompletion({
+          messages: [{ role: 'system', content: cardsPrompt(batch) }],
+          temperature: 0.1,
+          maxTokens: 1600,
+          purpose: 'judge',
+          ...options
+        }));
       try { this.recordUsage?.(response, response?.model || ''); } catch { /* 记账失败不影响记忆 */ }
       const cards = normalizeCards(parseJsonArray(response?.message?.content), chatKey, source);
       let created = 0;
       for (const card of cards) {
         // 单卡敏感/格式问题只丢这一张：不能让它把整批干净卡片一起带走并重烧一次模型。
         try {
-          await service.upsertMemory(card);
+          await storeCapturedCard(service, card, { messageStore, sourceRefs });
           created += 1;
         } catch (error) {
           this.log(`[living-memory] 丢弃一张卡片：${error?.message || error}`);
@@ -520,13 +567,7 @@ export class LivingMemoryRuntime {
       // 次数挂在批次上，不能按 chatKey 共享：两个并发 flush 会让后一个首次失败就被当成已重试。
       const attempts = (Number(batch.attempts) || 0) + 1;
       if (!this.stopped && attempts <= 1) {
-        const current = this.pending.get(chatKey) || [];
-        const retryBatch = [...batch, ...current];
-        retryBatch.attempts = attempts;
-        this.pending.set(chatKey, retryBatch);
-        const timer = setTimeout(() => { void this.flush(chatKey); }, 60_000);
-        timer.unref?.();
-        this.timers.set(chatKey, timer);
+        this.#restoreBatch(chatKey, batch, 60_000, attempts);
       } else {
         this.retries.delete(chatKey);
       }
@@ -565,7 +606,8 @@ export class LivingMemoryRuntime {
     if (!this.applies(memory?.scopeKey)) throw new Error('当前会话不在长期记忆允许范围内');
     const service = this.#service();
     if (!service) throw new Error('长期记忆已停止');
-    return service.upsertMemory({ ...memory, allowSensitive: false }).then((saved) => ({ memory: saved }));
+    const source = memory.source ?? { origin: 'manual-console', createdAt: Date.now() };
+    return service.upsertMemory({ ...memory, source, allowSensitive: false }).then((saved) => ({ memory: saved }));
   }
 
   remove(id) {
@@ -609,13 +651,17 @@ export class LivingMemoryRuntime {
       deadlineMs: cfg.recallTimeoutMs, rrfK: cfg.rrfK, recentMemoryCount: cfg.recentMemoryCount,
       semantic: true
     });
-    return explainRecall({ ...result, injectedText: renderContext(result.entries || [], cfg.maxInjectChars) }, service.store);
+    // A manual preview has no authenticated chat speaker. It can inspect
+    // administrator-authored background, never impersonate a chat member.
+    const entries = projectCards(result.entries || [], { chatKey: key, preview: true, messages: this.messageStore,
+      store: service.store, cfg: this.getConfig(), dataDir: this.dataDir });
+    return explainRecall({ ...result, entries, injectedText: renderContext(entries, cfg.maxInjectChars) }, service.store);
   }
 
   /** 最近一次真实自动召回的解释（内存态；重启后为空）。 */
   explainLastRecall(chatKey) {
     const view = this.lastRecall.get(String(chatKey || ''));
-    if (!view) return null;
+    if (!view || !viewCurrent(view, chatKey)) return null;
     return explainRecall(view, this.#service({ create: false })?.store || null);
   }
 
@@ -642,6 +688,8 @@ export class LivingMemoryRuntime {
   }
 
   #closeService() {
+    this.stopFactMaintenance?.();
+    this.stopFactMaintenance = null;
     try { this.service?.close(); } catch { /* ignore */ }
     this.service = null;
   }

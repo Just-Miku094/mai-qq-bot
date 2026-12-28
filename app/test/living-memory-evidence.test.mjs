@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChatStore } from '../src/core/store.js';
 import { formatQuoteRef } from '../src/core/util.js';
+import { sourceRef } from '../src/living-memory/fact-source.js';
+import { markRecalled } from '../src/console/recall-sync.js';
 import { LivingMemoryRuntime } from '../src/living-memory/runtime.js';
 import { LivingMemoryService } from '../src/living-memory/service.js';
 
@@ -27,13 +29,13 @@ function fixture(t) {
     rmSync(dataDir, { recursive: true, force: true });
   });
   const card = { scopeKey: chatKey, type: 'fact', summary: '小白讨论角色的配置方法',
-    content: '小白请机器人改过角色数值，' + value + '。其他段落不相关。',
+    content: '小白的角色' + value + '。其他段落不相关。',
     participants: ['小白', '机器人'], source: { createdAt: ago + 1000 }, importance: 4 };
   const add = (fields = {}) => service.store.upsertMemory({ ...card, ...fields }, { id: 'goal' });
   const say = (mid, ts, text, rest = {}) => messageStore.appendIncoming(chatKey,
     { ...person, ts, mid, text, ...rest }, { recordOnly: true });
   say(-1, ago - 900000, '游戏名是《' + subject + '》');
-  say(-2, ago, '这个角色改成65，其他就不改了');
+  say(-2, ago, '角色无名五改成65');
   messageStore.appendSelf(chatKey, { mid: 3, text: '这一般兵全 65 了' });
   const reply = { messageId: '3', self: true, sender: '我', text: '这一般兵全 65 了' };
   const question = say(4, Date.now(), formatQuoteRef(reply) + query, { reply, mentionsSelf: true });
@@ -104,7 +106,7 @@ test('scope, thresholds, cancellation, shadow and exclusion errors cannot enable
   cfg.blocklist = { 12: ['13'] };
   assert.doesNotMatch((await recall()).text, /无名五改为65/);
   cfg.blocklist = {};
-  cfg.store = { blacklistKeywords: ['就不改'] };
+  cfg.store = { blacklistKeywords: ['改成65'] };
   assert.doesNotMatch((await recall()).text, /无名五改为65/);
   cfg.store = {};
   for (const content of ['{', JSON.stringify({ version: 1, intervals: [{ afterExclusiveMs: ago - 1, throughInclusiveMs: ago }] })]) {
@@ -149,7 +151,7 @@ test('long quote ids, dates and code blocks do not hide a confirmed whole value'
   const { recall, cfg, question, change, add } = fixture(t);
   const mid = String(10 ** 9 + 17);
   change(3, 'mid=' + mid);
-  change(2, "text='角色改成65 0x000001 0x000002'");
+  change(2, "text='角色无名五改成65 0x000001 0x000002'");
   add({ summary: '2024-05-01 小白的角色修改方案' });
   cfg.livingMemory.maxInjectChars = 300;
   const reply = { ...question.reply, messageId: mid };
@@ -188,6 +190,7 @@ test('local follow-up ranks with the verified quoted value, never quote text or 
   const local = async (q = question) => runtime.recall({
     triggerEntries: [{ ...q, text: '《星桥战记》这个角色能加技能吗' }], chatKey, messageStore, localOnly: true
   });
+  change(2, "text='角色改成65'");
   add({ summary: '计划', content: '小白的角色改为65。', importance: 1 });
   const spy = t.mock.method(runtime.service.store, 'lexicalCandidates');
   const result = await local();
@@ -221,4 +224,41 @@ test('quoted values never seed other chats, targeted answers or a remote query',
   change(3, "target_user_id='44'");
   assert.equal((await runtime.recall({ ...opts, localOnly: true })).text, '');
   assert.doesNotMatch(query(), /\b65\b/);
+});
+
+for (const managed of [false, true]) {
+  test((managed ? 'bound' : 'legacy') + ' quoted setting cannot borrow a withdrawn attribute from another row', async t => {
+    const { add, change, runtime, messageStore, recall } = fixture(t);
+    const setup = '《星桥战记》角色';
+    const content = '小白的' + setup + '速度改为65。';
+    change(1, "text='《星桥战记》角色亮度改成65',ts=" + (ago - 1));
+    change(2, "text='《星桥战记》角色速度改成65'");
+    if (managed) {
+      const card = runtime.service.store.getMemory('goal');
+      const sourceRefs = [-1, -2].map(mid => sourceRef(messageStore, chatKey, messageStore.findByMid(chatKey, mid)));
+      await runtime.service.upsertMemory({ ...card, content }, { messageStore, sourceRefs });
+    } else add({ content });
+    for (const localOnly of [false, true]) {
+      const hit = await recall({ localOnly });
+      assert.ok(hit.text.includes(content));
+      assert.deepEqual(hit.projectionRefs.map(ref => ref.mid), ['-2']);
+    }
+    markRecalled(messageStore, chatKey, -2);
+    for (const localOnly of [false, true]) {
+      const stale = await recall({ localOnly });
+      assert.doesNotMatch(stale.text, /速度|65/);
+      assert.ok(!stale.evidenceMids?.length);
+      assert.equal(stale.projectionRefs, undefined);
+    }
+  });
+}
+
+test('an invented object or a second unrelated clause cannot be authenticated by a matching quoted number', async t => {
+  const { add, change, recall } = fixture(t);
+  change(2, "text='这个角色改成65，其他就不改了'");
+  add({ content: '小白请机器人改过角色数值，无名五改为65。' });
+  assert.equal((await recall()).text, '');
+  change(2, "text='角色无名五改成65'");
+  add({ content: '小白已经确认成功，角色无名五改为65。' });
+  assert.equal((await recall()).text, '');
 });

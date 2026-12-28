@@ -2,6 +2,8 @@
 // 目标：待处理的消息不再唤醒模型；已存档的正文改成占位、清空媒体与引用，
 // 后续提示词与工具最多只看到“消息已撤回”。
 import { cancelMessageReads, rotateRecallRevision } from '../core/media-reads.js';
+import { notifyProjectionRecall } from '../core/projection-guard.js';
+import { invalidateSource } from '../living-memory/fact-repair.js';
 import { noticeStamp } from './notice-dedup.js';
 import { getConfig } from '../core/config.js';
 
@@ -35,15 +37,17 @@ export function markRecalled(store, chatKey, mid) {
   if (!store || typeof store.findByMid !== 'function' || typeof store.db?.prepare !== 'function') return null;
   const row = store.findByMid(chatKey, mid);
   if (!row) return null;
-  store.db.prepare(`UPDATE messages SET text=?, reply=NULL, media='[]', event_kind='recalled'
-    WHERE chat_key=? AND id=?`).run(RECALLED_TEXT, chatKey, row.id);
+  // A crash between redaction and deferred release must not make a delayed
+  // enrichment write back the original text. Preserve existing lease identity.
+  if (row.id == null) return null;
+  store.db.prepare(`UPDATE messages SET text=?, reply=NULL, media='[]', event_kind='recalled',
+    state=CASE WHEN state IN ('pending','deferred') THEN 'acked' ELSE state END,
+    deferred_at=0, release_state=''
+    WHERE chat_key=? AND id=? AND mid=?`).run(RECALLED_TEXT, chatKey, row.id, row.mid);
+  notifyProjectionRecall(store, chatKey, row.mid ?? mid);
+  invalidateSource(store, chatKey, row.mid ?? mid);
   if (row.eventKind !== 'recalled') rotateRecallRevision(store, chatKey);
   cancelMessageReads(store, chatKey, row.mid ?? mid);
-  if (row.state === 'pending') {
-    try { store.markRead(chatKey, [row.id]); } catch { /* 标记失败不影响占位已落库 */ }
-  } else if (row.state === 'deferred') {
-    try { store.finalizeDeferred(chatKey, row.id, { state: 'acked' }); } catch { /* 同上 */ }
-  }
   return { id: row.id, mid: String(mid), previousState: row.state };
 }
 
@@ -57,14 +61,15 @@ export function handleRecallNotice(event, { store, emit = () => {}, log = () => 
   const chatKey = chatKeyOf(event);
   const mid = event?.message_id;
   if (!chatKey || mid == null || String(mid) === '') return false;
-  if (dedup?.alreadySeen?.(recallNoticeKey(chatKey, event))) return true;
   const changed = markRecalled(store, chatKey, mid);
   if (!changed) {
-    log(`[recall] ${chatKey} 找不到消息 ${mid}（可能尚未入库），忽略`);
+    log('[recall] 无可更新的消息');
     return true;
   }
+  // Deduplicate notifications only after the durable write succeeds.
+  if (dedup?.alreadySeen?.(recallNoticeKey(chatKey, event))) return true;
   try { emitEvent('chat-update', chatKey); } catch { /* 刷新失败不影响撤回 */ }
   try { emitEvent('message-recalled', { chatKey, id: changed.id, mid: changed.mid }); } catch { /* 同上 */ }
-  log(`[recall] ${chatKey} 消息 ${mid} 已标记撤回（原状态 ${changed.previousState}）`);
+  log('[recall] 已标记撤回');
   return true;
 }

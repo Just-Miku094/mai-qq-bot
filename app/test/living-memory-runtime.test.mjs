@@ -1,3 +1,4 @@
+import { sourcedLookup } from './helpers/living-memory-recall.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,26 +33,30 @@ function serviceFixture() {
   };
 }
 
-test('shadow mode audits semantic recall without injecting it into the prompt', async () => {
+test('shadow mode audits semantic recall without injecting it into the prompt', async t => {
   const service = serviceFixture();
   const runtime = new LivingMemoryRuntime({
     dataDir: root,
     getConfig: () => ({ livingMemory: { enabled: true, mode: 'shadow', autoInjectMinQueryChars: 1, autoInjectMinScore: 0 } }), service
   });
-  const result = await runtime.recall({ chatKey: 'group:100', triggerEntries: [{ text: '之前的向量记忆方案是什么？' }] });
+  const result = await runtime.recall(
+    sourcedLookup(t, root, service, 'group:100', '之前的向量记忆方案是什么？',
+      '本地 SQLite 向量记忆'));
   assert.equal(result.text, '');
   assert.equal(result.entries.length, 1);
   assert.deepEqual(service.recalls[0].scopeKeys, ['group:100']);
   runtime.stop();
 });
 
-test('active mode injects only current scope memories and keeps private chat opt-in', async () => {
+test('active mode injects only current scope memories and keeps private chat opt-in', async t => {
   const service = serviceFixture();
   const runtime = new LivingMemoryRuntime({
     dataDir: root,
     getConfig: () => ({ livingMemory: { enabled: true, mode: 'active', maxInjectChars: 900, allowPrivate: false, autoInjectMinQueryChars: 1, autoInjectMinScore: 0 } }), service
   });
-  const group = await runtime.recall({ chatKey: 'group:100', triggerEntries: [{ text: 'SQLite' }] });
+  const group = await runtime.recall(
+    sourcedLookup(t, root, service, 'group:100', 'SQLite',
+      '本地 SQLite 向量记忆'));
   assert.match(group.text, /长期语义记忆/);
   const privateResult = await runtime.recall({ chatKey: 'private:100', triggerEntries: [{ text: 'SQLite' }] });
   assert.equal(privateResult.mode, 'disabled');
@@ -71,7 +76,7 @@ test('automatic recall skips low-signal messages but keeps explicit searches ava
   runtime.stop();
 });
 
-test('default automatic threshold accepts normalized retrieval scores', async () => {
+test('default automatic threshold accepts normalized retrieval scores', async t => {
   const service = serviceFixture();
   service.recall = async () => ({
     mode: 'hybrid',
@@ -84,13 +89,15 @@ test('default automatic threshold accepts normalized retrieval scores', async ()
     dataDir: root,
     getConfig: () => ({ livingMemory: { enabled: true, mode: 'active', autoInjectMinQueryChars: 1 } }), service
   });
-  const result = await runtime.recall({ chatKey: 'group:100', triggerEntries: [{ text: 'SQLite' }] });
+  const result = await runtime.recall(
+    sourcedLookup(t, root, service, 'group:100', 'SQLite',
+      'SQLite 向量记忆'));
   assert.equal(result.entries.length, 1);
   assert.match(result.text, /SQLite 向量记忆/);
   runtime.stop();
 });
 
-test('recent fallback memories survive the automatic relevance threshold', async () => {
+test('recent fallback memories survive the automatic relevance threshold', async t => {
   const service = serviceFixture();
   service.recall = async () => ({
     mode: 'hybrid',
@@ -103,7 +110,9 @@ test('recent fallback memories survive the automatic relevance threshold', async
     dataDir: root,
     getConfig: () => ({ livingMemory: { enabled: true, mode: 'active', autoInjectMinQueryChars: 1 } }), service
   });
-  const result = await runtime.recall({ chatKey: 'group:100', triggerEntries: [{ text: 'SQLite' }] });
+  const result = await runtime.recall(
+    sourcedLookup(t, root, service, 'group:100', 'SQLite',
+      '昨天刚聊过的部署约定'));
   assert.equal(result.entries.length, 1, '近期兜底没有检索分，不能按相关度阈值过滤掉');
   assert.match(result.text, /部署约定/);
   runtime.stop();

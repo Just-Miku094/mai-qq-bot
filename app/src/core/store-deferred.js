@@ -1,3 +1,4 @@
+import { entry, rememberCorrection } from './store-message.js';
 import { transaction } from './store-transaction.js';
 
 /**
@@ -29,7 +30,7 @@ export function finalizeDeferred(store, chatKey, id, { state }) {
   const { db } = store;
   return transaction(store, () => {
     const row = db.prepare(
-      "SELECT release_state FROM messages WHERE chat_key=? AND id=? AND state='deferred'"
+      "SELECT release_state,reply,chat_key,id,mid,sender_id,ts,text,self,event_kind FROM messages WHERE chat_key=? AND id=? AND state='deferred'"
     ).get(chatKey, id);
     if (!row) return '';
     const target = state === 'acked' || state === 'pending'
@@ -37,6 +38,7 @@ export function finalizeDeferred(store, chatKey, id, { state }) {
       : (row.release_state === 'acked' ? 'acked' : 'pending');
     db.prepare("UPDATE messages SET state=?, release_state='', deferred_at=0 WHERE chat_key=? AND id=? AND state='deferred'")
       .run(target, chatKey, id);
+    if (row.reply) rememberCorrection(db, chatKey, entry(row));
     return target;
   });
 }

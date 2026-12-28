@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { factBindings, factCandidates, factWrite, initFacts, invalidateFacts, mergeAllowed,
+  previousFacts, repairFacts, replaceFacts } from './fact-store.js';
 import path from 'node:path';
 import { openDatabase } from '../core/sqlite.js';
 import {
@@ -76,6 +78,8 @@ function cappedJson(value, max = MAX_TURN_PAYLOAD_CHARS) {
 
 function rowToMemory(row) {
   if (!row) return null;
+  const source = parseJson(row.source_json, {});
+  if (source && typeof source === 'object') delete source._factVersion;
   return {
     id: row.id,
     scopeKey: row.scope_key,
@@ -90,7 +94,7 @@ function rowToMemory(row) {
     keyFacts: parseJson(row.key_facts_json, []),
     participants: parseJson(row.participants_json, []),
     sentiment: row.sentiment || 'neutral',
-    source: parseJson(row.source_json, {}),
+    source,
     entities: parseJson(row.entities_json, []),
     relations: parseJson(row.relations_json, []),
     vectorStatus: row.vector_status,
@@ -142,6 +146,7 @@ export class LivingMemoryStore {
     this.db = openDatabase(file);
     this.db.exec('PRAGMA journal_mode = WAL;');
     this.#migrate();
+    initFacts(this.db);
   }
 
   #migrate() {
@@ -223,7 +228,13 @@ export class LivingMemoryStore {
     this.db.close();
   }
 
-  upsertMemory(raw, { id = '', reason = 'create-or-update' } = {}) {
+  factBindings(card) { return factBindings(this.db, card); }
+  factCandidates(card, sentence) { return factCandidates(this.db, card, sentence); }
+  invalidateFacts(chatKey, mid) { return invalidateFacts(this.db, chatKey, mid); }
+  repairFacts(messageStore, page) { return repairFacts(this.db, messageStore, page); }
+  canMergeFacts(previous, links) { return mergeAllowed(this.db, previous, links); }
+
+  upsertMemory(raw, { id = '', reason = 'create-or-update', links = null } = {}) {
     const time = now();
     const memory = {
       id: asText(id || raw?.id, 100) || uuid(),
@@ -239,7 +250,7 @@ export class LivingMemoryStore {
       keyFacts: jsonArray(raw?.keyFacts, 12, 300),
       participants: jsonArray(raw?.participants, 24, 120),
       sentiment: ['positive', 'neutral', 'negative', 'mixed'].includes(raw?.sentiment) ? raw.sentiment : 'neutral',
-      source: jsonObject(raw?.source),
+      source: { ...jsonObject(raw?.source) },
       entities: jsonArray(raw?.entities, 32, 80),
       relations: Array.isArray(raw?.relations) ? raw.relations.slice(0, 64) : [],
       expiresAt: Math.max(0, Number(raw?.expiresAt) || 0),
@@ -247,7 +258,19 @@ export class LivingMemoryStore {
     };
     if (!scopeList([memory.scopeKey]).length) throw new Error('scopeKey 必须是 group:<QQ号>、private:<QQ号> 或 owner-global');
     if (!memory.summary || !memory.content) throw new Error('记忆摘要与正文不能为空');
+    // Trust only the separate call-site parameter. A card or model response
+    // cannot provide its own internal marker, version or source references.
+    delete memory.source._factVersion;
+    delete memory.source.projectionRefs;
+    delete memory.source.sourceRefs;
+    return factWrite(this.db, () => this.#saveCard(memory, links, reason, time));
+  }
+
+  #saveCard(memory, links, reason, time) {
     const previous = this.getMemory(memory.id);
+    const before = previousFacts(this.db, previous);
+    const version = Number(this.db.prepare('SELECT COALESCE(MAX(version), 0) AS version FROM memory_versions WHERE memory_id = ?').get(memory.id)?.version || 0) + 1;
+    if (links !== null || before !== null) memory.source._factVersion = version;
     const previousVector = previous?.vectorStatus === 'ready' ? this.getVectorRow(memory.id) : null;
     const createdAt = previous?.createdAt || time;
     const archivedAt = memory.status === 'archived' ? (previous?.archivedAt || time) : 0;
@@ -293,7 +316,7 @@ export class LivingMemoryStore {
       data.updatedAt, data.expiresAt, data.archivedAt
     );
     const saved = this.getMemory(data.id);
-    const version = Number(this.db.prepare('SELECT COALESCE(MAX(version), 0) AS version FROM memory_versions WHERE memory_id = ?').get(saved.id)?.version || 0) + 1;
+    if (memory.source._factVersion) replaceFacts(this.db, saved, previous, version, links || [], before);
     this.db.prepare('INSERT INTO memory_versions(memory_id, version, reason, snapshot_json, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(saved.id, version, asText(reason, 120) || 'create-or-update', cappedJson(saved, 24000), time);
     this.db.prepare('DELETE FROM memory_versions WHERE memory_id = ? AND version <= ?')

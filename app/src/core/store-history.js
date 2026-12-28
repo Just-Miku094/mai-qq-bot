@@ -1,4 +1,4 @@
-import { entry, normalizeMid, MESSAGE_BY_ID, MESSAGE_BY_MID } from './store-message.js';
+import { entry, retiredMessage, normalizeMid, MESSAGE_BY_ID, MESSAGE_BY_MID } from './store-message.js';
 
 export function getMessage(db, chatKey, id) {
   const row = db.prepare(MESSAGE_BY_ID).get(chatKey, id);
@@ -86,12 +86,15 @@ export function hasSelfSince(db, chatKey, ts) {
 }
 
 export function deliverySource(db, chatKey, value, byMid) {
-  return db.prepare(`SELECT event_kind AS eventKind,sender_id AS senderId,self,state,lease_id FROM messages
+  const source = db.prepare(`SELECT event_kind AS eventKind,sender_id AS senderId,self,state,lease_id FROM messages
       WHERE chat_key=? AND ${byMid ? 'mid' : 'id'}=?`).get(chatKey, byMid ? normalizeMid(value) : value);
+  if (!source && byMid && retiredMessage(db, chatKey, normalizeMid(value))) return { eventKind: 'recalled' };
+  return source;
 }
 
 export function findByMid(db, chatKey, mid) {
-  return entry(db.prepare(MESSAGE_BY_MID).get(chatKey, normalizeMid(mid)));
+  const normalized = normalizeMid(mid);
+  return entry(db.prepare(MESSAGE_BY_MID).get(chatKey, normalized) || retiredMessage(db, chatKey, normalized));
 }
 
 export function findByLocalId(db, chatKey, localId) {

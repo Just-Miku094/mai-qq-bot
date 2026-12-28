@@ -1,4 +1,5 @@
 import { ensurePictureNotes } from './picture-notes.js';
+import { entry, rememberCorrection } from './store-message.js';
 import { transaction } from './store-transaction.js';
 import { QUEUE_PREDICATE } from './store-queue-states.js';
 
@@ -134,6 +135,19 @@ export function initializeSchema(store, synchronous) {
   ensureColumn(db, 'messages', 'mentions_self', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'messages', 'target_user_id', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'messages', 'event_kind', "TEXT NOT NULL DEFAULT 'message'");
+  // A pruned recall marker must still reject a late replay. The same trigger
+  // protects both per-chat retention and the offline history maintenance CLI.
+  db.exec(`CREATE TABLE IF NOT EXISTS recalled_messages (
+      chat_key TEXT NOT NULL, mid TEXT NOT NULL, PRIMARY KEY(chat_key,mid)
+    ) WITHOUT ROWID;
+    CREATE TRIGGER IF NOT EXISTS keep_recalled_message BEFORE DELETE ON messages
+      WHEN OLD.event_kind='recalled' AND OLD.mid IS NOT NULL AND OLD.mid!=''
+    BEGIN
+      INSERT OR IGNORE INTO recalled_messages(chat_key,mid) VALUES(OLD.chat_key, OLD.mid);
+    END;`);
+  db.exec(`CREATE TABLE IF NOT EXISTS corrected_sources (
+    chat_key TEXT NOT NULL, mid TEXT NOT NULL, PRIMARY KEY(chat_key,mid)
+  ) WITHOUT ROWID`);
   ensurePictureNotes(db);
   // 延迟富化（Issue #85）：入站先落占位、后台展开/解析后再放行。
   // release_state 记住放行时该回 pending 还是 acked（静默段/补历史只存档，不触发唤醒）。
@@ -159,6 +173,13 @@ export function initializeSchema(store, synchronous) {
     if (!/duplicate column name/i.test(String(error?.message || ''))) throw error;
   }
   transaction(store, () => {
+    if (db.prepare("INSERT OR IGNORE INTO migrations(name) VALUES ('corrected_sources')").run().changes) {
+      for (const row of db.prepare(`SELECT chat_key,id,mid,sender_id,ts,text,reply,self,event_kind FROM messages
+        WHERE self=0 AND event_kind='message' AND reply IS NOT NULL AND state!='deferred'
+          AND length(text)<=1800`).iterate()) {
+        rememberCorrection(db, row.chat_key, entry(row));
+      }
+    }
     const claimed = db.prepare(
       "INSERT OR IGNORE INTO migrations(name) VALUES ('chats_message_count')"
     ).run();

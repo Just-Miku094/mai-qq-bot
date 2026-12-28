@@ -276,7 +276,7 @@ async function runCompletionWithRetries(args, retries) {
       const queue = args.configSnapshot?.modelReplacement?.chat;
       // Keep the upstream queue branch first. A configured replacement trigger
       // must still advance the queue before local fast-fail is considered.
-      if (args.signal?.aborted || (queue && isModelReplacementError(error, queue.triggers))
+      if (error?.code === 'DELIVERY_CANCELLED' || args.signal?.aborted || (queue && isModelReplacementError(error, queue.triggers))
         || isCapacityDead(error)
         || attempt >= retries || !isRetryableError(error)) throw error;
       const wait = 1000 * Math.pow(2, attempt);   // 1s, 2s
@@ -365,7 +365,7 @@ export async function chatCompletionWithRetry(args, retries = 2) {
     ? isFallbackWorthy(primaryError)
     : isModerationRefusal(response);
   const fb = shouldFallback ? pickFallback(args) : null;
-  if (!fb || args.signal?.aborted) {
+  if (!fb || args.signal?.aborted || primaryError?.code === 'DELIVERY_CANCELLED') {
     if (primaryError) {
       llmRuntimeStats.failures += 1;
       throw primaryError;
@@ -627,7 +627,8 @@ export async function chatCompletion({
   purpose = '',
   ambientGroup = false,
   configSnapshot = null,
-  dailyWriter = null
+  dailyWriter = null,
+  beforeRequest = null
 }) {
   assertTimeAllowed();
   llmRuntimeStats.attempts += 1;
@@ -742,6 +743,7 @@ export async function chatCompletion({
         purpose,
         ambientGroup,
         signal: controller.signal,
+        beforeRequest,
         requireSelection: Boolean(writer),
         sessionKey: sessionKey || cacheKey || ''
       });
@@ -757,7 +759,10 @@ export async function chatCompletion({
       };
     }
     const useAnthropic = isAnthropicApi(api);
-    const send = (payload) => ((useAnthropic
+    const send = (payload) => {
+      // Also covers parameter fallback inside one HTTP attempt.
+      beforeRequest?.();
+      return useAnthropic
       ? fetch(joinUrl(anthropicBase(api.baseUrl), '/v1/messages'), {
         method: 'POST',
         headers: anthropicHeaders(api.apiKey),
@@ -769,7 +774,8 @@ export async function chatCompletion({
         headers: { 'content-type': 'application/json', ...authHeaders(api.apiKey, api.baseUrl, api.model) },
         body: JSON.stringify(payload),
         signal: controller.signal
-      })));
+      });
+    };
     let res = await send(body);
     if (!res.ok) {
       let text = await readTextBounded(res, CHAT_RESPONSE_MAX_BYTES);
@@ -805,7 +811,7 @@ export async function chatCompletion({
       originBaseUrl: String(api.baseUrl || '')
     };
   } catch (error) {
-    if (isAcpAccessStop(error)) throw error;
+    if (error?.code === 'DELIVERY_CANCELLED' || isAcpAccessStop(error)) throw error;
     if (controller.signal.reason?.code === 'TIME_CONTROL_INACTIVE') throw controller.signal.reason;
     if (signal?.aborted) throw signal.reason ?? new Error('Run cancelled');
     if (controller.signal.aborted) throw new Error(`模型请求超时（${timeoutMs}ms）`);

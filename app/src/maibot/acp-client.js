@@ -528,6 +528,7 @@ export async function acpChatCompletion(opts = {}) {
   try {
     return await acpChatCompletionOnce(baseOpts);
   } catch (err) {
+    if (err?.code === 'DELIVERY_CANCELLED') throw err;
     // 验证、拒绝访问和限流的优先级高于任何重试和模型切换。
     const failure = defaultAcpAccess.capture(err);
     if (opts.signal?.aborted || isAcpAccessStop(failure)
@@ -546,7 +547,8 @@ async function acpChatCompletionOnce({
   tools = null,
   thinking = null,
   signal = null,
-  sessionKey = ''
+  sessionKey = '',
+  beforeRequest = null
 } = {}) {
   const cfg = normalizeAcpConfig(api);
   const hasTools = Array.isArray(tools) && tools.length > 0;
@@ -718,6 +720,7 @@ async function acpChatCompletionOnce({
       if (!activeSessionId) throw new Error('ACP session/new returned no sessionId');
       traceCache('session', false);
       await applySessionConfigOptions(conn, session, activeSessionId, cfg, thinking, signal, requireSelection);
+      beforeRequest?.();
       return await conn.request('session/prompt', {
         sessionId: activeSessionId,
         prompt: buildSeedBlocks()
@@ -735,11 +738,13 @@ async function acpChatCompletionOnce({
         if (!activeSessionId) throw new Error('ACP session/resume returned no sessionId');
         traceCache('session', true);
         await applySessionConfigOptions(conn, session, activeSessionId, cfg, thinking, signal, requireSelection);
+        beforeRequest?.();
         promptResult = await conn.request('session/prompt', {
           sessionId: activeSessionId,
           prompt: plan.promptBlocks
         }, cfg.timeoutMs, signal);
       } catch (resumeErr) {
+        if (resumeErr?.code === 'DELIVERY_CANCELLED') throw resumeErr;
         const failure = defaultAcpAccess.capture(resumeErr);
         if (isAcpAccessStop(failure)) throw failure;
         // Fallback transparently to a fresh full seed if resume failed before any tool call was captured.
@@ -804,6 +809,7 @@ async function acpChatCompletionOnce({
     };
   } catch (err) {
     workerTainted = true;
+    if (err?.code === 'DELIVERY_CANCELLED') throw err;
     throw defaultAcpAccess.capture(err);
   } finally {
     if (markedInFlight) defaultAcpSessionPool.markInFlight(sessionKey, false);

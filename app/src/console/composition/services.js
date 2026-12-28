@@ -17,6 +17,7 @@ export function createConsoleServices({
   cfg, log, store, sessions, emit, moduleLog, getIncidentPilot, handleOneBotEvent
 }) {
   const livingMemory = new LivingMemoryRuntime({
+    messageStore: store,
     getConfig,
     dataDir: DATA_DIR,
     log: moduleLog('living-memory'),

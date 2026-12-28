@@ -242,6 +242,7 @@ export async function executeTool(defs, ctx, name, argsJson) {
   const args = parsed.args ?? {};
   try {
     ctx.signal?.throwIfAborted();
+    ctx.assertProjection?.();
     const task = def.execute(ctx, args ?? {});
     const result = !ctx.signal
       ? await task

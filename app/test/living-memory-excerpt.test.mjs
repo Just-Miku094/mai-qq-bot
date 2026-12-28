@@ -30,7 +30,8 @@ function fixture(t) {
   });
   const say = (mid, ts, text, props) => messageStore.appendIncoming(chatKey,
     { senderName: name, senderId: '41', mid, ts, text, ...props }, { recordOnly: true });
-  say(-1, ago, '那间风铃小屋布置好啦。');
+  say(-1, ago, '那间风铃小屋布置好啦。' + summary + '。' + clause + '。');
+  say(-2, ago, '群里讨论过风铃小屋开放时间', { senderName: '小绿', senderId: '61' });
   const q = say(2, Date.now(), question);
   const add = (props = {}, id = 'target') => service.store.upsertMemory({
     scopeKey: chatKey, type: 'fact', participants: [name, '机器人'], summary, content: clause + '。', keyFacts: [],
@@ -42,6 +43,13 @@ function fixture(t) {
   const changes = () => [service.store, messageStore].map(s => s.db.prepare('SELECT total_changes() AS n').get().n);
   return { add, run, cfg, messageStore, say, q, changes };
 }
+
+test('topic text cannot authorize a missing summary or a color detail', async t => {
+  const { add, run, messageStore } = fixture(t);
+  add();
+  messageStore.db.exec("UPDATE messages SET text='那间风铃小屋布置好啦。' WHERE id=1");
+  assert.deepEqual((await run()).entries, []);
+});
 
 test('single safe body or key clause is not a quote, numeric proof or persisted field', async t => {
   const { add, run, changes } = fixture(t);
@@ -158,8 +166,9 @@ test('discussion has a neutral label, global profile and weak other-person match
 });
 
 test('tight budgets retain summaries without clipping an optional excerpt', async t => {
-  const { add, run, cfg } = fixture(t);
+  const { add, run, cfg, messageStore } = fixture(t);
   const longSummary = '布置方案。'.repeat(34);
+  messageStore.db.prepare('UPDATE messages SET text=? WHERE id=1').run(longSummary + clause);
   add({ summary: longSummary });
   const full = (await run()).text;
   assert.ok(full.length > 300 && full.includes(marker + clause));

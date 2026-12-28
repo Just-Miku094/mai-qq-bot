@@ -166,6 +166,7 @@ function afterSent(run) {
  * （docs/EFFECT-LEDGER.md A5）。账本缺失或自身出错时绝不能影响工具调用本身。
  */
 async function trackDirectWrite(ctx, kind, detail, run) {
+  ctx?.assertProjection?.();
   const effects = ctx?.effects;
   if (!effects || typeof effects.begin !== 'function') return run();
   let began = null;

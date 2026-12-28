@@ -28,7 +28,9 @@ function acknowledge(store, lease, session) {
 export function commitWake(agent, chatKey, session, input, runResult) {
   const { lease, conversation, triggerEntries } = input;
   const save = () => {
-    const handoff = commitSessionHandoff(agent, session, { chatKey, triggerEntries });
+    const handoff = commitSessionHandoff(agent, session, {
+      chatKey, triggerEntries, transientRecall: runResult?.transientRecall
+    });
     commitConversationThread(agent, session, {
       chatKey, triggerEntries, handoff, conversation, runResult,
       leaseId: lease?.id || '', runId: session.leaseId

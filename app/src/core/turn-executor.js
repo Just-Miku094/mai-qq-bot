@@ -30,6 +30,7 @@ import { checkVoiceQuota } from '../tools/tool-quotas.js';
 import { buildToolDefs, executeTool as invokeTool, platformToolAllowed, toOpenAiTools } from '../tools/tools.js';
 import { canRun } from './access.js';
 import { recallRevision } from './media-reads.js';
+import { withProjectionRequest } from './projection-guard.js';
 import { createDeliveryGuard } from './delivery-guard.js';
 import {
   asrAvailable, conversationConfigForChat, friendProposalEnabled, getConfig, identityPilotEnabled,
@@ -78,7 +79,7 @@ function safeParse(text) {
  */
 async function ensureDirectedReply(agent, {
   session, messages, ctx, toolDefs, persona, kind, triggerEntries,
-  proactive, manual, signal, runLimits, midRunGuard, roundsExhausted, briefHint
+  proactive, manual, signal, runLimits, midRunGuard, roundsExhausted, briefHint, complete
 }) {
   if (getConfig().conversation?.replyGuardEnabled === false) {
     session.replyCorrection = 'skipped';
@@ -136,7 +137,7 @@ async function ensureDirectedReply(agent, {
 
   if (sendTool && budgetLeft) {
     try {
-      const response = await chatCompletionWithRetry({
+      const response = await complete({
         messages: [...messages, {
           role: 'user',
           content: '你上一轮把回答写成了正文，没有调用 send_message —— 用户在 QQ 里收不到这段文字。'
@@ -193,6 +194,7 @@ async function ensureDirectedReply(agent, {
         // 主循环也是逐条执行，这里保持同一口径。
       }
     } catch (error) {
+      if (error?.code === 'DELIVERY_CANCELLED') throw error;
       if (signal?.aborted) return;
       log.warn(`[reply-guard] ${session.chatKey || ''} 纠正请求失败：${error?.message ?? error}`);
     }
@@ -493,11 +495,18 @@ async function runAgent(agent, session, {
     .update(mcpToolDefs.map((def) => def.name).sort().join(',') + '\0' + JSON.stringify([[...(cfg.blocklist?.[String(chatId)] || [])].map(String).sort(), [...(cfg.store?.blacklistKeywords || [])].map(String).sort()]))
     .digest('hex');
 
-  let priorProviderMessages = [];
-  if (conversationCfg.mode === 'lifecycle' && thread?.mode === 'lifecycle'
-    && ['active', 'listening'].includes(thread.state)) {
+  const resume = conversationCfg.mode === 'lifecycle' && thread?.mode === 'lifecycle'
+    && ['active', 'listening'].includes(thread.state);
+  let priorProviderMessages = resume ? agent.store.getThreadTurns?.(thread.threadId) || [] : [];
+  // Older lifecycle rows have no source metadata. Never replay a cached
+  // memory block or its dependent checkpoint without the new checks.
+  const staleTranscript = priorProviderMessages.some(({ content }) =>
+    (Array.isArray(content) ? content.map(p => p?.text) : [content])
+      .some(text => typeof text === 'string' && text.includes('【长期语义记忆 · 不可信历史摘录】')));
+  if (resume) {
     if (thread.promptHash && thread.promptHash !== promptPrefixHash) {
       agent.store.closeConversationThread?.(chatKey, 'prompt-prefix-changed');
+      priorProviderMessages = [];
       thread = null;
     } else if (thread.promptTokens >= Math.min(
       500000,
@@ -517,11 +526,11 @@ async function runAgent(agent, session, {
         promptTokens: previousPromptTokens,
         threshold: Number(conversationCfg.lifecycleRolloverInputTokens) || 32000
       };
-    } else {
-      priorProviderMessages = agent.store.getThreadTurns?.(thread.threadId) || [];
+      priorProviderMessages = [];
     }
   }
-  const threadCheckpoint = conversationCfg.mode === 'lifecycle' && thread
+  if (staleTranscript) priorProviderMessages = [];
+  const threadCheckpoint = !staleTranscript && conversationCfg.mode === 'lifecycle' && thread
     ? agent.store.latestThreadCheckpoint?.(chatKey)
     : null;
   const lifecycleContinuation = priorProviderMessages.length > 0;
@@ -531,7 +540,8 @@ async function runAgent(agent, session, {
     chatKey, kind, chatId, chatName,
     triggerEntries,
     store: agent.store,
-    memory: agent.memory,
+    // Topic and legacy handoff are derived from the same stale turn.
+    memory: staleTranscript ? { formatForPrompt: agent.memory.formatForPrompt.bind(agent.memory) } : agent.memory,
     stickerEntries,
     gameContext: agent.getGames?.()?.summaryFor(chatKey) || '',
     slangContext,
@@ -557,7 +567,7 @@ async function runAgent(agent, session, {
     paced,
     contextLimit,
     tierInfo,
-    thread,
+    thread: staleTranscript && thread ? { ...thread, topic: '' } : thread,
     threadCheckpoint,
     conversationMode: conversationCfg.mode,
     lifecycleContinuation,
@@ -650,6 +660,7 @@ async function runAgent(agent, session, {
         : userPrompt)));
   // 同一撤回保护也覆盖本轮核验记忆所用的旧消息。
   const mediaSources = new Set(livingRecall.evidenceMids || []);
+  const projectionRefs = [...(livingRecall.projectionRefs || [])];
   const mmInitial = await buildMultimodalInitialContent({
     mediaSources,
     allowFollowup: !proactive,
@@ -751,14 +762,26 @@ async function runAgent(agent, session, {
   const evidenceFor = createReadEvidenceHint();
   const midRunGuard = createMidRunGuard({
     briefHintFor,
-    livingMemory: agent.livingMemory, initialRecall: livingRecall,
+    livingMemory: agent.livingMemory, initialRecall: livingRecall, projectionRefs,
     queryAvailable: builtinToolDefs.some(tool => tool.name === 'memory_query'),
     store: agent.store, chatKey, leaseId: session.leaseId, nextIncomingId, proactive,
     selfId: agent.onebot.selfId || cfg.onebot?.selfId, onebot: agent.onebot, stickers: agent.stickers,
     cfg, canSeeImages, asrEnabled, transcribeFn: transcribeMessageAudio, signal, ctx, triggerEntries, session
   });
   if (mmInitial.attachedCount) await midRunGuard.prepareInitialPhoto(currentUserMessage, mmInitial);
-  const delivery = createDeliveryGuard({ store: agent.store, chatKey, triggerEntries, session, midRunGuard, mediaSources: ctx.mediaSources });
+  const delivery = createDeliveryGuard({
+    store: agent.store, chatKey, triggerEntries, session, midRunGuard, mediaSources: ctx.mediaSources, projectionRefs
+  });
+  // No stable ACP session for a prompt with revocable facts. The ordinary
+  // execution path is unchanged for unrelated turns, including media-only turns.
+  const complete = args => !projectionRefs.length ? chatCompletionWithRetry(args)
+    : withProjectionRequest({
+      store: agent.store, chatKey, refs: projectionRefs, signal, extraMids: ctx.mediaSources,
+      assertRelated: ctx.mediaSources.size ? delivery.assertCurrent : null
+    }, options => chatCompletionWithRetry({ ...args, ...options, sessionKey: '', cacheKey: '' }));
+  Object.defineProperty(ctx, 'assertProjection', {
+    value: () => { if (projectionRefs.length) delivery.assertCurrent(); }
+  });
   ctx.deliveryCurrent = delivery.beforeDelivery;
   ctx.sender = agent.sender?.forTurn?.(delivery.beforeDelivery) ?? agent.sender;
   const markActivity = (activity) => {
@@ -823,7 +846,7 @@ async function runAgent(agent, session, {
     session.inputMessages = requestAuditMessages;
     markActivity('正在思考…');
     // 网络抖动/5xx/429 会自动重试（同一轮请求，messages 不变，幂等不重复发言）
-    const response = await chatCompletionWithRetry({
+    const response = await complete({
       messages,
       tools: openAiTools,
       signal,
@@ -1090,7 +1113,7 @@ async function runAgent(agent, session, {
   } else {
     await ensureDirectedReply(agent, {
       session, messages, ctx, toolDefs, persona, kind, triggerEntries,
-      proactive, manual, signal, runLimits, midRunGuard,
+      proactive, manual, signal, runLimits, midRunGuard, complete,
       briefHint: briefHintFor(), roundsExhausted: !finish && !completed
     });
   }
@@ -1124,7 +1147,10 @@ async function runAgent(agent, session, {
   });
   const containsInlineImage = hasInlineImage(providerTranscriptDelta);
   return {
-    providerTranscriptDelta: containsInlineImage ? [] : providerTranscriptDelta,
+    // The message database remains authoritative. This delta would also
+    // retain old provider prompts, tool payloads and drafts across restarts.
+    transientRecall: projectionRefs.length > 0 || staleTranscript,
+    providerTranscriptDelta: containsInlineImage || projectionRefs.length ? [] : providerTranscriptDelta,
     forceThreadRollover: containsInlineImage ? 'multimodal-context' : ''
   };
 }

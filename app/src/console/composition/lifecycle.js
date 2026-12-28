@@ -100,6 +100,7 @@ export function createConsoleLifecycle({
       log('[start] 启动清扫失败（不影响启动，恢复循环会继续重试）：', error?.message ?? error);
     }
 
+    livingMemory?.startFactRepair?.();
     await onebot.connect();
     if (isStopping()) return null;
     if (

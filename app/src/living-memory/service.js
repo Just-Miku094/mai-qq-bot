@@ -1,5 +1,6 @@
 import { Embedder, readLivingMemoryEmbeddingConfig } from './embedding.js';
 import { LivingMemoryStore, sameSubject } from './store.js';
+import { factLinks, factSources } from './fact-match.js';
 import { asText, clampInt, now, redactionReason, similarityTokens } from './util.js';
 
 function embeddingText(memory) {
@@ -119,7 +120,7 @@ export class LivingMemoryService {
     return null;
   }
 
-  async upsertMemory(raw) {
+  async upsertMemory(raw, provenance = {}) {
     // 服务层自己始终做敏感信息检查；allowSensitive 只用于内部迁移，不能从控制台传进来。
     const input = { ...raw, type: normalizeType(raw?.type) };
     const redactionText = [
@@ -135,7 +136,12 @@ export class LivingMemoryService {
     ].join('\n');
     const rejected = redactionReason(redactionText);
     if (rejected) throw new Error(`拒绝保存：${rejected}`);
-    const duplicate = input.id ? null : this.store.findDuplicate(input) || this.#findNearDuplicate(input);
+    // Run all message-store reads before opening the memory transaction.
+    // Never build links over the deduplicated union of the two cards.
+    const links = input.scopeKey === 'owner-global' ? null
+      : factLinks(input, factSources(input, provenance), provenance.messageStore);
+    let duplicate = input.id ? null : this.store.findDuplicate(input) || this.#findNearDuplicate(input);
+    if (duplicate && links && this.store.canMergeFacts && !this.store.canMergeFacts(duplicate, links)) duplicate = null;
     const normalized = duplicate && !input.id
       ? {
         ...input,
@@ -151,7 +157,8 @@ export class LivingMemoryService {
         source: mergeSource(duplicate.source, input.source)
       }
       : input;
-    const memory = this.store.upsertMemory(normalized, { id: normalized?.id || '' });
+    const memory = this.store.upsertMemory(normalized, { id: normalized?.id || '', links });
+    provenance.onStored?.();
     if (!this.embedder.ready()) {
       // 没有配置 Embedding 时标成“仅关键词”；编辑已有向量记忆则保留旧向量。
       if (memory.vectorStatus === 'ready' && memory.vectorDimensions > 0) return memory;

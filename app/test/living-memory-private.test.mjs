@@ -52,8 +52,10 @@ function fixture(t, chatKey = 'group:39', ready = false) {
 
 for (const [name, suffix] of [['identifier', hidden], ['link', 'https://invalid.test/route']]) {
   test('a secondary ' + name + ' permits just the summary, including in the audit view', async t => {
-    const { add, recall } = fixture(t);
+    const { add, recall, db } = fixture(t);
     add({ summary: '讨论过装配方案', content: '环轨推进器的附页 ' + suffix, keyFacts: ['仅供校验'] });
+    assert.equal((await recall()).text, '', 'an unrelated statement does not prove even a safe summary');
+    db.exec("UPDATE messages SET text='讨论过装配方案' WHERE id=1");
     const result = await recall();
     assert.match(result.text, /讨论过装配方案/);
     assert.equal(result.entries[0].retrieval.summaryOnly, true);
@@ -85,13 +87,15 @@ test('a link cannot supply a topic or override a veto in any field', async t => 
 test('a safe summary still needs a live, unambiguous source', async t => {
   const { add, recall, say, db } = fixture(t);
   add({ keyFacts: [hidden] });
+  assert.equal((await recall()).text, '');
+  db.exec("UPDATE messages SET text='讨论了环轨推进器' WHERE id=1");
   assert.equal((await recall()).entries.length, 1);
   assert.equal((await recall({}, { messageStore: null })).text, '');
   for (const text of ['@某甲', 'https://invalid.test/path', '已撤回']) {
     db.prepare('UPDATE messages SET text=? WHERE id=1').run(text);
     assert.equal((await recall()).text, '');
   }
-  db.exec("UPDATE messages SET text='恢复原文' WHERE id=1");
+  db.exec("UPDATE messages SET text='讨论了环轨推进器' WHERE id=1");
   for (const change of [{ senderId: '' }, { senderId: '0' }, { senderName: '' }, { senderName: ' ' },
     { revoked: true }, { chatKey: 'group:40' }]) assert.deepEqual((await recall(change)).entries, []);
   say(3, ago, '无关内容', { senderId: '502' });

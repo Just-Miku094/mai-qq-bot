@@ -6,6 +6,7 @@ import { readHistoryExclusions, isExcludedHistoryTime } from '../core/history-ex
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { livingMemoryScopeAllowed, normalizeLivingMemoryConfig } from '../living-memory/config.js';
 import { uncertainSource } from '../living-memory/local-detail.js';
+import { projectionValid } from '../living-memory/fact-source.js';
 import { redactionReason } from '../living-memory/util.js';
 import { stillPhotoKey } from './visual-continuity.js';
 
@@ -124,6 +125,10 @@ export function turnRecall(deps) {
       const row = store.findByMid(chatKey, id);
       if (!row?.read || row.eventKind !== 'message' || (!row.self && row.senderId !== c.trigger.senderId)) return;
     }
+    // Only commit the dependencies of an accepted supplement. Never count
+    // ordinary references as numeric corroboration or suppress a new photo.
+    if (!projectionValid(store, chatKey, result.projectionRefs)) return;
+    if (result.projectionRefs?.length) deps.projectionRefs?.push(...result.projectionRefs);
     for (const id of mids) ctx.mediaSources.add(id);
     return { source, text: result.text };
   }

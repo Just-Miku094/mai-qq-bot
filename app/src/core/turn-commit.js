@@ -35,11 +35,14 @@ function continuationParticipantIds(session, triggerEntries, store, chatKey) {
   return [...new Set(ids)].slice(0, 8);
 }
 
-function commitSessionHandoff(agent, session, { chatKey, triggerEntries }) {
+function commitSessionHandoff(agent, session, { chatKey, triggerEntries, transientRecall }) {
   const cfg = getConfig();
   if (cfg.memory?.handoffEnabled === false || typeof agent.memory?.setHandoff !== 'function') return null;
 
-  let draft = session.handoffDraft;
+  // A generated handoff cannot be revalidated after restart. Keep explicit
+  // clear requests, but do not turn a temporary fact into a durable fallback.
+  if (transientRecall && session.handoffDraft?.clearHandoff !== true) return null;
+  let draft = transientRecall ? { clearHandoff: true } : session.handoffDraft;
   if (!draft && session.sent.length > 0) {
     const previous = typeof agent.memory.getHandoff === 'function'
       ? agent.memory.getHandoff(chatKey)
@@ -94,6 +97,8 @@ function commitConversationThread(agent, session, {
   runId = ''
 }) {
   const mode = conversation?.mode || 'legacy';
+  const draft = runResult?.transientRecall ? null : session.handoffDraft;
+  const checkpointReply = () => runResult?.transientRecall ? '' : lastSentText(session);
   const currentMode = conversationConfigForChat(chatKey).mode;
   if (currentMode !== mode) {
     if (mode === 'lifecycle') {
@@ -128,12 +133,12 @@ function commitConversationThread(agent, session, {
       || session.sent.length > 0
       || Boolean(session.threadDisposition);
     // 关掉会话交接后，旧会话对象里残留的 handoffDraft 也不能再进检查点
-    const draftForCheckpoint = getConfig().memory?.handoffEnabled === false ? null : session.handoffDraft;
+    const draftForCheckpoint = getConfig().memory?.handoffEnabled === false ? null : draft;
     const checkpointState = handoff || draftForCheckpoint || {
       summary: session.sent.length
         ? `本轮已发送 ${session.sent.length} 条消息`
         : '本轮已读取消息并保持沉默',
-      lastReply: lastSentText(session)
+      lastReply: checkpointReply()
     };
     const result = agent.store.commitLifecycleRun({
       chatKey,
@@ -144,7 +149,7 @@ function commitConversationThread(agent, session, {
       threadOptions: {
         disposition,
         participantIds,
-        topic: handoff?.topic || session.handoffDraft?.topic || '',
+        topic: handoff?.topic || draft?.topic || '',
         lastMessageId,
         lastHumanAt,
         lastAgentAt: session.sent.length ? Date.now() : 0,
@@ -179,7 +184,7 @@ function commitConversationThread(agent, session, {
       if (!session.sent.length || typeof agent.store.upsertConversationThread !== 'function') return;
       const thread = agent.store.upsertConversationThread(chatKey, {
         participantIds,
-        topic: handoff?.topic || session.handoffDraft?.topic || '',
+        topic: handoff?.topic || draft?.topic || '',
         lastMessageId,
         lastHumanAt,
         lastAgentAt: Date.now(),
@@ -192,9 +197,9 @@ function commitConversationThread(agent, session, {
         chatKey,
         thread.threadId,
         session.id,
-        handoff || session.handoffDraft || {
+        handoff || draft || {
           summary: `本轮已发送 ${session.sent.length} 条消息`,
-          lastReply: lastSentText(session)
+          lastReply: checkpointReply()
         },
         (triggerEntries || []).map((m) => m.id)
       );

@@ -1,3 +1,4 @@
+import { projectionValid } from '../living-memory/fact-source.js';
 import { quotedMediaMid } from './media-reads.js';
 import { isBlockedSender } from './blocklist.js';
 
@@ -13,7 +14,7 @@ export function unavailableTarget(store, chatKey, mid) {
   return hidden(row, chatKey);
 }
 
-export function createDeliveryGuard({ store, chatKey, triggerEntries, session, midRunGuard, mediaSources }) {
+export function createDeliveryGuard({ store, chatKey, triggerEntries, session, midRunGuard, mediaSources, projectionRefs }) {
   let cancellation = null;
   const stop = (invalidIds, cause) => {
     cancellation = Object.assign(new Error(cause ? '无法确认原消息状态，已停止发送' : '原消息已撤回或不可见，已停止发送'), {
@@ -34,6 +35,7 @@ export function createDeliveryGuard({ store, chatKey, triggerEntries, session, m
           || (!row && store.getMessage)) invalid.push(entry.id);
       }
       if (invalid.length || unavailableTarget(store, chatKey, replyToMessageId)) return stop(invalid);
+      if (!projectionValid(store, chatKey, projectionRefs)) return stop([]);
       for (const mid of mediaSources || []) {
         // A historical dependency was present when this turn was built.
         // A missing row must fail closed, just like an explicit recall.
