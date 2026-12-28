@@ -68,6 +68,11 @@ export function createAcpVideo({command, timeoutMs=35000, recordUsage,
         throw fault('denied');
       });
       conn.start(command,['acp','--sandbox','--include-default-customizations=false','--disable-telemetry'],cwd);
+      // A large write can fail asynchronously after request() has returned.
+      // Keep the handler until the pipe closes, even after a cancellation.
+      conn.proc?.stdin?.on('error',()=> {
+        if (!sealed) abort('upstream');
+      });
       const init=await ask('initialize',{protocolVersion:1,clientInfo:{name:'clip-observer',version:'1'},
         clientCapabilities:{fs:{readTextFile:false,writeTextFile:false},terminal:false}});
       if (init.protocolVersion!==1 || init.agentCapabilities?.promptCapabilities?.embeddedContext!==true)

@@ -109,7 +109,7 @@ test('reject malformed options, pre-cancelled calls and invalid blobs before spa
 });
 
 test('embedded MP4 arrives intact, fresh sandbox per session, no user context, no MCP', async()=>{
-  const f=fixture({selected:'other',level:'high',option:'reasoning_effort',reply({sid,message,update}){
+  const f=fixture({selected:'other',level:'high',option:'reasoning_effort',reply({message,update}){
     message(canary,'different');
     update('agent_thought_chunk',{type:'text',text:canary});
     message(line.slice(0,2));message(line.slice(2));
@@ -234,7 +234,7 @@ test('never leak upstream errors, never retry, malformed or absent usage remains
   }
   const ledger=fixture({badAccounting:true});
   await fails(ledger.run(),'accounting');ledger.cleaned(1);
-  for(const row of [undefined,{inputTokens:-1},{outputTokens:1.5},{inputTokens:10000001}]){
+  for(const row of [undefined,{inputTokens:-1},{outputTokens:1.5},{inputTokens:10_000_001}]){
     const f=fixture({reply({message}){message(line);return {...ok,usage:row};}});
     assert.equal(await f.run(),line);f.cleaned(1);assert.deepEqual(f.rows,[null]);
   }
@@ -253,4 +253,41 @@ test('pending usage acknowledgment retains the flight slot and prevents a second
 test('late permission attempt while closing invalidates an otherwise publishable answer',async()=>{
   const f=fixture({async atClose(s){await s.server({method:'session/request_permission'});}});
   await fails(f.run(),'tool_denied');f.cleaned(1);
+});
+
+
+// Exercise the actual stdio write with more data than the OS pipe can hold.
+// A child closes after the first chunk. Without a stream error listener Node
+// treats the delayed EPIPE as an uncaught exception, taking down the worker.
+test('a broken pipe during the upload cancels only the current video', {skip: process.platform !== 'linux'}, async () => {
+  const {AcpStdioConnection} = await import('../../app/src/maibot/acp-client.js');
+  const rows=[];
+  const bytes=Buffer.alloc(5*1024*1024,42);
+  bytes.write('ftyp',4);
+  let pipe, proc, cwd;
+  class BrokenPipe extends AcpStdioConnection {
+    start(_command,_args,dir) {
+      cwd=dir;
+      super.start(process.execPath,['-e',"process.stdin.once('data',()=>process.exit(0))"],dir);
+      proc=this.proc;
+      pipe=proc.stdin;
+    }
+    request(method,...args) {
+      if (method==='initialize') return Promise.resolve(initOK);
+      if (method==='session/new') return Promise.resolve({sessionId:'fake',configOptions:[
+        {id:'model',currentValue:model},{id:'thought_level',currentValue:'low'}
+      ]});
+      return super.request(method,...args);
+    }
+  }
+  const read=createAcpVideo({command,connection:()=>new BrokenPipe(),timeoutMs:8000,
+    recordUsage:u=>rows.push(u)});
+  await fails(read({buffer:bytes,signal:new AbortController().signal}),'upstream');
+  assert.ok(['EPIPE','ECONNRESET'].includes(pipe.errored?.code));
+  assert.ok(proc.exitCode!==null || proc.signalCode!==null);
+  assert.equal(existsSync(cwd),false);
+  assert.deepEqual(rows,[null]);
+  const again=fixture();
+  assert.equal(await again.run(),line);
+  again.cleaned(1);
 });
