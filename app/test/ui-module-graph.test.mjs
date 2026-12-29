@@ -586,3 +586,122 @@ test('功能页叶模块无求值副作用，无旧 VM 重名，无孤立或间�
     assert.ok(!reached.has(file), file + ' 位于依赖环中');
   }
 });
+
+const bindingShell = 'pages/settings-bind.js';
+const bindingParts = files.filter(name => name.startsWith('pages/settings-bind/'));
+
+test('设置绑定入口 ≤250 行，子模块各 ≤500 行，独立核对模块清单', () => {
+  const disk = fs.readdirSync(path.join(UI, 'pages/settings-bind'), { recursive: true })
+    .filter(name => name.endsWith('.js')).map(name => 'pages/settings-bind/' + name.split(path.sep).join('/'));
+  assert.ok(disk.length > 0);
+  assert.deepEqual([...bindingParts].sort(), disk.sort());
+  for (const name of [bindingShell, ...bindingParts]) {
+    assert.equal(files.filter(f => f === name).length, 1, name);
+    const text = fs.readFileSync(path.join(UI, name), 'utf8');
+    const lines = text.split(/\r?\n/).length - Number(text.endsWith('\n'));
+    assert.ok(lines <= (name === bindingShell ? 250 : 500), name + ' 行数超限 ' + lines);
+  }
+});
+
+test('设置绑定保留 4 个同名函数声明、同步与异步类型、参数顺序和默认值', { skip: SKIP }, () => {
+  const entry = analyzeAll().get(bindingShell);
+  const signatures = {
+    bindSettingsEvents: 'c', bindCrossSectionControls: '', captureTimeControlRule: '', isSplitThinking: 'c'
+  };
+  assert.deepEqual([...entry.exported].sort(), Object.keys(signatures).sort());
+  const shape = nodes => JSON.parse(JSON.stringify(nodes, (key, value) =>
+    ['loc', 'start', 'end', 'range', 'raw'].includes(key) ? undefined : value));
+  for (const [name, params] of Object.entries(signatures)) {
+    const fn = entry.ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === name);
+    assert.ok(fn && !fn.generator, name);
+    assert.equal(fn.async, false, name);
+    const expected = espree.parse('function f(' + params + ') {}', { ecmaVersion: 2024 });
+    assert.deepEqual(shape(fn.params), shape(expected.body[0].params), name);
+  }
+});
+
+test('设置绑定叶模块无求值副作用，无旧 VM 重名，无孤立或间接成环，保留原导入次序', { skip: SKIP }, () => {
+  const graph = analyzeAll();
+  const units = new Set([bindingShell, ...bindingParts]);
+  const deps = file => graph.get(file).ast.body.filter(x => x.type === 'ImportDeclaration')
+    .map(x => resolveSource(file, x.source.value));
+  const original = [
+    'core/daily-writer.js', 'app.js', 'core/api.js', 'pages/model-replacement.js',
+    'core/constants.js', 'core/dom-util.js', 'pages/key-toggles.js', 'core/dom.js',
+    'core/format.js', 'core/state.js', 'pages/features.js', 'pages/moments.js',
+    'pages/memory.js', 'pages/moments.js', 'core/session-picker.js', 'pages/persona.js',
+    'pages/settings-save.js', 'pages/settings-review.js', 'pages/settings-magpie.js', 'pages/settings-voice.js',
+    'pages/chat.js', 'pages/search-test.js', 'pages/settings-extensions.js', 'pages/settings.js',
+    'pages/status.js', 'pages/usage.js'
+  ];
+  const ownersOfShell = files.filter(f => deps(f).includes(bindingShell));
+  assert.deepEqual(ownersOfShell.sort(), ['pages/settings-save.js', 'pages/settings.js']);
+  assert.deepEqual(deps(bindingShell).filter(n => !units.has(n)), original);
+  const owners = new Map();
+  const seen = new Set([bindingShell]);
+  for (const file of seen) {
+    const f = graph.get(file);
+    for (const name of f.topLevel.keys()) {
+      assert.ok(!owners.has(name), [file, owners.get(name), name].join(' / '));
+      owners.set(name, file);
+    }
+    assert.equal(f.ast.body[0].directive, 'use strict', file);
+    for (const node of f.ast.body.slice(1)) {
+      if (node.type === 'FunctionDeclaration') continue;
+      if (node.type === 'VariableDeclaration') {
+        assert.equal(node.kind, 'const');
+        assert.ok(node.declarations.every(d => d.id.type === 'Identifier' && d.init?.type === 'Literal'), file);
+        continue;
+      }
+      if (node.type === 'ImportDeclaration') {
+        assert.ok(node.specifiers.length && node.specifiers.every(s => s.local.name === s.imported.name), file);
+      } else {
+        assert.equal(node.type, 'ExportNamedDeclaration', file);
+        assert.ok(!node.source && !node.declaration && node.specifiers.every(s => s.local.name === s.exported.name), file);
+      }
+    }
+    if (file !== bindingShell) assert.ok(!deps(file).includes(bindingShell));
+    for (const target of deps(file)) {
+      if (units.has(target)) {
+        assert.ok(files.indexOf(target) < files.indexOf(file), '依赖顺序 ' + target + ' 与 ' + file);
+        seen.add(target);
+      } else assert.ok(original.includes(target), file + ' 新增依赖 ' + target);
+    }
+  }
+  assert.deepEqual([...seen].sort(), [...units].sort());
+  for (const f of graph.values()) {
+    if (units.has(f.rel)) continue;
+    for (const name of f.topLevel.keys()) assert.ok(!owners.has(name), f.rel + ' 与设置绑定重名 ' + name);
+  }
+  for (const file of bindingParts) {
+    const reached = new Set(deps(file));
+    for (const current of reached) for (const dest of deps(current)) reached.add(dest);
+    assert.ok(!reached.has(file), file + ' 位于依赖环中');
+  }
+});
+
+test('设置绑定保留 92 处事件注册、模型选择回调、定时器及请求边界', { skip: SKIP }, () => {
+  const graph = analyzeAll();
+  const counts = { events: {}, property: 0, timers: 0, requests: 0, waits: 0 };
+  function visit(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'CallExpression') {
+      const callee = node.callee;
+      if (callee.property?.name === 'addEventListener') {
+        const type = node.arguments[0].value;
+        counts.events[type] = (counts.events[type] || 0) + 1;
+      }
+      if (callee.name === 'api') counts.requests++;
+      if (callee.name === 'setTimeout') counts.timers++;
+    }
+    if (node.type === 'AssignmentExpression' && node.left.property?.name === 'onchange') counts.property++;
+    if (node.type === 'AwaitExpression') counts.waits++;
+    for (const [key, value] of Object.entries(node)) {
+      if (key !== 'parent' && key !== 'loc' && key !== 'range') visit(value);
+    }
+  }
+  for (const file of [bindingShell, ...bindingParts]) visit(graph.get(file).ast);
+  assert.deepEqual(counts, {
+    events: { click: 55, change: 25, input: 10, keydown: 2 }, property: 1, timers: 3, requests: 24, waits: 46
+  });
+});

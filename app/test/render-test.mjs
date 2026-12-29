@@ -1,6 +1,7 @@
 // 实际执行 ui/app.js 的所有设置分区渲染函数，捕获运行时错误。
 // 目的：像"B 未定义"这类错误，node --check（语法检查）根本查不出来，
 // 只有真正跑一遍渲染才会暴露。
+import { verifyAsrSwitch, verifySliderFill } from './helpers/settings-bind-fixture.mjs';
 import { verifyAssetWrites } from './helpers/asset-writes.mjs';
 import { readConsoleCss } from './helpers/console-css.mjs';
 import fs from 'node:fs';
@@ -1390,25 +1391,9 @@ try {
     }
   }
 
-  // 源码钉子：切语音服务预设的回调里不许出现 renderSettings() —— 垫片表达不了"输入框被换掉"
-  // （上面那条行为断言在这个垫片下抓不住这一类回归，静态钉子才抓得住）
-  {
-    const src = fs.readFileSync(new URL('../ui/pages/settings-bind.js', import.meta.url), 'utf8');
-    const start = src.indexOf("serviceSel.addEventListener('change'");
-    const end = start >= 0 ? src.indexOf('syncAsrFields();', start) : -1;
-    // ⚠️ 锚点自己失效时必须报红：indexOf 返回 -1 时 `slice(-1, end)` 会切出空串，
-    // 「没找到 renderSettings()」于是恒真 —— 把被测的回调整段删掉反而变绿
-    //（2026-10-05 全审：钉子的锚点退化）+ 反方向 `end = -1` 会切到文件尾造成假红。
-    if (start < 0 || end <= start) {
-      fail++; console.log('  FAIL  找不到语音服务切换回调（钉子锚点失效，先修测试再谈回归）');
-    } else {
-      // 先剥掉 // 注释：这段代码里正好有一句"这里**不能** renderSettings()"，不剥会自己误判
-      const code = src.slice(start, end).replace(/\/\/[^\n]*/g, '');
-      const reRender = /renderSettings\(\)/.test(code);
-      if (reRender) { fail++; console.log('  FAIL  切换语音识别服务预设又调了 renderSettings()（会清空同分区未保存输入）'); }
-      else { pass++; console.log('  OK    切换语音识别服务预设的回调里没有整块重画（源码钉子）'); }
-    }
-  }
+  await verifyAsrSwitch({ sandbox, makeEl, load: loadScripts, cfg });
+  pass++;
+  console.log('  OK   切换识别预设原位刷新凭据槽与模型，保留相邻草稿、选区及脏标记');
 
   // 语音合成 Key：并入统一开关后的三件事（2026-10-01 审查的两条 low）  // 语音合成 Key：并入统一开关后的三件事（2026-10-01 审查的两条 low）
   //  · 「显示」向 /api/tts/key 要明文时要带上当前选中的那家（它按服务分家存 Key）；
@@ -2202,16 +2187,9 @@ try {
   console.log('  ' + (sliderCssPin ? 'OK   ' : 'FAIL ')
     + '滑条填充不做 background 过渡（渐变无法插值，拖动会一格一格跳）');
 
-  // 滑条填充端点要对齐球心：calc(半球宽 + 比例 × (100% - 球宽))。纯百分比在低值时会露出
-  // "球和条没连上"的缝（2026-10-02 用户实测 10/60 差约 6px）。三个滑条都必须走这个算法。
-  const bindSrc = fs.readFileSync(path.join(ROOT, 'ui', 'pages', 'settings-bind.js'), 'utf8');
-  const fillPosUses = (bindSrc.match(/sliderFillPos\(/g) || []).length;
-  const fillPin = /function sliderFillPos\(/.test(bindSrc)
-    && /100% - \$\{SLIDER_THUMB_PX\}px/.test(bindSrc)
-    && fillPosUses >= 4;   // 定义 1 处 + 统一/分群/两个收藏滑条各 1 处调用
-  fillPin ? pass++ : fail++;
-  console.log('  ' + (fillPin ? 'OK   ' : 'FAIL ')
-    + `滑条填充按球心对齐（calc 共 ${fillPosUses} 处，低值不再露缝）`);
+  verifySliderFill({ sandbox, makeEl, load: loadScripts, cfg });
+  pass++;
+  console.log('  OK   统一与分群、两项收藏滑条按球心连续填充，收藏读数与键盘调节按整数');
 
   const originalFetch = sandbox.fetch;
   const assetDeleteCalls = [];
