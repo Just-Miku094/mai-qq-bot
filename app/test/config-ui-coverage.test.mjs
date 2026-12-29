@@ -11,6 +11,7 @@
 // 所以本轮新增项另外由第 2 条的 required 控件与保存 selector 列表兜底；
 // 实际保存映射由 test/render-test.mjs 的“新增入口的保存映射”用例负责。
 import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
+import { appPage, appDom } from './helpers/app-behavior.mjs';
 import assert from 'node:assert/strict';
 import { parse } from 'espree';
 import { test } from 'node:test';
@@ -112,8 +113,7 @@ test('本轮补齐的设置入口都有稳定控件（删改会红）', () => {
     'pages/settings-voice.js': [
       'cfg-asr-max-perchat', 'cfg-tts-max', 'cfg-tts-max-perchat',
       'cfg-img-response-format', 'cfg-img-timeout'
-    ],
-    'app.js': ['control-storage-compress']
+    ]
   };
   for (const [file, ids] of Object.entries(required)) {
     const source = fs.readFileSync(path.join(UI, file), 'utf8');
@@ -231,4 +231,43 @@ test('设置表单：从实际分区修改数值、选项、名单，再核对�
   assert.deepEqual(patch().mute, {
     enabled: !enabled, dryRun: !dryRun, maxMinutes: 23, cooldownMinutes: 91, dailyLimit: 4
   });
+});
+
+test('控制页压缩按钮只发一次，等待时禁用，成功与失败都恢复', appDom, async t => {
+  const { w, $, $$ } = appPage(t);
+  const calls = [];
+  const pending = [];
+  w.api = async (url, opts = {}) => {
+    calls.push([url, opts.method || 'GET', opts.body]);
+    if (url !== '/api/storage/compress') return {};
+    const entry = Promise.withResolvers();
+    pending.push(entry);
+    return entry.promise;
+  };
+  w.renderControlHub({});
+  w.renderControlHub({});
+  const btn = $('#control-page #control-storage-compress');
+  const output = $('#control-storage-output');
+  assert.equal($$('#control-storage-compress').length, 1);
+  assert.equal(btn.tagName, 'BUTTON');
+  btn.click();
+  assert.equal(btn.disabled, true);
+  assert.match(output.textContent, /正在压缩/);
+  assert.equal(pending.length, 1);
+  pending[0].resolve({ compressed: 3, bytesBefore: 2 ** 21, bytesAfter: 2 ** 20, storage: { files: 4 } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(btn.disabled, false);
+  assert.match(output.textContent, /3 个留档.*1\.0 MB.*4 个文件/);
+  assert.ok(output.classList.contains('success'));
+  btn.click();
+  assert.equal(pending.length, 2);
+  pending[1].reject(new Error('模拟失败'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(btn.disabled, false);
+  assert.ok(output.classList.contains('error'));
+  assert.match(output.textContent, /压缩失败：模拟失败/);
+  assert.deepEqual(calls, [
+    ['/api/backup/status', 'GET', undefined], ['/api/group-policy', 'GET', undefined],
+    ['/api/storage/compress', 'POST', '{}'], ['/api/storage/compress', 'POST', '{}']
+  ]);
 });

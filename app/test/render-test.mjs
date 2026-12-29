@@ -2171,12 +2171,8 @@ try {
     console.log('  FAIL  AI 资产观测视图缺失或泄露了图片源 URL');
   }
 
-  // 静态护栏（2026-10-02 复审 P2）：包裹/守卫这类"只有读代码才看得见"的约定，行为用例只
-  // 覆盖标记生效后的分支 —— 未来把包裹或守卫删掉，行为用例仍然全绿。这里把源码形态钉死：
-  // ① 每个保存点都被 withAssetWrite 包裹；② 删除在途标记覆盖全部类别（身份/记忆的回声走
-  //    identity-pilot-update，不能退回只标 stickers/slang）；③ 资产/身份回声监听器带着守卫。
+  // 独立核对每个保存点的包裹和删除标记。回声守卫在下方通过假事件源实际派发。
   const featuresSrc = fs.readFileSync(path.join(ROOT, 'ui', 'pages', 'features.js'), 'utf8');
-  const appSrc = fs.readFileSync(path.join(ROOT, 'ui', 'app.js'), 'utf8');
   // 批量表情维护（runStickerBulkAction）以单个在途窗口包住多次逐项写入，结束时只整页重拉一次，
   // 没有逐项 finishAssetMutation —— 这是唯一被豁免的封装点；把它整段摘掉后再数，
   // 其余每个普通保存点仍必须严格一一配对（PR #66 复审：不允许"+1 就行"的数字放宽）。
@@ -2187,18 +2183,13 @@ try {
     : featuresSrc;
   const wrapCount = (singleWriteSrc.match(/withAssetWrite\(async/g) || []).length;
   const finishCount = (singleWriteSrc.match(/await finishAssetMutation\(/g) || []).length;
-  const guardHit = (name) => {
-    const at = appSrc.indexOf(`addEventListener('${name}'`);
-    return at >= 0 && appSrc.slice(at, at + 900).includes('assetWriteInFlight');
-  };
   const guardPins = wrapCount >= 5 && wrapCount === finishCount
     && bulkAt >= 0 && bulkEnd > bulkAt
     && featuresSrc.slice(bulkAt, bulkEnd).includes('withAssetWrite(async')
     && featuresSrc.slice(bulkAt, bulkEnd).includes('loadAssetObservatory()')
     && featuresSrc.includes("const inFlight = { kind, id: String(entry.id ?? entry.userId ?? '') };")
     && featuresSrc.includes('state.assetDeleteInFlight = inFlight;')
-    && featuresSrc.includes('if (state.assetDeleteInFlight === inFlight) state.assetDeleteInFlight = null;')
-    && guardHit('asset-update') && guardHit('identity-pilot-update');
+    && featuresSrc.includes('if (state.assetDeleteInFlight === inFlight) state.assetDeleteInFlight = null;');
   guardPins ? pass++ : fail++;
   console.log('  ' + (guardPins ? 'OK   ' : 'FAIL ')
     + `写入/删除在途守卫的源码约定保持（保存点包裹 ${wrapCount}/${finishCount} + 批量窗口豁免）`);
@@ -2346,13 +2337,21 @@ try {
   // SSE 广播的 delete 事件必须就地过滤（幂等）：自己的删除本地已处理过，SSE 再来一条
   // 同样的 delete 不能把状态清空重拉 —— 那是"整页刷新"的另一半根因（2026-10-02）。
   ctx.connectSSE();
+  // Snapshot the actual listeners. A missing guard, missing event registration
+  // or duplicate subscription must not silently satisfy a negative assertion.
+  const assetListeners = sseRegistry['asset-update'] || [];
+  const identityListeners = sseRegistry['identity-pilot-update'] || [];
+  const observedReloads = [];
+  const originalAssetLoader = ctx.loadAssetObservatory;
+  ctx.loadAssetObservatory = () => { observedReloads.push('assets'); };
   vm.runInContext('state.tab = "assets"; state.assetDetail = { entries: [{ id: "sticker-1" }, { id: "sticker-2" }] };', ctx);
   for (const fn of sseRegistry['asset-update'] || []) {
     await fn({ data: JSON.stringify({ kind: 'stickers', action: 'delete', id: 'sticker-1' }) });
   }
   const sseState = vm.runInContext(
     '({ overview: !!state.assetOverview, ids: state.assetDetail.entries.map((e) => e.id).join(",") })', ctx);
-  const sseOk = sseState.overview && sseState.ids === 'sticker-2';
+  const sseOk = assetListeners.length === 1 && identityListeners.length === 1
+    && sseState.overview && sseState.ids === 'sticker-2';
   sseOk ? pass++ : fail++;
   console.log('  ' + (sseOk ? 'OK   ' : 'FAIL ')
     + `SSE delete 事件就地过滤（概览保留=${sseState.overview}，剩余=${sseState.ids || '空'}，不整页重拉）`);
@@ -2362,7 +2361,8 @@ try {
   // 空值保护：旧行为会把 assetDetail 清成 null，这里要让断言明确变红而不是让整个
   // 测试进程崩溃（崩了反而看不清是哪条行为被改坏）。
   const sseIdempotent = vm.runInContext(
-    '!state.assetDetail || (state.assetDetail.entries.map((e) => e.id).join(",") === "sticker-2" && !!state.assetOverview)', ctx);
+    '!!state.assetDetail && state.assetDetail.entries.map((e) => e.id).join(",") === "sticker-2"'
+    + ' && state.assetOverview?.stickers?.total === 4', ctx) && observedReloads.length === 0;
   sseIdempotent ? pass++ : fail++;
   console.log('  ' + (sseIdempotent ? 'OK   ' : 'FAIL ')
     + 'SSE delete 重复派发幂等（自己的删除不会被二次处理）');
@@ -2414,14 +2414,20 @@ try {
   for (const fn of sseRegistry['asset-update'] || []) {
     await fn({ data: JSON.stringify({ kind: 'stickers', action: 'update', id: 'sticker-7' }) });
   }
-  const writeSkip = vm.runInContext(
+  const writeSkip = observedReloads.length === 0 && vm.runInContext(
     '(state.assetOverview && state.assetOverview.stickers && state.assetOverview.stickers.total === 3)'
     + ' && Array.isArray(state.assetDetail && state.assetDetail.entries)'
     + ' && state.assetDetail.entries.length === 1', ctx);
-  writeSkip ? pass++ : fail++;
-  console.log('  ' + (writeSkip ? 'OK   ' : 'FAIL ')
-    + '本地写入在途时 asset-update 回声被跳过（防保存后双重重渲染）');
   vm.runInContext('state.assetWriteInFlight = 0;', ctx);
+  for (const fn of assetListeners) {
+    await fn({ data: JSON.stringify({ kind: 'stickers', action: 'update', id: 'sticker-7' }) });
+  }
+  const writeAndRemote = writeSkip && observedReloads.length === 1
+    && vm.runInContext('state.assetDetail === null && state.assetOverview === null', ctx);
+  ctx.loadAssetObservatory = originalAssetLoader;
+  writeAndRemote ? pass++ : fail++;
+  console.log('  ' + (writeAndRemote ? 'OK   ' : 'FAIL ')
+    + '本地写入与删除回声均不重拉，清掉标记后外部变更恰好重拉一次');
 
   // 身份/记忆的保存与删除在途时，identity-pilot-update 回声同样必须被跳过 —— 服务端
   // /api/assets/identities 写库、/api/assets/memory 经 refreshIdentityAfterAssetMutation
@@ -2450,7 +2456,7 @@ try {
   // ③ 清掉在途标记后，同一事件正常触发重拉（后台/别处的身份变更仍然同步）
   vm.runInContext('state.assetDeleteInFlight = null;', ctx);
   for (const fn of sseRegistry['identity-pilot-update'] || []) await fn({ data: '{}' });
-  const identityEchoApplied = vm.runInContext('globalThis.__identityReloads >= 1', ctx);
+  const identityEchoApplied = vm.runInContext('globalThis.__identityReloads === 1', ctx);
   identityEchoApplied ? pass++ : fail++;
   console.log('  ' + (identityEchoApplied ? 'OK   ' : 'FAIL ')
     + '清掉在途标记后 identity-pilot-update 正常触发重拉（后台变更仍然同步）');

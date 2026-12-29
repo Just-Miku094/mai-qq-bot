@@ -375,3 +375,132 @@ test('设置子模块全部可达，无反向依赖、顶层调用或旧 VM 重�
   }
   for (const name of settingsUnits) audit(name);
 });
+
+// 入口与本轮子模块。按磁盘枚举，避免遗漏未写进 index.html 的孤立文件。
+const appShell = 'app.js';
+const appUnits = fs.readdirSync(path.join(UI, 'pages'))
+  .filter(name => /^app-.*\.js$/.test(name)).map(name => 'pages/' + name);
+
+test('应用入口 ≤250 行，拆出的模块各 ≤500 行，脚本清单不重不漏', () => {
+  assert.ok(appUnits.length);
+  for (const name of [appShell, ...appUnits]) {
+    assert.equal(files.filter(file => file === name).length, 1, name);
+    const text = fs.readFileSync(path.join(UI, name), 'utf8');
+    const lines = text.split(/\r?\n/).length - Number(text.endsWith('\n'));
+    assert.ok(lines <= (name === appShell ? 250 : 500), name + ' 行数超限 ' + lines);
+  }
+});
+
+test('入口仍以同名函数声明导出 25 个接口，保留同步性、位置参数、默认值与透传参数', { skip: SKIP }, () => {
+  const entry = analyzeAll().get(appShell);
+  const signatures = {
+    applyAppearance: 'pref = {}', applyTheme: 'pref', closeModelModal: 'overlay',
+    currentAppearance: '', currentThinkingRaw: 'c', cycleTheme: 'ev', getAppearancePref: '', getThemePref: '',
+    loadFriendFeaturePage: '...args', loadIdentityFeaturePage: 'options = {}',
+    loadIncidentFeaturePage: 'options = {}', loadSettings: '',
+    modelModalShell: "{ head, body, foot = '', danger = false }", refreshStatus: '...args',
+    renderBanner: '', renderControlHub: 'data = {}', renderExperimentalSettingsSection: 'c',
+    renderLifecycleOverview: '...args', renderSettings: '...args',
+    renderThinkingSeg: 'id, stops, cur, service, withOn',
+    setAppearance: 'patch = {}, ev = null, { reveal = false } = {}',
+    showSettingsSection: 'section, anchor', switchTab: 'name', thinkingStops: 'c', updateProgressElapsed: 'update = {}'
+  };
+  const asyncNames = ['loadIdentityFeaturePage', 'loadIncidentFeaturePage', 'loadSettings', 'showSettingsSection'];
+  for (const node of entry.ast.body.filter(n => n.type.startsWith('Export'))) {
+    assert.equal(node.type, 'ExportNamedDeclaration');
+    assert.equal(node.declaration, null);
+    for (const spec of node.specifiers) assert.equal(spec.local.name, spec.exported.name);
+  }
+  assert.deepEqual([...entry.exported].sort(), Object.keys(signatures).sort());
+  // 比较参数语法树，含默认值和解构，忽略行号、空白与引号。参数形式也唯一确定了 length。
+  const shape = nodes => JSON.parse(JSON.stringify(nodes, (key, value) =>
+    ['loc', 'start', 'end', 'range', 'raw'].includes(key) ? undefined : value));
+  for (const [name, params] of Object.entries(signatures)) {
+    const fn = entry.ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === name);
+    assert.ok(fn && !fn.generator, name);
+    assert.equal(fn.async, asyncNames.includes(name), name);
+    const expected = espree.parse('function f(' + params + ') {}', { ecmaVersion: 2024 });
+    assert.deepEqual(shape(fn.params), shape(expected.body[0].params), name);
+  }
+});
+
+test('入口子模块顶层仅有声明、被动字面量与具名导入导出，旧 VM 无顶层重名', { skip: SKIP }, () => {
+  const graph = analyzeAll();
+  const units = new Set([appShell, ...appUnits]);
+  function passive(node) {
+    if (node.type === 'Literal') return true;
+    if (node.type === 'ArrayExpression') return node.elements.every(item => !item || passive(item));
+    return node.type === 'ObjectExpression' && node.properties.every(p => p.type === 'Property' &&
+      !p.computed && p.kind === 'init' && !p.method && passive(p.value));
+  }
+  const owners = new Map();
+  for (const file of units) {
+    const f = graph.get(file);
+    for (const name of f.topLevel.keys()) {
+      assert.ok(!owners.has(name), [file, owners.get(name), name].join(' / '));
+      owners.set(name, file);
+    }
+    if (file === appShell) continue;
+    for (const node of f.ast.body) {
+      const where = file + ':' + node.loc.start.line;
+      if (node.type === 'FunctionDeclaration') continue;
+      if (node.type === 'ImportDeclaration') {
+        assert.ok(node.specifiers.length && node.specifiers.every(s => s.local.name === s.imported.name), where);
+      } else if (node.type === 'ExportNamedDeclaration') {
+        assert.ok(!node.source && !node.declaration && node.specifiers.every(s => s.local.name === s.exported.name), where);
+      } else {
+        assert.equal(node.type, 'VariableDeclaration', where);
+        for (const d of node.declarations) assert.ok(d.id.type === 'Identifier' && (!d.init || passive(d.init)), where);
+      }
+    }
+  }
+  for (const f of graph.values()) {
+    if (units.has(f.rel)) continue;
+    for (const name of f.topLevel.keys()) assert.ok(!owners.has(name), f.rel + ' 与入口模块重名 ' + name);
+  }
+});
+
+test('入口子图按依赖顺序全可达，无直接或间接环，不扩大原 43 节点强连通分量', { skip: SKIP }, () => {
+  const graph = analyzeAll();
+  const edges = new Map();
+  const reverse = new Map(files.map(file => [file, []]));
+  for (const [file, f] of graph) {
+    const targets = f.ast.body.filter(n => n.type === 'ImportDeclaration')
+      .map(n => resolveSource(file, n.source.value));
+    edges.set(file, targets);
+    for (const target of targets) reverse.get(target).push(file);
+  }
+  function closure(map, start) {
+    const reached = new Set(map.get(start));
+    for (const current of reached) for (const dest of map.get(current)) reached.add(dest);
+    return reached;
+  }
+  const seen = new Set([appShell]);
+  for (const file of seen) {
+    for (const target of edges.get(file)) {
+      if (!appUnits.includes(target)) continue;
+      assert.ok(files.indexOf(target) < files.indexOf(file), '先加载依赖 ' + target + ' 再加载 ' + file);
+      seen.add(target);
+    }
+  }
+  assert.deepEqual([...seen].sort(), [appShell, ...appUnits].sort());
+  // 检查经由旧模块绕回的路径，不能只看新文件间的局部有向图。
+  for (const name of appUnits) assert.ok(!closure(edges, name).has(name), name + ' 位于依赖环中');
+  const original = new Set([
+    'app.js', 'core/dom-util.js', 'core/format.js', 'core/lifecycle-labels.js', 'core/state.js',
+    'pages/chat-decisions.js', 'pages/chat.js', 'pages/features.js', 'pages/key-toggles.js',
+    'pages/life-feed.js', 'pages/living-memory.js', 'pages/memory-hub.js', 'pages/memory.js',
+    'pages/model-replacement.js', 'pages/moments.js', 'pages/overview.js', 'pages/persona.js',
+    'pages/platform.js', 'pages/plugin-actions.js', 'pages/plugin-bindings.js', 'pages/plugin-browse.js',
+    'pages/plugin-catalog.js', 'pages/plugin-controls.js', 'pages/plugin-detail.js', 'pages/plugin-navigation.js',
+    'pages/plugin-pending.js', 'pages/plugin-refresh.js', 'pages/plugin-requests.js', 'pages/plugin-settings.js',
+    'pages/plugins.js', 'pages/sessions.js', 'pages/settings-appearance.js', 'pages/settings-bind.js',
+    'pages/settings-magpie.js', 'pages/settings-review.js', 'pages/settings-save.js', 'pages/settings-voice.js',
+    'pages/settings.js', 'pages/skills.js', 'pages/snowluma.js', 'pages/status.js', 'pages/usage.js', 'pages/vision-scan.js'
+  ]);
+  assert.equal(original.size, 43);
+  const toEntry = closure(reverse, appShell);
+  for (const name of closure(edges, appShell)) {
+    if (toEntry.has(name)) assert.ok(original.has(name), name + ' 扩大了入口强连通分量');
+  }
+});

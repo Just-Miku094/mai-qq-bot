@@ -4,12 +4,12 @@
 //   · 表单统一「标签在上、控件在下」；不再有"无 hint 字段改标签左"的全局规则
 //   · 时间范围行与全站控件同高
 import { readConsoleCss } from './helpers/console-css.mjs';
+import { appPage, appDom } from './helpers/app-behavior.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
 
 const persona = fs.readFileSync(new URL('../ui/pages/persona.js', import.meta.url), 'utf8');
-const appJs = fs.readFileSync(new URL('../ui/app.js', import.meta.url), 'utf8');
 const css = readConsoleCss();
 
 test('人设身份区：四字段同排，提示统一在行下方', () => {
@@ -379,10 +379,6 @@ test('资产页卡片复用同一套卡片样式', () => {
 });
 
 test('控制页功能块分卡，服务入口排满一行', () => {
-  const sections = appJs.match(/<section class="settings-card"/g) || [];
-  assert.equal(sections.length, 10, '控制页包括运行诊断在内的 10 个功能块都要成卡');
-  assert.match(appJs, /<section class="settings-card" id="runtime-diagnostics"/);
-  assert.doesNotMatch(appJs, /<section class="control-section"/);
   const block = /\.control-pane \{([\s\S]*?)\n\}/.exec(css);
   assert.ok(block, '控制页要有独立布局规则');
   assert.match(block[1], /grid-template-columns: minmax\(0, 1180px\);/);
@@ -444,4 +440,21 @@ test('见闻分享范围：群与私聊混排，选择走统一会话选择器',
   assert.match(picker, /sessionDirty/, '只有用户确认过的字段才进保存补丁');
   assert.match(css, /\.session-picker-row \{/);
   assert.doesNotMatch(css, /\.group-checklist/, '旧的内嵌清单样式应已移除');
+});
+
+test('控制页实际渲染十张功能卡，包括唯一运行诊断，局部更新保留节点', appDom, t => {
+  const { w, $$, $ } = appPage(t);
+  const calls = [];
+  w.api = async url => { calls.push(url); return {}; };
+  w.renderControlHub({});
+  const cards = $$('#control-page section.settings-card');
+  assert.equal(cards.length, 10);
+  assert.equal($$('#control-page #runtime-diagnostics').length, 1);
+  assert.ok(cards.includes($('#runtime-diagnostics')));
+  assert.equal($$('#control-page section.control-section').length, 0);
+  w.renderControlHub({ services: [{ id: 'agent', online: true }] });
+  const updated = $$('#control-page section.settings-card');
+  assert.equal(updated.length, cards.length);
+  updated.forEach((node, i) => assert.equal(node, cards[i]));
+  assert.deepEqual(calls, ['/api/backup/status', '/api/group-policy']);
 });

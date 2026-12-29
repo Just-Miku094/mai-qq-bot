@@ -1,6 +1,7 @@
 // 2026-10-12 第四轮审查的修复回归：
 // 能行为验证的行为验证（工具出口弱化 / 数据目录隔离等），触发成本过高的用源码锚点钉住
 //（剥注释的锚点文化见 review-2026-10-09）。
+import { appPage, appDom } from './helpers/app-behavior.mjs';
 import assert from 'node:assert/strict';
 import { TINY_PNG64 as PNG64 } from './helpers/media-fixtures.mjs';
 import test from 'node:test';
@@ -381,15 +382,9 @@ test('P3 锚点：snowluma .env 原子写 / 备份 tar 有超时 / health 单元
     'updateConfig 与防抖保存共用同一条落盘路径，tmp 带 pid：同名 tmp 会互相截断');
 });
 
-test('P3 锚点：UI 三条修复点（E3 自愈 / E4 启动外观 / E5 展开态）与发布脚本护栏', () => {
+test('P3 锚点：UI 修复点（E3 自愈 / E5 展开态）与发布脚本护栏', () => {
   const usage = src('ui/pages/usage.js');
   assert.ok(usage.includes(`if (!$('#usage-page [data-field="runs"]')) return loadUsageView({ force: true });`), 'E3：没骨架要强制重建');
-  const app = src('ui/app.js');
-  assert.ok(app.includes('applyAppearance({ ...cfg0.ui, mode: effectiveTheme, theme: undefined })'), 'E4：启动回放全部外观轴（主题除外）');
-  // 2026-10-19：同一口径也要覆盖"进设置页"那条路 —— 否则顶栏切成浅色后点设置，
-  // 会被服务端配置里旧的 mode 盖回深色（用户实测的 bug）。
-  assert.ok(app.includes('applyAppearance({ ...(cfg?.ui || {}), mode: getThemePref(), theme: undefined })'),
-    '设置页回放外观时也必须保留本地主题偏好');
   const moments = src('ui/pages/moments.js');
   assert.ok(moments.includes('const summariesOpen = Boolean('), 'E5：展开态要被记住');
   assert.ok(moments.indexOf('details.open = true;') > moments.indexOf('const summariesOpen'), 'E5：重建后要恢复展开态');
@@ -400,3 +395,31 @@ test('P3 锚点：UI 三条修复点（E3 自愈 / E4 启动外观 / E5 展开�
   assert.ok(release.indexOf('outInsideRepo') < release.indexOf('rmSync(OUT'), '护栏必须在删除之前判');
 });
 
+
+test('P3 E4：启动回放服务端外观，进设置时保留本地明暗并更新其他轴', appDom, async t => {
+  const { w, state, doc, start } = appPage(t);
+  const theme = () => doc.documentElement.getAttribute('data-theme');
+  await start({ theme: 'dark', mode: 'light', radius: 1.3, sidebarPinned: true, refract: true });
+  assert.equal(theme(), 'dark');
+  assert.equal(state.appearance.radius, 1.3);
+  assert.equal(state.appearance.sidebarPinned, true);
+  assert.equal(state.appearance.refract, true);
+  w.applyTheme('light');
+  const calls = [];
+  w.api = async url => {
+    calls.push(url);
+    return url === '/api/config'
+      ? { ui: { theme: 'dark', mode: 'dark', radius: 0.8, sidebarPinned: false, refract: false } } : {};
+  };
+  let renders = 0;
+  w.renderSettings = () => { renders++; };
+  await w.loadSettings();
+  assert.deepEqual(calls, ['/api/config', '/api/persona-templates', '/api/providers', '/api/vision/results', '/api/model-prices']);
+  assert.equal(renders, 1);
+  assert.equal(theme(), 'light');
+  assert.equal(w.getThemePref(), 'light');
+  assert.equal(state.appearance.mode, 'light');
+  assert.equal(state.appearance.radius, 0.8);
+  assert.equal(state.appearance.sidebarPinned, false);
+  assert.equal(state.appearance.refract, false);
+});

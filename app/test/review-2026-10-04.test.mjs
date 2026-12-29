@@ -7,6 +7,7 @@
 //  ④ migrateConfig 不再给"归属未知"的 imageGen Key 补钉（合并路径补 = 绑到刚被改掉的地址）；
 //  ⑤ migrateConfig 把 asr.keys 的标量条目归一成 {}；
 //  ⑥ updateConfig 遇到非对象的段不再 500。
+import { appPage, appDom } from './helpers/app-behavior.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -423,30 +424,57 @@ test('⑪ F7：api / providers 的 has* 派生位不许落盘（2026-10-04 P3）
   assert.equal(onDisk.api.baseUrl, 'https://api.openai.com/v1');
 });
 
-test('⑫ F5：人物印象 / 异常日志两页的加载要有"只认最后一次"守卫（2026-10-04 P3）', async () => {
-  // 这两条加载路径在 ui/app.js 里，要复现"慢的旧响应盖掉新结果"必须并发两个请求；
-  // 而单独加载整个控制台会留下 1.5 秒自我续期的状态轮询（Node 定时器，window.close()
-  // 停不掉，见 test/ui-preserve-editable.test.mjs 头注）—— 所以这里用源码锚点断言，
-  // 强度弱于行为用例，如实标注：它能咬住"删掉守卫"，但证明不了竞态真的被挡住。
-  const fs = await import('node:fs');
-  const app = fs.readFileSync('ui/app.js', 'utf8');
-  const state = fs.readFileSync('ui/core/state.js', 'utf8');
-  assert.match(state, /state\.identityLoadToken\s*=\s*0/, 'state 上要有 identityLoadToken');
-  assert.match(state, /state\.incidentLoadToken\s*=\s*0/, 'state 上要有 incidentLoadToken');
-  for (const [fn, token] of [['loadIdentityFeaturePage', 'identityLoadToken'], ['loadIncidentFeaturePage', 'incidentLoadToken']]) {
-    const start = app.indexOf(`async function ${fn}(`);
-    assert.ok(start >= 0, `ui/app.js 里找不到 ${fn}`);
-    // 窗口给足余量：identity 侧的守卫在 ~757 字符处，900 的窗口余量只剩 ~140，
-    // 以后在函数头加长注释就会把守卫挤出窗口、断言假红（2026-10-04 复审 P3）
-    const body = app.slice(start, start + 1300);
-    assert.ok(body.includes(`++state.${token}`), `${fn} 每次加载要递增自己的序号`);
-    assert.ok(body.includes(`if (token !== state.${token}) return;`),
-      `${fn} 必须丢弃过期结果（只认最后一次）`);
-    const catchAt = body.indexOf('catch (error) {');
-    assert.ok(catchAt >= 0 && body.slice(catchAt).includes(`if (token !== state.${token}) return;`),
-      `${fn} 的 catch 分支也要过同一道守卫（过期失败不许盖掉新结果）`);
+// Freeze both responses before resolving the second request. Check successful
+// rendering first so a missing listener or an unconditional early return fails.
+async function checkLoadOrder(t, lateFailure) {
+  for (const identity of [true, false]) {
+    const { w, state, $ } = appPage(t);
+    state.tab = identity ? 'identity' : 'incidents';
+    const box = $(identity ? '#identity-page' : '#incident-page');
+    const load = identity ? w.loadIdentityFeaturePage : w.loadIncidentFeaturePage;
+    const token = identity ? 'identityLoadToken' : 'incidentLoadToken';
+    const renderer = identity ? 'renderIdentityFeaturePage' : 'renderIncidentFeaturePage';
+    const pending = [];
+    const renders = [];
+    w.api = async url => {
+      if (url === '/api/config') {
+        const task = Promise.withResolvers();
+        pending.push(task);
+        return task.promise;
+      }
+      return {};
+    };
+    w[renderer] = (...args) => {
+      renders.push(args.at(-1).key);
+      box.textContent = args.at(-1).key;
+    };
+    assert.equal(state[token], 0);
+    const first = load({ key: 'A' });
+    assert.equal(state[token], 1);
+    const second = load({ key: 'B' });
+    assert.equal(state[token], 2);
+    assert.equal(pending.length, 2);
+    const latest = { version: 'B' };
+    pending[1].resolve(latest);
+    await second;
+    assert.deepEqual(renders, ['B']);
+    assert.equal(box.textContent, 'B');
+    if (lateFailure) pending[0].reject(new Error('迟到的旧请求'));
+    else pending[0].resolve({ version: 'A' });
+    await first;
+    assert.equal(state.config, latest);
+    assert.deepEqual(renders, ['B']);
+    assert.equal(box.textContent, 'B');
+    if (lateFailure) {
+      const third = load({ key: 'C' });
+      pending[2].reject(new Error('当前失败'));
+      await third;
+      assert.match(box.textContent, /读取失败.*当前失败/);
+    }
   }
-});
+}
+
+test('⑫ F5：人物印象和异常日志的旧成功不能覆盖新结果', appDom, t => checkLoadOrder(t, false));
 
 // ── 第三轮复审：F9（我引入的回归）+ F7 补漏 + F3 语义副作用 + F8 ──
 
@@ -851,18 +879,7 @@ test('㉜ P2：预算闸门不吞到点提醒（markFired 在派发后才跑，�
     '标记已触发只能发生在真正派发之后（被预算挡下时不许顺带 markFired）');
 });
 
-test('㉝ P2：两个 load 函数的 catch 也要过 token 守卫（过期失败不许盖掉新结果）', async () => {
-  const src = fs.readFileSync('ui/app.js', 'utf8');
-  for (const [fn, token] of [['loadIdentityFeaturePage', 'identityLoadToken'], ['loadIncidentFeaturePage', 'incidentLoadToken']]) {
-    const start = src.indexOf(`async function ${fn}(`);
-    const body = src.slice(start, src.indexOf('\n}', start));
-    const catchAt = body.indexOf('catch (error) {');
-    assert.ok(catchAt >= 0, `${fn} 要有 catch 分支`);
-    assert.ok(body.slice(catchAt).includes(`if (token !== state.${token}) return;`),
-      `${fn} 的 catch 分支同样要判序号：重叠加载时旧请求在新的渲染成功之后才失败，`
-      + '「读取失败」会把后发的好结果整个盖掉');
-  }
-});
+test('㉝ P2：人物印象和异常日志的旧失败不能覆盖新结果', appDom, t => checkLoadOrder(t, true));
 
 test('㉞ P3：记忆整理要先给"期间新增的"留配额（否则整批并不进去还虚报日志）', async () => {
   const src = fs.readFileSync('src/core/memory-consolidation.js', 'utf8');

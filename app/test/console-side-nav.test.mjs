@@ -9,6 +9,7 @@
 //   · CSS 取值（宽度/曲线/时长/关闭动效）只能读源码 —— 但先剥注释，免得被注释满足。
 import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import { readConsoleCss } from './helpers/console-css.mjs';
+import { appPage, appDom } from './helpers/app-behavior.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -273,20 +274,38 @@ test('侧栏自带"固定"按钮：与外观面板那个开关是同一个轴，
   assert.ok(/id="side-pin-btn"[^>]*data-icon="pin"/.test(html), '侧栏底部要有图钉按钮（带 pin 图标）');
   assert.ok(/id="side-pin-btn"[^>]*aria-pressed="false"/.test(html), '要有 aria-pressed（初始未固定）');
   assert.ok(/pin: '<path/.test(read('ui/core/icons.js')), '图标集里要有 pin');
-  const app = stripComments(read('ui/app.js'));
-  assert.ok(/function toggleSideRail\(/.test(app) && /sidebarPinned: next/.test(app),
-    '点击要切换 ui.sidebarPinned');
-  assert.ok(/api\('\/api\/config', \{ method: 'POST', body: JSON\.stringify\(\{ ui: \{ sidebarPinned: next \} \}\)/.test(app),
-    '要尽力写回服务端 —— 否则在侧栏钉住、刷新一次又变回图标条');
-  assert.ok(/btn\.setAttribute\('aria-pressed'/.test(app) && /classList\.toggle\('pinned'/.test(app),
-    '按钮要反映当前态（点亮 + aria）');
-  assert.ok(/\$\('#side-pin-btn'\)\?\.addEventListener\('click', toggleSideRail\)/.test(app), '要绑上点击');
-  assert.ok(/document\.addEventListener\('qqa:appearance', syncSideRailButton\)/.test(app),
-    '外观面板改同一项时按钮也要跟着变');
   // 面板里的勾也要跟着侧栏那颗按钮走（同一个轴，两边不许各说一套）
   const panel = stripComments(read('ui/pages/settings-appearance.js'));
   assert.ok(/pin\.checked = currentAppearance\(\)\.sidebarPinned === true/.test(panel),
     '面板的"固定侧栏"勾要在刷面板时同步当前生效值');
+});
+
+test('图钉真实点击同步本地和请求，外观重放同步按钮且不写回', appDom, async t => {
+  const { w, $, state, start } = appPage(t);
+  await start({ sidebarPinned: false });
+  const pin = $('#side-pin-btn');
+  const posts = [];
+  w.api = async (url, opts) => {
+    posts.push([url, opts.method, JSON.parse(opts.body)]);
+    if (posts.length === 2) throw new Error('模拟写回失败');
+    return {};
+  };
+  function check(value) {
+    assert.equal(pin.classList.contains('pinned'), value);
+    assert.equal(pin.getAttribute('aria-pressed'), String(value));
+    assert.equal(state.appearance.sidebarPinned, value);
+    assert.equal(JSON.parse(w.localStorage.getItem('qqa-appearance')).sidebarPinned, value);
+  }
+  check(false);
+  pin.click();
+  check(true);
+  pin.click();
+  await Promise.resolve();
+  check(false);
+  w.applyAppearance({ sidebarPinned: true });
+  check(true);
+  assert.deepEqual(posts, [true, false].map(sidebarPinned =>
+    ['/api/config', 'POST', { ui: { sidebarPinned } }]));
 });
 
 test('滑块只有一份实现：主导航与设置页的分区菜单都走 core/nav-pill.js', () => {
@@ -349,10 +368,24 @@ test('设置页分区菜单：复用滑块、外观变化重新定位、仅在�
   assert.equal(sidebar.scrollTop, start + 46);
 });
 
-test('设置重进时 app 重置菜单并等待加载', () => {
-  const app = stripComments(read('ui/app.js'));
-  assert.ok(/resetMenuReveal\(\);\s*return loadSettings\(\);/.test(app),
-    "switchTab('settings') 时清掉露脸记忆，返回加载任务供快捷入口等待");
+test('设置重进时 app 先重置菜单，透传加载任务且不冲掉脏草稿', appDom, async t => {
+  const { w, state } = appPage(t);
+  const calls = [];
+  const reset = w.resetMenuReveal;
+  const pending = Promise.withResolvers();
+  w.resetMenuReveal = () => { calls.push('reset'); reset(); };
+  w.loadSettings = () => { calls.push('load'); return pending.promise; };
+  w.refreshPendingBadge = async () => {};
+  state.tab = 'overview';
+  const result = w.switchTab('settings');
+  assert.equal(result, pending.promise);
+  assert.deepEqual(calls, ['reset', 'load']);
+  assert.equal(state.tab, 'settings');
+  state.settingsDirty = true;
+  assert.equal(w.switchTab('settings'), undefined);
+  assert.deepEqual(calls, ['reset', 'load']);
+  pending.resolve('ready');
+  assert.equal(await result, 'ready');
 });
 
 test('revealDelta：只在跑出视野时滚、且滚最小距离（对齐 scrollIntoView block:nearest）', { skip: SKIP }, () => {

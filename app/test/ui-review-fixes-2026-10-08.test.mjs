@@ -9,6 +9,7 @@
 //      "不许出现 X" 的断言被一条注释满足掉 —— 这条坑本仓踩过不止一次。
 //   ② 断言要指向"那个调用点"，不是"某个文件里出现过"：所以每条都给出足够长的上下文片段。
 import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
+import { appPage, appDom } from './helpers/app-behavior.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
@@ -193,9 +194,28 @@ test('侧栏的宽/窄屏判据读 CSS 的计算值，不量宽度（会被 260m
     '要先建滑块再判收起态（否则读不到它的 display）');
 });
 
-test('浮层能用 Esc 关掉（走各自的 .model-modal-close，Promise 不会悬着）', () => {
-  const src = stripComments(read('ui/app.js'));
-  const body = bodyOf(src, "document.addEventListener('keydown'");
-  assert.ok(/Escape/.test(body) && /model-modal-overlay/.test(body) && /model-modal-close/.test(body),
-    'Esc 要找最上层浮层并点它的关闭按钮');
+test('Esc 只点最上层的关闭按钮，退场后才轮到下层', appDom, async t => {
+  const { w, doc, start } = appPage(t);
+  await start();
+  const clicks = [];
+  const overlays = ['底层', '顶层'].map(head => {
+    const overlay = w.modelModalShell({ head, body: '' });
+    overlay.querySelector('.model-modal-close').addEventListener('click', () => clicks.push(head));
+    return overlay;
+  });
+  const key = value => doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: value, bubbles: true }));
+  key('Enter');
+  assert.deepEqual(clicks, []);
+  key('Escape');
+  assert.deepEqual(clicks, ['顶层']);
+  assert.equal(overlays[1].dataset.closing, '1');
+  assert.equal(overlays[0].classList.contains('closing'), false);
+  overlays[1].dispatchEvent(new w.Event('transitionend'));
+  assert.equal(overlays[1].isConnected, false);
+  key('Escape');
+  assert.deepEqual(clicks, ['顶层', '底层']);
+  overlays[0].dispatchEvent(new w.Event('transitionend'));
+  assert.equal(overlays[0].isConnected, false);
+  key('Escape');
+  assert.deepEqual(clicks, ['顶层', '底层']);
 });

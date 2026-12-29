@@ -5,6 +5,7 @@
 // 也不跑 color-mix，真正会出的事故是「这段 CSS 被删了 / 被后面的规则架空了 / 两处实现漂了」，
 // 那正好是文本层面能钉住的东西。
 import { readConsoleCss } from './helpers/console-css.mjs';
+import { appPage, appDom } from './helpers/app-behavior.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -372,8 +373,28 @@ test('首屏脚本认得折射轴', () => {
 test('折射模块进了 index.html 的模块清单（漏了等于整项永不执行）', () => {
   assert.ok(/<script type="module" src="\/core\/glass-refract\.js"><\/script>/.test(BOOT),
     'ui-modules.test.mjs 会双向核对清单；这里再钉一道，因为漏了它不会有任何报错，只是"开关没反应"');
-  assert.ok(/import \{ initGlassRefract \} from '\.\/core\/glass-refract\.js'/.test(
-    fs.readFileSync(path.join(UI, 'app.js'), 'utf8')), 'app.js 要 import 并初始化它');
+});
+
+test('真实入口初始化折射模块一次，重复初始化不重复登记观察器', appDom, async t => {
+  const { w, doc, start } = appPage(t);
+  const real = w.initGlassRefract;
+  let initialized = 0;
+  let visibility = 0;
+  const listen = doc.addEventListener.bind(doc);
+  doc.addEventListener = (type, ...args) => {
+    if (type === 'visibilitychange') visibility++;
+    return listen(type, ...args);
+  };
+  w.initGlassRefract = (...args) => {
+    initialized++;
+    return real(...args);
+  };
+  await start({ refract: true });
+  assert.equal(initialized, 1);
+  assert.equal(doc.documentElement.getAttribute('data-refract'), '1');
+  assert.equal(visibility, 1);
+  assert.equal(real(doc), true);
+  assert.equal(visibility, 1);
 });
 
 test('设置页有折射开关，且读值与监听都接上', () => {
