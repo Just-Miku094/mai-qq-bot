@@ -46,10 +46,8 @@ test('控制台面板源码：ACP 卡片 / 三个实验行 / 脚本注册都在'
     assert.ok(panel.includes(id), `面板缺 ${id}`);
   }
   const moments = fs.readFileSync('ui/pages/moments.js', 'utf8');
-  const save = fs.readFileSync('ui/pages/settings-save.js', 'utf8');
   for (const id of ['cfg-qzi-feed-min', 'cfg-qzi-feed-max', 'cfg-qzi-reply-min', 'cfg-qzi-reply-max', 'cfg-qzi-skip']) {
     assert.ok(moments.includes(id), `渲染缺 ${id}`);
-    assert.ok(save.includes(id), `保存没读 ${id}`);
   }
 });
 
@@ -78,4 +76,14 @@ test('保存条随未保存修改切换并可放弃修改', settingsDom, t => {
   field('discard-cfg-btn').click();
   verify(false);
   assert.equal(field('cfg-mt-images').checked, initial);
+});
+
+test('互动草稿：两组间隔分别排序，独立采集跳过概率', settingsDom, t => {
+  const { field, patch } = settingsPage(t, 'qzone-interactions');
+  for (const [key, n] of [['feed-min', 27], ['feed-max', 12], ['reply-min', 4], ['reply-max', 11], ['skip', 0.35]]) {
+    field('cfg-qzi-' + key).value = String(n);
+  }
+  const q = patch().qzoneInteractions;
+  assert.deepEqual([q.feedIntervalMinMinutes, q.feedIntervalMaxMinutes,
+    q.replyIntervalMinMinutes, q.replyIntervalMaxMinutes, q.skipProbability], [12, 27, 4, 11, 0.35]);
 });

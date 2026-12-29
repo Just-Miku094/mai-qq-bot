@@ -1,0 +1,66 @@
+'use strict';
+
+/**
+ * 数字控件的取值：**显式的 0 要留住**。
+ *
+ * 原来这几处写的是 `Number(val('#x', c.x)) || 默认值`，而 `Number('0')` 是 0（假值）——
+ * 于是用户把「批次间隔」填 0（不要等待）、「触发概率」填 0（从不主动开口）、「温度」填 0
+ * （贪心解码）保存后，存回去的却是 1200 / 0.25 / 0.8，界面上看着像"没保存"。
+ * 这几个控件的 min 本来就写着 0，0 是文档化的合法值（2026-10-08 审查）。
+ *
+ * 语义：清空 / 非法 → 保持原值（再退回 fallback，与 memThreshold 的口径一致）；
+ *       合法值 → 按 [min,max] 收口。
+ */
+function numKeep(raw, current, min, max, fallback) {
+  const text = String(raw ?? '').trim();
+  const n = text === '' ? NaN : Number(text);
+  if (!Number.isFinite(n)) {
+    const keep = Number(current);
+    return Number.isFinite(keep) ? Math.min(max, Math.max(min, keep)) : fallback;
+  }
+  return Math.min(max, Math.max(min, n));
+}
+
+/** 整数版 numKeep：清空/非法保持原值，避免 clampInt('') 把空串夹成最小值。 */
+function intKeep(raw, current, min, max, fallback) {
+  return Math.round(numKeep(raw, current, min, max, fallback));
+}
+
+/** 只接受正数的整数项：存量 0/负数按运行期的“回默认”口径处理，而不是把 0 当有效值。 */
+function intKeepPositive(raw, current, min, max, fallback) {
+  const base = Number(current);
+  return intKeep(raw, Number.isFinite(base) && base > 0 ? base : fallback, min, max, fallback);
+}
+
+/** 主动发言时段：HH:MM；结束允许 24:00（表示到当天结束）。 */
+function isClock(value, { end = false } = {}) {
+  const text = String(value ?? '').trim();
+  if (/^([01]\d|2[0-3]):[0-5]\d$/.test(text)) return true;
+  return end && text === '24:00';
+}
+
+function parseJsonField(raw, fallback, label) {
+  const text = String(raw ?? '').trim();
+  if (!text) return fallback;
+  try { return JSON.parse(text); } catch { throw new Error(`${label} 不是合法 JSON`); }
+}
+
+function reviewInputError(text) {
+  return Object.assign(new Error(text), { reviewHint: text });
+}
+
+function createDraftReaders() {
+  // 只在当前区块的元素存在时才读取，避免“每个区块保存时读取其他区块元素”导致的 null 报错。
+  const el = (sel) => document.querySelector(sel);
+  const val = (sel, fallback = '') => {
+    const node = el(sel);
+    return node ? node.value : fallback;
+  };
+  const chk = (sel, fallback = false) => {
+    const node = el(sel);
+    return node ? node.checked : fallback;
+  };
+  return { val, chk };
+}
+
+export { numKeep, intKeep, intKeepPositive, isClock, parseJsonField, reviewInputError, createDraftReaders };

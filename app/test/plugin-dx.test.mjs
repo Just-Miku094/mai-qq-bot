@@ -1,3 +1,4 @@
+import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -58,7 +59,7 @@ test('插件磁盘配额：storage 写入超过 limits.diskMb 时拒绝（E_DISK
   );
 });
 
-test('插件并发/磁盘/总内存上限有默认值，且控制台可保存', async () => {
+test('插件并发/磁盘/总内存上限有默认值及控制台入口', async () => {
   const { DEFAULT_CONFIG } = await import('../src/core/config.js');
   assert.equal(DEFAULT_CONFIG.plugins.limits.concurrency, 4);
   assert.equal(DEFAULT_CONFIG.plugins.limits.diskMb, 256);
@@ -67,10 +68,22 @@ test('插件并发/磁盘/总内存上限有默认值，且控制台可保存', 
   assert.match(platform, /cfg-plugin-concurrency/);
   assert.match(platform, /cfg-plugin-disk/);
   assert.match(platform, /cfg-plugin-total-memory/);
-  const save = fs.readFileSync(path.join(ROOT, 'ui/pages/settings-save.js'), 'utf8');
-  assert.match(save, /concurrency: numKeep/);
-  assert.match(save, /diskMb: numKeep/);
-  assert.match(save, /totalMemoryMb: numKeep/);
+});
+
+test('插件资源限制：显式值、上限与零值进入平台补丁', settingsDom, t => {
+  const { field, patch } = settingsPage(t, 'platform');
+  field('cfg-plugin-concurrency').value = '7';
+  field('cfg-plugin-disk').value = '512';
+  field('cfg-plugin-total-memory').value = '234';
+  const limits = () => {
+    const { concurrency, diskMb, totalMemoryMb } = patch().plugins.limits;
+    return [concurrency, diskMb, totalMemoryMb];
+  };
+  assert.deepEqual(limits(), [7, 512, 234]);
+  field('cfg-plugin-concurrency').value = '99';
+  field('cfg-plugin-disk').value = '1';
+  field('cfg-plugin-total-memory').value = '0';
+  assert.deepEqual(limits(), [32, 8, 0]);
 });
 
 test('plugin-dev 开发开关：approveAll 放行授权，httpMock 只拦匹配的 URL', async () => {

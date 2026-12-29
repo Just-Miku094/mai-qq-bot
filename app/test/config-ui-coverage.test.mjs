@@ -155,7 +155,27 @@ test('告警页按当前配置回填自动释放天数，保存读取同一控�
 });
 
 test('新增控件的保存代码读取同一个 id（渲染删了/保存改名都会红）', () => {
-  const save = fs.readFileSync(path.join(UI, 'pages', 'settings-save.js'), 'utf8');
+  const selectors = new Set();
+  // Parse only the save entry and its own leaf modules. Comments and examples are not reads.
+  function visit(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'CallExpression') {
+      const first = node.arguments[0];
+      if (first?.type === 'Literal' && typeof first.value === 'string' && first.value.startsWith('#cfg-')) {
+        selectors.add(first.value.slice(1));
+      }
+    }
+    if (node.type === 'UnaryExpression' && node.operator === 'delete') {
+      const obj = node.argument.object;
+      assert.ok(!(obj?.object?.name === 'patch' && obj?.property?.name === 'store'), '无效的存储补丁删除');
+    }
+    for (const child of Object.values(node)) visit(child);
+  }
+  for (const file of walk(path.join(UI, 'pages'))) {
+    const rel = path.relative(path.join(UI, 'pages'), file).split(path.sep).join('/');
+    if (rel !== 'settings-save.js' && !rel.startsWith('settings-save/')) continue;
+    visit(parse(fs.readFileSync(file, 'utf8'), { sourceType: 'module', ecmaVersion: 'latest' }));
+  }
   const saveIds = [
     'cfg-mt-enrich-timeout', 'cfg-lifefeed-rss-urls', 'cfg-lifefeed-rss-per-forage',
     'cfg-moments-visibility', 'cfg-moments-target-uins', 'cfg-moments-max-prompt',
@@ -179,7 +199,8 @@ test('新增控件的保存代码读取同一个 id（渲染删了/保存改名�
     'cfg-burst-merge-delay', 'cfg-burst-merge-enabled', 'cfg-recall-sync-enabled',
     'cfg-admin-group-commands', 'cfg-admin-group-chats'
   ];
-  assert.deepEqual(saveIds.filter((id) => !save.includes(`'#${id}'`)), [], 'settings-save.js 有保存 selector 缺失');
+  assert.equal(saveIds.length, 55);
+  assert.deepEqual(saveIds.filter(id => !selectors.has(id)), [], '保存 selector 缺失');
 
   const living = fs.readFileSync(path.join(UI, 'pages', 'living-memory.js'), 'utf8');
   const livingIds = [
@@ -190,24 +211,68 @@ test('新增控件的保存代码读取同一个 id（渲染删了/保存改名�
   assert.deepEqual(livingIds.filter((id) => !living.includes(`'#${id}'`)), [], 'living-memory.js 有保存 selector 缺失');
 });
 
-test('主动禁言：控制台限制项与保存映射都在', () => {
-  const save = fs.readFileSync(path.join(UI, 'pages', 'settings-save.js'), 'utf8');
-  for (const id of ['cfg-mute-enabled', 'cfg-mute-dryrun', 'cfg-mute-max', 'cfg-mute-cooldown', 'cfg-mute-daily']) {
-    assert.ok(save.includes(`'#${id}'`), `保存没有读取 ${id}`);
-  }
-  assert.match(save, /patch\.mute = \{/);
+test('主动禁言：缺控件使用已有值，输入越界按字段分别限幅', settingsDom, t => {
+  const { config, field, patch } = settingsPage(t, 'mute');
+  config.mute = { enabled: true, dryRun: false, maxMinutes: 12, cooldownMinutes: 35, dailyLimit: 6 };
+  for (const id of ['max', 'cooldown', 'daily']) field('cfg-mute-' + id).value = '99999';
+  assert.deepEqual(patch().mute, { enabled: field('cfg-mute-enabled').checked,
+    dryRun: field('cfg-mute-dryrun').checked, maxMinutes: 1440, cooldownMinutes: 10080, dailyLimit: 20 });
+  for (const id of ['enabled', 'dryrun', 'max', 'cooldown', 'daily']) field('cfg-mute-' + id).remove();
+  assert.deepEqual(patch().mute, config.mute);
 });
 
-test('MCP 可写目录：渲染控件存在，保存不再硬编码清空 sandbox 字段', () => {
-  const save = fs.readFileSync(path.join(UI, 'pages', 'settings-save.js'), 'utf8');
-  const extensions = fs.readFileSync(path.join(UI, 'pages', 'settings-extensions.js'), 'utf8');
-  assert.match(extensions, /mcp-writable-paths/);
-  assert.match(save, /\.mcp-writable-paths/);
-  assert.match(save, /const originalId = String\(row\.dataset\?\.id \|\| id\)/);
-  assert.match(save, /\.\.\.sandboxBase/);
-  assert.match(save, /mode: \(networkIsolation \|\| permissionIsolation\) && sandboxMode === 'off' \? 'required' : sandboxMode/);
-  assert.match(save, /network: networkIsolation \? 'none' : sandboxNetwork/);
-  assert.doesNotMatch(save, /writablePaths:\s*\[\]/);
+test('MCP 改名仍按旧 ID 保留沙箱；空路径和缺字段分别处理', settingsDom, t => {
+  const { $, config, render, patch, collect } = settingsPage(t);
+  const sandbox = { kind: 'fixture', writablePaths: ['work'] };
+  config.mcp = { servers: [{ id: 'alpha', command: 'fixture', sandbox }] };
+  render('mcp');
+  const control = id => $('#mcp-servers .mcp-' + id);
+  const server = () => patch().mcp.__replace__.servers[0];
+  control('id').value = 'beta';
+  control('cwd').value = ' sandbox ';
+  control('sandbox-mode').value = 'off';
+  control('permission-isolation').checked = true;
+  const paths = control('writable-paths');
+  paths.value = '["other"]';
+  assert.equal(server().cwd, 'sandbox');
+  assert.equal(server().permissionIsolation, true);
+  assert.equal(server().sandbox.mode, 'required');
+  assert.deepEqual(server().sandbox.writablePaths, ['other']);
+  paths.value = '[0]';
+  assert.throws(collect, /可写目录必须是字符串/);
+  paths.value = '[]';
+  assert.deepEqual(server().sandbox.writablePaths, []);
+  paths.remove();
+  control('permission-isolation').checked = false;
+  control('network-isolation').checked = true;
+  assert.equal(server().id, 'beta');
+  assert.deepEqual(server().sandbox, { ...sandbox, mode: 'required', network: 'none' });
+});
+
+test('采集原始对象：凭据目录意图独立，未改时省略，校验同步抛错', settingsDom, t => {
+  const { config, field, collect } = settingsPage(t, 'api');
+  config.api.provider = 'fixture';
+  const key = field('cfg-apikey');
+  key.value = '******';
+  assert.deepEqual(Object.keys(collect()), ['section', 'patch']);
+  key.value = ' fixture ';
+  const draft = collect();
+  assert.deepEqual(Object.keys(draft), ['section', 'patch', 'keyIntent']);
+  assert.equal(Object.hasOwn(draft.patch.api, 'apiKey'), false);
+  assert.ok(draft.keyIntent.providerId === 'fixture' && draft.keyIntent.key === 'fixture');
+  field('cfg-baseurl').value = 'https://changed.invalid/v1';
+  assert.throws(collect, e => !!e.reviewHint && e.reviewHint === e.message);
+});
+
+test('时控草稿深拷贝保留未定义属性，覆盖项独立于原对象', settingsDom, t => {
+  const { state, collect } = settingsPage(t, 'time-control');
+  const overrides = { item: { sample: undefined } };
+  state.timeControlDraft = { overrides };
+  const copy = collect().patch.timeControl.overrides.__replace__;
+  assert.notEqual(copy, overrides);
+  assert.notEqual(copy.item, overrides.item);
+  assert.equal(Object.hasOwn(copy.item, 'sample'), true);
+  assert.equal(copy.item.sample, undefined);
 });
 
 test('设置表单：从实际分区修改数值、选项、名单，再核对草稿映射', settingsDom, t => {

@@ -57,8 +57,7 @@ test('随版本对齐并入更新流程：挂在启动首检、默认开、overr
     '默认开：只有显式 false 才关（!== false 语义）');
   const core = read('src/core/snowluma-update.js');
   assert.ok(/export function baselineAlignDecision/.test(core), '决策函数在 core 层（可单测）');
-  const uiSave = read('ui/pages/settings-save.js');
-  assert.ok(/followBaseline: chk\('#cfg-snowluma-follow-baseline'/.test(uiSave), '开关要能被保存');
+  // 开关及保存映射由下面的真实表单测试覆盖。
 });
 
 test('协议端基线只有一份真源：core 常量与 deploy-all.sh 的镜像串必须同步', async () => {
@@ -280,6 +279,8 @@ test('协议端随版本对齐：缺省、显式开关、容器禁用和保存�
       assert.equal(patch().autoUpdate.snowluma.followBaseline, original);
       toggle.click();
       assert.equal(patch().autoUpdate.snowluma.followBaseline, container ? original : !original);
+      toggle.remove();
+      assert.equal(patch().autoUpdate.snowluma.followBaseline, original);
     }
   }
 });

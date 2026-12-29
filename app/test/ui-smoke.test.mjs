@@ -99,7 +99,7 @@ function loadPage() {
     const raw = fs.readFileSync(path.join(UI, file), 'utf8');
     new vm.Script(toClassicScript(raw, file), { filename: `ui/${file}` }).runInContext(ctx);
   }
-  return { window, fetchLog, errors };
+  return { window, fetchLog, errors, ctx };
 }
 
 test('插件页骨架：标签分面在左栏里、且真的渲染出来', { skip: SKIP }, async () => {
@@ -443,7 +443,7 @@ test('真实 DOM 冒烟：QARegistry 的 transform / after / override 真的接�
 // 写入闸门配额可改 + 按群覆盖编辑器。这条用例同时钉住"UI 的键表 == 服务端的键表"：
 // 在服务端加一个门控键而 UI 没跟上（或反过来），下面第一个 deepEqual 就会红。
 test('真实 DOM 冒烟：「平台能力」页的开关/配额/按群覆盖能真的存下去（保存块不许挂错分区）', { skip: SKIP }, async () => {
-  const { window } = loadPage();
+  const { window, ctx } = loadPage();
   await settle();
   try {
     const { PLATFORM_GATE_KEYS, PLATFORM_QUOTA_KEYS, PLATFORM_QUOTA_DEFAULTS, PLATFORM_DEFAULT_OFF } =
@@ -569,10 +569,24 @@ test('真实 DOM 冒烟：「平台能力」页的开关/配额/按群覆盖能�
     assert.equal(window.document.querySelector('#cfg-platform-quota-albumWritesPerHour')?.value, '999',
       '服务端返回什么就显示什么（这里桩给的 999 说明是"按接口值回填"而不是写死 UI 默认）');
     assert.equal(window.document.querySelector('#cfg-platform-quota-reactionsPerHour')?.value, '11');
-    // 保存映射不许再手写第二份键清单（必须用 platform.js 的共享键表）
-    const saveSrc = fs.readFileSync(path.join(UI, 'pages', 'settings-save.js'), 'utf8');
-    assert.ok(saveSrc.includes('ALL_GATE_KEYS') && saveSrc.includes('gateCheckboxId'),
-      '保存映射要用 platform.js 的键表/命名约定（手抄清单迟早与渲染漂掉）');
+    // 临时扩展当前 VM 内同一份键表，确认采集没有硬编码一套独立清单。
+    const keys = vm.runInContext('ALL_GATE_KEYS', ctx);
+    const makeId = vm.runInContext('gateCheckboxId', ctx);
+    const probe = 'fixtureGrant';
+    const checkbox = window.document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.id = makeId(probe);
+    window.document.querySelector('#settings-form').appendChild(checkbox);
+    keys.push(probe);
+    try {
+      for (const enabled of [false, true]) {
+        checkbox.checked = enabled;
+        assert.equal(window.collectConfigDraft().patch.platform[probe], enabled);
+      }
+    } finally {
+      keys.pop();
+      checkbox.remove();
+    }
   } finally { window.happyDOM?.abort?.(); }
 });
 

@@ -1,6 +1,7 @@
 // 2026-10-12 第四轮审查的修复回归：
 // 能行为验证的行为验证（工具出口弱化 / 数据目录隔离等），触发成本过高的用源码锚点钉住
 //（剥注释的锚点文化见 review-2026-10-09）。
+import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import { appPage, appDom } from './helpers/app-behavior.mjs';
 import assert from 'node:assert/strict';
 import { TINY_PNG64 as PNG64 } from './helpers/media-fixtures.mjs';
@@ -362,12 +363,26 @@ test('P3 锚点：群游戏私聊双喂护栏是"精确 会话|id 集合"（不�
   assert.ok(!gg.includes('const seenNow = Math.max('), '不要退回水位比较（入口消费更新的消息会漏掉中间未处理的 id）');
 });
 
-test('P3 锚点：save 映射的空档回退与死代码', () => {
-  const ss = src('ui/pages/settings-save.js');
-  assert.ok(ss.includes("String(raw).trim() === '' ? 45 : raw"), 'recruitSeconds：空串单独判、数字 0 不被 || 抬走');
-  assert.ok(ss.includes('c.api?.budget?.dailyYuan ?? 20'), 'dailyYuan 回退已存值');
-  assert.ok(ss.includes("(c.webSearch?.aggregate?.sources || []).join(',')"), 'aggregate sources 回退已存列表');
-  assert.ok(!ss.includes('delete patch.store.'), '删 patch.store 的无效代码已移除');
+test('保存映射：空值、显式零、缺控件与已存配置分别回退', settingsDom, t => {
+  const { config, render, field, patch } = settingsPage(t, 'groupGame');
+  config.groupGame = { ...config.groupGame, recruitSeconds: 0 };
+  field('cfg-game-recruit').value = '';
+  assert.equal(patch().groupGame.recruitSeconds, 45);
+  field('cfg-game-recruit').value = '0';
+  assert.equal(patch().groupGame.recruitSeconds, 0);
+  field('cfg-game-recruit').remove();
+  assert.equal(patch().groupGame.recruitSeconds, 0);
+  render('api');
+  config.api.budget = { dailyYuan: 36 };
+  field('cfg-budget-daily').remove();
+  assert.equal(patch().api.budget.dailyYuan, 36);
+  render('search');
+  config.webSearch.aggregate = { sources: ['testa', 'testb'] };
+  field('cfg-aggregate-sources').remove();
+  assert.deepEqual(patch().webSearch.aggregate.sources, ['testa', 'testb']);
+  render('chat');
+  field('cfg-pastchars').value = '763';
+  assert.equal(patch().store.pastStateMaxChars, 763);
 });
 
 test('P3 锚点：snowluma .env 原子写 / 备份 tar 有超时 / health 单元 env / config tmp 带 pid', () => {

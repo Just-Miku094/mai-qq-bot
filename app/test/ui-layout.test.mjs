@@ -3,6 +3,7 @@
 //   · 按群人设会话多时用多列卡片网格，不再一列拉到底
 //   · 表单统一「标签在上、控件在下」；不再有"无 hint 字段改标签左"的全局规则
 //   · 时间范围行与全站控件同高
+import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import { readConsoleCss } from './helpers/console-css.mjs';
 import { appPage, appDom } from './helpers/app-behavior.mjs';
 import assert from 'node:assert/strict';
@@ -464,15 +465,24 @@ test('见闻候选：卡片式栅格，不再用内联缩略图 + 单行小字',
   assert.match(css, /@media \(max-width: 560px\) \{\s*\.feed-card \{ grid-template-columns: minmax\(0, 1fr\);/);
 });
 
-test('分享设置：自动/手动模式与独立目标群都进保存补丁', () => {
+test('分享设置：自动/手动模式与独立目标群都进保存补丁', settingsDom, t => {
   const lifeFeedUi = fs.readFileSync(new URL('../ui/pages/life-feed.js', import.meta.url), 'utf8');
-  const save = fs.readFileSync(new URL('../ui/pages/settings-save.js', import.meta.url), 'utf8');
   assert.match(lifeFeedUi, /id="cfg-lifefeed-sharemode"/);
   assert.match(lifeFeedUi, /value="auto"/);
   assert.match(lifeFeedUi, /id="cfg-lifefeed-sharegroups-box"/);
-  assert.match(save, /shareMode: String\(val\('#cfg-lifefeed-sharemode'/);
-  assert.match(save, /pickedSessionValues\('cfg-lifefeed-sharegroups-box'\)/);
-  assert.match(save, /shareGroups/);
+  const { field, patch } = settingsPage(t, 'life-feed');
+  const share = field('cfg-lifefeed-sharegroups-box').dataset;
+  const interest = field('cfg-lifefeed-groups-box').dataset;
+  Object.assign(share, { sessionDirty: '1', sessionValue: 'group:11,private:22' });
+  Object.assign(interest, { sessionDirty: '1', sessionValue: 'group:33' });
+  field('cfg-lifefeed-sharemode').value = 'manual';
+  const feed = patch().lifeFeed;
+  assert.equal(feed.shareMode, 'manual');
+  assert.deepEqual(feed.shareGroups, ['group:11', 'private:22']);
+  field('cfg-lifefeed-sharemode').value = 'auto';
+  share.sessionValue = '';
+  assert.equal(patch().lifeFeed.shareMode, 'auto');
+  assert.deepEqual(patch().lifeFeed.shareGroups, []);
 });
 
 test('见闻分享范围：群与私聊混排，选择走统一会话选择器', () => {

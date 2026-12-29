@@ -66,11 +66,12 @@ export function settingsPage(t, section = 'messageTypes') {
     window.renderSettingsImpl();
     assert.equal($('#settings-form').dataset.section, key);
   };
-  const patch = () => {
+  const collect = () => {
     const draft = window.collectConfigDraft();
-    assert.equal(draft.section, state.settingsSection);
-    return JSON.parse(JSON.stringify(draft.patch));
+    assert.equal(draft.section, state.settingsSection || 'api');
+    return draft;
   };
+  const patch = () => JSON.parse(JSON.stringify(collect().patch));
   const clickSection = async (key, name) => {
     const entry = $('#settings-sidebar [data-section="' + key + '"]');
     assert.ok(entry, key);
@@ -81,5 +82,5 @@ export function settingsPage(t, section = 'messageTypes') {
     assert.equal($('#settings-form').dataset.section, key);
   };
   render(section);
-  return { window, doc, state, config, $, $$, field, input, render, patch, clickSection };
+  return { window, doc, state, config, $, $$, field, input, render, collect, patch, clickSection };
 }

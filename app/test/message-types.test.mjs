@@ -171,15 +171,15 @@ test('入站：自动展开受开关控制，被 @ 时强制展开（锚点：�
     '跳过时要留一行日志（否则"为什么没展开"只能靠猜）');
 });
 
-test('控制台：保存分支保留四个独立控件的选择器', () => {
-  const save = src('ui/pages/settings-save.js');
-  assert.ok(save.includes("if (sec === 'messageTypes')"), '保存分支要在 messageTypes 段构造');
-  // 两个 id 必须各归各的键：写成 chk('#cfg-video-frames') 去填 expandForward 时，
-  // 控件与开关会互串，而"两个 id 都出现过"式的断言照样绿。
-  assert.ok(save.includes("expandForward: chk('#cfg-expand-forward'"), 'expandForward 要读自己的控件');
-  assert.ok(save.includes("videoFrames: chk('#cfg-video-frames'"), 'videoFrames 要读自己的控件（对调即串台）');
-  assert.ok(save.includes("images: chk('#cfg-mt-images'"), 'images 要读自己的控件');
-  assert.ok(save.includes("stickers: chk('#cfg-mt-stickers'"), 'stickers 要读自己的控件（对调即串台）');
+test('控制台：消息开关只在自己的分区生效，缺失时保留已存选择', settingsDom, t => {
+  const { config, field, render, patch } = settingsPage(t);
+  const saved = { expandForward: false, videoFrames: true, images: false, stickers: true };
+  config.messageTypes = saved;
+  for (const id of ['cfg-expand-forward', 'cfg-video-frames', 'cfg-mt-images', 'cfg-mt-stickers']) field(id).remove();
+  const collected = patch().messageTypes;
+  for (const [key, value] of Object.entries(saved)) assert.equal(collected[key], value, key);
+  render('mute');
+  assert.equal(Object.hasOwn(patch(), 'messageTypes'), false);
 });
 
 test('消息类型：从侧栏进入，逐个点击检查四个开关的草稿和图片输入提示', settingsDom, async t => {

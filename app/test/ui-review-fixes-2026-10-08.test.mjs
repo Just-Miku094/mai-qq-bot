@@ -120,26 +120,19 @@ test('外观面板以"当前生效的外观"渲染，而不是已保存的配置
     'renderAppearanceBlock 要把 currentAppearance() 铺在最上层：外观是"点了就生效、保存才落盘"的');
 });
 
-test('数字字段不再用 `|| 默认值` 吃掉显式的 0', () => {
-  const src = stripComments(read('ui/pages/settings-save.js'));
-  assert.ok(/function numKeep\(/.test(src), '要有一个"显式 0 留住"的取数助手');
-  for (const [id, key] of [
-    ['cfg-draindelay', 'drainDelayMs'],
-    ['cfg-temperature', 'temperature'],
-    ['cfg-pro-prob', 'probability'],
-    ['cfg-bylength', 'byLengthMs']
-  ]) {
-    assert.ok(new RegExp(`numKeep\\(val\\('#${id}'`).test(src),
-      `#${id}（${key}）要用 numKeep：min="0" 的控件里 0 是合法值（0 = 不等 / 贪心解码 / 从不主动开口）`);
+test('数字字段：四个输入控件保留显式 0，非零值仍按原单位换算', settingsDom, t => {
+  const { render, field, patch } = settingsPage(t, 'chat');
+  for (const value of [15, 0]) {
+    for (const id of ['cfg-draindelay', 'cfg-pro-prob', 'cfg-bylength']) field(id).value = String(value);
+    const draft = patch();
+    assert.equal(draft.drainDelayMs, value);
+    assert.equal(draft.proactive.probability, value / 100);
+    assert.equal(draft.send.byLengthMs, value);
   }
-  // 旧写法整体不许再出现（这四处都是 min="0" 的控件）
-  for (const bad of [
-    /Number\(val\('#cfg-draindelay'[^)]*\)\)\s*\|\|\s*1200/,
-    /Number\(val\('#cfg-temperature'[^)]*\)\)\s*\|\|\s*0\.8/,
-    /Number\(val\('#cfg-pro-prob'[^)]*\)\)\s*\|\|\s*0\.25/,
-    /Number\(val\('#cfg-bylength'[^)]*\)\)\s*\|\|\s*20/
-  ]) {
-    assert.equal(bad.test(src), false, `旧写法还在：${bad}`);
+  render('api');
+  for (const value of [0.7, 0]) {
+    field('cfg-temperature').value = String(value);
+    assert.equal(patch().api.temperature, value);
   }
 });
 

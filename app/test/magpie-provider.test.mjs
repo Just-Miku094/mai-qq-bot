@@ -1,3 +1,4 @@
+import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -89,11 +90,13 @@ test('resolveApiKey 与 Magpie 思考档位映射正确工作', () => {
   assert.deepEqual(thinkingPatchFor('magpie', 'off')?.patch, { reasoning_effort: 'none' });
 });
 
-test('Magpie 额度提醒控制台开关在渲染与保存页均有映射', () => {
+test('Magpie 额度提醒控制台开关在渲染与保存页均有映射', settingsDom, t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const uiMagpie = fs.readFileSync(path.join(root, 'ui/pages/settings-magpie.js'), 'utf8');
-  const uiSave = fs.readFileSync(path.join(root, 'ui/pages/settings-save.js'), 'utf8');
   assert.ok(uiMagpie.includes('id="cfg-magpie-quota-alert"'));
-  assert.ok(uiSave.includes("'#cfg-magpie-quota-alert'"));
-  assert.match(uiSave, /patch\.magpie\s*=\s*\{[^}]*quotaAlertEnabled/);
+  const { field, patch } = settingsPage(t, 'api');
+  for (const enabled of [true, false]) {
+    field('cfg-magpie-quota-alert').checked = enabled;
+    assert.equal(patch().magpie.quotaAlertEnabled, enabled);
+  }
 });

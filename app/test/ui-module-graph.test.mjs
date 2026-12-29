@@ -705,3 +705,94 @@ test('设置绑定保留 92 处事件注册、模型选择回调、定时器及�
     events: { click: 55, change: 25, input: 10, keydown: 2 }, property: 1, timers: 3, requests: 24, waits: 46
   });
 });
+
+const saveShell = 'pages/settings-save.js';
+const saveParts = files.filter(name => name.startsWith('pages/settings-save/'));
+
+test('保存入口最多 250 行，子模块最多 500 行，每份脚本在清单中恰好登记一次', () => {
+  const names = fs.readdirSync(path.join(UI, 'pages/settings-save'), { recursive: true })
+    .filter(name => name.endsWith('.js')).map(name => 'pages/settings-save/' + name.split(path.sep).join('/'));
+  assert.ok(names.length > 0);
+  assert.deepEqual([...saveParts].sort(), names.sort());
+  for (const name of [saveShell, ...saveParts]) {
+    assert.equal(files.filter(f => f === name).length, 1, name);
+    const text = fs.readFileSync(path.join(UI, name), 'utf8');
+    const lines = text.split(/\r?\n/).length - Number(text.endsWith('\n'));
+    assert.ok(lines <= (name === saveShell ? 250 : 500), name + ' 行数超限 ' + lines);
+  }
+});
+
+test('保存入口保留同步采集、异步保存和原始默认参数', { skip: SKIP }, () => {
+  const entry = analyzeAll().get(saveShell);
+  assert.deepEqual([...entry.exported].sort(), ['collectConfigDraft', 'saveConfig']);
+  const shape = nodes => JSON.parse(JSON.stringify(nodes, (key, value) =>
+    ['loc', 'start', 'end', 'range', 'raw'].includes(key) ? undefined : value));
+  for (const [name, params] of [['collectConfigDraft', ''], ['saveConfig', '{ quiet = false } = {}']]) {
+    const fn = entry.ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === name);
+    assert.ok(fn && !fn.generator, name);
+    assert.equal(fn.async, name === 'saveConfig', name);
+    const expected = espree.parse('function f(' + params + ') {}', { ecmaVersion: 2024 });
+    assert.deepEqual(shape(fn.params), shape(expected.body[0].params), name);
+  }
+});
+
+test('保存依赖在入口按原顺序装配，子模块只导出同步函数，无孤立、回边或新增旧 VM 重名', { skip: SKIP }, () => {
+  const graph = analyzeAll();
+  const deps = file => graph.get(file).ast.body.filter(x => x.type === 'ImportDeclaration')
+    .map(x => resolveSource(file, x.source.value));
+  const original = [
+    'core/daily-writer.js', 'app.js', 'core/api.js', 'core/appearance.js', 'core/constants.js',
+    'core/dom-util.js', 'core/dom.js', 'core/format.js', 'core/state.js', 'core/session-picker.js',
+    'pages/persona-per-chat.js', 'pages/platform.js', 'pages/persona.js', 'pages/settings-bind.js',
+    'pages/key-toggles.js', 'pages/settings-review.js', 'pages/settings.js'
+  ];
+  assert.deepEqual(deps(saveShell), [...original, ...saveParts]);
+  assert.deepEqual(files.filter(f => deps(f).includes(saveShell)).sort(), ['pages/moments.js', 'pages/settings-bind.js']);
+  const owners = new Map();
+  for (const file of [saveShell, ...saveParts]) {
+    const unit = graph.get(file);
+    for (const name of unit.topLevel.keys()) {
+      assert.ok(!owners.has(name), [owners.get(name), file, name].join(' / '));
+      owners.set(name, file);
+    }
+    const body = unit.ast.body;
+    assert.equal(body[0].directive, 'use strict', file);
+    assert.ok(body.at(-1).type === 'ExportNamedDeclaration' && !body.at(-1).source && !body.at(-1).declaration, file);
+    if (file !== saveShell) assert.ok(files.indexOf(file) < files.indexOf(saveShell), file);
+    for (const node of body.slice(1, -1)) {
+      if (file === saveShell && node.type === 'ImportDeclaration') continue;
+      assert.equal(node.type, 'FunctionDeclaration', file);
+      if (file !== saveShell) assert.ok(!node.async && !node.generator, file);
+    }
+  }
+  const collisions = [];
+  for (const unit of graph.values()) {
+    if (unit.rel === saveShell || saveParts.includes(unit.rel)) continue;
+    for (const name of unit.topLevel.keys()) {
+      if (owners.has(name)) collisions.push([unit.rel, owners.get(name), name]);
+    }
+  }
+  // 旧版 VM 把各个脚本放在同一上下文。冻结原有的同名声明和顺序，禁止子模块引入冲突。
+  assert.deepEqual(collisions, [['pages/living-memory.js', saveShell, 'saveConfig']]);
+  assert.ok(files.indexOf('pages/living-memory.js') < files.indexOf(saveShell));
+});
+
+test('草稿读取与密钥分流的静态边界不丢项，叶模块不接管网络和异步回执', { skip: SKIP }, () => {
+  const graph = analyzeAll();
+  const counts = { val: 0, chk: 0, enteredCredential: 0, structuredClone: 0, replace: 0 };
+  function visit(node, file) {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'Property' && node.key?.name === '__replace__') counts.replace++;
+    if (node.type === 'CallExpression') {
+      const name = node.callee.name;
+      if (Object.hasOwn(counts, name)) counts[name]++;
+      if (file !== saveShell) assert.ok(!['api', 'fetch', 'setTimeout', 'setInterval'].includes(name), file);
+    }
+    if (file !== saveShell) assert.notEqual(node.type, 'AwaitExpression', file);
+    for (const [key, value] of Object.entries(node)) {
+      if (!['parent', 'loc', 'range'].includes(key)) visit(value, file);
+    }
+  }
+  for (const file of [saveShell, ...saveParts]) visit(graph.get(file).ast, file);
+  assert.deepEqual(counts, { val: 223, chk: 92, enteredCredential: 16, structuredClone: 3, replace: 14 });
+});

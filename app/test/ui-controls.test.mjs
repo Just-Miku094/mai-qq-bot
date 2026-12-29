@@ -1,5 +1,5 @@
 // 新增控制台开关的接线守卫：控件 id、渲染端、保存端必须同时存在。
-// 这类缺口只有真机点保存才看得见（界面显示"已保存"、配置却没变），用静态断言兜住。
+// 这类缺口只有真机点保存才看得见（界面显示"已保存"、配置却没变），用实际草稿与渲染控件共同验证。
 import { settingsPage, settingsDom } from './helpers/settings-behavior.mjs';
 import { pluginPage, pluginDom } from './helpers/plugins-page.mjs';
 import { readConsoleCss } from './helpers/console-css.mjs';
@@ -12,7 +12,6 @@ import { fileURLToPath } from 'node:url';
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (...p) => fs.readFileSync(path.join(repo, ...p), 'utf8');
 const chat = read('ui/pages/chat.js');
-const save = read('ui/pages/settings-save.js');
 const voice = read('ui/pages/settings-voice.js');
 const moments = read('ui/pages/moments.js');
 const platform = read('ui/pages/platform.js');
@@ -43,15 +42,6 @@ test('聊天设置：回复纠正 / 拍一拍 / 自主节奏 / 数据保留控�
     'cfg-humanize-respect-card', 'humanize-state-text']) {
     assert.ok(chat.includes(`id="${id}"`), `缺少控件 ${id}`);
   }
-  assert.match(save, /groupEnabled: chk\('#cfg-pro-group'/,
-    '群聊范围开关必须接到保存端，否则界面上勾了也不生效');
-  assert.match(save, /privateEnabled: chk\('#cfg-pro-private'/,
-    '私聊范围开关必须接到保存端，否则界面上勾了也不生效');
-  assert.match(save, /activeHours: \{[\s\S]*?windows:/,
-    '主动发言时段必须写进 patch.proactive.activeHours.windows');
-  assert.match(save, /patch\.humanize = \{/, '人类化开关必须接到保存端');
-  assert.match(save, /memeUse: \{[\s\S]*?level:[\s\S]*?cfg-humanize-meme-level/,
-    '梗密度必须写进 patch.humanize.memeUse.level');
   assert.match(memory, /function relationshipText/, '人物记忆应展示关系档位');
   assert.match(memory, /relationshipText\(m\.relationship\)/);
   for (const id of ['cfg-mcp-enabled', 'mcp-add-server', 'mcp-reload', 'mcp-status',
@@ -64,14 +54,9 @@ test('聊天设置：回复纠正 / 拍一拍 / 自主节奏 / 数据保留控�
     'cfg-moderation-recall', 'cfg-moderation-admin', 'cfg-moderation-groups']) {
     assert.ok(extensions.includes(`id="${id}"`), `缺少扩展设置控件 ${id}`);
   }
-  assert.match(save, /patch\.mcp = \{ __replace__/, 'MCP server 列表要整段替换');
-  assert.match(save, /cwd: read\('\.mcp-cwd'\)/, '保存 MCP server 不能丢掉 cwd');
-  assert.match(save, /const permissionIsolation = row\.querySelector\('\.mcp-permission-isolation'\)\?\.checked === true/, '保存权限隔离开关');
   assert.match(extensions, /mcp-permission-isolation/, 'MCP 表单要有 Node 权限隔离开关');
   assert.match(extensions, /mcp-memory/, 'MCP 表单要有堆上限输入');
   assert.match(extensions, /mcp-cwd/, 'MCP 表单要有 cwd 输入');
-  assert.match(save, /patch\.knowledge = \{/);
-  assert.match(save, /patch\.moderation = \{/);
   // 默认勾选状态与保存端 fallback 必须同口径：群聊默认开、私聊默认关
   assert.match(chat, /id="cfg-pro-group"[^\n]*groupEnabled !== false/);
   assert.match(chat, /id="cfg-pro-private"[^\n]*privateEnabled === true/);
@@ -79,38 +64,75 @@ test('聊天设置：回复纠正 / 拍一拍 / 自主节奏 / 数据保留控�
   assert.match(chat, /私聊（独立节奏，按私聊白名单）/);
   assert.match(chat, /群聊和私聊各自独立计时/);
   assert.match(chat, /每个群\/私聊独立判定/);
-  assert.match(save, /scopeMode:/);
-  assert.match(save, /perChatMaxPerTick:/);
-  for (const key of ['replyGuardEnabled', 'pokeReplyEnabled']) {
-    assert.ok(save.includes(`${key}:`), `保存端缺少 ${key}`);
-  }
-  assert.match(save, /patch\.pacing = \{/);
-  assert.match(save, /maxMessagesPerChat: clampInt/);
-  assert.match(save, /keepSessionFiles: numKeep/);
-  // 只给三个预设档位，不把毫秒数与 SQLite 同步级别直接丢给用户
-  assert.match(save, /IO_PROFILES\[val\('#cfg-store-ioprofile'/);
   for (const [key, ms, sync] of [['balanced', 10000, 'FULL'], ['low', 30000, 'NORMAL'], ['minimal', 60000, 'NORMAL']]) {
     assert.match(format, new RegExp(`${key}: \\{ persistMs: ${ms}, synchronous: '${sync}' \\}`), `${key} 档位映射`);
   }
 });
 
-test('记忆 / 预算 / 图片生成 / 群游戏：新开关都接到保存端', () => {
-  assert.ok(save.includes('handoffEnabled: chk('));
-  assert.ok(save.includes('notify: chk('));
+test('图片生成和群游戏：独立开关与时长上限', settingsDom, t => {
   assert.ok(voice.includes('id="cfg-img-autosend"'));
-  assert.ok(save.includes('autoSend: chk('));
   assert.ok(moments.includes('id="cfg-game-maxtime"'));
-  assert.ok(save.includes('maxDurationMin: numKeep'));
+  const { field, render, patch, collect } = settingsPage(t, 'asr');
+  const status = field('cfg-tts-service').dataset;
+  status.presetStatus = 'loading';
+  assert.throws(collect, e => Boolean(e.reviewHint));
+  status.presetStatus = 'ready';
+  field('cfg-asr-mode').value = 'local';
+  for (const enabled of [false, true]) {
+    field('cfg-img-autosend').checked = enabled;
+    assert.equal(patch().imageGen.autoSend, enabled);
+  }
+  render('groupGame');
+  field('cfg-game-maxtime').value = '82';
+  assert.equal(patch().groupGame.maxDurationMin, 82);
 });
 
-test('平台能力：插件宿主高级项有控件、保存时只提交这几个键', () => {
+test('聊天草稿：范围、主动窗口、人性化、节奏和存储映射', settingsDom, t => {
+  const { field, patch, render, config } = settingsPage(t);
+  config.proactive = { ...config.proactive, activeHours: { windows: [{ start: '08:00', end: '15:00' }] } };
+  render('chat');
+  for (const [name, checked] of [['pro-group', false], ['pro-private', true], ['reply-guard', true],
+    ['poke-reply', false], ['pacing-enabled', true], ['humanize-enabled', true]]) {
+    field('cfg-' + name).checked = checked;
+  }
+  for (const [name, value] of [['pro-mode', 'perChat'], ['pro-per-max', '7'], ['humanize-meme-level', 'heavy'],
+    ['pacing-default', '17'], ['store-maxmessages', '1002000'], ['store-keepsessions', '0']]) {
+    field('cfg-' + name).value = value;
+  }
+  field('pro-windows').querySelector('.pro-end').value = '17:00';
+  const { proactive, conversation, pacing, humanize, store } = patch();
+  assert.deepEqual([proactive.groupEnabled, proactive.privateEnabled, proactive.scopeMode, proactive.perChatMaxPerTick],
+    [false, true, 'perChat', 7]);
+  assert.deepEqual(proactive.activeHours.windows, [{ start: '08:00', end: '17:00' }]);
+  assert.deepEqual([conversation.replyGuardEnabled, conversation.pokeReplyEnabled], [true, false]);
+  assert.deepEqual([pacing.enabled, pacing.defaultWakeMinutes], [true, 17]);
+  assert.deepEqual([humanize.enabled, humanize.memeUse.level], [true, 'heavy']);
+  assert.deepEqual([store.maxMessagesPerChat, store.keepSessionFiles], [1000000, 0]);
+  for (const [name, ms, sync] of [['balanced', 10000, 'FULL'], ['low', 30000, 'NORMAL'], ['minimal', 60000, 'NORMAL']]) {
+    field('cfg-store-ioprofile').value = name;
+    const p = patch().store;
+    assert.deepEqual([p.sessionPersistMs, p.sqliteSynchronous], [ms, sync]);
+  }
+  render('knowledge');
+  field('cfg-knowledge-dir').value = 'fixture';
+  assert.equal(patch().knowledge.dir, 'fixture');
+  render('moderation');
+  field('cfg-moderation-ban').checked = false;
+  assert.equal(patch().moderation.actions.ban, false);
+});
+
+test('平台能力：插件宿主高级项有控件、保存时只提交这几个键', settingsDom, t => {
   for (const id of ['cfg-plugin-memory', 'cfg-plugin-calls', 'cfg-plugin-netiso', 'cfg-plugin-requirenetiso']) {
     assert.ok(platform.includes(`id="${id}"`), `缺少控件 ${id}`);
   }
-  assert.match(save, /patch\.plugins = \{/);
-  assert.match(save, /limits: \{/);
-  assert.match(save, /networkIsolation: chk\(/);
-  assert.match(save, /requireNetworkIsolation: chk\(/);
+  const { field, patch } = settingsPage(t, 'platform');
+  for (const iso of [true, false]) {
+    field('cfg-plugin-netiso').checked = iso;
+    field('cfg-plugin-requirenetiso').checked = !iso;
+    const plugins = patch().plugins;
+    assert.deepEqual(Object.keys(plugins), ['limits', 'networkIsolation', 'requireNetworkIsolation']);
+    assert.deepEqual([plugins.networkIsolation, plugins.requireNetworkIsolation], [iso, !iso]);
+  }
 });
 
 test('搜索设置：显示真实搜索链路，并提供搜索自测入口', () => {
@@ -126,9 +148,14 @@ test('群梗库：控制台有添加/列表/删除入口，并接到 API', () =>
   assert.match(read('src/memes/store.js'), /export function rememberMeme/);
 });
 
-test('QQ空间：内容来源与草稿/自动发布接到保存端', () => {
-  assert.match(save, /source: \['self', 'group', 'mixed'\]/);
-  assert.match(save, /autoPublish:/);
+test('QQ空间：内容来源与草稿/自动发布接到保存端', settingsDom, t => {
+  const { field, patch } = settingsPage(t, 'moments');
+  for (const source of ['self', 'group', 'mixed']) {
+    field('cfg-moments-source').value = source;
+    field('cfg-moments-autopublish').value = source === 'mixed' ? 'auto' : 'draft';
+    const d = patch().dailyMoments;
+    assert.deepEqual([d.source, d.autoPublish], [source, source === 'mixed']);
+  }
   assert.match(moments, /id="cfg-moments-source"/);
   assert.match(moments, /id="cfg-moments-autopublish"/);
 });
