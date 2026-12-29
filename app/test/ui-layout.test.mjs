@@ -93,8 +93,6 @@ test('KPI 悬停底色不能盖掉整块面板的圆角', () => {
 });
 
 // ── 跨页一致性与控件轮廓（2026-10-19 第二轮显示缺陷排查）──
-const features = fs.readFileSync(new URL('../ui/pages/features.js', import.meta.url), 'utf8');
-
 test('一级页签共用同一套内容内边距与滚动条沟槽', () => {
   // 实测：总览 20/22、其余 22/26 —— 切页时标题跳 4px；内容够长的页面还少 10px 滚动条宽度，
   // 卡片右缘再跳一次。两处都收口到同一个口径。
@@ -144,18 +142,31 @@ test('控件轮廓在壁纸亮部也要看得见；密码行按钮与输入框�
   assert.match(css, /\.pw-row > \.btn \{ height: 40px; \}/, '输入框 40px、按钮 34px 会错开 3px');
 });
 
-test('「刷新」在所有页签里是同一种控件', () => {
-  // 总览是 .btn.btn-small + 图标 + 文字；其余页面原来只有一个透明的 ↻ 字形（28px、无底、无边框），
-  // 压在亮壁纸上几乎看不见，也不像按钮。
-  assert.match(features, /import \{ iconSvg \} from '\.\.\/core\/icons\.js';/);
+test('「刷新」在所有页签里是同一种控件', appDom, t => {
+  const { doc, w, $, $$ } = appPage(t);
+  w.renderAssetObservatory();
+  w.renderIdentityFeaturePageImpl({}, {}, {});
+  w.renderFriendFeaturePageImpl({}, {});
+  // 独立黑话页在主清单中已退役，仅为兼容渲染器补上挂载点。
+  if (!$('#slang-page')) doc.body.appendChild(doc.createElement('div')).id = 'slang-page';
+  w.renderSlangFeaturePage({}, {});
+  w.renderIncidentFeaturePageImpl({}, {});
+  const template = doc.createElement('div');
+  template.innerHTML = w.iconSvg('refresh', { size: 15 });
   for (const id of ['asset-refresh', 'identity-feature-refresh', 'friend-feature-refresh', 'slang-feature-refresh', 'incident-feature-refresh']) {
-    assert.match(features, new RegExp(`class="btn btn-small" id="${id}"[^>]*>\\$\\{iconSvg\\('refresh', \\{ size: 15 \\}\\)\\}<span>刷新</span>`),
-      `${id} 要换成带文字的胶囊按钮`);
+    const button = $('#' + id);
+    assert.equal(button.className, 'btn btn-small', id);
+    assert.equal(button.querySelector('span').textContent, '刷新');
+    const icon = button.querySelector('svg');
+    assert.equal(icon.getAttribute('width'), '15');
+    assert.equal(icon.getAttribute('height'), '15');
+    assert.equal(icon.outerHTML, template.firstElementChild.outerHTML);
   }
-  assert.doesNotMatch(features, /class="icon-btn" id="[a-z-]*refresh"/, '不要再留透明的裸图标刷新键');
+  for (const id of ['asset', 'identity', 'friend', 'slang', 'incident']) {
+    assert.equal($$('#' + id + '-page .icon-btn[id$="refresh"]').length, 0);
+  }
 });
 
-// ── 浅色液态玻璃的配色与顶线（2026-10-19 用户反馈：会话行发灰、插件卡片泛色、设置页被压下一行）──
 test('列表行不常驻灰底：底色只在悬停/选中时出现', () => {
   // 旧规则把 --hover 同时写给元素本身和 :hover 两份选择器，浅色玻璃下每行都像一块灰砖。
   assert.doesNotMatch(css, /\.chat-item, \.session-item, \.pick-item, \.settings-menu-item, \.tool-card, \.chat-item:hover/,
@@ -231,14 +242,38 @@ test('会话列表的暖色收口：生命周期改冷紫、机器人声线改�
   assert.doesNotMatch(css, /--voice: #d9a441|--voice: #8a5a06/, '黄铜声线已退役');
 });
 
-test('人物印象的表头与数据同向对齐（数字列右、操作列右）', () => {
-  // 实测生产：thead 的「会话/消息」左对齐、对应 td 是 .r 右对齐，数字贴在列右缘、标题留在列左缘。
-  assert.match(features, /<th class="r">会话<\/th><th class="r">消息<\/th>/);
-  assert.match(features, /<th>画像备注<\/th><th class="actions-col">操作<\/th>/);
-  assert.match(features, /<th>最近更新<\/th><th class="actions-col">操作<\/th>/, '旧印象表的操作列也要跟按钮同向');
-  // 黑话/黑话研究表的数字列与操作列同样要同向
-  assert.match(features, /<th class="r">出现<\/th><th class="r">证据<\/th><th class="actions-col">操作<\/th>/);
-  assert.match(features, /<th>状态<\/th><th class="actions-col">操作<\/th>/);
+test('人物印象与黑话的表头、数字列和操作单元格逐列对齐', appDom, t => {
+  const { w, state, $ } = appPage(t);
+  const row = { id: 'entry', chatKey: 'group:1', userId: '1' };
+  const data = { exists: true, entries: [row], discoveries: [row] };
+  const check = (selector, columns, numeric = []) => {
+    const table = $(selector + ' table');
+    const titles = Array.from(table.querySelectorAll('thead th'));
+    const cells = Array.from(table.querySelectorAll('tbody tr:first-child td'));
+    assert.equal(cells.length, titles.length);
+    assert.deepEqual(titles.slice(-columns.length).map(th => th.textContent), columns);
+    for (const title of numeric) {
+      const index = titles.findIndex(th => th.textContent === title);
+      assert.equal(titles[index].className, 'r');
+      assert.equal(cells[index].className, 'r');
+    }
+    assert.equal(titles.at(-1).className, 'actions-col');
+    assert.ok(cells.at(-1).querySelector('.asset-actions button'));
+  };
+  w.renderIdentityFeaturePageImpl({}, data, data);
+  check('#identity-feature-people', ['会话', '消息', '好友', '画像备注', '操作'], ['会话', '消息']);
+  check('#identity-feature-memories', ['最近更新', '操作']);
+  state.assetDetail = data;
+  state.assetKind = 'slang';
+  w.renderAssetObservatory();
+  check('#asset-content', ['出现', '证据', '操作'], ['出现', '证据']);
+  state.assetKind = 'slang-research';
+  w.renderAssetObservatory();
+  check('#asset-content', ['状态', '操作']);
+});
+
+test('资产表格的操作列在宽屏右对齐，窄屏左对齐', () => {
+
   assert.match(css, /\.asset-table th\.actions-col \{ text-align: right; \}/);
   assert.match(css, /@media \(max-width: 600px\) \{ \.asset-table th\.actions-col \{ text-align: left; \} \}/);
 });
@@ -298,8 +333,22 @@ test('表情包卡片：动作区贴底，描述长度不再顶开按钮', () =>
   assert.match(css, /\.asset-sticker-body \{[^}]*flex: 1; display: flex; flex-direction: column;/s);
   assert.match(css, /\.asset-sticker-body > \.asset-actions \{ margin-top: auto;/);
   assert.match(css, /\.asset-sticker-body strong \{[\s\S]*?-webkit-line-clamp: 2;/);
-  const features = fs.readFileSync(new URL('../ui/pages/features.js', import.meta.url), 'utf8');
-  assert.match(features, /<span title="\$\{esc\(entry\.desc\)\}">/, '截断后全文要留在 title 里');
+});
+
+test('表情卡标题与说明保留完整文本，附加 HTML 不解析为标签或属性', appDom, t => {
+  const { w, $, state } = appPage(t);
+  const desc = 'description <b>unsafe</b> & " title="override';
+  const localNote = 'name <i>unsafe</i> & " data-test="bad';
+  state.assetKind = 'stickers';
+  state.assetDetail = { entries: [{ id: 'x', desc, localNote }] };
+  w.renderAssetObservatory();
+  for (const [selector, text] of [['strong', localNote], ['span', desc]]) {
+    const el = $('.asset-sticker-body > ' + selector);
+    assert.equal(el.textContent, text);
+    assert.equal(el.title, text);
+    assert.equal(el.children.length, 0);
+    assert.equal(el.attributes.length, 1);
+  }
 });
 
 test('会话记忆详情：先给状态与摘要，结构化字段收进二级折叠', () => {
@@ -341,35 +390,34 @@ test('新建自定义卡是空表单：角色设定不复制当前卡', () => {
   assert.match(body, /id="new-persona-rules"[^>]*><\/textarea>/);
 });
 
-test('好友管理保留卡片版：8 张功能卡，保存按钮在页头', () => {
-  // 这是用户确认过的版本：五个设置区 + 三个列表区，不能退回扁平旧版。
-  const start = features.indexOf('function renderFriendFeaturePageImpl');
-  const end = features.indexOf('async function saveFriendFeatureConfig', start);
-  const friend = features.slice(start, end);
-  assert.ok(start >= 0 && end > start, '要找到好友管理渲染函数');
-  for (const title of ['基础设置', '触发条件', '频率与配额', '评分权重', '入站好友请求', '收到的好友请求', '主动好友候选', '消息触发与评估记录']) {
-    assert.match(friend, new RegExp(`<h3>${title}</h3>`), `缺少「${title}」卡片`);
-  }
-  const cards = friend.match(/<section class="settings-card"/g) || [];
-  assert.equal(cards.length, 8, `好友管理应有 8 张卡片，实际 ${cards.length}`);
-  assert.match(friend, /class="asset-head-actions"/);
-  assert.match(friend, /id="friend-feature-save"/);
-  assert.match(friend, /id="friend-feature-save-result"/);
+test('好友管理保留 8 张功能卡，页头保存锁定反馈和失败信息', appDom, async t => {
+  const { w, $, $$, state } = appPage(t);
+  state.config = {};
+  w.renderFriendFeaturePageImpl(state.config, {});
+  const cards = $$('#friend-page section.settings-card');
+  assert.equal(cards.length, 8);
+  const names = ['基础设置', '触发条件', '频率与配额', '评分权重', '入站好友请求', '收到的好友请求', '主动好友候选', '消息触发与评估记录'];
+  assert.deepEqual(cards.map(card => card.querySelector('h3').textContent).sort(), names.sort());
+  const writes = [];
+  w.api = async (url, options) => {
+    writes.push([url, options.method]);
+    throw new Error('保存测试');
+  };
+  const result = $('#friend-feature-save-result');
+  $('#friend-page .asset-head-actions #friend-feature-save').click();
+  assert.equal(result.textContent, '保存中…');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(writes, [['/api/config', 'POST']]);
+  assert.equal(result.textContent, '保存失败：保存测试');
 });
 
-test('人物印象与异常处理按功能块分卡', () => {
-  const identity = features.slice(
-    features.indexOf('function renderIdentityFeaturePageImpl'),
-    features.indexOf('function renderFriendFeaturePageImpl')
-  );
-  assert.match(identity, /<section class="settings-card">\s*<h3>统一人物<\/h3>/);
-  assert.match(identity, /<section class="settings-card">\s*<h3>旧印象<\/h3>/);
-  const incident = features.slice(
-    features.indexOf('function renderIncidentFeaturePageImpl'),
-    features.indexOf('async function saveIncidentFeatureConfig')
-  );
-  assert.match(incident, /<section class="settings-card">\s*<div class="control-section-title">\s*<div><h3>告警与策略<\/h3>/);
-  assert.match(incident, /<section class="settings-card">\s*<div class="control-section-title">\s*<div><h3>异常日志<\/h3>/);
+test('人物印象与异常处理按功能块分卡', appDom, t => {
+  const { w, $$ } = appPage(t);
+  w.renderIdentityFeaturePageImpl({}, {}, {});
+  w.renderIncidentFeaturePageImpl({}, {});
+  assert.deepEqual($$('#identity-page section.settings-card > h3').map(el => el.textContent), ['统一人物', '旧印象']);
+  assert.deepEqual($$('#incident-page section.settings-card > .control-section-title > div > h3').map(el => el.textContent),
+    ['告警与策略', '异常日志']);
 });
 
 test('资产页卡片复用同一套卡片样式', () => {

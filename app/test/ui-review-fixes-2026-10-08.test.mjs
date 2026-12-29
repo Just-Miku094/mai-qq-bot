@@ -166,15 +166,47 @@ test('用量表的行可键盘打开明细（tr 不是原生可聚焦元素，�
     '点击那条路要保留');
 });
 
-test('异常处理的三个动作失败时要看得见（不许只剩控制台报错）', () => {
-  const src = stripComments(read('ui/pages/features.js'));
-  const body = bodyOf(src, 'const incidentAction = (');
-  assert.ok(/try\s*\{/.test(body) && /catch\s*\(/.test(body) && /alert\(/.test(body),
-    'incidentAction 要 try/catch 并把错误告诉用户');
-  for (const sel of ['[data-incident-ack]', '[data-incident-resolve]', '[data-incident-delete]']) {
-    assert.ok(src.includes(sel), `${sel} 的入口要还在`);
+test('异常处理三个动作从点击到失败期间禁用，失败可见且恢复，取消不写入', appDom, async t => {
+  const { w, $ } = appPage(t);
+  w.renderIncidentFeaturePageImpl({}, {}, [{ id: 'a/b', state: 'open' }, { id: 'x/y', state: 'resolved' }]);
+  const calls = [], alerts = [];
+  let rejectRequest;
+  let reloads = 0;
+  w.loadIncidentFeaturePage = async () => { reloads += 1; };
+  w.alert = msg => alerts.push(msg);
+  w.api = (url, options) => {
+    calls.push([url, options.method, JSON.parse(options.body)]);
+    return new Promise((_, reject) => { rejectRequest = reject; });
+  };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  w.askForConfirmation = async () => false;
+  w.prompt = () => '   ';
+  for (const name of ['resolve', 'delete']) {
+    const button = $('[data-incident-' + name + ']');
+    button.click();
+    await tick();
+    assert.equal(button.disabled, false);
+    assert.equal(calls.length, 0);
   }
-  assert.ok(/button\.disabled = true/.test(body), '在飞的按钮要禁用，避免连点');
+  w.askForConfirmation = async () => true;
+  w.prompt = () => '  done  ';
+  for (const [name, route, method, body] of [
+    ['ack', 'a%2Fb/acknowledge', 'POST', {}],
+    ['resolve', 'a%2Fb/resolve', 'POST', { resolution: 'done' }],
+    ['delete', 'x%2Fy', 'DELETE', { confirm: true }]
+  ]) {
+    const button = $('[data-incident-' + name + ']');
+    button.click();
+    assert.equal(button.disabled, true);
+    await tick();
+    assert.equal(button.disabled, true);
+    assert.deepEqual(calls.splice(0), [['/api/incidents/' + route, method, body]]);
+    rejectRequest(new Error(name + ' failed'));
+    await tick();
+    assert.equal(button.disabled, false);
+    assert.deepEqual(alerts.splice(0), [name + ' failed']);
+  }
+  assert.equal(reloads, 0);
 });
 
 test('外观面板的自定义强调色输入框取"当前生效值"，不留第二个真源', () => {

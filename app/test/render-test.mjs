@@ -1,6 +1,7 @@
 // 实际执行 ui/app.js 的所有设置分区渲染函数，捕获运行时错误。
 // 目的：像"B 未定义"这类错误，node --check（语法检查）根本查不出来，
 // 只有真正跑一遍渲染才会暴露。
+import { verifyAssetWrites } from './helpers/asset-writes.mjs';
 import { readConsoleCss } from './helpers/console-css.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -170,13 +171,16 @@ try {
   // 按 index.html 的 script 清单**真实顺序**加载（唯一真相源）。拆模块后清单会变，
   // 在这里写死文件名就会静默缺文件 —— 轻则 ReferenceError，重则少加载一个页面文件而
   // 渲染函数悄悄退化成"未定义"，测试却照绿。
-  for (const srcFile of htmlFilesUpToApp()) {
-    const raw = fs.readFileSync(path.join(ROOT, 'ui', srcFile), 'utf8');
-    // ui/ 是 ES module（浏览器里 type="module"）；沙箱按老语义 = 去掉 import/export 后跑
-    // classic script，见 test/helpers/ui-module-source.mjs 的说明。
-    const srcCode = toClassicScript(raw, srcFile);
-    new vm.Script(srcCode, { filename: `ui/${srcFile}` }).runInContext(ctx);
-  }
+  const loadScripts = target => {
+    for (const srcFile of htmlFilesUpToApp()) {
+      const raw = fs.readFileSync(path.join(ROOT, 'ui', srcFile), 'utf8');
+      // ui/ 是 ES module（浏览器里 type="module"）；沙箱按老语义 = 去掉 import/export 后跑
+      // classic script，见 test/helpers/ui-module-source.mjs 的说明。
+      const srcCode = toClassicScript(raw, srcFile);
+      new vm.Script(srcCode, { filename: `ui/${srcFile}` }).runInContext(target);
+    }
+  };
+  loadScripts(ctx);
 
   // 旧 VM 调用方直接读上下文对象。逐个与标识符比对，不能悄悄改成词法常量。
   for (const name of [
@@ -2171,37 +2175,14 @@ try {
     console.log('  FAIL  AI 资产观测视图缺失或泄露了图片源 URL');
   }
 
-  // 独立核对每个保存点的包裹和删除标记。回声守卫在下方通过假事件源实际派发。
-  const featuresSrc = fs.readFileSync(path.join(ROOT, 'ui', 'pages', 'features.js'), 'utf8');
-  // 批量表情维护（runStickerBulkAction）以单个在途窗口包住多次逐项写入，结束时只整页重拉一次，
-  // 没有逐项 finishAssetMutation —— 这是唯一被豁免的封装点；把它整段摘掉后再数，
-  // 其余每个普通保存点仍必须严格一一配对（PR #66 复审：不允许"+1 就行"的数字放宽）。
-  const bulkAt = featuresSrc.indexOf('async function runStickerBulkAction');
-  const bulkEnd = bulkAt >= 0 ? featuresSrc.indexOf('function openSlangAssetEditor', bulkAt) : -1;
-  const singleWriteSrc = bulkAt >= 0 && bulkEnd > bulkAt
-    ? featuresSrc.slice(0, bulkAt) + featuresSrc.slice(bulkEnd)
-    : featuresSrc;
-  const wrapCount = (singleWriteSrc.match(/withAssetWrite\(async/g) || []).length;
-  const finishCount = (singleWriteSrc.match(/await finishAssetMutation\(/g) || []).length;
-  const guardPins = wrapCount >= 5 && wrapCount === finishCount
-    && bulkAt >= 0 && bulkEnd > bulkAt
-    && featuresSrc.slice(bulkAt, bulkEnd).includes('withAssetWrite(async')
-    && featuresSrc.slice(bulkAt, bulkEnd).includes('loadAssetObservatory()')
-    && featuresSrc.includes("const inFlight = { kind, id: String(entry.id ?? entry.userId ?? '') };")
-    && featuresSrc.includes('state.assetDeleteInFlight = inFlight;')
-    && featuresSrc.includes('if (state.assetDeleteInFlight === inFlight) state.assetDeleteInFlight = null;');
-  guardPins ? pass++ : fail++;
-  console.log('  ' + (guardPins ? 'OK   ' : 'FAIL ')
-    + `写入/删除在途守卫的源码约定保持（保存点包裹 ${wrapCount}/${finishCount} + 批量窗口豁免）`);
+  // 独立执行点击、异步回执、ZIP 解包和批处理，原 VM 的删除确认及 SSE 断言仍独立运行。
+  await verifyAssetWrites({ sandbox, makeEl, load: loadScripts });
+  pass++;
+  console.log('  OK   六个保存窗口与批操作、删除标记按引用清理');
 
   const zipImagesSrc = fs.readFileSync(path.join(ROOT, 'ui', 'core', 'zip-images.js'), 'utf8');
-  const batchPins = featuresSrc.includes('unzipStickerImages(file)')
-    && zipImagesSrc.includes("new DecompressionStream('deflate-raw')")
+  const batchPins = zipImagesSrc.includes("new DecompressionStream('deflate-raw')")
     && zipImagesSrc.includes("typeof DecompressionStream === 'undefined'")
-    && featuresSrc.includes('id="sticker-batch-progress"')
-    && featuresSrc.includes('id="asset-sticker-bulk-analyze"')
-    && featuresSrc.includes('id="asset-sticker-bulk-delete"')
-    && featuresSrc.includes("'/api/assets/stickers/analyze'")
     && fs.readFileSync(path.join(ROOT, 'src', 'console', 'routes', 'assets.js'), 'utf8').includes('if (body.stickerId)');
   batchPins ? pass++ : fail++;
   console.log('  ' + (batchPins ? 'OK   ' : 'FAIL ') + '表情包 ZIP 导入、多选批量操作与进度接口存在');

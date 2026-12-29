@@ -504,3 +504,85 @@ test('入口子图按依赖顺序全可达，无直接或间接环，不扩大�
     if (toEntry.has(name)) assert.ok(original.has(name), name + ' 扩大了入口强连通分量');
   }
 });
+
+const featureShell = 'pages/features.js';
+const featureParts = files.filter(name => name.startsWith('pages/features/'));
+
+test('功能页入口 ≤250 行，子模块各 ≤500 行，独立核对模块清单', () => {
+  const disk = fs.readdirSync(path.join(UI, 'pages/features'), { recursive: true })
+    .filter(name => name.endsWith('.js')).map(name => 'pages/features/' + name.split(path.sep).join('/'));
+  assert.ok(disk.length > 0);
+  assert.deepEqual([...featureParts].sort(), disk.sort());
+  for (const name of [featureShell, ...featureParts]) {
+    assert.equal(files.filter(f => f === name).length, 1, name);
+    const text = fs.readFileSync(path.join(UI, name), 'utf8');
+    const lines = text.split(/\r?\n/).length - Number(text.endsWith('\n'));
+    assert.ok(lines <= (name === featureShell ? 250 : 500), name + ' 行数超限 ' + lines);
+  }
+});
+
+test('功能页保留 10 个同名函数声明、同步与异步类型、参数顺序和默认值', { skip: SKIP }, () => {
+  const entry = analyzeAll().get(featureShell);
+  const signatures = {
+    loadAssetObservatory: '{ refreshStickers = false } = {}',
+    loadExperimentalFeatureStatuses: '', loadSlangFeaturePage: '',
+    loadFriendOpportunities: 'status', loadFriendProposals: 'status', loadIncomingFriendRequests: 'status',
+    renderAssetObservatory: '', renderFriendFeaturePageImpl: 'c, status',
+    renderIdentityFeaturePageImpl: 'status, identities, memories, options = {}',
+    renderIncidentFeaturePageImpl: 'c, status, incidents = [], options = {}'
+  };
+  assert.deepEqual([...entry.exported].sort(), Object.keys(signatures).sort());
+  const shape = nodes => JSON.parse(JSON.stringify(nodes, (key, value) =>
+    ['loc', 'start', 'end', 'range', 'raw'].includes(key) ? undefined : value));
+  for (const [name, params] of Object.entries(signatures)) {
+    const fn = entry.ast.body.find(n => n.type === 'FunctionDeclaration' && n.id.name === name);
+    assert.ok(fn && !fn.generator, name);
+    assert.equal(fn.async, name.startsWith('load'), name);
+    const expected = espree.parse('function f(' + params + ') {}', { ecmaVersion: 2024 });
+    assert.deepEqual(shape(fn.params), shape(expected.body[0].params), name);
+  }
+});
+
+test('功能页叶模块无求值副作用，无旧 VM 重名，无孤立或间接成环，保留原导入次序', { skip: SKIP }, () => {
+  const graph = analyzeAll();
+  const units = new Set([featureShell, ...featureParts]);
+  const deps = file => graph.get(file).ast.body.filter(x => x.type === 'ImportDeclaration')
+    .map(x => resolveSource(file, x.source.value));
+  const original = ['app.js', 'core/api.js', 'core/constants.js', 'core/dom-util.js', 'core/dom.js',
+    'core/icons.js', 'core/format.js', 'core/zip-images.js', 'core/state.js'];
+  assert.deepEqual(deps(featureShell).filter(n => !units.has(n)), original);
+  const owners = new Map();
+  const seen = new Set([featureShell]);
+  for (const file of seen) {
+    const f = graph.get(file);
+    for (const name of f.topLevel.keys()) {
+      assert.ok(!owners.has(name), [file, owners.get(name), name].join(' / '));
+      owners.set(name, file);
+    }
+    for (const node of f.ast.body) {
+      if (node.type === 'FunctionDeclaration') continue;
+      if (node.type === 'ImportDeclaration') {
+        assert.ok(node.specifiers.length && node.specifiers.every(s => s.local.name === s.imported.name), file);
+      } else {
+        assert.equal(node.type, 'ExportNamedDeclaration', file);
+        assert.ok(!node.source && !node.declaration && node.specifiers.every(s => s.local.name === s.exported.name), file);
+      }
+    }
+    for (const target of deps(file)) {
+      if (units.has(target)) {
+        assert.ok(files.indexOf(target) < files.indexOf(file), '依赖顺序 ' + target + ' 与 ' + file);
+        seen.add(target);
+      } else assert.ok(original.includes(target), file + ' 新增依赖 ' + target);
+    }
+  }
+  assert.deepEqual([...seen].sort(), [...units].sort());
+  for (const f of graph.values()) {
+    if (units.has(f.rel)) continue;
+    for (const name of f.topLevel.keys()) assert.ok(!owners.has(name), f.rel + ' 与功能页重名 ' + name);
+  }
+  for (const file of featureParts) {
+    const reached = new Set(deps(file));
+    for (const current of reached) for (const dest of deps(current)) reached.add(dest);
+    assert.ok(!reached.has(file), file + ' 位于依赖环中');
+  }
+});

@@ -109,7 +109,6 @@ test('本轮补齐的设置入口都有稳定控件（删改会红）', () => {
     ],
     'pages/life-feed.js': ['cfg-lifefeed-rss-urls', 'cfg-lifefeed-rss-per-forage', 'cfg-lifefeed-cooldown'],
     'pages/living-memory.js': ['lm-auto-capture', 'lm-capture-idle', 'lm-rrf-k', 'lm-recent-memory-count'],
-    'pages/features.js': ['cfg-outbox-auto-release'],
     'pages/settings-voice.js': [
       'cfg-asr-max-perchat', 'cfg-tts-max', 'cfg-tts-max-perchat',
       'cfg-img-response-format', 'cfg-img-timeout'
@@ -125,6 +124,34 @@ test('本轮补齐的设置入口都有稳定控件（删改会红）', () => {
     const absent = ids.filter((id) => !rendered(id));
     assert.deepEqual(absent, [], `${file} 缺少控件：${absent.join(', ')}`);
   }
+});
+
+test('告警页按当前配置回填自动释放天数，保存读取同一控件且保留同级字段', appDom, async t => {
+  const { w, state, $, $$ } = appPage(t);
+  const writes = [];
+  let refreshed = 0;
+  state.config = { outbox: { unknownAutoReleaseDays: 6, other: 'unchanged' } };
+  w.api = async (url, options) => {
+    const config = JSON.parse(options.body);
+    writes.push({ url, method: options.method, outbox: config.outbox });
+    return { config };
+  };
+  w.loadIncidentFeaturePage = async () => { refreshed += 1; };
+  for (const [initial, input, expected] of [[6, 0, 0], [0, 17, 17], [17, 91, 90]]) {
+    w.renderIncidentFeaturePageImpl(state.config, {});
+    const fields = $$('#incident-page #cfg-outbox-auto-release');
+    assert.equal(fields.length, 1);
+    assert.equal(fields[0].value, String(initial));
+    fields[0].value = String(input);
+    $('#incident-feature-save').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(writes.shift(), {
+      url: '/api/config', method: 'POST', outbox: { unknownAutoReleaseDays: expected, other: 'unchanged' }
+    });
+    assert.equal(state.config.outbox.unknownAutoReleaseDays, expected);
+  }
+  assert.equal(writes.length, 0);
+  assert.equal(refreshed, 3);
 });
 
 test('新增控件的保存代码读取同一个 id（渲染删了/保存改名都会红）', () => {
