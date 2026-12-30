@@ -183,6 +183,7 @@ async function roster(page) {
   await pick.check();
   await page.locator('#pick-cancel').press('Enter');
   await expect(field).toHaveValue('11,22');
+  await expect(dirty(page)).toHaveAttribute('data-dirty', '0');
   await choose.click();
   await expect(pick).not.toBeChecked();
   await expect(page.locator('.pick-item input:checked')).toHaveCount(2);
@@ -191,8 +192,13 @@ async function roster(page) {
   await page.locator('#pick-apply').click();
   await expect(field).toHaveValue('11,22,33');
   await expect(page.locator('#pick-result')).toContainText('已选 3 个群');
-  // The original picker only writes the value, without input or change.
-  await expect(dirty(page)).toHaveAttribute('data-dirty', '0');
+  await expect(dirty(page)).toHaveAttribute('data-dirty', '1');
+  await pageLink(page, 'asr').click();
+  await page.locator('[data-confirm-cancel]').click();
+  await expect(page.locator('[data-confirm-cancel]')).toHaveCount(0);
+  await expect(page.locator('#settings-form')).toHaveAttribute('data-section', 'allow');
+  await expect(field).toHaveValue('11,22,33');
+  await expect(dirty(page)).toHaveAttribute('data-dirty', '1');
   return layout;
 }
 
@@ -270,7 +276,7 @@ for (const width of widths) {
       await chat(page, full);
       if (full) {
         layout.roster = await roster(page);
-        await open(page, 'asr');
+        await open(page, 'asr', true);
         layout.models = await drafts(page, probe, reduced);
       }
       for (const box of Object.values(layout)) {

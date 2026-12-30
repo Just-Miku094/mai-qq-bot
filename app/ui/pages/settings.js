@@ -99,6 +99,7 @@ function renderSettingsImpl() {
   box.dataset.section = state.settingsSection || 'api';
   if (previous && previous !== box.dataset.section) box.scrollTop = 0;
   renderSettingsSidebar();
+  state.dismissWhitelistPicker?.();
   box.innerHTML = renderSettingsSection(c);
   cardifySettings(box);
   markSwitchRows(box);
@@ -184,26 +185,49 @@ function openModelDeleteModal() {
 }
 
 // ── 白名单可视化选择器 ──
+
 async function openWhitelistPicker(kind) {
+  // 两个入口共用结果栏。先释放旧请求或弹窗，再记录新一轮的原文案与归属。
+  state.dismissWhitelistPicker?.();
   const isGroups = kind === 'groups';
-  // 打开前的文案先快照：取消失败/取消关闭时要还原回去。
-  // 以前"取消"只做了 overlay.remove()，标签就一直停在"拉取中…"（2026-09-29 用户实测）
+  const selector = isGroups ? '#cfg-allowgroups' : '#cfg-allowprivate';
+  const inputEl = $(selector);
+  if (!inputEl || state.tab !== 'settings' || state.settingsSection !== 'allow') return;
+  const { config, settingsFormEpoch, settingsEditEpoch } = state;
+  const initial = inputEl.value;
   const resultEl = $('#pick-result');
-  const prevLabel = resultEl ? resultEl.textContent : '';
+  const prevLabel = resultEl?.textContent || '';
+  let overlay;
+  const current = () => state.dismissWhitelistPicker === dismiss && state.tab === 'settings' &&
+    state.settingsSection === 'allow' && state.config === config && $(selector) === inputEl &&
+    state.settingsFormEpoch === settingsFormEpoch && state.settingsEditEpoch === settingsEditEpoch &&
+    inputEl.value === initial;
+  const finish = (label = prevLabel) => {
+    if (state.dismissWhitelistPicker !== dismiss) return;
+    state.dismissWhitelistPicker = null;
+    for (const type of ['input', 'change']) inputEl.removeEventListener(type, dismiss);
+    overlay?.remove();
+    if (resultEl?.textContent === '拉取中…') resultEl.textContent = label;
+  };
+  const dismiss = () => finish();
+  state.dismissWhitelistPicker = dismiss;
+  for (const type of ['input', 'change']) inputEl.addEventListener(type, dismiss);
   if (resultEl) resultEl.textContent = '拉取中…';
   let list;
   try {
     const data = await api(`/api/onebot/${kind}`);
     list = isGroups ? data.groups : data.friends;
-  } catch (e) {
-    if (resultEl) resultEl.textContent = `拉取失败：${e.message}（OneBot 未连接？）`;
-    return;
+  } catch {
+    return finish(current() ? '拉取失败（OneBot 未连接？）' : prevLabel);
   }
-  if (!list?.length) {
-    if (resultEl) resultEl.textContent = isGroups ? '没拉到群列表（检查 SnowLuma）' : '没拉到好友列表';
-    return;
+  if (!current()) return dismiss();
+  if (!Array.isArray(list) || !list.length) return finish(isGroups ? '没拉到群列表（检查 SnowLuma）' : '没拉到好友列表');
+  const context = { inputEl, current, finish };
+  overlay = mountWhitelistPicker({ isGroups, list, resultEl, prevLabel, parseList, context });
+  if (!overlay) { // 旧模块不返回弹窗节点，移除后提示刷新，避免旧逻辑覆盖名单。
+    $('#pick-apply')?.closest('.modal-overlay')?.remove();
+    finish('请刷新控制台后重新选择');
   }
-  return mountWhitelistPicker({ isGroups, list, resultEl, prevLabel, parseList });
 }
 
 function openBlocklistModal() {

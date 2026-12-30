@@ -2,16 +2,30 @@
 import { api } from '../core/api.js';
 import { $, $$, esc } from '../core/dom.js';
 
-function mountWhitelistPicker({ isGroups, list, resultEl, prevLabel, parseList }) {
-  const inputEl = $(isGroups ? '#cfg-allowgroups' : '#cfg-allowprivate');
-  const selected = new Set(parseList(inputEl.value));
+function mountWhitelistPicker({ isGroups, list, resultEl, prevLabel, parseList, context }) {
+  // 兼容仍从缓存加载的旧入口。旧入口没有请求代次，最早只能核对挂载时的原控件。
+  const selector = isGroups ? '#cfg-allowgroups' : '#cfg-allowprivate';
+  const inputEl = context?.inputEl || $(selector);
+  if (!inputEl || (resultEl && $('#pick-result') !== resultEl)) return;
+  const initial = inputEl.value;
+  const original = parseList(initial);
+  const selected = new Set(original);
+  const visible = new Set();
+  const rows = [];
+  for (const entry of list) {
+    const id = String(entry?.id ?? '');
+    const parts = parseList(id);
+    if (parts.length !== 1 || parts[0] !== id || visible.has(id)) continue;
+    visible.add(id);
+    rows.push({ id, name: entry.name });
+  }
   const overlay = document.createElement('div');
   overlay.className = 'modal-overlay';
   overlay.innerHTML = `
     <div class="modal">
       <div class="modal-head">选择${isGroups ? '群' : '好友'}（已选 ${selected.size} 个）</div>
       <div class="modal-list">
-        ${list.map((g) => `
+        ${rows.map((g) => `
           <label class="pick-item">
             <input type="checkbox" value="${esc(g.id)}" ${selected.has(g.id) ? 'checked' : ''} />
             <span>${esc(g.name)}</span>
@@ -24,21 +38,30 @@ function mountWhitelistPicker({ isGroups, list, resultEl, prevLabel, parseList }
       </div>
     </div>`;
   document.body.appendChild(overlay);
-  // 关闭（「取消」或点弹窗外的空白）：还原到打开前的文案，别把"拉取中…"留在页面上
-  const closePicker = () => {
+  const current = context?.current || (() => $(selector) === inputEl && inputEl.value === initial);
+  const finish = context?.finish || ((label = prevLabel) => {
+    if (!overlay.isConnected) return;
     overlay.remove();
-    if (resultEl) resultEl.textContent = prevLabel;
-  };
+    if (resultEl && resultEl.textContent === '拉取中…') resultEl.textContent = label;
+  });
+  const cancel = () => finish();
   overlay.addEventListener('click', (e) => {
-    if (e.target === overlay) closePicker();
+    if (e.target === overlay) cancel();
   });
-  $('#pick-cancel', overlay).addEventListener('click', closePicker);
+  $('#pick-cancel', overlay).addEventListener('click', cancel);
   $('#pick-apply', overlay).addEventListener('click', () => {
-    const picked = $$('input[type=checkbox]:checked', overlay).map((el) => el.value);
-    inputEl.value = picked.join(',');
-    if (resultEl) resultEl.textContent = `已选 ${picked.length} 个${isGroups ? '群' : '好友'}，记得点"保存设置"`;
-    overlay.remove();
+    if (!current() || !overlay.isConnected) return cancel();
+    // 只改本次实际列出的项。原有顺序、重复项和未拉到的条目原样保留。
+    const picked = new Set($$('input[type=checkbox]:checked', overlay).map(el => el.value));
+    const kept = original.filter(id => !visible.has(id) || picked.has(id));
+    const added = [...visible].filter(id => !selected.has(id) && picked.has(id));
+    if (kept.length === original.length && !added.length) return cancel();
+    const next = kept.concat(added);
+    finish(`已选 ${new Set(next).size} 个${isGroups ? '群' : '好友'}，记得点"保存设置"`);
+    inputEl.value = next.join(',');
+    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
   });
+  return overlay;
 }
 
 // ── 屏蔽名单 ──
