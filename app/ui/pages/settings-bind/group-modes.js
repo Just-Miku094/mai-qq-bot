@@ -1,6 +1,6 @@
 'use strict';
 
-function bindConversationOverrides(c, { api, $, esc }) {
+function bindConversationOverrides(c, { api, $, esc, groupTools }) {
   // ── 对话机制：全局默认 + 分群覆盖 ──
   const conversationUnified = $('#cfg-conversation-unified');
   if (conversationUnified) conversationUnified.addEventListener('change', () => {
@@ -11,11 +11,12 @@ function bindConversationOverrides(c, { api, $, esc }) {
   if (conversationGroup) {
     const modeSelect = $('#conversation-group-mode');
     const defaultMode = $('#cfg-conversation-mode');
-    const jsonEl = $('#conversation-group-json');
-    const readMap = () => { try { return JSON.parse(jsonEl.value || '{}'); } catch { return {}; } };
-    const writeMap = (map) => { jsonEl.value = JSON.stringify(map); };
+    if (!groupTools) return;
+    const editor = groupTools.editor($, 'conversation', groupTools);
+    const initial = editor.read();
+    if (!initial) return;
     const allowIds = (c.allow?.groups || []).map(String);
-    const extraIds = Object.keys(readMap()).filter((id) => !allowIds.includes(id));
+    const extraIds = Object.keys(initial).filter((id) => !allowIds.includes(id));
     const ids = [...allowIds, ...extraIds];
     conversationGroup.innerHTML = ids.length
       ? ids.map((id) => `<option value="${esc(id)}">${esc(id)}${extraIds.includes(id) ? '（已不在白名单）' : ''}</option>`).join('')
@@ -29,28 +30,25 @@ function bindConversationOverrides(c, { api, $, esc }) {
     }).catch(() => {});
     const loadConversationGroup = () => {
       const gid = conversationGroup.value;
-      const map = readMap();
-      modeSelect.value = map[gid] || defaultMode?.value || 'legacy';
+      const map = editor.read();
+      if (!map) return;
+      modeSelect.value = Object.hasOwn(map, gid) ? map[gid] : defaultMode?.value || 'legacy';
     };
     conversationGroup.addEventListener('change', loadConversationGroup);
     modeSelect.addEventListener('change', () => {
       const gid = conversationGroup.value;
       if (!gid) return;
-      const map = readMap();
-      map[gid] = modeSelect.value;
-      writeMap(map);
+      editor.set(gid, modeSelect.value);
     });
     defaultMode?.addEventListener('change', () => {
       const gid = conversationGroup.value;
-      if (gid && readMap()[gid] === undefined) loadConversationGroup();
+      const map = editor.read();
+      if (gid && map && !Object.hasOwn(map, gid)) loadConversationGroup();
     });
     $('#conversation-group-clear-btn')?.addEventListener('click', () => {
       const gid = conversationGroup.value;
       if (!gid) return;
-      const map = readMap();
-      delete map[gid];
-      writeMap(map);
-      loadConversationGroup();
+      if (editor.clear(gid)) loadConversationGroup();
     });
     loadConversationGroup();
   }

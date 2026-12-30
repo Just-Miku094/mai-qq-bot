@@ -58,6 +58,7 @@ const state = {
   assetStickerSelectMode: false,
   assetStickerSelectedIds: [],
   assetLoadSeq: 0,
+  groupOverrides: { groupOverrideError, groupOverrideText, parseGroupOverrideDraft, validGroupOverrides },
   groupMembers: [],
   groupMembersLoaded: false,
   // 记忆整理状态：按 chatKey 存，不依赖 DOM。
@@ -330,6 +331,41 @@ state.personaParseCache = { text: null, card: null };
 /** 卡库里的一张卡：草稿中的那张会高亮，真正生效且绑着卡文件的那张挂「使用中」。 */
 /** 卡库简介（取自「你是谁」第一段）按卡正文缓存 —— 卡库每次重画都要用 5 次。 */
 const personaDescCache = new Map();
+
+// 分群覆盖走整表替换。缺项代表沿用默认，只有合法空对象代表显式清空。
+// 不把底层 JSON 错误传给保存栏，部分浏览器会在异常中附带输入内容。
+function groupOverrideError(kind) {
+  const label = kind === 'tier' ? '响应概率' : '对话模式';
+  return new Error('分群' + label + '异常，已暂停保存。请先记下改动，再点「放弃改动」或「重读配置」，两者都会丢弃本区未保存的改动。');
+}
+
+function validGroupOverrides(map, kind) {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return false;
+  return Object.entries(map).every(([id, value]) => {
+    // 沿用字符串群标识，保留名单外的旧项。拒绝保留属性和名单、会话键分隔符。
+    if (!id || /[\s,，:]/.test(id) || Object.hasOwn(Object.prototype, id)
+      || id === 'prototype' || id === '__replace__') return false;
+    return kind === 'tier'
+      ? Number.isFinite(value) && value >= 0 && value <= 100
+      : ['legacy', 'threaded', 'lifecycle'].includes(value);
+  });
+}
+
+// 读控件和解析均可能失败。隐藏输入只存一层映射，重复键也不能静默保留最后一个值。
+function parseGroupOverrideDraft(field, kind) {
+  try {
+    const text = field?.value;
+    if (typeof text === 'string') {
+      const map = JSON.parse(text);
+      if (validGroupOverrides(map, kind) && (text.match(/"\s*:/g) || []).length === Object.keys(map).length) return map;
+    }
+  } catch { /* 固定提示，不回显原文 */ }
+  throw groupOverrideError(kind);
+}
+
+function groupOverrideText(kind, map = {}) {
+  return validGroupOverrides(map, kind) ? JSON.stringify(map) : '';
+}
 
 export {
   loadingLogs, loadingStatus, pendingSessionDetail, personaDescCache, refreshIntervalMs,

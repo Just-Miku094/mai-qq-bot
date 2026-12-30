@@ -28,6 +28,10 @@ async function setup({ page, baseURL }, width, theme, reduced, hold) {
   config.send = { ...config.send, maxPerMinute: 80 };
   config.allow = { groups: ['11', '22'], private: [] };
   config.conversation = { ...config.conversation, mode: 'legacy', groupModes: { 22: 'lifecycle' }, unifiedMode: false };
+  config.store = {
+    ...config.store, sliderMode: 'probability', contextSliderPos: 0,
+    groupSliderPos: { 11: 0, 44: 83.7 }, unifiedTier: false
+  };
   const counts = { rejected: 0, errors: 0, leaks: 0 };
   const posts = [];
   const gate = Promise.withResolvers();
@@ -136,10 +140,55 @@ test('分群覆盖正常输入与隐藏 JSON 损坏对照 390', async ({ page, b
   await hidden.evaluate(input => { input.value = '{'; });
   await page.locator('#cfg-maxpermin').fill('81');
   await command(page).click();
-  await expect.poll(() => probe.posts.length).toBe(2);
+  await expect(note(page)).toContainText('分群对话模式');
+  await expect(note(page)).toContainText('重读配置');
+  await expect(bar(page)).toHaveAttribute('data-dirty', '1');
+  await page.locator('#conversation-group-select').selectOption('22');
+  await page.locator('#conversation-group-mode').selectOption('legacy');
+  await page.locator('#conversation-group-clear-btn').click();
+  await expect(hidden).toHaveValue('{');
+  await command(page).click();
+  await expect(note(page)).toContainText('保存失败');
+  await expect(page.locator('#cfg-maxpermin')).toHaveValue('81');
+  await audit(page, probe, info, [direct]);
+});
+
+test('分群响应概率损坏后停写，放弃改动并显式清空 430', async ({ page, baseURL }, info) => {
+  const probe = await setup({ page, baseURL }, 430, 'light', true);
+  await section(page, 'chat');
+  const hidden = page.locator('#tier-group-json');
+  const slider = page.locator('#ctx-tier-slider-g');
+  const group = page.locator('#tier-group-select');
+  const clear = page.locator('#tier-group-clear-btn');
+  await expect(hidden).toHaveAttribute('type', 'hidden');
+  await expect(slider).toHaveValue('0');
+  await slider.press('ArrowRight');
+  expect(JSON.parse(await hidden.inputValue())).toEqual({ 11: 0.5, 44: 83.7 });
+  await hidden.evaluate(input => { input.value = '[]'; });
+  await group.selectOption('22');
+  await slider.press('End');
+  await clear.click();
+  await expect(hidden).toHaveValue('[]');
+  await command(page).click();
+  await expect(note(page)).toContainText('分群响应概率');
+  await expect(note(page)).toContainText('放弃改动');
+  await expect(bar(page)).toHaveAttribute('data-dirty', '1');
+  expect(probe.posts).toHaveLength(0);
+  await page.locator('#discard-cfg-btn').click();
   await expect(bar(page)).toHaveAttribute('data-dirty', '0');
-  expect(replacement(1)).toEqual({});
-  await audit(page, probe, info, [direct, direct]);
+  expect(JSON.parse(await hidden.inputValue())).toEqual({ 11: 0, 44: 83.7 });
+  await clear.click();
+  await expect(bar(page)).toHaveAttribute('data-dirty', '1');
+  expect(JSON.parse(await hidden.inputValue())).toEqual({ 44: 83.7 });
+  await group.selectOption('44');
+  await clear.click();
+  await expect(hidden).toHaveValue('{}');
+  await command(page).click();
+  await expect(note(page)).toHaveText('已保存 ✓');
+  await expect(bar(page)).toHaveAttribute('data-dirty', '0');
+  expect(probe.posts[0].data.store.groupSliderPos).toEqual({ __replace__: {} });
+  expect(probe.posts[0].data.conversation.groupModes).toEqual({ __replace__: { 22: 'lifecycle' } });
+  await audit(page, probe, info, [direct]);
 });
 
 test('模型预检未返回就切换分区 1280', async ({ page, baseURL }, info) => {

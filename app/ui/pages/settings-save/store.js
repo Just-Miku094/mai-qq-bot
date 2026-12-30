@@ -1,7 +1,7 @@
 'use strict';
 
 function collectStoreDraft({
-  patch, c, val, chk, $, IO_PROFILES, clampInt, sliderToTierUI, numKeep, intKeepPositive
+  patch, c, val, chk, $, parseGroupOverrideDraft, IO_PROFILES, clampInt, sliderToTierUI, numKeep, intKeepPositive
 }) {
   // 读取历史档位（替代原来的「最多条数 + 字符预算」两个固定值）
   patch.store = {
@@ -55,7 +55,7 @@ function collectStoreDraft({
     // 明确声明语义：滑条上的数字就是概率（后端据此跳过老配置迁移）
     sliderMode: 'probability',
     groupSliderPos: {
-      __replace__: (() => { try { return JSON.parse($('#tier-group-json')?.value || '{}'); } catch { return {}; } })()
+      __replace__: parseGroupOverrideDraft($('#tier-group-json'), 'tier')
     },
     maxMessagesPerChat: clampInt(val('#cfg-store-maxmessages', c.store?.maxMessagesPerChat ?? 0), 0, 1000000, 0),
     keepSessionFiles: numKeep(val('#cfg-store-keepsessions', c.store?.keepSessionFiles ?? 2000), c.store?.keepSessionFiles, 0, 100000, 2000),

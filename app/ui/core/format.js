@@ -729,9 +729,12 @@ function sliderToTierUI_tierToSlider(st) {
 
 /** 分群表：老配置的值也要换算成概率（界面上显示的与保存的都按新语义）。 */
 function groupSliderPosForUi(st) {
-  const map = st?.groupSliderPos || {};
-  if (String(st?.sliderMode || '') === 'probability') return map;
-  const out = {};
+  const map = st?.groupSliderPos;
+  if (map === undefined) return {};
+  if (st.sliderMode === 'probability') return map;
+  // 先验证再换算，防止非法旧值变成有效的 0 或 100。
+  if ((st.sliderMode !== undefined && st.sliderMode !== '') || !state.groupOverrides?.validGroupOverrides(map, 'tier')) return null;
+  const out = Object.create(null);
   for (const [groupId, pos] of Object.entries(map)) out[groupId] = legacySliderToProbabilityUI(pos);
   return out;
 }

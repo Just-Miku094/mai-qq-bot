@@ -1565,6 +1565,9 @@ try {
     let ok = true;
     const notes = [];
     const view = { ...cfg, sticker: { ...cfg.sticker, collectCriteria: '旧的判定标准' } };
+    // 轻量 DOM 桩不会解析 hidden 的 value。聊天分区的两个整表替换必须有明确草稿。
+    document.querySelector('#conversation-group-json').value = '{}';
+    document.querySelector('#tier-group-json').value = '{}';
     vm.runInContext("state.settingsSection = 'chat';", ctx);
     vm.runInContext(`state.config = ${JSON.stringify(view)};`, ctx);
     for (const [value, want] of [['只收干净卡通和梗图', '只收干净卡通和梗图'], ['   ', '']]) {

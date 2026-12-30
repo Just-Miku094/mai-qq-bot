@@ -133,6 +133,35 @@ function bindSettingsSaveAndSections() {
   }
 }
 
+// 每次增删前重新核验整张表。损坏时只提示，不从空表重建，也不回写部分项。
+function groupOverrideEditor($, kind, { groupOverrideError, groupOverrideText, parseGroupOverrideDraft }) {
+  const selector = '#' + kind + '-group-json';
+  const field = $(selector);
+  const warn = () => {
+    const note = $('#cfg-save-result');
+    if (note) note.textContent = note.title = groupOverrideError(kind).message;
+    return null;
+  };
+  const read = () => {
+    if (!field || $(selector) !== field) return warn();
+    try { return parseGroupOverrideDraft(field, kind); } catch { return warn(); }
+  };
+  const update = (id, value, remove) => {
+    const map = read();
+    if (!map) return false;
+    if (remove && !Object.hasOwn(map, id)) return true;
+    const next = remove ? map : { ...map, [id]: value };
+    if (remove) delete next[id];
+    const text = groupOverrideText(kind, next);
+    if (!text) return warn();
+    field.value = text;
+    // 选择器和滑条已有冒泡事件，只有清除是按钮点击。
+    if (remove) field.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  };
+  return { read, set: (id, value) => update(id, value, false), clear: id => update(id, undefined, true) };
+}
+
 function bindSettingsListsAndGroups(c) {
   bindSpaceRuns({
     api, QZONE_RUN_LABELS, askForConfirmation, $, $$, state, loadQzoneInteractionStatus,
@@ -142,9 +171,10 @@ function bindSettingsListsAndGroups(c) {
   bindSearchProviderForm({ loadSettings, api, askForConfirmation, bindPeekToggle, $, bindSearchTest });
   bindResponseAndCollectionSliders({ $, paramActiveForProbability, segOfProbability, sliderDesc, sliderFillPos });
   bindConversationOptions({ $ });
-  bindConversationOverrides(c, { api, $, esc });
+  const groupTools = state.groupOverrides && { ...state.groupOverrides, editor: groupOverrideEditor };
+  bindConversationOverrides(c, { api, $, esc, groupTools });
   bindTierOverrides(c, {
-    api, $, esc, paramActiveForProbability, segOfProbability, sliderDesc, sliderFillPos
+    api, $, esc, groupTools, paramActiveForProbability, segOfProbability, sliderDesc, sliderFillPos
   });
   bindCostAndPriceControls({
     api, $, $$, mulOf, state, saveConfig, openBlocklistModal, openPriceDialog, addChannelFeed,

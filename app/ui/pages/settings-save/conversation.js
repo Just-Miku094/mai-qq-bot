@@ -1,6 +1,6 @@
 'use strict';
 
-function collectConversationDraft({ patch, c, val, chk, $, clampInt, numKeep, intKeep, intKeepPositive }) {
+function collectConversationDraft({ patch, c, val, chk, $, parseGroupOverrideDraft, clampInt, numKeep, intKeep, intKeepPositive }) {
   let wakeDelayMinMs = clampInt(
     val('#cfg-wakedelay-min', c.wakeDelayMinMs ?? c.wakeDelayMs),
     0, 20000, 8000
@@ -25,9 +25,7 @@ function collectConversationDraft({ patch, c, val, chk, $, clampInt, numKeep, in
     mode: val('#cfg-conversation-mode', c.conversation?.mode || 'legacy'),
     unifiedMode: chk('#cfg-conversation-unified', c.conversation?.unifiedMode !== false),
     groupModes: {
-      __replace__: (() => {
-        try { return JSON.parse($('#conversation-group-json')?.value || '{}'); } catch { return {}; }
-      })()
+      __replace__: parseGroupOverrideDraft($('#conversation-group-json'), 'conversation')
     },
     burstMergeEnabled: chk('#cfg-burst-merge-enabled', c.conversation?.burstMergeEnabled !== false),
     recallSyncEnabled: chk('#cfg-recall-sync-enabled', c.conversation?.recallSyncEnabled !== false),

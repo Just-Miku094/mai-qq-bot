@@ -241,7 +241,7 @@ return `
             </select>
           </div>
         </div>
-        <input type="hidden" id="conversation-group-json" value="${esc(JSON.stringify(conversation.groupModes || {}))}" />
+        <input type="hidden" id="conversation-group-json" value="${esc(state.groupOverrides?.groupOverrideText('conversation', conversation.groupModes) ?? '')}" />
         <div class="conversation-scope-actions">
           <button class="btn btn-small btn-danger" id="conversation-group-clear-btn">清除该群覆盖</button>
           <span class="hint">未覆盖的群聊与私聊跟随默认模式。</span>
@@ -592,7 +592,7 @@ return `
       <div class="field"><label>选择要单独设置的群聊（来自白名单）</label>
         <select id="tier-group-select"></select>
       </div>
-      <input type="hidden" id="tier-group-json" value="${esc(JSON.stringify(groupSliderPosForUi(st)))}" />
+      <input type="hidden" id="tier-group-json" value="${esc(state.groupOverrides?.groupOverrideText('tier', groupSliderPosForUi(st)) ?? '')}" />
       <div class="tier-slider-wrap">
         <input type="range" id="ctx-tier-slider-g" class="tier-slider"
                min="0" max="100" step="0.5" value="${esc(sliderPos)}"

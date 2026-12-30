@@ -143,7 +143,13 @@ function collectConfigDraft() {
   }
 
   if (sec === 'chat') {
-    collectConversationDraft({ patch, c, val, chk, $, clampInt, numKeep, intKeep, intKeepPositive });
+    // 切换版本时旧状态模块可能仍在。只读核对未改动的原表，不授权写回。
+    const parseGroupOverrideDraft = state.groupOverrides?.parseGroupOverrideDraft || ((field, kind) => {
+      const saved = kind === 'tier' ? c.store?.groupSliderPos : c.conversation?.groupModes;
+      if (saved && typeof saved === 'object' && !Array.isArray(saved) && field?.value === JSON.stringify(saved)) return { ...saved };
+      throw new Error('分群设置组件已更新，请保留改动，刷新后再试。');
+    });
+    collectConversationDraft({ patch, c, val, chk, $, parseGroupOverrideDraft, clampInt, numKeep, intKeep, intKeepPositive });
     collectDeliveryDraft({ patch, c, val, chk, clampInt, numKeep });
     collectProactiveDraft({ patch, c, val, chk, $$, numKeep, intKeepPositive, isClock });
     collectHumanizeDraft({ patch, c, val, chk, numKeep, intKeepPositive, isClock });
@@ -151,7 +157,7 @@ function collectConfigDraft() {
       patch, c, val, chk, $, normalizeStickerCollectMax, normalizeStickerMax, intKeepPositive
     });
     collectStoreDraft({
-      patch, c, val, chk, $, IO_PROFILES, clampInt, sliderToTierUI, numKeep, intKeepPositive
+      patch, c, val, chk, $, parseGroupOverrideDraft, IO_PROFILES, clampInt, sliderToTierUI, numKeep, intKeepPositive
     });
     collectFailureNoticeDraft({ patch, c, val, chk, intKeepPositive });
   }
@@ -179,6 +185,9 @@ function collectConfigDraft() {
 }
 
 async function saveConfig({ quiet = false } = {}) {
+  if (state.settingsSection === 'chat' && !state.groupOverrides?.parseGroupOverrideDraft) {
+    throw new Error('分群设置组件已更新，请保留改动，刷新后再试。');
+  }
   // Secondary actions (price refresh, publishing) must never submit a reviewed
   // section silently. When clean they operate on saved settings only.
   if (supportsConfigReview(state.settingsSection || 'api')) {
