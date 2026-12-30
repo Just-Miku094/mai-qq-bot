@@ -32,6 +32,10 @@ const state = {
   paused: false,
   autoFollowRunning: true,
   settingsSection: 'api',
+  settingsFormEpoch: 0,
+  settingsEditEpoch: 0,
+  settingsSaveEpoch: 0,
+  settingsScope,
   modelReplacementDraft: {},
   modelReplacementDirty: {},
   modelReplacementSaving: {},
@@ -81,6 +85,34 @@ const state = {
     pageError: ''
   }
 };
+
+// 每个等待点都校验触发操作的表单，避免新挂载或编辑过的同名分区签收旧结果。
+// start 在 saveConfig 同步分配序号后立即采样。成功时只允许这一笔拿到的配置替换旧对象。
+function settingsScope({ loading = false } = {}) {
+  const { settingsFormEpoch, settingsEditEpoch, tab, settingsSection } = state;
+  const button = $('#save-cfg-btn');
+  let config = state.config;
+  let serial = state.settingsSaveEpoch;
+  // 首次挂载前没有草稿。启动读取可能先填入配置，不能让它吃掉设置整包或错误提示。
+  const initialLoad = loading && !button && config == null;
+  const current = () => sameForm() && (initialLoad || config === state.config);
+  function sameForm() {
+    return state.settingsFormEpoch === settingsFormEpoch && state.settingsEditEpoch === settingsEditEpoch
+      && state.tab === tab && state.settingsSection === settingsSection && serial === state.settingsSaveEpoch
+      && $('#save-cfg-btn') === button;
+  }
+  return {
+    current,
+    start(request) {
+      serial = state.settingsSaveEpoch;
+      return request;
+    },
+    accept(receipt) {
+      if (receipt) config = receipt.config;
+      return current();
+    }
+  };
+}
 
 // ── 跨文件共享的可变单元 ──
 // 2026-10-01 ESM 化：这些原先是模块级 `let`，靠 classic script 的全局词法环境互相读写。

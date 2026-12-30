@@ -92,6 +92,7 @@ function resetMenuReveal() {
 }
 
 function renderSettingsImpl() {
+  state.settingsFormEpoch++;
   const c = state.config;
   const box = $('#settings-form');
   const previous = box.dataset.section;
@@ -101,7 +102,7 @@ function renderSettingsImpl() {
   box.innerHTML = renderSettingsSection(c);
   cardifySettings(box);
   markSwitchRows(box);
-  bindDirtyTracking(state, syncSettingsSaveBar);
+  bindDirtyTracking(state, syncSettingsSaveBar, loadSettings.ownsDraft);
   // 主题选择器等静态节点上的 data-icon 在这里注入 SVG（幂等）
   applyIcons(box);
   // 分段控件（思考档位、外观页的十来组）：插滑块并定位到当前档

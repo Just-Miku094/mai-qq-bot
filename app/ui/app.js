@@ -164,14 +164,17 @@ function connectSSE() {
   });
 }
 
+loadSettings.ownsDraft = true;
 async function loadSettings() {
+  state.settingsFormEpoch++;
+  const owner = state.settingsScope?.({ loading: true });
   let bundle;
   try { bundle = await readSettingsBundle(); }
   catch (error) {
-    showBundleFailure(error, setBoxError);
+    if (!owner || owner.current()) showBundleFailure(error, setBoxError);
     return;
   }
-  showSettingsBundle(bundle, { state, syncGraduatedFeatureNavigation, applyAppearance, getThemePref, renderSettings });
+  if (!owner || owner.current()) showSettingsBundle(bundle, { state, syncGraduatedFeatureNavigation, applyAppearance, getThemePref, renderSettings });
 }
 
 async function loadIdentityFeaturePage(options = {}) {

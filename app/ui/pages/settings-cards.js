@@ -49,17 +49,40 @@ function markSwitchRows(box) {
 }
 
 /** 任意输入变化 → 保存条显示"有未保存改动"；只绑一次（#settings-form 本身不随 innerHTML 替换）。 */
-function bindDirtyTracking(state, syncSettingsSaveBar) {
+function bindDirtyTracking(state, syncSettingsSaveBar, ownsDraft) {
   const box = $('#settings-form');
   if (!box || box.dataset.dirtyBound === '1') return;
   box.dataset.dirtyBound = '1';
   const mark = (event) => {
     if (event.target.closest('#model-replacement-editor, #maibot-patchbay, #cfg-poursound, #cfg-pourvolume')) return;
+    state.settingsEditEpoch++;
     state.settingsDirty = true;
     syncSettingsSaveBar();
   };
-  box.addEventListener('input', mark);
-  box.addEventListener('change', mark);
+  box.addEventListener('input', mark, true);
+  box.addEventListener('change', mark, true);
+  if (!ownsDraft || !state.settingsScope) protectLegacySettingsEntry();
+}
+
+// 回退时页面前半段可能已取到新版，不能假设入口能识别保护协议。
+// 与 app-startup 的反方向保护必须各自可用，不引入旧版本不存在的模块。
+function protectLegacySettingsEntry() {
+  const form = $('#settings-form');
+  if (!form || form.dataset.settingsReadOnly) return;
+  form.dataset.settingsReadOnly = '1';
+  const block = event => {
+    const buttons = '#save-cfg-btn,#reload-cfg-btn,#price-feed-refresh-btn,#daily-moments-preview-btn,' +
+      '#daily-moments-run-btn,#moment-publish-draft,#moment-reconcile,#qzi-run-feed-btn,#qzi-run-reply-btn';
+    const toggles = '#cfg-identity-pilot-enabled,#cfg-auto-friend-enabled,#cfg-slang-pilot-enabled,' +
+      '#cfg-incident-pilot-enabled,#cfg-living-memory-enabled';
+    if (!event.target.closest(event.type === 'click' ? buttons : toggles)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const hint = $('#cfg-save-result');
+    if (hint) hint.textContent = hint.title = '页面组件版本不一致，未提交。请记下改动后刷新。';
+  };
+  form.addEventListener('click', block, true);
+  form.addEventListener('change', block, true);
 }
 
 export { cardifySettings, markSwitchRows, bindDirtyTracking };

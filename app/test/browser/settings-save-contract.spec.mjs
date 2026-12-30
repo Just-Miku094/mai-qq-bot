@@ -111,14 +111,15 @@ test('普通保存的旧回执与新分区草稿 320', async ({ page, baseURL },
     await page.locator('#cfg-temperature').fill('0.4');
     await expect(bar(page)).toHaveAttribute('data-dirty', '1');
   } finally { probe.gate.resolve(); }
-  // Known baseline: this status belongs to the preceding section. The new
-  // field survives, but the old save clears dirty state on the current form.
-  await expect(note(page)).toHaveText('已保存 ✓');
-  await expect(bar(page)).toHaveAttribute('data-dirty', '0');
+  await expect(page.locator('#cfg-save-stale')).toContainText('核对');
+  await expect(note(page)).not.toContainText('已保存');
+  await expect(bar(page)).toHaveAttribute('data-dirty', '1');
   await expect(page.locator('#cfg-temperature')).toHaveValue('0.4');
+  await key(page).fill(marker);
   await command(page).click();
-  await expect(note(page)).toContainText('当前版本无法确认');
-  await audit(page, probe, info, [direct]);
+  await expect(page.locator('#cfg-review')).toBeVisible();
+  await page.locator('#cfg-review-cancel').click();
+  await audit(page, probe, info, [direct, preview]);
 });
 
 test('分群覆盖正常输入与隐藏 JSON 损坏对照 390', async ({ page, baseURL }, info) => {

@@ -6,6 +6,26 @@ import { initSelectMenus } from '../core/select-menu.js';
 import { initSideNav } from '../core/side-nav.js';
 import { initGlassRefract } from '../core/glass-refract.js';
 
+// 升级时旧表单可能已取到，不能依赖新版绑定代码。与 settings-cards 同步。
+function protectLegacySettingsState() {
+  const form = $('#settings-form');
+  if (!form || form.dataset.settingsReadOnly) return;
+  form.dataset.settingsReadOnly = '1';
+  const block = event => {
+    const buttons = '#save-cfg-btn,#reload-cfg-btn,#price-feed-refresh-btn,#daily-moments-preview-btn,' +
+      '#daily-moments-run-btn,#moment-publish-draft,#moment-reconcile,#qzi-run-feed-btn,#qzi-run-reply-btn';
+    const toggles = '#cfg-identity-pilot-enabled,#cfg-auto-friend-enabled,#cfg-slang-pilot-enabled,' +
+      '#cfg-incident-pilot-enabled,#cfg-living-memory-enabled';
+    if (!event.target.closest(event.type === 'click' ? buttons : toggles)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const hint = $('#cfg-save-result');
+    if (hint) hint.textContent = hint.title = '页面组件版本不一致，未提交。请记下改动后刷新。';
+  };
+  form.addEventListener('click', block, true);
+  form.addEventListener('change', block, true);
+}
+
 async function initializeConsole({
   closeDialog, initSessionScrollLoader, revealLoadingIfSlow, setLoadingStatus, syncGraduatedFeatureNavigation,
   refreshIntervalMs, readState, refreshPendingBadge, renderSessionList, startListPoller,
@@ -14,6 +34,7 @@ async function initializeConsole({
   syncSideRailButton, toggleSideRail, cycleTheme, bootLoop, showSettingsSection,
   checkUpdateNotice, connectSSE
 }) {
+  if (!readState().settingsScope) protectLegacySettingsState();
   initStyleValues();
   // 先在配置就绪之前把轮询跑起来（兜底间隔，见下面 startListPoller 的注释）——
   // 放到这里而不是模块顶层，是因为模块求值期读 state 会踩 TDZ。
@@ -103,8 +124,11 @@ async function initializeConsole({
 
   // 主题：以后端配置为准（跨设备同步），仅当后端确实存过才覆盖本地
   try {
-    const cfg0 = await api('/api/config');
-    readState().config = cfg0;
+    const bootConfig = await api('/api/config');
+    const live = readState();
+    // 设置已先挂载时，保留表单所绑定的配置及其版本，不用启动快照替换。
+    const cfg0 = live.settingsFormEpoch && live.config ? live.config : bootConfig;
+    live.config = cfg0;
     syncGraduatedFeatureNavigation(cfg0);
     const t = cfg0?.ui?.theme;
     if (THEME_VALUES.includes(t)) {

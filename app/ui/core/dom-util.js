@@ -888,9 +888,12 @@ function bindSettingsSaveBarExtra(renderSettingsFn) {
       timeoutMs: 2800,
       shouldConfirm: () => Boolean(state.settingsDirty),
       onConfirm: async () => {
+        state.settingsFormEpoch++;
+        const owner = state.settingsScope();
         reloadCfgBtn.disabled = true;
         try {
           const data = await api('/api/config/reload', { method: 'POST', body: '{}' });
+          if (!owner.current()) return;
           if (data?.config) state.config = data.config;
           state.settingsDirty = false;
           state.platformPerGroupDraft = undefined;
@@ -900,9 +903,11 @@ function bindSettingsSaveBarExtra(renderSettingsFn) {
           const res = $('#cfg-save-result');
           if (res) { res.textContent = '已重读生效配置 ✓'; res.title = res.textContent; }
         } catch (err) {
-          reloadCfgBtn.disabled = false;
+          if (!owner.current()) return;
           const res = $('#cfg-save-result');
           if (res) { res.textContent = `重读失败：${err?.message || err}`; res.title = res.textContent; }
+        } finally {
+          reloadCfgBtn.disabled = false;
         }
       }
     });

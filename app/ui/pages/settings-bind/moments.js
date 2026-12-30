@@ -40,14 +40,18 @@ function bindDailyMomentActions({
     });
     refreshWindowButtons();
     const runMoments = async (publish) => {
+      const owner = state.settingsScope();
+      let refresh = false;
       const buttons = $$('#daily-moments-run-btn,#daily-moments-preview-btn,#moment-publish-draft,#moment-reconcile');
       const result = $('#daily-moments-action-result');
       if (publish && !await askForConfirmation('立即重新汇总今天的群聊，并允许模型按决定发布一条说说？如果今天已有发布记录，本次仍会生成并可能再发布一条。')) return;
+      if (!owner.current()) return;
       state.currentMomentId = null;
       buttons.forEach((button) => { button.disabled = true; });
       result.textContent = publish ? '正在总结并执行…' : '正在生成预览…';
       try {
-        await saveConfig({ quiet: true });
+        if (!owner.accept(await owner.start(saveConfig({ quiet: true })))) return;
+        refresh = true;
         const response = await api('/api/daily-moments/run', {
           method: 'POST',
           body: JSON.stringify({
@@ -57,17 +61,19 @@ function bindDailyMomentActions({
             confirmDuplicateRisk: publish
           })
         });
+        if (!owner.current()) return;
         const record = response.record || {};
         state.currentMomentId = record.id || null;
         result.textContent = response.alreadyAttempted
           ? `未重复发布：${momentStatusLabel(record)}`
           : `${publish ? '执行完成' : '草稿生成完成'}：${momentStatusLabel(record)}${record.tid ? ` · ${record.tid}` : ''}`;
-        await loadDailyMomentsStatus();
+        if (refresh && owner.current()) await loadDailyMomentsStatus();
       } catch (error) {
+        if (!owner.current() || ['SETTINGS_SUPERSEDED', 'SETTINGS_PENDING'].includes(error.code)) return;
         result.textContent = `执行失败：${error.message}`;
       } finally {
         buttons.forEach((button) => { button.disabled = false; });
-        await loadDailyMomentsStatus();
+        if (refresh && owner.current()) await loadDailyMomentsStatus();
       }
     };
     $('#daily-moments-preview-btn')?.addEventListener('click', () => runMoments(false));

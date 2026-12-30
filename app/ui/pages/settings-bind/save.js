@@ -17,8 +17,10 @@ function bindSectionSaveButton({
       state.personaEditNote = '';
       syncPersonaButtons(); bindMagpieBridgeEvents({ loadSettings });
     }
+    const owner = state.settingsScope();
     try {
-      await saveConfig();
+      const receipt = await owner.start(saveConfig());
+      if (!receipt || !owner.accept(receipt)) return;
       const res = $('#cfg-save-result');
       res.textContent = '已保存 ✓';
       res.title = res.textContent;   // 胶囊里的状态行会省略，完整文案挂在 title 上
@@ -36,7 +38,9 @@ function bindSectionSaveButton({
         const note = $('#persona-edit-note');
         if (note) note.textContent = '';
       }
+      const refreshed = state.settingsScope();
       refreshStatus().then(() => {
+        if (!refreshed.current()) return;
         // 省 Token 的"实际生效值"表按 /api/status 渲染：保存后要等状态回来再重画一次。
         if (state.settingsSection !== 'token-saver') return;
         const section = state.settingsSection;
@@ -55,6 +59,7 @@ function bindSectionSaveButton({
       startListPoller();   // 刷新间隔可能刚被改过，用新值重启轮询
       if (['knowledge', 'memes'].includes(state.settingsSection)) void hydrateExtensionStatus();
     } catch (e) {
+      if (!owner.current() || ['SETTINGS_SUPERSEDED', 'SETTINGS_PENDING'].includes(e.code)) return;
       const res = $('#cfg-save-result');
       res.textContent = `保存失败：${e.message}`;
       res.title = res.textContent;

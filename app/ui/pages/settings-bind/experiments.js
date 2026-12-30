@@ -16,6 +16,7 @@ function bindExperimentActions({
     ['#cfg-identity-pilot-enabled', '#cfg-auto-friend-enabled', '#cfg-slang-pilot-enabled', '#cfg-incident-pilot-enabled', '#cfg-living-memory-enabled'].forEach((selector) => {
       const toggle = $(selector);
       toggle?.addEventListener('change', async () => {
+        const owner = state.settingsScope();
         if (selector === '#cfg-auto-friend-enabled' && toggle.checked) {
           const identityToggle = $('#cfg-identity-pilot-enabled');
           if (identityToggle) identityToggle.checked = true;
@@ -30,6 +31,7 @@ function bindExperimentActions({
             || (state.config?.allow?.private || []).map(String).includes(ownerUin);
           if (!/^\d{5,15}$/.test(ownerUin) || !ownerAllowed) {
             ownerUin = await requestExperimentOwnerUin('incidents', ownerUin);
+            if (!owner.current()) return;
             if (!ownerUin) {
               toggle.checked = false;
               return;
@@ -45,17 +47,20 @@ function bindExperimentActions({
         const result = $('#experiment-launch-result');
         if (result) result.textContent = '保存中…';
         try {
-          await saveConfig({ quiet: true });
+          if (!owner.accept(await owner.start(saveConfig({ quiet: true })))) return;
           if (selector === '#cfg-living-memory-enabled') { // 原地更新，避免整页重渲染让卡片闪一下
             toggle.disabled = false; if (result) result.textContent = '已保存';
             void loadExperimentalFeatureStatuses(); return;
           }
           renderSettings();
         } catch (error) {
+          if (!owner.current() || ['SETTINGS_SUPERSEDED', 'SETTINGS_PENDING'].includes(error.code)) return;
           toggle.checked = !toggle.checked;
           if (selector === '#cfg-living-memory-enabled' && state.config?.livingMemory) state.config.livingMemory = { ...state.config.livingMemory, enabled: toggle.checked === true };
           toggle.disabled = false;
           if (result) result.textContent = `保存失败：${error.message}`;
+        } finally {
+          toggle.disabled = false;
         }
       });
     });

@@ -656,6 +656,8 @@ async function loadDailyMomentsStatus() {
       loadDailyMomentsStatus();
     }));
     const recordAction = async (action, targetId) => {
+      const owner = state.settingsScope();
+      let refresh = false;
       if (action === 'publish') {
         const visibility = $('#cfg-moments-visibility')?.selectedOptions?.[0]?.textContent || '当前可见范围';
         const duplicateWarning = alreadyPublishedThatDay
@@ -663,12 +665,14 @@ async function loadDailyMomentsStatus() {
           : '';
         if (!await askForConfirmation(`确认发布这份草稿？（${visibility}）${duplicateWarning}\n\n${String(latest.content).slice(0, 180)}`)) return;
       }
+      if (!owner.current()) return;
       const hint = $('#daily-moments-action-result');
       const buttons = $$('#daily-moments-preview-btn,#daily-moments-run-btn,#moment-publish-draft,#moment-reconcile,#moment-resolve-missed,#moment-resolve-sent');
       buttons.forEach((button) => { button.disabled = true; });
       if (hint) hint.textContent = action === 'publish' ? '发布中…' : '核对中…';
       try {
-        if (action === 'publish') await saveConfig({ quiet: true });
+        if (action === 'publish' && !owner.accept(await owner.start(saveConfig({ quiet: true })))) return;
+        refresh = true;
         const result = await api(`/api/daily-moments/records/${targetId || latest.id}/${action}`, {
           method: 'POST',
           body: JSON.stringify({
@@ -677,15 +681,17 @@ async function loadDailyMomentsStatus() {
             confirmDuplicateRisk: action === 'publish'
           })
         });
+        if (!owner.current()) return;
         state.currentMomentId = result.record?.id || targetId || latest.id;
         if (hint) hint.textContent = result.matched === false
           ? '近期列表未找到，仍需人工核对；未重发'
           : `${result.alreadyAttempted ? '未重复发布：' : ''}${momentStatusLabel(result.record)}`;
       } catch (error) {
+        if (!owner.current() || ['SETTINGS_SUPERSEDED', 'SETTINGS_PENDING'].includes(error.code)) return;
         if (hint) hint.textContent = error.message;
       } finally {
         buttons.forEach((button) => { button.disabled = false; });
-        await loadDailyMomentsStatus();
+        if (refresh && owner.current()) await loadDailyMomentsStatus();
       }
     };
     $('#moment-publish-draft')?.addEventListener('click', () => recordAction('publish'));

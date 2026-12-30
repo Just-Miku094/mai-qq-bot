@@ -57,10 +57,17 @@ function bindCostAndPriceControls({
   $('#price-feed-refresh-btn')?.addEventListener('click', async () => {
     const statusEl = $('#price-feed-status');
     // URL 改了还没保存就先拉会拉到旧地址 —— 先顺手保存配置再拉
-    try { await saveConfig({ quiet: true }); } catch (e) { if (statusEl) statusEl.textContent = e.message; return; }
+    const owner = state.settingsScope();
+    try {
+      if (!owner.accept(await owner.start(saveConfig({ quiet: true })))) return;
+    } catch (e) {
+      if (owner.current() && statusEl) statusEl.textContent = e.message;
+      return;
+    }
     if (statusEl) statusEl.textContent = '正在拉取…';
     try {
       const r = await api('/api/model-prices/refresh', { method: 'POST', body: '{}' });
+      if (!owner.current()) return;
       // 合并而不是整体替换：响应里没有的字段（渠道价目表状态等）必须留住，
       // 否则这一下会把渠道价、别名、渠道价目表清单全部抹掉，卡片当场显示错价。
       state.modelPrices = {
@@ -76,7 +83,7 @@ function bindCostAndPriceControls({
       renderPriceFeedStatus();
       refreshModelPriceCard();   // 价格可能变了，当前模型卡片跟着刷
     } catch (e) {
-      if (statusEl) statusEl.textContent = `拉取失败：${e.message}`;
+      if (owner.current() && statusEl) statusEl.textContent = `拉取失败：${e.message}`;
     }
   });
 }

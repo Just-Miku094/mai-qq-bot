@@ -186,23 +186,35 @@ async function saveConfig({ quiet = false } = {}) {
     return null;
   }
   if (state.settingsSection === 'time-control') captureTimeControlRule();
-  const { patch } = collectConfigDraft();
-  const postConfig = (force = false) => api(`/api/config${force ? '?force=1' : ''}`, {
-    method: 'POST', body: JSON.stringify(patch)
-  });
+  const body = JSON.stringify(collectConfigDraft().patch);
+  const { ownConfigWrite } = createDraftReaders();
+  if (!ownConfigWrite) throw new Error('页面资源刚刚更新，请保留改动，刷新后再试。');
+  const owner = ownConfigWrite(state, body, collectConfigDraft, $);
+  const post = (path, payload = body) => api(path, { method: 'POST', body: payload });
   let data;
   try {
-    data = await postConfig(false);
-  } catch (error) {
-    if (error?.code !== 'CONFIG_CONFLICT' || quiet) throw error;
-    const choice = await askConfigConflict(error.data?.configConflict);
-    if (choice === 'reload') {
-      await api('/api/config/reload', { method: 'POST', body: '{}' });
-      window.location.reload();
-      return null;
+    try {
+      data = await post('/api/config');
+    } catch (error) {
+      if (error?.code !== 'CONFIG_CONFLICT' || quiet) throw error;
+      owner.check();
+      const choice = await askConfigConflict(error.data?.configConflict);
+      owner.check();
+      if (choice === 'reload') {
+        await post('/api/config/reload', '{}');
+        owner.check();
+        window.location.reload();
+        return null;
+      }
+      if (choice !== 'overwrite') throw error;
+      data = await post('/api/config?force=1');
     }
-    if (choice !== 'overwrite') throw error;
-    data = await postConfig(true);
+    owner.check();
+  } catch (error) {
+    if (error?.code !== 'SETTINGS_SUPERSEDED') owner.check();
+    throw error;
+  } finally {
+    owner.release();
   }
   state.config = data.config;
   // 保存成功（含 quiet 的开关/预览类保存）就清掉"有未保存改动"：否则实验功能等入口

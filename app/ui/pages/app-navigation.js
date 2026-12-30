@@ -26,6 +26,7 @@ function activateConsoleTab(name, {
   if (state.tab === 'plugins' && name !== 'plugins') stopQrPoll();
   if (state.tab === 'sessions' && name !== 'sessions') leaveSessionView();
   activateView(name, state.tab);
+  if (state.tab === 'settings' && name !== 'settings') state.settingsFormEpoch++;
   state.tab = name;
   // 侧栏：把"会滑动的选中块"挪到新页签上，并同步 aria-current（都按 .active 现推，见 core/side-nav.js）
   syncSideNav();

@@ -60,7 +60,44 @@ function createDraftReaders() {
     const node = el(sel);
     return node ? node.checked : fallback;
   };
-  return { val, chk };
+  return { val, chk, ownConfigWrite };
+}
+
+// 只在本次请求存活期间比较提交体。时间规则的采集会写草稿，复核直接读控件。
+function ownConfigWrite(state, body, collect, $) {
+  const schedule = () => state.settingsSection === 'time-control'
+    ? JSON.stringify([state.timeControlTarget, ...Array.from(document.querySelectorAll('#tc-mode, .tc-window input'),
+      node => [node.value, node.checked])]) : '';
+  if (state.settingsSaving?.()) {
+    throw Object.assign(new Error('当前草稿正在保存。'), { code: 'SETTINGS_PENDING' });
+  }
+  state.settingsSaveEpoch++;
+  if (!state.settingsScope) throw new Error('页面资源刚刚更新，请保留改动，刷新后再试。');
+  const owner = state.settingsScope();
+  const time = schedule();
+  function matches() {
+    if (!owner.current()) return false;
+    try { return time === schedule() && body === JSON.stringify(collect().patch); }
+    catch { return false; }
+  }
+  state.settingsSaving = matches;
+  return {
+    check() {
+      if (matches()) return;
+      const bar = $('#settings-form .save-bar');
+      if (bar && state.tab === 'settings' && !$('#cfg-save-stale')) {
+        const note = document.createElement('p');
+        note.id = 'cfg-save-stale';
+        note.setAttribute('role', 'status');
+        note.textContent = '之前的保存可能已生效。当前草稿已保留，请核对后按需重读配置。';
+        bar.before(note);
+      }
+      throw Object.assign(new Error('草稿已变化，请核对。'), { code: 'SETTINGS_SUPERSEDED' });
+    },
+    release() {
+      if (state.settingsSaving === matches) state.settingsSaving = null;
+    }
+  };
 }
 
 export { numKeep, intKeep, intKeepPositive, isClock, parseJsonField, reviewInputError, createDraftReaders };
