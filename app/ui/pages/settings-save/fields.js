@@ -64,7 +64,7 @@ function createDraftReaders() {
 }
 
 // 只在本次请求存活期间比较提交体。时间规则的采集会写草稿，复核直接读控件。
-function ownConfigWrite(state, body, collect, $) {
+function ownConfigWrite(state, body, collect, $, configRevision) {
   const schedule = () => state.settingsSection === 'time-control'
     ? JSON.stringify([state.timeControlTarget, ...Array.from(document.querySelectorAll('#tc-mode, .tc-window input'),
       node => [node.value, node.checked])]) : '';
@@ -75,15 +75,36 @@ function ownConfigWrite(state, body, collect, $) {
   if (!state.settingsScope) throw new Error('页面资源刚刚更新，请保留改动，刷新后再试。');
   const owner = state.settingsScope();
   const time = schedule();
+  const controls = () => Array.from(document.querySelectorAll('#settings-form input[type="checkbox"]'));
+  const experiments = state.settingsSection === 'experiments' && {
+    controls: controls(), revision: configRevision(state.config)
+  };
+  function validExperimentReceipt(receipt) {
+    const config = receipt?.config;
+    if (!config || typeof config !== 'object' || Array.isArray(config) || receipt.ok === false) return false;
+    return Object.keys(JSON.parse(body)).every(key => typeof config[key]?.enabled === 'boolean');
+  }
   function matches() {
     if (!owner.current()) return false;
+    if (experiments) {
+      const now = controls();
+      if (experiments.revision !== configRevision(state.config) || now.length !== experiments.controls.length
+          || now.some((node, i) => node !== experiments.controls[i])) return false;
+    }
     try { return time === schedule() && body === JSON.stringify(collect().patch); }
     catch { return false; }
   }
   state.settingsSaving = matches;
   return {
-    check() {
-      if (matches()) return;
+    check(cause, receipt) {
+      if (matches()) {
+        if (experiments && arguments.length === 2 && !validExperimentReceipt(receipt)) {
+          throw new Error('未收到有效配置，请核对保存结果。');
+        }
+        return;
+      }
+      // 静默开关有独立提示位，旧请求不得在新表单内插入提示。
+      if (experiments) throw Object.assign(new Error('草稿已变化，请核对。'), { code: 'SETTINGS_SUPERSEDED', cause });
       const bar = $('#settings-form .save-bar');
       if (bar && state.tab === 'settings' && !$('#cfg-save-stale')) {
         const note = document.createElement('p');

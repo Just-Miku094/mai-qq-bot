@@ -16,7 +16,7 @@ function protectLegacySettingsState() {
       '#daily-moments-run-btn,#moment-publish-draft,#moment-reconcile,#qzi-run-feed-btn,#qzi-run-reply-btn';
     const toggles = '#cfg-identity-pilot-enabled,#cfg-auto-friend-enabled,#cfg-slang-pilot-enabled,' +
       '#cfg-incident-pilot-enabled,#cfg-living-memory-enabled';
-    if (!event.target.closest(event.type === 'click' ? buttons : toggles)) return;
+    if (!event.target.closest(event.type === 'click' ? buttons + ',' + toggles : toggles)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const hint = $('#cfg-save-result');
@@ -34,7 +34,8 @@ async function initializeConsole({
   syncSideRailButton, toggleSideRail, cycleTheme, bootLoop, showSettingsSection,
   checkUpdateNotice, connectSSE
 }) {
-  if (!readState().settingsScope) protectLegacySettingsState();
+  const initialState = readState();
+  if (!initialState.settingsScope || !initialState.settingsRecovery) protectLegacySettingsState();
   initStyleValues();
   // 先在配置就绪之前把轮询跑起来（兜底间隔，见下面 startListPoller 的注释）——
   // 放到这里而不是模块顶层，是因为模块求值期读 state 会踩 TDZ。

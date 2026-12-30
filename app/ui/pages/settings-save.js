@@ -3,7 +3,7 @@
 
 import { dailyWriterPatch } from '../core/daily-writer.js';
 import { currentAppearance } from '../app.js';
-import { api } from '../core/api.js';
+import { api, configRevision } from '../core/api.js';
 import { appearancePatch } from '../core/appearance.js';
 import { ASR_SERVICES } from '../core/constants.js';
 import {
@@ -198,7 +198,7 @@ async function saveConfig({ quiet = false } = {}) {
   const body = JSON.stringify(collectConfigDraft().patch);
   const { ownConfigWrite } = createDraftReaders();
   if (!ownConfigWrite) throw new Error('页面资源刚刚更新，请保留改动，刷新后再试。');
-  const owner = ownConfigWrite(state, body, collectConfigDraft, $);
+  const owner = ownConfigWrite(state, body, collectConfigDraft, $, configRevision);
   const post = (path, payload = body) => api(path, { method: 'POST', body: payload });
   let data;
   try {
@@ -218,9 +218,9 @@ async function saveConfig({ quiet = false } = {}) {
       if (choice !== 'overwrite') throw error;
       data = await post('/api/config?force=1');
     }
-    owner.check();
+    owner.check(undefined, data);
   } catch (error) {
-    if (error?.code !== 'SETTINGS_SUPERSEDED') owner.check();
+    if (error?.code !== 'SETTINGS_SUPERSEDED') owner.check(error);
     throw error;
   } finally {
     owner.release();

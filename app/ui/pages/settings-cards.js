@@ -55,13 +55,14 @@ function bindDirtyTracking(state, syncSettingsSaveBar, ownsDraft) {
   box.dataset.dirtyBound = '1';
   const mark = (event) => {
     if (event.target.closest('#model-replacement-editor, #maibot-patchbay, #cfg-poursound, #cfg-pourvolume')) return;
+    event.target.experimentBeforeEdit?.(event.type, state.settingsDirty);
     state.settingsEditEpoch++;
     state.settingsDirty = true;
     syncSettingsSaveBar();
   };
   box.addEventListener('input', mark, true);
   box.addEventListener('change', mark, true);
-  if (!ownsDraft || !state.settingsScope) protectLegacySettingsEntry();
+  if (ownsDraft !== 'recoverable' || !state.settingsScope || !state.settingsRecovery) protectLegacySettingsEntry();
 }
 
 // 回退时页面前半段可能已取到新版，不能假设入口能识别保护协议。
@@ -75,7 +76,7 @@ function protectLegacySettingsEntry() {
       '#daily-moments-run-btn,#moment-publish-draft,#moment-reconcile,#qzi-run-feed-btn,#qzi-run-reply-btn';
     const toggles = '#cfg-identity-pilot-enabled,#cfg-auto-friend-enabled,#cfg-slang-pilot-enabled,' +
       '#cfg-incident-pilot-enabled,#cfg-living-memory-enabled';
-    if (!event.target.closest(event.type === 'click' ? buttons : toggles)) return;
+    if (!event.target.closest(event.type === 'click' ? buttons + ',' + toggles : toggles)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const hint = $('#cfg-save-result');

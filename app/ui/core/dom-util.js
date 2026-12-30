@@ -701,6 +701,8 @@ function requestExperimentOwnerUin(feature, current = '') {
       closeModelModal(overlay);
       resolve(value);
     };
+    // 外壳只负责退场，点遮罩也必须结束等待，交还本次开关草稿。
+    overlay.addEventListener('click', e => { if (e.target === overlay) finish(''); });
     overlay.querySelector('[data-owner-cancel]').addEventListener('click', () => finish(''));
     overlay.querySelector('.model-modal-close').addEventListener('click', () => finish(''));
     overlay.querySelector('[data-owner-confirm]').addEventListener('click', () => {

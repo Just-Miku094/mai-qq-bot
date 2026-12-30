@@ -2,7 +2,7 @@
 'use strict';
 import { bindDailyWriter } from '../core/daily-writer.js';
 import { currentThinkingRaw, loadSettings, refreshStatus, renderSettings, switchTab } from '../app.js';
-import { api } from '../core/api.js';
+import { api, configRevision } from '../core/api.js';
 import { bindModelReplacementControls } from './model-replacement.js';
 import { ASR_SERVICES, MODEL_SERVICES_UI, QZONE_RUN_LABELS } from '../core/constants.js';
 import { askForConfirmation, bindSettingsSaveBarExtra, syncSettingsSaveBar, bindPeekToggle, requestExperimentOwnerUin, syncClampedInputs } from '../core/dom-util.js';
@@ -115,7 +115,7 @@ function bindSettingsSaveAndSections() {
     hydrateExtensionStatus, startListPoller
   });
   bindExperimentActions({
-    renderSettings, switchTab, requestExperimentOwnerUin, $, state,
+    renderSettings, switchTab, requestExperimentOwnerUin, $, state, configRevision, syncSettingsSaveBar,
     loadExperimentalFeatureStatuses, cancelLivingMemoryGraduation, launchExperimentalFeature,
     saveConfig
   });

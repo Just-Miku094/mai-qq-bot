@@ -1,39 +1,33 @@
 'use strict';
 
 function collectExperimentsDraft({ patch, c, chk, identityPilotSettingsPatch }) {
-  const autoFriendEnabled = chk(
-    '#cfg-auto-friend-enabled',
-    c.identityPilot?.friendProposal?.enabled === true
-      && c.identityPilot?.incomingFriendRequest?.enabled === true
-  );
-  patch.identityPilot = identityPilotSettingsPatch(
-    c,
-    chk('#cfg-identity-pilot-enabled', c.identityPilot?.enabled === true)
-      || autoFriendEnabled,
-    {
-      enabled: autoFriendEnabled,
-      activeDispatchEnabled: autoFriendEnabled
-    },
-    {
-      enabled: autoFriendEnabled,
-      autoWhitelist: true
-    }
-  );
-  patch.slangPilot = {
-    ...(c.slangPilot || {}),
-    enabled: chk('#cfg-slang-pilot-enabled', c.slangPilot?.enabled === true)
-  };
-  patch.incidentPilot = {
-    ...(c.incidentPilot || {}),
-    enabled: chk('#cfg-incident-pilot-enabled', c.incidentPilot?.enabled === true)
-  };
-  patch.livingMemory = {
+  // 扩展会提升或移走部分卡片。缺席、退役的控件无权改写已保存的授权。
+  const active = selector => document.querySelector(selector + ':not(:disabled)');
+  const friend = active('#cfg-auto-friend-enabled');
+  const slang = active('#cfg-slang-pilot-enabled');
+  const incident = document.querySelector('#cfg-incident-pilot-enabled');
+  if (document.querySelector('#cfg-identity-pilot-enabled')) {
+    const autoFriendEnabled = friend && chk('#cfg-auto-friend-enabled');
+    const enabled = chk('#cfg-identity-pilot-enabled') || !!autoFriendEnabled;
+    patch.identityPilot = friend ? identityPilotSettingsPatch(
+      c, enabled,
+      { enabled: autoFriendEnabled, activeDispatchEnabled: autoFriendEnabled },
+      { enabled: autoFriendEnabled, autoWhitelist: true }
+    ) : { ...c.identityPilot, enabled };
+  }
+  if (slang) patch.slangPilot = { ...c.slangPilot, enabled: chk('#cfg-slang-pilot-enabled') };
+  if (incident) {
+    const enabled = chk('#cfg-incident-pilot-enabled');
+    const ownerUin = enabled && incident.experimentDraftOwner?.();
+    patch.incidentPilot = { ...c.incidentPilot, enabled, ...(ownerUin ? { ownerUin } : {}) };
+  }
+  if (document.querySelector('#cfg-living-memory-enabled')) patch.livingMemory = {
     ...(c.livingMemory || {}),
     enabled: chk('#cfg-living-memory-enabled', c.livingMemory?.enabled === true)
   };
   // 群游戏在本页只保留生命周期开关；详细配置与「正在进行的局」在「设置 → 群游戏」。
   // 两个页面各写一半 patch 段容易漏字段，所以这里只写 enabled 一个字段。
-  patch.groupGame = {
+  if (document.querySelector('#cfg-game-enabled')) patch.groupGame = {
     ...(c.groupGame || {}),
     enabled: chk('#cfg-game-enabled', c.groupGame?.enabled === true)
   };

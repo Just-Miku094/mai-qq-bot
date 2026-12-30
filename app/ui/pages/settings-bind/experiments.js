@@ -1,69 +1,132 @@
 'use strict';
 
-function bindExperimentActions({
-  renderSettings, switchTab, requestExperimentOwnerUin, $, state,
-  loadExperimentalFeatureStatuses, cancelLivingMemoryGraduation, launchExperimentalFeature,
-  saveConfig
+function experimentOwnerAllowed(config, value) {
+  return /^\d{5,15}$/.test(value) && (config?.allowAllWhenEmpty === true
+    || (config?.allow?.private || []).map(String).includes(value));
+}
+
+function bindExperimentSwitch(selector, {
+  $, state, configRevision, requestExperimentOwnerUin, saveConfig,
+  syncSettingsSaveBar, loadExperimentalFeatureStatuses, renderSettings
 }) {
-  if ((state.settingsSection || 'api') === 'experiments') {
-    loadExperimentalFeatureStatuses();
-    $('#lm-open-console')?.addEventListener('click', () => switchTab('living-memory'));
-    $('#lm-ungraduate')?.addEventListener('click', () => cancelLivingMemoryGraduation().catch(() => {}));
-    Object.entries({ '#launch-identity-feature': 'identity', '#launch-auto-friend-feature': 'auto-friend', '#launch-slang-feature': 'slang', '#launch-incident-feature': 'incidents', '#launch-living-memory-feature': 'living-memory' }).forEach(([selector, feature]) => {
-      $(selector)?.addEventListener('click', () =>
-        launchExperimentalFeature(feature).catch(() => {}));
-    });
-    ['#cfg-identity-pilot-enabled', '#cfg-auto-friend-enabled', '#cfg-slang-pilot-enabled', '#cfg-incident-pilot-enabled', '#cfg-living-memory-enabled'].forEach((selector) => {
-      const toggle = $(selector);
-      toggle?.addEventListener('change', async () => {
-        const owner = state.settingsScope();
-        if (selector === '#cfg-auto-friend-enabled' && toggle.checked) {
-          const identityToggle = $('#cfg-identity-pilot-enabled');
-          if (identityToggle) identityToggle.checked = true;
+  const toggle = $(selector);
+  if (!toggle || toggle.disabled) return;
+  const incident = selector === '#cfg-incident-pilot-enabled';
+  const form = $('#settings-form');
+  const epoch = state.settingsFormEpoch;
+  const mounted = () => state.settingsSection === 'experiments' && state.tab === 'settings'
+    && state.settingsFormEpoch === epoch && $('#settings-form') === form && $(selector) === toggle;
+  const initial = toggle.checked;
+  let previous = initial;
+  let pending;
+  let edit = 0;
+  let confirmed;
+  // input 和 change 都由表单捕获，恢复时只用本次输入之前的脏状态。
+  toggle.experimentBeforeEdit = (type, dirty) => {
+    if (type === 'input' || !pending) pending = { dirty, checked: previous };
+    edit++;
+    confirmed = null;
+  };
+  if (incident) toggle.experimentDraftOwner = () => {
+    const saved = String(state.config?.incidentPilot?.ownerUin || '').trim();
+    if (experimentOwnerAllowed(state.config, saved)) return saved;
+    if (confirmed?.valid() && experimentOwnerAllowed(state.config, confirmed.value)) return confirmed.value;
+    if (initial && state.config.incidentPilot?.enabled) return '';
+    throw new Error('请先关闭异常处理，再重新开启并确认管理员。');
+  };
+
+  toggle.addEventListener('change', async () => {
+    if (!mounted() || toggle.disabled) return;
+    const before = pending || { dirty: state.settingsDirty, checked: previous };
+    pending = null;
+    const intent = previous = toggle.checked;
+    const id = ++edit;
+    const config = state.config;
+    const revision = configRevision(config);
+    const owner = state.settingsScope();
+    const sameField = () => mounted() && id === edit && intent === toggle.checked
+      && state.config === config && revision === configRevision(config);
+    const snapshot = Array.from(form.querySelectorAll('input[type="checkbox"]'), node => [node, node.checked]);
+    const unchanged = () => snapshot.every(([node, checked]) => form.contains(node) && node.checked === checked);
+    const resultNode = () => $('#experiment-launch-result') || $('#cfg-save-result');
+    const result = resultNode();
+    const show = text => {
+      if (result && result === resultNode()) result.textContent = result.title = text;
+    };
+    let serial = state.settingsSaveEpoch;
+    function restore() {
+      const clean = !before.dirty && owner.current() && unchanged();
+      toggle.checked = previous = before.checked;
+      confirmed = null;
+      if (clean) {
+        state.settingsDirty = false;
+        syncSettingsSaveBar();
+      }
+    }
+
+    if (incident && intent) {
+      const saved = String(config?.incidentPilot?.ownerUin || '').trim();
+      if (!experimentOwnerAllowed(config, saved)) {
+        const value = await requestExperimentOwnerUin('incidents', saved);
+        if (!sameField() || serial !== state.settingsSaveEpoch) return;
+        if (!experimentOwnerAllowed(config, value)) {
+          restore();
+          return;
         }
-        if (selector === '#cfg-identity-pilot-enabled' && !toggle.checked) {
-          const friendToggle = $('#cfg-auto-friend-enabled');
-          if (friendToggle) friendToggle.checked = false;
+        confirmed = { value, valid: sameField };
+        if (!owner.current() || !unchanged()) return;
+      }
+    }
+    toggle.disabled = true;
+    show('保存中…');
+    const busy = result?.firstChild;
+    try {
+      const request = owner.start(saveConfig({ quiet: true }));
+      serial = state.settingsSaveEpoch;
+      const receipt = await request;
+      if (!owner.accept(receipt) || !mounted() || id !== edit || intent !== toggle.checked) return;
+      confirmed = null;
+      if (selector === '#cfg-living-memory-enabled') {
+        show('已保存');
+        void loadExperimentalFeatureStatuses();
+      } else renderSettings();
+    } catch (error) {
+      if (!sameField() || serial !== state.settingsSaveEpoch || error?.code === 'SETTINGS_PENDING') return;
+      const stale = error?.code === 'SETTINGS_SUPERSEDED';
+      const failure = stale ? error.cause : error;
+      const conflict = failure?.code === 'CONFIG_CONFLICT' || failure?.status === 409;
+      const rejected = !conflict && failure?.data?.committed !== true && (failure?.data?.committed === false
+        || [400, 401, 403, 422].includes(failure?.status));
+      // 其他字段更新不妨碍恢复本开关，但不能清脏或覆盖新提示。
+      if (rejected) restore();
+      if (!stale && owner.current()) {
+        show(rejected ? '保存失败，已恢复开关。'
+          : conflict ? '配置冲突，已保留草稿，请核对后再保存。' : '保存结果未知，已保留草稿，请核对当前配置。');
+      }
+    } finally {
+      if (mounted()) {
+        toggle.disabled = false;
+        // 过期时只撤走自己的等待文案，不能清掉后来的提示。
+        if (busy && result === resultNode() && result.firstChild === busy && result.textContent === '保存中…') {
+          show('');
         }
-        if (selector === '#cfg-incident-pilot-enabled' && toggle.checked) {
-          let ownerUin = String(state.config?.incidentPilot?.ownerUin || '').trim();
-          const ownerAllowed = state.config?.allowAllWhenEmpty === true
-            || (state.config?.allow?.private || []).map(String).includes(ownerUin);
-          if (!/^\d{5,15}$/.test(ownerUin) || !ownerAllowed) {
-            ownerUin = await requestExperimentOwnerUin('incidents', ownerUin);
-            if (!owner.current()) return;
-            if (!ownerUin) {
-              toggle.checked = false;
-              return;
-            }
-            state.config.incidentPilot = {
-              ...(state.config.incidentPilot || {}),
-              ownerUin
-            };
-          }
-        }
-        if (selector === '#cfg-living-memory-enabled') state.config.livingMemory = { ...(state.config.livingMemory || {}), enabled: toggle.checked === true };
-        toggle.disabled = true;
-        const result = $('#experiment-launch-result');
-        if (result) result.textContent = '保存中…';
-        try {
-          if (!owner.accept(await owner.start(saveConfig({ quiet: true })))) return;
-          if (selector === '#cfg-living-memory-enabled') { // 原地更新，避免整页重渲染让卡片闪一下
-            toggle.disabled = false; if (result) result.textContent = '已保存';
-            void loadExperimentalFeatureStatuses(); return;
-          }
-          renderSettings();
-        } catch (error) {
-          if (!owner.current() || ['SETTINGS_SUPERSEDED', 'SETTINGS_PENDING'].includes(error.code)) return;
-          toggle.checked = !toggle.checked;
-          if (selector === '#cfg-living-memory-enabled' && state.config?.livingMemory) state.config.livingMemory = { ...state.config.livingMemory, enabled: toggle.checked === true };
-          toggle.disabled = false;
-          if (result) result.textContent = `保存失败：${error.message}`;
-        } finally {
-          toggle.disabled = false;
-        }
-      });
-    });
+      }
+    }
+  });
+}
+
+function bindExperimentActions(deps) {
+  const { switchTab, $, state, loadExperimentalFeatureStatuses, cancelLivingMemoryGraduation, launchExperimentalFeature } = deps;
+  if (state.settingsSection !== 'experiments') return;
+  loadExperimentalFeatureStatuses();
+  $('#lm-open-console')?.addEventListener('click', () => switchTab('living-memory'));
+  $('#lm-ungraduate')?.addEventListener('click', () => cancelLivingMemoryGraduation().catch(() => {}));
+  Object.entries({ '#launch-identity-feature': 'identity', '#launch-auto-friend-feature': 'auto-friend', '#launch-slang-feature': 'slang', '#launch-incident-feature': 'incidents', '#launch-living-memory-feature': 'living-memory' }).forEach(([selector, feature]) => {
+    $(selector)?.addEventListener('click', () =>
+      launchExperimentalFeature(feature).catch(() => {}));
+  });
+  for (const selector of ['#cfg-identity-pilot-enabled', '#cfg-incident-pilot-enabled', '#cfg-living-memory-enabled']) {
+    bindExperimentSwitch(selector, deps);
   }
 }
 

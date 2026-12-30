@@ -36,6 +36,7 @@ const state = {
   settingsEditEpoch: 0,
   settingsSaveEpoch: 0,
   settingsScope,
+  settingsRecovery: true,
   modelReplacementDraft: {},
   modelReplacementDirty: {},
   modelReplacementSaving: {},

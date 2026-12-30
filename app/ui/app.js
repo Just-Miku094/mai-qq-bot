@@ -164,7 +164,7 @@ function connectSSE() {
   });
 }
 
-loadSettings.ownsDraft = true;
+loadSettings.ownsDraft = 'recoverable';
 async function loadSettings() {
   state.settingsFormEpoch++;
   const owner = state.settingsScope?.({ loading: true });
