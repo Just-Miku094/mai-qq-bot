@@ -21,12 +21,21 @@ function collectSpeechRecognitionDraft({
   else asrProviderNext = String(c.asr?.provider || 'openai');   // 预设控件没渲染时保留原值
   // Hidden API fields still exist in local mode. Only the active service's
   // visible credential types are eligible for a replacement.
-  const asrField = kind => asrProviderNext !== 'local' && pickedService?.creds?.includes(kind);
+  const asrField = kind => asrProviderNext !== 'local' && pickedService?.creds?.includes(kind)
+    && !document.querySelector('#asr-' + kind.toLowerCase() + '-field')?.hidden;
+  const address = document.querySelector('#cfg-asr-baseurl');
+  if (asrProviderNext !== 'local' && address?.asrTargetCurrent?.() === false) {
+    throw reviewInputError('识别服务或地址已变化，请重新选择服务并核对凭据。');
+  }
   const enteredAsrKey = asrField('key') ? enteredCredential('#cfg-asr-key') : '';
   const enteredAsrSecretId = asrField('secretId') ? enteredCredential('#cfg-asr-secretid') : '';
   const enteredAsrSecretKey = asrField('secretKey') ? enteredCredential('#cfg-asr-secretkey') : '';
+  // Never carry secret values or ownership metadata from a stale snapshot.
+  const unchanged = { ...c.asr };
+  for (const name of ['apiKey', 'secretId', 'secretKey', 'apiKeyProvider', 'apiKeyHost',
+    'secretIdProvider', 'secretKeyProvider', 'keys', 'keySlots']) delete unchanged[name];
   patch.asr = {
-    ...(c.asr || {}),
+    ...unchanged,
     enabled: chk('#cfg-asr', c.asr?.enabled !== false),
     provider: asrProviderNext,
     // 自己填 1-200；**清空 = 保持原值**（不是变成 1），其余一律走 normalizeAsrMax ——

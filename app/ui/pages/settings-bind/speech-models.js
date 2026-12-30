@@ -68,7 +68,15 @@ function bindTranscriptionModels({ api, enteredCredential, $, esc, state }) {
     active?.stop();
     active = null;
     reset();
-    const url = $('#cfg-asr-baseurl')?.value?.trim() || '';
+    const address = $('#cfg-asr-baseurl');
+    if (address?.asrTargetCurrent?.() === false) {
+      if (hint) {
+        hint.hidden = false;
+        hint.textContent = '识别服务或地址已变化，请重新选择服务并核对凭据。';
+      }
+      return;
+    }
+    const url = address?.value?.trim() || '';
     if (!url) {
       if (hint) {
         hint.hidden = false;

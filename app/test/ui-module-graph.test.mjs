@@ -680,7 +680,7 @@ test('设置绑定叶模块无求值副作用，无旧 VM 重名，无孤立或�
   }
 });
 
-test('设置绑定保留原有 92 处事件与 ASR 三处成对注册和回收，模型选择回调可失效', { skip: SKIP }, () => {
+test('设置绑定保留原有 92 处事件与 ASR 三处成对注册和回收、两处地址监听，模型选择回调可失效', { skip: SKIP }, () => {
   const graph = analyzeAll();
   const counts = { events: {}, cleanup: {}, property: 0, timers: 0, requests: 0, waits: 0 };
   function visit(node) {
@@ -706,7 +706,7 @@ test('设置绑定保留原有 92 处事件与 ASR 三处成对注册和回收�
   }
   for (const file of [bindingShell, ...bindingParts]) visit(graph.get(file).ast);
   assert.deepEqual(counts, {
-    events: { click: 55, change: 26, input: 11, keydown: 2, pagehide: 1 },
+    events: { click: 55, change: 27, input: 12, keydown: 2, pagehide: 1 },
     cleanup: { input: 1, change: 1, pagehide: 1 }, property: 2, timers: 3, requests: 24, waits: 46
   });
 });

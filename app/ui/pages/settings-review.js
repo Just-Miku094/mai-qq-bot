@@ -118,8 +118,11 @@ function bindConfigReview(button, collect, render) {
   let cancel;
   let publishing = false;
   let uncertain = false;
+  const epoch = state.settingsFormEpoch;
   const current = () => button.isConnected && state.tab === 'settings'
-    && (state.settingsSection || 'api') === section;
+    && (state.settingsSection || 'api') === section
+    && (section !== 'asr' || (state.settingsFormEpoch === epoch && $('#settings-form') === form
+      && $('#save-cfg-btn') === button && state.config === initial && configRevision(initial) === revision));
   // Only listen on the persistent container while a check is in progress.
   button.addEventListener('click', async () => {
     if (!current() || publishing) return;
@@ -161,7 +164,9 @@ function bindConfigReview(button, collect, render) {
       stop();
       if (current()) reviewMessage('草稿已修改，请重新检查。');
     }
+    const editEpoch = state.settingsEditEpoch;
     function unchanged() {
+      if (section === 'asr' && editEpoch !== state.settingsEditEpoch) return false;
       if (!current() || edited || state.config !== initial) return false;
       try { return JSON.stringify(collect()) === draft; } catch { return false; }
     }

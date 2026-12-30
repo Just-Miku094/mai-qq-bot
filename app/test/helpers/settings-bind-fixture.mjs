@@ -67,6 +67,12 @@ export async function verifyAsrSwitch(env) {
     ...config.asr, mode: 'api', provider: 'openai', model: 'initial',
     baseUrl: 'https://example.invalid/asr', keySlots: { tencent: ['secretId', 'secretKey'] }
   };
+  w.api = async path => {
+    if (!['/api/tts/presets', '/api/imagegen/presets'].includes(path)) throw new Error('unexpected request');
+    return { services: [{ id: 'custom', baseUrl: '', label: 'fixture', hosts: [] }] };
+  };
+  const before = structuredClone(config.asr);
+  const original = config.asr;
   mount();
   get('cfg-asr-mode').value = 'api';
   const service = get('cfg-asr-service');
@@ -100,9 +106,12 @@ export async function verifyAsrSwitch(env) {
     assert.ok(controls.every((node, i) => form.children[i] === node));
     assert.equal(get('cfg-asr-baseurl').value, base);
     assert.equal(get('cfg-asr-model').value, expectedModel);
-    assert.equal(state.config.asr.baseUrl, base);
-    assert.equal(state.config.asr.model, expectedModel);
-    assert.equal(state.config.asr.provider, secrets ? 'tencent' : 'openai');
+    assert.ok(state.config === config && config.asr === original);
+    assert.deepEqual(config.asr, before);
+    const current = w.collectConfigDraft().patch.asr;
+    assert.equal(current.baseUrl, base);
+    assert.equal(current.model, expectedModel);
+    assert.equal(current.provider, secrets ? 'tencent' : 'openai');
     assert.equal(pick.innerHTML, '');
     for (const node of [pick, hint, get('asr-local-mode')]) assert.equal(node.hidden, true);
     assert.equal(get('asr-api-mode').hidden, false);

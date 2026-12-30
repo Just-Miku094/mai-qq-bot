@@ -1544,7 +1544,10 @@ try {
   const mapNotes = [];
   for (const item of saveCases) {
     vm.runInContext("state.settingsSection = 'asr';", ctx);
-    // 用 document.querySelector 取桩（store 里没有的会惰性创建），与 harness 其它用例一致
+    // 实际选中后先触发当前表单的 change，再输入模型及凭据，不能静默换主机。
+    const service = document.querySelector('#cfg-asr-service');
+    service.value = item.values['#cfg-asr-service'];
+    service._listeners.change.at(-1)();
     for (const [sel, value] of Object.entries(item.values)) document.querySelector(sel).value = value;
     document.querySelector('#cfg-asr').checked = true;
     const posted = ctx.collectConfigDraft().patch;
@@ -1606,21 +1609,25 @@ try {
     };
     vm.runInContext("state.settingsSection = 'asr';", ctx);
     vm.runInContext(`state.config = ${JSON.stringify(view)};`, ctx);
-    // ⚠️ 垫片里同一个元素会累积多次 bindSettingsEvents 留下的监听器（前面的用例也 bind 过）——
-    // 全量触发会让"后跑的那份旧闭包"看到已更新的草稿、把 serviceChanged 重算成 false 并覆盖。
-    // 所以只触发**本次 bind 新加的那几个**（按 bind 前的数量切一刀）。
+    // 这个垫片跨场景复用控件。只触发本轮绑定的处理器。
+    const initial = vm.runInContext('state.config.asr', ctx);
+    const snapshot = JSON.stringify(initial);
     const svc = document.querySelector('#cfg-asr-service');
     const boundBefore = [...(svc?._listeners?.change || [])].length;
     ctx.bindSettingsEvents(view);            // 每次 renderSettings 都会绑；这里显式绑一次
     const handlers = [...(document.querySelector('#cfg-asr-service')?._listeners?.change || [])].slice(boundBefore);
     const read = (sel) => document.querySelector(sel)?.value;
-    const asrDraft = (key) => vm.runInContext(`state.config.asr.${key}`, ctx);
-    const fire = () => { for (const h of handlers) h(); };
+    const fire = () => {
+      for (const h of handlers) h();
+      if (initial !== vm.runInContext('state.config.asr', ctx) || JSON.stringify(initial) !== snapshot) {
+        switchOk = false; switchNotes.push('切换预设不应修改已保存的配置');
+      }
+    };
 
     svc.value = 'siliconflow';               // ① 切到存过 apiKey 的那家（槽位 openai|api.siliconflow.cn）
     fire();
     if (read('#cfg-asr-key') !== '******') { switchOk = false; switchNotes.push(`存过的那家应显示掩码，实际 ${JSON.stringify(read('#cfg-asr-key'))}`); }
-    if (asrDraft('credentialStale') !== false) { switchOk = false; switchNotes.push('存过的那家不该再报"要重填"'); }
+    if (document.querySelector('#asr-key-field').hidden) { switchOk = false; switchNotes.push('掩码应显示在可见输入框'); }
 
     svc.value = 'tencent';                   // ② 切到存过 SecretId/SecretKey 的那家
     fire();
@@ -1633,8 +1640,7 @@ try {
     for (const sel of ['#cfg-asr-key', '#cfg-asr-secretid', '#cfg-asr-secretkey']) {
       if (read(sel) !== '') { switchOk = false; switchNotes.push(`${sel} 没存过应留空，实际 ${JSON.stringify(read(sel))}`); }
     }
-    if (asrDraft('hasApiKey') !== false) { switchOk = false; switchNotes.push(`没存过的那家不该显示成"已填"（实际 ${JSON.stringify(asrDraft('hasApiKey'))}）`); }
-    if (asrDraft('credentialStale') !== true) { switchOk = false; switchNotes.push(`没存过的那家要提示"请重新填一次凭据"（实际 ${JSON.stringify(asrDraft('credentialStale'))} / provider=${JSON.stringify(asrDraft('provider'))} baseUrl=${JSON.stringify(asrDraft('baseUrl'))} slots=${JSON.stringify(Object.keys(asrDraft('keySlots') || {}))} svc=${JSON.stringify(svc.value)}）`); }
+    if (document.querySelector('#asr-key-field').hidden) { switchOk = false; switchNotes.push('未存过的凭据应可补填'); }
     switchOk ? pass++ : fail++;
     console.log('  ' + (switchOk ? 'OK   ' : 'FAIL ') + '设置页：切换语音服务预设时凭据按"这家存过没有"填回（存过掩码 / 没存过留空）'
       + (switchOk ? '' : ` -> ${switchNotes.join('；')}`));
@@ -1646,6 +1652,7 @@ try {
     vm.runInContext(`state.config = ${JSON.stringify({ ...cfg, asr: { ...cfg.asr, provider: 'volc', maxPerHour: 20 } })};`, ctx);
     document.querySelector('#cfg-asr-mode').value = 'api';
     document.querySelector('#cfg-asr-service').value = 'volc';
+    document.querySelector('#cfg-asr-service')._listeners.change.at(-1)();
     document.querySelector('#cfg-asr-max').value = '';
     const posted = ctx.collectConfigDraft().patch;
     const emptyOk = posted?.asr?.maxPerHour === 20;
@@ -2017,6 +2024,7 @@ try {
     })};`, ctx);
     document.querySelector('#cfg-asr-mode').value = 'api';
     document.querySelector('#cfg-asr-service').value = 'groq';
+    document.querySelector('#cfg-asr-service')._listeners.change.at(-1)();
     document.querySelector('#cfg-asr-key').value = '';       // 输入框是空的（不再显示 ******）
     document.querySelector('#cfg-asr').checked = true;
     const posted2 = ctx.collectConfigDraft().patch;
