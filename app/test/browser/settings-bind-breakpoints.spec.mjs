@@ -47,6 +47,17 @@ async function prepare(page, origin, theme) {
   page.on('pageerror', () => { counts.errors++; });
   await page.addInitScript(() => {
     window.EventSource = class extends EventTarget { close() {} };
+    // Deliver the first response even after cancellation. This exercises the
+    // ownership check separately from the browser's ability to abort a fetch.
+    const request = window.fetch.bind(window);
+    let late = true;
+    window.fetch = (resource, options) => {
+      if (late && resource === '/api/asr/models' && options?.method === 'POST') {
+        late = false;
+        return request(resource, { ...options, signal: undefined });
+      }
+      return request(resource, options);
+    };
   });
   await page.route('**/*', async route => {
     const req = route.request();
@@ -223,6 +234,7 @@ async function drafts(page, probe, returnToFirst) {
   await expect(site).toHaveValue('custom');
   const gate = Promise.withResolvers();
   probe.gates.push(gate);
+  const late = page.waitForResponse(r => new URL(r.url()).pathname === '/api/asr/models');
   try {
     await fetchList.click();
     await expect.poll(() => probe.counts.models).toBe(1);
@@ -239,13 +251,27 @@ async function drafts(page, probe, returnToFirst) {
   } finally {
     gate.resolve({ models: ['demo-stale'], ignored: marker });
   }
-  // Freeze the original late reply. Never save or submit the selected model.
+  expect(await (await late).finished()).toBeNull();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await expect(fetchList).toBeEnabled();
+  await expect(list).toBeHidden();
+  await expect(list.locator('option')).toHaveCount(0);
+  await expect(page.locator('#asr-models-hint')).toBeHidden();
+  await expect(page.locator('#cfg-asr-model')).toHaveValue('');
+  expect(probe.requests).toEqual([{ baseUrl: 'https://example.invalid/v1', apiKey: '' }]);
+
+  // Preserve the same visible-select layout measurement with a fresh result.
+  const fresh = Promise.withResolvers();
+  probe.gates.push(fresh);
+  fresh.resolve({ models: ['demo-fresh'], ignored: marker });
+  const baseUrl = await page.locator('#cfg-asr-baseurl').inputValue();
+  await fetchList.click();
   await expect(list).toBeVisible();
   await expect(list.locator('option')).toHaveCount(2);
-  await list.selectOption('demo-stale');
-  await expect(page.locator('#cfg-asr-model')).toHaveValue('demo-stale');
-  expect(probe.requests).toEqual([{ baseUrl: 'https://example.invalid/v1', apiKey: '' }]);
+  expect(probe.requests[1]).toEqual({ baseUrl, apiKey: '' });
+  await list.selectOption('demo-fresh');
+  await expect(page.locator('#cfg-asr-model')).toHaveValue('demo-fresh');
+  await expect(dirty(page)).toHaveAttribute('data-dirty', '1');
   await expect(voice).toHaveValue('voice-draft');
   await expect(image).toHaveValue('image-draft');
   expect(await original.evaluate(el => el === document.querySelector('#cfg-tts-voice'))).toBe(true);
@@ -285,7 +311,7 @@ for (const width of widths) {
         expect(box.width).toBeGreaterThan(0);
       }
       expect([...probe.unknown]).toEqual([]);
-      expect(probe.counts).toEqual({ outside: 0, rejected: 0, errors: 0, leaks: 0, groups: full ? 4 : 2, models: Number(full) });
+      expect(probe.counts).toEqual({ outside: 0, rejected: 0, errors: 0, leaks: 0, groups: full ? 4 : 2, models: full ? 2 : 0 });
       expect(await page.evaluate(key => [document.body.innerHTML, window.localStorage, window.sessionStorage]
         .some(x => JSON.stringify(x).includes(key)), marker)).toBe(false);
       await info.attach('bind-first', {

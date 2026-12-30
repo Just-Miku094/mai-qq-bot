@@ -128,7 +128,7 @@ function bindSettingsSaveAndSections() {
       ASR_SERVICES, $, asrSlotOf, state, bindImageGenPreset, bindTtsControls, bindVoicePreview
     });
     bindImageGenerationTest({ api, $, state });
-    bindTranscriptionModels({ api, enteredCredential, $, esc });
+    bindTranscriptionModels({ api, enteredCredential, $, esc, state });
     bindLocalTranscriptionActions({ loadSettings, renderSettings, api, askForConfirmation, $, esc });
   }
 }

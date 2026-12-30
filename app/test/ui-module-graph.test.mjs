@@ -680,9 +680,9 @@ test('设置绑定叶模块无求值副作用，无旧 VM 重名，无孤立或�
   }
 });
 
-test('设置绑定保留 92 处事件注册、模型选择回调、定时器及请求边界', { skip: SKIP }, () => {
+test('设置绑定保留原有 92 处事件与 ASR 三处成对注册和回收，模型选择回调可失效', { skip: SKIP }, () => {
   const graph = analyzeAll();
-  const counts = { events: {}, property: 0, timers: 0, requests: 0, waits: 0 };
+  const counts = { events: {}, cleanup: {}, property: 0, timers: 0, requests: 0, waits: 0 };
   function visit(node) {
     if (!node || typeof node !== 'object') return;
     if (node.type === 'CallExpression') {
@@ -690,6 +690,10 @@ test('设置绑定保留 92 处事件注册、模型选择回调、定时器及�
       if (callee.property?.name === 'addEventListener') {
         const type = node.arguments[0].value;
         counts.events[type] = (counts.events[type] || 0) + 1;
+      }
+      if (callee.property?.name === 'removeEventListener') {
+        const type = node.arguments[0].value;
+        counts.cleanup[type] = (counts.cleanup[type] || 0) + 1;
       }
       if (callee.name === 'api') counts.requests++;
       if (callee.name === 'setTimeout') counts.timers++;
@@ -702,7 +706,8 @@ test('设置绑定保留 92 处事件注册、模型选择回调、定时器及�
   }
   for (const file of [bindingShell, ...bindingParts]) visit(graph.get(file).ast);
   assert.deepEqual(counts, {
-    events: { click: 55, change: 25, input: 10, keydown: 2 }, property: 1, timers: 3, requests: 24, waits: 46
+    events: { click: 55, change: 26, input: 11, keydown: 2, pagehide: 1 },
+    cleanup: { input: 1, change: 1, pagehide: 1 }, property: 2, timers: 3, requests: 24, waits: 46
   });
 });
 
