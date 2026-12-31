@@ -57,10 +57,18 @@ function add(data, delta, feature) {
 // Bind recovery to the day and counter frontier. External buckets can grow
 // independently, but every additional run must have a corresponding key.
 // A missing ledger or lost keys are not permission to charge from zero.
+function noHistory() {
+  if (!fs.lstatSync(days, { throwIfNoEntry: false })) return true;
+  privateDir(days);
+  const dir = fs.opendirSync(days);
+  try { return dir.readSync() === null; }
+  finally { dir.closeSync(); }
+}
+
 export function frontier(dayKey) {
   try {
     const prior = snapshot(today);
-    if (!prior) return { absent: true };
+    if (!prior) return noHistory() ? { absent: true } : null;
     const data = validate(JSON.parse(prior.raw));
     if (data.dayKey < dayKey) return { rollover: data.dayKey };
     if (data.dayKey > dayKey) return null;
@@ -93,13 +101,14 @@ function compatible(data, start) {
 // of D. Never update one and strand the next rollover. Under the writer lock
 // retire only the byte-identical, uncommitted mirror of the still-current day.
 // An ambiguous pair is preserved and blocks the mutation.
-function unsealCurrent(prior, dayKey) {
+function unsealCurrent(prior, dayKey, remove = true) {
   if (!fs.lstatSync(days, { throwIfNoEntry: false })) return;
   privateDir(days);
   const copy = path.join(days, dayKey + '.json');
   const sealed = snapshot(copy);
   if (!sealed) return;
   check(sealed.raw.equals(prior.raw));
+  if (!remove) return;
   const current = snapshot(today);
   check(current?.stat.ino === prior.stat.ino && current.stat.dev === prior.stat.dev &&
     current.raw.equals(prior.raw));
@@ -114,6 +123,7 @@ export function applyUsage(delta, feature, key, start, progress) {
   let target = today;
   let prior = snapshot(target);
   let data = prior && validate(JSON.parse(prior.raw));
+  if (!prior) check(noHistory());
   if (key) {
     checkDelta(delta, key);
     checkStart(start, delta.dayKey);
@@ -128,6 +138,7 @@ export function applyUsage(delta, feature, key, start, progress) {
       check(!progress?.applied && !progress?.renamed);
       privateDir(days, true);
       syncDir(DATA_DIR);
+      check(!fs.lstatSync(path.join(days, delta.dayKey + '.json'), { throwIfNoEntry: false }));
       const old = path.join(days, data.dayKey + '.json');
       const existing = snapshot(old);
       if (!existing) replace(old, prior.raw, null);
@@ -149,8 +160,15 @@ export function applyUsage(delta, feature, key, start, progress) {
     check(compatible(data, start));
     const applied = data._sessionReceipts.includes(key);
     check((data.totalTokens ?? 0) >= (start.tokens ?? 0) + (applied ? delta.totalTokens : 0));
+    // On a cold boot, a newly created ledger with other calls cannot prove
+    // this first run was never charged. Both "lost after payment" and "never
+    // committed" fit an absent or external-only starting point. Keep the
+    // receipt until the original key is verifiable. A live owner still has
+    // the outcome of its own rename and may finish an interrupted first write.
+    if (!progress && (start.absent || start.runs === 0)) check(applied);
     if (progress?.applied || progress?.renamed) check(applied);
     if (applied) {
+      if (target === today) unsealCurrent(prior, delta.dayKey, false);
       if (progress) progress.applied = true;
       check(data._sessionReceipts.indexOf(key) >= (start.count ?? 0));
       for (const field of fields) check((data[field] ?? 0) >= delta[field]);

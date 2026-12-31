@@ -6,7 +6,7 @@ import { todayKey } from './util.js';
 import { acquireInstanceLock } from './instance-lock.js';
 import { archiveId, assertArchiveDirectory, decodeSession, isTerminal, MAX_ARCHIVE_BYTES,
   SESSIONS_DIR, syncArchiveDirectory, sameInode } from './sessions-archive-io.js';
-import { tryArchiveLock } from './sessions-archive-lock.js';
+import { tryArchiveLock, liveTerminals } from './sessions-archive-lock.js';
 import { check, privateDir, reapTemps, replace, retire, snapshot, syncDir, same, statOf } from './sessions-durable.js';
 import { applyUsage, checkDelta, checkStart, days, frontier } from './sessions-ledger.js';
 
@@ -38,7 +38,7 @@ function serialized(work) {
 
 export function isSettlementPending(id) {
   try {
-    if (!archiveId(id)) return true;
+    if (!archiveId(id) || liveTerminals.has(id)) return true;
     if (!fs.lstatSync(queue, { throwIfNoEntry: false })) return false;
     privateDir(queue);
     return !!fs.lstatSync(receipt(id), { throwIfNoEntry: false });
@@ -99,6 +99,7 @@ export function recoverSettlements() {
       for (const name of fs.readdirSync(queue).sort()) {
         if (!name.endsWith('.json')) continue;
         const id = name.slice(0, -5);
+        if (liveTerminals.has(id)) continue;
         const release = tryArchiveLock(id);
         if (!release) continue;
         try { reconcile(id); } catch { warn(); } finally { release(); }
@@ -227,6 +228,7 @@ const transient = new Set(['EACCES', 'ENOSPC', 'EDQUOT', 'EIO', 'EBUSY', 'EAGAIN
 export function attemptTerminal(job) {
   if (job.complete) return true;
   job.retryable = false;
+  if (liveTerminals.has(job.id) && liveTerminals.get(job.id) !== job) return false;
   const release = tryArchiveLock(job.id);
   if (!release) return false;
   try {

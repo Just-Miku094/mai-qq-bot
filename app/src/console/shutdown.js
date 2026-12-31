@@ -1,3 +1,4 @@
+import { beginSettlementDrain, endSettlementDrain } from '../core/sessions-retry.js';
 import { closeMediaIntake } from '../core/media-lifecycle.js';
 import { settleWithDeadline } from '../core/util.js';
 
@@ -31,6 +32,7 @@ export async function drainApplication({
     }
   };
 
+  beginSettlementDrain(sessions, started + 22000);
   stopIngress();
   onebot.beginDrain();
   orchestrator.beginDrain();
@@ -74,6 +76,7 @@ export async function drainApplication({
     server.closeIdleConnections?.();
   });
   await settle([httpClosed, waitPending(barrier, 22000)], 2000);
+  endSettlementDrain(sessions);
   server.closeAllConnections?.();
   if (barrier().length) failures.add('inflight');
   if (failures.size) log('[shutdown] 未正常收尾的阶段数 ' + failures.size);

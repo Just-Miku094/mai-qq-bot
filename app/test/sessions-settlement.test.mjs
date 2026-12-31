@@ -16,6 +16,7 @@ after(() => {
 process.once('exit', cleanup);
 
 const { SessionRegistry, sessionFile } = await import('../src/core/sessions.js');
+const { endSettlementDrain } = await import('../src/core/sessions-retry.js');
 const { todayKey } = await import('../src/core/util.js');
 const ledger = path.join(root, 'usage-today.json');
 const queue = path.join(root, '.usage-pending');
@@ -55,6 +56,8 @@ function interrupt({ reg, id }, target, method = 'renameSync') {
     return save.apply(this, args);
   };
   try { reg.finish(id, 'done'); } finally { fs[method] = save; }
+  // Simulate loss of volatile state. A sibling live registry is not a cold boot.
+  endSettlementDrain(reg);
   assert.ok(fired);
 }
 function external(reg) {

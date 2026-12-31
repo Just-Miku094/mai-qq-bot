@@ -1,7 +1,15 @@
 import fs from 'node:fs';
 import { sessionFile, SESSIONS_DIR } from './sessions-archive.js';
 import { terminalJob, attemptTerminal } from './sessions-settlement.js';
+import { liveTerminals } from './sessions-archive-lock.js';
+import { deferTerminal } from './sessions-retry.js';
 import { settlementDelta } from './sessions-usage.js';
+
+// Only the registry which created a live object may publish its progress.
+// A second registry can contain a copy of the same id, even after a retry
+// reservation is gone. Its temporary writes must never become authoritative.
+const writers = new WeakMap();
+let temporarySerial = 0;
 
 /**
  * 运行中会话的落盘节流：每个会话在配置的节流间隔内最多排一次写入。
@@ -60,22 +68,25 @@ function flushAsync(registry, writes, s, state) {
     console.error('[sessions] 会话序列化失败');
     return;
   }
-  const file = sessionFile(s.id);
-  const tmp = `${file}.${process.pid}.${gen}.tmp`;
+  const id = s.id;
+  const file = sessionFile(id);
+  const tmp = `${file}.${process.pid}.${++temporarySerial}.tmp`;
+  const owns = () => writers.get(s)?.registry === registry && writers.get(s).id === id
+    && s.id === id && registry.current.get(id) === s && registry._writeStates.get(id) === state;
   const settle = () => {
     state.busy = false;
-    if (state.dead) { registry._writeStates.delete(s.id); return; }
-    if (state.dirty) { state.dirty = false; flushAsync(registry, writes, s, state); return; }
-    // 会话已结束：不会再有人给它排新的异步写（update 找不到 current 里的对象），
-    // 这条世代状态必须回收 —— 否则"finish 打断在途写"的每个会话都会在 Map 里留一条。
-    if (!registry.current.has(s.id)) registry._writeStates.delete(s.id);
+    if (state.dead || !owns()) {
+      if (registry._writeStates.get(id) === state) registry._writeStates.delete(id);
+      return;
+    }
+    if (state.dirty) { state.dirty = false; flushAsync(registry, writes, s, state); }
   };
   const task = (async () => {
     try {
       await fs.promises.mkdir(SESSIONS_DIR, { recursive: true, mode: 0o700 });
       await fs.promises.writeFile(tmp, payload, { encoding: 'utf8', mode: 0o600 });
       // rename 前再判一次：finish/discard 已经同步写过或删过文件，这份旧快照必须作废
-      if (state.gen !== gen || state.dead) {
+      if (state.gen !== gen || state.dead || !owns() || liveTerminals.has(id)) {
         await fs.promises.rm(tmp, { force: true });
         return;
       }
@@ -102,18 +113,19 @@ function flushAsync(registry, writes, s, state) {
   task.then(release, release);
 }
 
-export function finishArchive(s) {
+export function finishArchive(s, registry, writes) {
   try {
     const job = terminalJob(s, settlementDelta(s));
-    if (!attemptTerminal(job)) console.warn('[sessions] 结束记录待核对');
+    if (!attemptTerminal(job)) deferTerminal(registry, writes, job);
     return !!job.terminal.published;
   } catch {
-    console.warn('[sessions] 结束记录无法验证');
+    deferTerminal(registry, writes, null);
     return false;
   }
 }
 
-export function persist(s) {
+export function persist(s, registry) {
+  if (registry) writers.set(s, { registry, id: s.id });
   try {
     if (s.status !== 'running' && s.status !== 'waiting') return finishArchive(s);
     // 会话 JSON 含完整聊天记录、系统提示词与逐轮模型输入输出：目录 0700 / 文件 0600，

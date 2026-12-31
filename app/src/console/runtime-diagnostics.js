@@ -1,4 +1,5 @@
 import { readVideoDiagnostics } from './video-diagnostics.js';
+import { settlementStats } from '../core/sessions-retry.js';
 import { createCommunicationReader } from './communication-diagnostics.js';
 import { mediaWorkspaceStats } from '../core/media-workspace.js';
 import { RECONNECT_REASONS } from './reconnect.js';
@@ -66,6 +67,7 @@ export function registerRuntimeDiagnostics(router, { json, getConfig, dataDir, o
     if (res.destroyed || res.writableEnded) return;
     json(res, 200, {
       communications,
+      sessionRecovery: settlementStats(),
       video: readVideoDiagnostics(dataDir, videoSources),
       uptimeMs: Math.floor(process.uptime() * 1000),
       databases: readDatabaseHealth(dataDir),

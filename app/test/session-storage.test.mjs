@@ -13,6 +13,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-session-storage-'));
 process.env.QQ_AGENT_DATA_DIR = dataDir;
 process.on('exit', () => { try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch { /* 句柄占用就算了 */ } });
 
+const { endSettlementDrain } = await import('../src/core/sessions-retry.js');
 const { SessionRegistry, sessionFile } = await import('../src/core/sessions.js');
 const { readSessionFile } = await import('../src/core/session-files.js');
 
@@ -271,6 +272,7 @@ test('finish 写盘失败：索引不写"匹配的元信息"，下次启动重�
   assert.ok(last, 'finish 仍要追加一条摘要（列表里能看到这次运行）');
   assert.equal(last.f, undefined, '写盘失败不能带 f，否则下次启动会信任错误的 done 摘要');
 
+  endSettlementDrain(reg);
   // 重启：重读文件 → 崩溃残留回收成 aborted，而不是信任内存里的 done
   const reg2 = new SessionRegistry(0);
   assert.equal(reg2.index.find((e) => e.id === s.id)?.status, 'aborted');

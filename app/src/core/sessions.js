@@ -113,7 +113,7 @@ export class SessionRegistry {
     };
     this.current.set(session.id, session);
     rememberWaiting(this, session);
-    const persisted = persist(session);
+    const persisted = persist(session, this);
     const summary = summarize(session);
     this.index.unshift(summary);
     // 不在这里按 keepFiles 截断内存索引：截断会让压实丢掉更老条目的摘要，
@@ -172,7 +172,7 @@ export class SessionRegistry {
     this._lastPersistAt?.delete(id);   // 节流时间戳随会话结束清理，防止 map 无限增长
     // 作废在途的异步写：否则它可能在本函数同步落盘之后把旧的 running 快照 rename 回来
     invalidateWrite(this, id);
-    const persisted = finishArchive(s);
+    const persisted = finishArchive(s, this, this.#writes);
     // A caller is free to reuse or change the returned object after finish.
     const summary = structuredClone(summarize(s));
     const idx = this.index.findIndex((e) => e.id === id);
