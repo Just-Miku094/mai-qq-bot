@@ -4,6 +4,7 @@ import { displayNameOf } from '../core/display-name.js';
 import { MAX_REMINDER_TEXT, nextAtFromHHMM, nextOccurrenceAt, normalizeRepeat } from '../core/reminders.js';
 import { safeSlice, sanitizeUserText } from '../core/util.js';
 import { estimateVoiceDurationSeconds } from '../llm/tts-fish.js';
+import { ttsServiceOf } from '../llm/tts-presets.js';
 import { synthesizeSpeech, ttsConfigured } from '../llm/tts.js';
 import { formatVoiceHistoryLabel } from '../maibot/voice-resonance.js';
 import { normalizeMid, resolveMessageTarget } from './message-target.js';
@@ -12,6 +13,27 @@ import { checkVoiceQuota, recurringRemindersByContext, reminderSnapshot, voiceQu
 import { countVoiceEvent, joinVoiceFlight, runVoiceFlight } from './voice-flight.js';
 
 const attemptedVoice = new WeakSet();
+
+// 只给聊天中的 Fish 免费档默认请求多留 15 秒。试音、自定义时限、其它声线服务和整轮取消不变。
+function chatVoiceConfig(tts) {
+  if (ttsServiceOf(tts)?.provider !== 'fish' || Number(tts.timeoutMs) !== 30000) return tts;
+  const model = String(tts.model || '').trim().toLowerCase();
+  if (model && model !== 's3-pro-free' && model !== 's2.1-pro-free') return tts;
+  return { ...tts, timeoutMs: 45000 };
+}
+
+// 会话记录保留固定类别，模型只收到原有降级指令。绝不拼接上游错误或响应原文。
+function synthesisFailureCode(error) {
+  if (error?.name === 'TimeoutError') return 'VOICE_TIMEOUT';
+  if (error?.code === 'FISH_LIMIT') return 'VOICE_LIMIT';
+  switch (error?.fishReason) {
+    case 'transport': return 'VOICE_TRANSPORT';
+    case 'http': return 'VOICE_HTTP';
+    case 'oversized': return 'VOICE_OVERSIZED';
+    case 'empty': return 'VOICE_EMPTY';
+    default: return 'VOICE_UNAVAILABLE';
+  }
+}
 
 function staleVoice() {
   return err('原消息已失效，取消本次语音，不补发文字或重试。', {
@@ -270,7 +292,7 @@ function reminderToolDefs() {
         return runVoiceFlight(ctx, args, cfg, current, async ({ signal, fetchFn, dispatched, recalled }) => {
           let audio = null;
           try {
-            audio = await synthesizeSpeech({ cfg: cfg.tts, text, emotion: String(args.emotion ?? '').trim(), signal, fetchFn });
+            audio = await synthesizeSpeech({ cfg: chatVoiceConfig(cfg.tts), text, emotion: String(args.emotion ?? '').trim(), signal, fetchFn });
           } catch (error) {
             if (!dispatched()) voiceQuota.refund(ctx.chatKey, at);
             if (recalled()) return staleVoice();
@@ -280,7 +302,7 @@ function reminderToolDefs() {
             const why = error?.code === 'FISH_LIMIT' ? '服务限流' : '合成服务不可用';
             if (/[\u3040-\u30ff]/.test(spokenText)) {
               countVoiceEvent('handedBack');
-              return err(`语音合成失败（${why}），未将日语语音台词直接当文字发出；请改用 send_message 用中文自然回复对方。`, { reportIncident: false });
+              return err(`语音合成失败（${why}），未将日语语音台词直接当文字发出；请改用 send_message 用中文自然回复对方。`, { reportIncident: false, errorCode: synthesisFailureCode(error) });
             }
             try {
               const target = resolveMessageTarget(ctx, args);

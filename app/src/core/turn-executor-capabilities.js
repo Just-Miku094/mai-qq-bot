@@ -43,7 +43,13 @@ export function selectTurnTools({
     voiceCooldownMs: cfg.humanize?.enabled && cfg.humanize.actions?.enabled !== false
       ? Number(cfg.humanize.actions?.voiceCooldownMs) || 0 : 0
   };
-  const { textPreferred, coolingDown, discussion, limited, writing, balance, textOnly, hint: voiceHint } = voiceTurnPlan(voiceContext);
+  const { textPreferred, coolingDown, discussion, limited, writing, balance, textOnly, preferred, hint: plannedHint } = voiceTurnPlan(voiceContext);
+  // 首选语音时只推荐当前 TTS 声线。按群覆盖优先于全局，不能顺带开放平台角色。
+  const ownVoiceOnly = preferred && !textOnly && kind === 'group';
+  const groupId = chatKey.slice(6);
+  const platform = ownVoiceOnly ? {
+    ...cfg.platform, perGroup: { [groupId]: { ...cfg.platform?.perGroup?.[groupId], qqVoice: false } }
+  } : cfg.platform;
   const toolDefs = buildToolDefs({ kind, chatId, cfg }).filter((d) => {
     if (textOnly && (d.name === 'send_voice' || d.name === 'send_qq_voice')) return false;
     if (!viewMessageImages && (d.name === 'get_message_images' || d.name === 'reverse_image_search' || d.name === 'view_memory_image' || d.name === 'send_memory_image')) return false;
@@ -88,7 +94,7 @@ export function selectTurnTools({
     if ((!imageGenEnabled || !stickerEnabled) && d.name === 'generate_image') return false;
     // 平台能力按会话门控（支持按群覆盖）。
     if (d.name === 'read_file' && String(chatKey).startsWith('group:') && !platformToolAllowed('group_file_url', cfg.platform, chatKey)) return false;
-    if (!platformToolAllowed(d.name, cfg.platform, chatKey)) return false;
+    if (!platformToolAllowed(d.name, platform, chatKey)) return false;
     if (d.feature === 'identityPilot' && !identityAvailable) return false;
     if (d.feature === 'friendProposal' && !friendProposalAvailable) return false;
     if (d.feature === 'knowledge' && !knowledgeEnabled(cfg)) return false;
@@ -111,8 +117,9 @@ export function selectTurnTools({
     kind, triggerEntries, proactive, manual, paced, selfId: voiceContext.selfId, selfNickname
   });
   const tts = toolDefs.some((tool) => tool.name === 'send_voice');
+  const voiceHint = !tts && plannedHint.includes('send_voice') ? '' : plannedHint;
   traceExpression({
-    textPreferred, coolingDown, discussion, limited, writing, balance, tts, hint: voiceHint.includes('send_voice'),
+    textPreferred, coolingDown, discussion, limited, writing, balance: balance && textOnly, tts, hint: voiceHint.includes('send_voice'),
     nativeVoice: toolDefs.some((tool) => tool.name === 'send_qq_voice'),
     stickers: toolDefs.some((tool) => tool.name === 'send_sticker')
   });
@@ -135,8 +142,8 @@ export function selectTurnTools({
     friendProposalAvailable,
     // 表情清单与游戏状态是动态的：走 buildUserPrompt，不再进 system 前缀（Issue #86）。
     // 平台能力的"教不教"必须与上面工具表的"给不给"同判（含按群覆盖）：同一个 chatKey。
-    platform: cfg.platform,
-    textOnly, chatKey
+    platform,
+    textOnly: textOnly || video, chatKey
   });
   return {
     toolDefs, builtinToolDefs, pluginToolDefs, mcpToolDefs, openAiTools, baseSystemPrompt,

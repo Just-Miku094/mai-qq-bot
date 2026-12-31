@@ -36,13 +36,24 @@ test('高情绪场景更容易亲口回应，普通问答和转述没有额外�
   }
 });
 
-test('主动语音之后，群聊先留六轮文字，私聊四轮，按独立回复计算且一小时后放开', () => {
+test('普通闲聊仍按群六私四轮文字间隔，明确社交时机才可提前放开', () => {
   const at = { lastVoiceAt: now - 15 * 60000 };
   const decide = (n, args) => check('给我打打气', { ...at, recentEntries: conversation(n), ...args });
   assert.ok(decide(5).balance);
   assert.ok(decide(5).textOnly);
+  const plan = (text, more = {}) => voiceTurnPlan(context(text, { ...at, recentEntries: [], ...more }));
+  const warm = plan('终于拿到录取通知书了！');
+  assert.equal(warm.textOnly, false);
+  assert.match(warm.hint, /首选 send_voice/);
+  assert.doesNotMatch(warm.hint, /直接用文字接话/);
+  assert.ok(plan('今天的天气真好').textOnly);
+  assert.ok(plan('撒个娇嘛').textOnly);
+  assert.ok(plan('如果我终于拿到录取通知书了呢').textOnly);
+  assert.ok(plan('我想哭', { quotaLimited: true }).textOnly);
+  assert.equal(decide(6).balance, false);
   assert.ok(!decide(6).textOnly);
   assert.ok(decide(3, { chatKey: 'private:a' }).balance);
+  assert.equal(decide(4, { chatKey: 'private:a' }).balance, false);
   assert.ok(!decide(4, { chatKey: 'private:a' }).textOnly);
   assert.ok(!decide(0, { lastVoiceAt: now - 3600000 }).textOnly);
   const joined = conversation(2).concat(Array.from({ length: 9 }, (_, i) => ({ ts: now - i * 500, self: true, text: '一小段' })));

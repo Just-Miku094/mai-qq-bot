@@ -1097,7 +1097,9 @@ describe('Orchestrator', () => {
     await check('我今天考砸了', 'writing', '51');
     await check('今天好烦，帮忙看下代码', 'writing');
     runner.actionMemory.set('group:1', { at: { voice: Date.now() - 14 * 60000 } });
-    await check('好久不见', 'balance');
+    await check('今天午饭吃了面条', 'balance');
+    await check('好久不见', 'hint');
+    assert.match(JSON.stringify(body.messages), /首选 send_voice/);
     await check('来条语音吧', 'hint');
     await check('给我来段撒娇语音嘛', 'hint');
     assert.match(JSON.stringify(body.messages), /优先用 send_voice 发一条短语音/);

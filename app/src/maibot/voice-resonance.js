@@ -17,9 +17,12 @@ const DID_NOT_UNDERSTAND_RE = /(?:听不懂|没听懂|说的啥|说的什么|啥
 const EXPLICIT_VOICE_ASK_RE = /(?:(?:发|来|留|回)(?:一?[个条段句])?(?:日语|中文|日文|汉语|普通话|短)?语音|说(?:两句|一句)听听|来两句.{0,10}听|(?:想听|听听)你(?:的?声音|说话|唱歌|用.{0,4}说|轻声说|叫我|喊我|念|读|哼|说(?:句|一句|晚安|早安))|唱(?:首歌|两句|一段|个)|哼(?:两句|一段|首歌)|(?:用|换成|改成)?(?:日语|中文)?语音(?:再)?(?:说|给|祝|回我|回复|念|读|聊|哄|版|发给我|来一句)|(?:读|念|说|唱|哼).{0,10}给我听|用(?:日语|中文|日文|汉语|普通话)(?:再)?(?:说|念|读).{0,12}听听)/;
 const TEXT_ONLY_RE = /(?:别|不要|不用|不许|不准|不想|不能|不方便|没法|不需要|拒绝|不可以|不再|禁止|别再|不希望|先停).{0,10}(?:语音|听你|听声音|唱|哼|出声)|(?:只|还是|请|就|改|用).{0,4}(?:打字|文字|文本)(?!识别|转语音)|(?:打字|文字)(?:就好|就行|回我)|开会中|在开会|正在上课|在上课呢|室友睡了|(?:不方便|没法|不能)(?:开声音|外放|听)(?:了|[，。！,\s]|$)|(?:语音|唱歌).{0,4}(?:不要|不方便|别发|算了|先停)|(?:先别说|别打扰|不想聊|停止互动)|(?:别|不要|不用|无需)回(?:复)?(?:我|消息)?(?:[了吧呀啦哦啊，。！,!~～\s]|$)/;
 const META_VOICE_RE = /(?:怎么|如何|为什么|为啥).{0,12}(?:发|用).{0,4}语音|语音.{0,8}(?:功能|失败|报错|设置|怎么用|出问题|没声音|无法播放|不能用)|(?:他|她|朋友|同事|群友|有人|刚才我|我刚)(?:给我|给你|在群里|也)?(?:发|回)(?:了|过)?(?:一?[个段条])?语音|我(?:用|发)语音(?:回|给)|(?:他说|她说|有人说|转述|引用)|(?:语音识别|语音通话|语音转文字|语音输入|文字转语音|语音包|语音条怎么)/;
-const RELIEF_RE = /(?:(?:我|终于)(?:下班)?(?:回来|到家|下班|放假)[了啦咯]|好久不见|想你了|抱抱我|给我个抱抱|想要抱抱|给我加油|给我打打气|哄哄我|哄我睡|夸夸我|早上好|早安呀|おはよう|ただいま)/;
+const RELIEF_RE = /(?:(?:我|终于)(?:下班)?(?:回来|到家|下班|放假)[了啦咯]|好久不见|想你了|想你啦|好想你|久等啦|早安[呀啊哇啦！!。~～]*$|抱抱我|给我个抱抱|想要抱抱|给我加油|给我打打气|给我打气|哄哄我|哄我睡|夸夸我|早上好|早安呀|おはよう|ただいま)/;
+// 只认当前说话人的短句，不凭泛化“聊天轮数”把查询、转述或文案改成语音。
+const PERSONAL_MOMENT_RE = /(?:我(?:好|有点|特别|真|真的)?(?:紧张|焦虑|难过|不开心|没精神|想哭)|今天(?:有点|特别|真的)?累|有点委屈|给我点勇气|陪我一会儿|能抱抱我|想被安慰|安慰我一下|我(?:明天|马上)要(?:面试|比赛|考试|上台)|终于(?:考上|上岸|下班|做完了|结束了)|我(?:考上了|上岸了|拿到offer了))/i;
+const INDIRECT_RE = /(?:不是我|都没|并没有|我没有|我没在|我没说|我不想|不要哄|帮我翻|怎么做|如何|解释一下|发给他|发给她|如果|假如|要是|比如|举例|转发|转述|引用|他说|她说|有人说|台词|假装|角色扮演|怎么回|怎么说|翻译|转成|歌词|文案|[“”「」『』"])/;
 const GOOD_NEWS_RE = /(?:我.{0,8}(?:通过了|考过了|获奖了|拿到录取|被选上|成功了)|终于.{0,8}(?:过了|成功|做到了|完成了|拿到录取|获奖了))/;
-const TECH_TROUBLESHOOT_RE = /(?:报错|堆栈|代码|怎么配|节点|渲染器|参数|教程|安装包|价格|新闻|查一下|帮我查|复制|粘贴|命令行|链接|网址|列个清单|整理成表格|帮我写一段)/;
+const TECH_TROUBLESHOOT_RE = /(?:只回.{0,4}字|只说.{0,4}字|逐字|发文字|发文本|报错|堆栈|代码|怎么配|节点|渲染器|参数|教程|安装包|价格|新闻|查一下|帮我查|复制|粘贴|命令行|链接|网址|列个清单|整理成表格|帮我写一段)/;
 const COMFORT_NEED_RE = /(?:考砸|挂科|补考|诸事不顺|倒霉|搞不定|好难啊|太难了|崩溃|心累|好累|累坏了|累死|烦死|好烦|睡不着|失眠|难受|委屈|叹气|抽风了|白干了|废了)/;
 const CREATION_SHARE_RE = /(?:blender|建模|渲染|画完|肝完|剪完|做完|我的作品|肿么样|怎么样呀|好看吗)/i;
 const PLAYFUL_BANTER_RE = /(?:不许发|不准发|管不着|略略略|杂鱼|ざぁこ|你才(?:是)?ai|笨蛋|大笨蛋|吃醋|偏心|不服|有本事)/i;
@@ -95,7 +98,14 @@ function familiarWith(memory, chatKey, senderId) {
 }
 
 function calledName(words, names) {
-  return names.find(name => name && words.startsWith(name) && /^[\s,，、~～！!？?。]/.test(words.slice(name.length)));
+  return names.find(name => {
+    if (!name || !words.startsWith(name)) return false;
+    const rest = words.slice(name.length);
+    if (/^[\s,，、~～！!？?。]/.test(rest)) return true;
+    // 中文连写只认完整名字后紧跟的本人邀约，不能靠相似昵称或转述提升权限。
+    return name.length >= 2 && rest.length <= 36 && !INDIRECT_RE.test(rest) && !/[@“”「」『』"他她]|帮我转|给别人|如果|假如/.test(rest)
+      && /^(?:给我(?:发|来|留)|能不能给我发|我想听你)/.test(rest) && voiceIntent(rest) === 'voice';
+  });
 }
 
 // 仅在同一人和自己来回聊的短窗口内延续点名。遇到新发言人、其他引用或 @ 他人即中断。
@@ -179,19 +189,30 @@ export function voiceTurnPlan(context) {
   if (request === 'play') {
     return { ...constraints, hint: [constraints.hint, playfulHint(false)].filter(Boolean).join('') };
   }
-  const hint = constraints.textOnly ? constraints.hint : buildVoiceResonanceHint(current);
-  return { ...constraints, hint };
+  if (constraints.textOnly && !constraints.balance) return constraints;
+  const { hint, preferred, casual } = voiceOpportunity(current);
+  // 只有明确邀请和适合开口的短交流可提前结束文字间隔。选通道不改变本轮是否发言。
+  if (!preferred || current.proactive || (casual && constraints.balance)) {
+    return constraints.balance ? constraints : { ...constraints, hint };
+  }
+  return {
+    ...constraints, textOnly: false, preferred: true,
+    hint: hint + '（本轮若要回应，首选 send_voice，默认一句短日语，指定语言照办。填中文 meaning 和 done:true 就完成，无需再调 send_message。要讲细节就打字，平时仍以文字为主。）'
+  };
 }
 
-// 同一个人最近几轮都在和你打字，才提示模型听听语气。不会为凑比例制造一次发言。
-function casualMoment(text, sender, chatKey, recentEntries, now, elapsed) {
+// 闲聊的短接话才适合偶尔开口。问答、代述、操作请求和不方便外放的场合不升级。
+const CASUAL_EXCLUDE_RE = /(?:[不没别未否‘’『』@#<>]|禁止|无需|算了|上课|开会|耳机|外放|室友|安静|咋|为啥|几|多[少长久远大]|哪|谁|吗|呢|(?<![这那])么|可否|能否|是嘛|如何|是否|何时|啥|www\.|\w+\.[a-z]{2,}|[0-9]{3,}|[他她]|转发|示例|举例|别人|同学|舍友|查|帮|整理|安装|配置|故障|角色|台词|软件|功能|操作|游戏|电脑|账号|显卡|版本|命令|数据|服务器|请|告诉|试试|试一下|示范|建议|看看|找找|原因|处理|修理|写一|记住|提醒|截图|工具|图片|记录|系统|渠道|项目|访问|推送|网络|联网|接口|请求|测试|提交|更新|编辑)/i;
+
+function casualMoment(text, sender, chatKey, recentEntries, now, elapsed, incoming) {
   const words = text.replace(/^@\S+\s+/, '').trim();
-  if (!words || words.length > 30 || NOT_BANTER_RE.test(words)) return '';
-  if (AFFECTION_RE.test(words)) {
-    return '（心声直觉：如果这句是在跟你亲昵或逗趣，试着用 send_voice 带点笑意回一句，不复述原话。没这个气氛就打字。）';
-  }
-  if (elapsed < 20 * 60000 || words.length < 3) return '';
-  const since = now - 20 * 60000;
+  if (!words || words.length > 30 || NOT_BANTER_RE.test(words)) return noOpportunity;
+  const fallback = AFFECTION_RE.test(words)
+    ? optional('（心声直觉：如果这句是在跟你亲昵或逗趣，试着用 send_voice 带点笑意回一句，不复述原话。没这个气氛就打字。）')
+    : noOpportunity;
+  if (!sender || elapsed < FOLLOWUP_WINDOW_MS || [...words].length < 3) return fallback;
+  // 一人连续多气泡、助手的多个回包都只算一次。跨会话记录和本轮触发不计入。
+  const since = now - FOLLOWUP_WINDOW_MS;
   let mine = false;
   let exchanges = 0;
   for (const e of recentEntries || []) {
@@ -203,8 +224,14 @@ function casualMoment(text, sender, chatKey, recentEntries, now, elapsed) {
       mine = false;
     }
   }
-  if (exchanges < 3) return '';
-  return '（心声直觉：你们已经用文字聊了几轮。如果正聊得起劲，笑一声或软软接一句比打字更传神，可以用 send_voice 代替这一句。普通叙述、追问和讲细节继续打字。）';
+  if (exchanges < 3) return fallback;
+  const current = incoming[0];
+  if (incoming.length === 1 && current?.senderId && !current.reply && !current.media?.length
+    && !/\[引用/.test(current.text) && (current.mentionsSelf || !/@/.test(text))
+    && [...words].length <= 24 && !CASUAL_EXCLUDE_RE.test(words)) {
+    return { casual: true, ...preferVoice('（你们已经用文字聊了几轮。这次若只是轻松接话，试试用 send_voice 顺着刚才的话短短回一句。要回答问题、补充信息或对方刚改了主意，就打字。）') };
+  }
+  return fallback.hint ? fallback : optional('（心声直觉：你们已经用文字聊了几轮。如果正聊得起劲，笑一声或软软接一句比打字更传神，可以用 send_voice 代替这一句。普通叙述、追问和讲细节继续打字。）');
 }
 
 // 和声线工具共用。只延续同一会话、同一说话人的短期文字偏好，允许下一句明确改口。
@@ -289,7 +316,9 @@ export function voiceReplyConstraints(context = {}) {
   const writing = context.ttsEnabled === true && (translate || TECH_TROUBLESHOOT_RE.test(body)
     || (chatKey.startsWith('group:') && (!directed.length || new Set(directed.map(e => e.senderId)).size > 1
       || (intent !== 'voice' && !familiarWith(context.memory, chatKey, latest?.senderId)))));
-  const balance = context.ttsEnabled === true && intent !== 'voice'
+  // 硬性限制与文字间隔互斥，后者才允许由当前社交时机覆盖。
+  const balance = context.ttsEnabled === true && intent !== 'voice' && !translate && !textPreferred
+    && !discussion && !coolingDown && !limited && !writing
     && (elapsed < EXCHANGE_COOLDOWN_MS || needsTextTurns({ ...context, now }, elapsed));
   const hint = translate ? '（对方想听懂你说的那一句。优先对照被引用的语音，否则看紧挨着的上一条语音。按原话或留档大意，用简短中文文字直接解释，别再发语音，也别笑对方听不懂。找不到原话就问清，不猜。）'
     : textPreferred ? '（对方现在不方便听语音，本轮如需回应请用文字。若对方要求暂停，保持安静。）'
@@ -335,7 +364,15 @@ export function formatVoiceHistoryLabel(rawText, meaning = '') {
  * 评估本轮是否命中「心声共鸣」社交瞬间，返回 0 或 1 行轻盈非强制提示（无新【】段头）。
  * 关键不变量：ttsEnabled !== true 时恒返回空串，绝不泄露 send_voice。
  */
-export function buildVoiceResonanceHint({
+export function buildVoiceResonanceHint(context = {}) {
+  return voiceOpportunity(context).hint;
+}
+
+const noOpportunity = Object.freeze({ hint: '', preferred: false });
+const optional = hint => ({ hint, preferred: false });
+const preferVoice = hint => ({ hint, preferred: true });
+
+function voiceOpportunity({
   chatKey = '',
   triggerEntries = [],
   selfId = '',
@@ -348,91 +385,104 @@ export function buildVoiceResonanceHint({
   wakeNote = '',
   now = Date.now()
 } = {}) {
-  if (ttsEnabled !== true) return '';
+  if (ttsEnabled !== true) return noOpportunity;
 
   const isPrivate = String(chatKey).startsWith('private:');
   // 不把群友各自说的话拼成一个语音请求。群里只对明确点名或引用自己的消息给提示。
   const nonSelfTriggers = directMessages({ chatKey, triggerEntries, selfId });
-  if (!nonSelfTriggers.length && (!isPrivate || triggerEntries?.length)) return '';
+  if (!nonSelfTriggers.length && (!isPrivate || triggerEntries?.length)) return noOpportunity;
   const statements = nonSelfTriggers.map(authoredMessageText).filter(Boolean);
   const combined = statements.join(' ');
 
   const intent = voiceIntent(statements.at(-1)) || voiceIntent(combined);
-  if (intent === 'meta' || intent === 'text' || prefersTextReply({ chatKey, triggerEntries: nonSelfTriggers, recentEntries: Array.isArray(recentEntries) ? recentEntries : [], selfId, now })) return '';
+  if (intent === 'meta' || intent === 'text' || prefersTextReply({ chatKey, triggerEntries: nonSelfTriggers, recentEntries: Array.isArray(recentEntries) ? recentEntries : [], selfId, now })) return noOpportunity;
   const recentVoiceAgoMs = timeSinceVoice({ chatKey, recentEntries, now, lastVoiceAt });
-  if (intent === 'play') return '';
+  if (intent === 'play') return noOpportunity;
   if (intent === 'voice' && playfulRequest(statements.at(-1) || '') === 'voice') {
-    return recentVoiceAgoMs < voiceCooldownMs || TECH_TROUBLESHOOT_RE.test(combined) ? '' : playfulHint(true);
+    return recentVoiceAgoMs < voiceCooldownMs || TECH_TROUBLESHOOT_RE.test(combined) ? noOpportunity : preferVoice(playfulHint(true));
   }
 
   // 1. 刚发过日语语音后朋友说「没听懂/好听但听不懂」：即便在语音冷却内也要帮她自然接住这份互动
   if (recentVoiceAgoMs <= FOLLOWUP_WINDOW_MS && DID_NOT_UNDERSTAND_RE.test(combined)
     && !TECH_TROUBLESHOOT_RE.test(combined)
     && (/(?:听不懂|没听懂|刚才|日语|语音|你说的|翻译一下)/.test(combined) || /^(?:啥意思|什么意思|说的啥|说的什么)[呀啊呢?？ ]*$/.test(combined))) {
-    if (recentVoiceAgoMs < voiceCooldownMs) return '（心声跟进：对方可能没听懂上一条语音。用简短中文文字解释，不重复发语音。）';
+    if (recentVoiceAgoMs < voiceCooldownMs) return optional('（心声跟进：对方可能没听懂上一条语音。用简短中文文字解释，不重复发语音。）');
     if (intent === 'voice' && /中文|汉语|普通话/.test(combined)) {
-      return '（心声跟进：这次明确想听中文，优先用 send_voice 把上一条语音的意思用一句中文说清。找不到原话时先问清，不编造。）';
+      return preferVoice('（心声跟进：这次明确想听中文，优先用 send_voice 把上一条语音的意思用一句中文说清。找不到原话时先问清，不编造。）');
     }
-    return '（心声跟进：对方刚听了你的语音但没太听懂；翻看【过去状态】里你那条 [语音…] 记录的原话与大意，带点俏皮或温柔把刚才那句心意用中文讲给他听吧，别冷淡甩一句“听不懂就算了”；若对方明确想听中文语音，也可换中文说一句短的。）';
+    return optional('（心声跟进：对方刚听了你的语音但没太听懂；翻看【过去状态】里你那条 [语音…] 记录的原话与大意，带点俏皮或温柔把刚才那句心意用中文讲给他听吧，别冷淡甩一句“听不懂就算了”；若对方明确想听中文语音，也可换中文说一句短的。）');
   }
 
-  if (recentVoiceAgoMs < voiceCooldownMs) return '';
+  if (recentVoiceAgoMs < voiceCooldownMs) return noOpportunity;
 
   // 2. 空间 → 私聊跨界关心唤醒
   if (isPrivate && proactive && /空间近况回响/.test(String(wakeNote || ''))) {
-    if (recentVoiceAgoMs < SPONTANEOUS_COOLDOWN_MS) return '';
-    return '（心声直觉：这是你刷到好友动态后主动去私聊关心 TA；除了简短打字，如果你觉得亲口说一句温柔鼓励或调侃更能传达心意，也可以自主用 send_voice 发一条短语音。）';
+    if (recentVoiceAgoMs < SPONTANEOUS_COOLDOWN_MS) return noOpportunity;
+    return optional('（心声直觉：这是你刷到好友动态后主动去私聊关心 TA；除了简短打字，如果你觉得亲口说一句温柔鼓励或调侃更能传达心意，也可以自主用 send_voice 发一条短语音。）');
   }
 
-  if (!combined) return '';
+  if (!combined) return noOpportunity;
 
   // 3. 防刷屏冷却 + 技术排错/查资料场景退避（正经解题打字更清晰）
-  if (TECH_TROUBLESHOOT_RE.test(combined)) return '';
+  if (TECH_TROUBLESHOOT_RE.test(combined)) return noOpportunity;
   if (intent === 'voice') {
-    if (/唱|哼/.test(combined)) return '（心声直觉：对方邀请你唱或哼两句，优先用 send_voice 轻哼一小段，emotion="humming"。不用文字扮演音效，不承诺完整演唱。）';
-    return '（心声直觉：仅本轮，如果对方确实想听你说话，优先用 send_voice 说一两句，遵循对方的语言偏好。等工具确认成功，不重复发同一句文字；失败时别声称已发出。）';
+    if (/唱|哼/.test(combined)) return preferVoice('（心声直觉：对方邀请你唱或哼两句，优先用 send_voice 轻哼一小段，emotion="humming"。不用文字扮演音效，不承诺完整演唱。）');
+    return preferVoice('（心声直觉：仅本轮，如果对方确实想听你说话，优先用 send_voice 说一两句，遵循对方的语言偏好。等工具确认成功，不重复发同一句文字；失败时别声称已发出。）');
   }
-  if (recentVoiceAgoMs < EXCHANGE_COOLDOWN_MS) return '';
+  if (recentVoiceAgoMs < EXCHANGE_COOLDOWN_MS || INDIRECT_RE.test(combined)) return noOpportunity;
+  // 切勿把否定、代述或求助长文当作要亲口安慰的信号。
+  if (combined.length > 80 || /(?:几点|多久|多少|开服|攻略|请问|推荐|故障|电脑|设备|软件|应用崩溃|这道题|这个角色|怎么(?:办|解决|处理)|帮我(?:分析|查|找|解释)|他[们也说]|她[们也说]|我(?:的)?朋友|同学说|同事说|别安慰|不用安慰|不需要安慰|别哄|不想听|不想你|一点也不累)/.test(combined)) return noOpportunity;
 
   // 4. 结合人物关系温度，避免对完全陌生冷淡的群友突兀发语音
   const primarySenderId = String(
     nonSelfTriggers[nonSelfTriggers.length - 1]?.senderId || ''
   ).trim();
-  if (!familiarWith(memory, chatKey, primarySenderId)) return '';
+  if (!familiarWith(memory, chatKey, primarySenderId)) return noOpportunity;
 
   const audioReply = nonSelfTriggers.some(e => Array.isArray(e.media)
     && e.media.some(m => m?.kind === 'audio' && !m.fromFile)
     && !e.media.some(m => m?.kind === 'video'));
   const closeMoment = RELIEF_RE.test(combined) && !/(?:不想你|别抱|不要抱|别夸|不用夸|比如|假如|如果|他说|她说)/.test(combined);
-  if (recentVoiceAgoMs < SPONTANEOUS_COOLDOWN_MS && !audioReply && !closeMoment) return '';
+  const personal = combined.length <= 52 && PERSONAL_MOMENT_RE.test(combined)
+    && !/(?:别|不要|不用|不想被|不需要|没考上|差点|希望|他|她|朋友|同学|别人|[?？]|https?:)/.test(combined);
+  const goodNews = GOOD_NEWS_RE.test(combined) && !/[没未不否假?？]|要是|如果|差点|希望/.test(combined);
+  const hour = cstHourOf(now);
+  const bedtime = (hour >= 22 || hour <= 2) && GOODNIGHT_RE.test(combined);
+  if (recentVoiceAgoMs < SPONTANEOUS_COOLDOWN_MS && !audioReply && !closeMoment
+    && !personal && !goodNews && !bedtime) return noOpportunity;
   if (audioReply && !COMFORT_NEED_RE.test(combined)) {
-    return '（心声直觉：对方用语音找你。听清内容且适合闲聊时，试着用 send_voice 顺着话题接一句。听不清就打字确认，不猜内容。）';
+    return preferVoice('（心声直觉：对方用语音找你。听清内容且适合闲聊时，试着用 send_voice 顺着话题接一句。听不清就打字确认，不猜内容。）');
   }
 
   if (COMFORT_NEED_RE.test(combined)) {
-    return '（心声直觉：如果对方正在找你倾诉，试着用 send_voice 轻声接住最让人难受的那一点，别急着讲道理。用 encouraging 或 soft，说一句就好，不再发一遍文字。需要讨论具体办法就打字。）';
+    const comfort = personal || closeMoment || /(?:考砸|挂科|心累|好累|累坏了|累死|睡不着|失眠|难受|委屈)/.test(combined);
+    const suggest = comfort ? preferVoice : optional;
+    return suggest('（心声直觉：如果对方正在找你倾诉，试着用 send_voice 轻声接住最让人难受的那一点，别急着讲道理。用 encouraging 或 soft，说一句就好，不再发一遍文字。需要讨论具体办法就打字。）');
   }
 
-  if (GOOD_NEWS_RE.test(combined) && !/[没未不否假?？]|要是|如果|差点|希望/.test(combined)) {
-    return '（心声直觉：这份好消息值得让对方听见你的开心。想祝贺时，优先用 send_voice 笑着说一句，点到对方刚做成的事就好，不编经历，不再配字幕。）';
+  if (goodNews) {
+    return preferVoice('（心声直觉：这份好消息值得让对方听见你的开心。想祝贺时，优先用 send_voice 笑着说一句，点到对方刚做成的事就好，不编经历，不再配字幕。）');
+  }
+
+  if (personal) {
+    return preferVoice('（对方在说自己的近况。需要的是鼓励、安慰或一起高兴时，用 send_voice 回应刚才那件事。遇到实质问题先文字回答。）');
   }
 
   if (closeMoment) {
-    return '（心声直觉：若要回应熟人的问候、撒娇或打气，这回试试 send_voice，让对方听出你在笑或认真陪着。只说一句贴着眼前的话，不叠文字或表情。）';
+    return preferVoice('（心声直觉：若要回应熟人的问候、撒娇或打气，这回试试 send_voice，让对方听出你在笑或认真陪着。只说一句贴着眼前的话，不叠文字或表情。）');
   }
 
   if (CREATION_SHARE_RE.test(combined)) {
-    return '（心声直觉：熟人正拿自己琢磨的作品或进度给你看呢；先认真回应具体细节，若兴致来了也可自主用 send_voice 亲口夸一句或打打气（可用 followText 顺手跟一句中文细节反馈），只打字也完全可以。）';
+    return optional('（心声直觉：熟人正拿自己琢磨的作品或进度给你看呢；先认真回应具体细节，若兴致来了也可自主用 send_voice 亲口夸一句或打打气（可用 followText 顺手跟一句中文细节反馈），只打字也完全可以。）');
   }
 
   if (PLAYFUL_BANTER_RE.test(combined)) {
-    return '（心声直觉：这会儿正好在熟人互怼开玩笑；如果你兴致来了，也可以自主选 send_voice（emotion="teasing" 或 "playful"，填上 meaning）带声轻笑亲口回敬/调侃一句，比纯文字更有灵气，用不用随你心情。）';
+    return optional('（心声直觉：这会儿正好在熟人互怼开玩笑；如果你兴致来了，也可以自主选 send_voice（emotion="teasing" 或 "playful"，填上 meaning）带声轻笑亲口回敬/调侃一句，比纯文字更有灵气，用不用随你心情。）');
   }
 
-  const hour = cstHourOf(now);
-  if ((hour >= 22 || hour <= 2) && GOODNIGHT_RE.test(combined)) {
-    return '（心声直觉：对方真要休息了，适合用 send_voice 轻轻道句晚安，emotion="whisper"。用一句短的收尾，不追问、不叠文字，不主动唱歌。）';
+  if (bedtime) {
+    return preferVoice('（心声直觉：对方真要休息了，适合用 send_voice 轻轻道句晚安，emotion="whisper"。用一句短的收尾，不追问、不叠文字，不主动唱歌。）');
   }
 
-  return casualMoment(combined, primarySenderId, chatKey, recentEntries, now, recentVoiceAgoMs);
+  return casualMoment(combined, primarySenderId, chatKey, recentEntries, now, recentVoiceAgoMs, nonSelfTriggers);
 }

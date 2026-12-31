@@ -146,6 +146,7 @@ for (const mode of ['send', 'fallback', 'japanese', 'throttle']) {
     complete(mode === 'send' ? 200 : mode === 'throttle' ? 429 : 500);
     const [a, b] = await Promise.all(calls);
     assert.deepEqual(a, b);
+    if (mode === 'japanese') assert.equal(a.errorCode, 'VOICE_HTTP');
     assert.equal((await action()).isError, true);
     assert.equal(fetch.mock.callCount(), 1);
     assert.equal(sent.mock.callCount(), Number(mode === 'send'));
@@ -166,4 +167,60 @@ test('an injected Fish HTTP failure cannot be mistaken for a replaceable TTS mod
     }
   }), error => error.modelRequest !== true && !error.message.includes('synthetic-canary'));
   assert.equal(count, 1);
+});
+
+for (const [name, settings, wait] of [
+  ['free', { timeoutMs: 30000, model: 's3-pro-free' }, 45000],
+  ['custom', { timeoutMs: 8000, model: 's3-pro-free' }, 8000],
+  ['other', { timeoutMs: 30000, model: 'other' }, 30000]
+]) {
+  test('chat voice budget is bounded and cannot replay a late result: ' + name, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    Object.assign(getConfig().tts, settings);
+    const { run, fetch, sent, fallback, complete } = fixture(t);
+    const pending = run({ text: 'おやすみ' });
+    assert.equal(fetch.mock.callCount(), 1);
+    const signal = fetch.mock.calls[0].arguments[1].signal;
+    t.mock.timers.tick(wait - 1);
+    assert.equal(signal.aborted, false);
+    t.mock.timers.tick(1);
+    const result = await pending;
+    assert.equal(result.errorCode, 'VOICE_TIMEOUT');
+    assert.equal(result.reportIncident, false);
+    assert.ok(signal.aborted);
+    complete();
+    assert.equal((await run()).isError, true);
+    assert.equal(fetch.mock.callCount(), 1);
+    assert.equal(sent.mock.callCount() + fallback.mock.callCount(), 0);
+    assert.equal(voiceQuota.snapshot().globalUsed, 1);
+    assert.equal(getConfig().tts.timeoutMs, settings.timeoutMs);
+  });
+}
+
+test('slow free voice can finish after 30s with one synthesis and a single confirmed send', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  Object.assign(getConfig().tts, { timeoutMs: 30000, model: 's3-pro-free' });
+  const { run, fetch, sent, fallback, complete } = fixture(t);
+  const pending = run({ text: 'おかえり', meaning: '欢迎回来', done: true });
+  t.mock.timers.tick(38000);
+  complete();
+  assert.ok((await pending).autoFinished);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(sent.mock.callCount(), 1);
+  assert.equal(fallback.mock.callCount(), 0);
+  assert.equal(voiceQuota.snapshot().globalUsed, 1);
+});
+
+test('cancellation during the slow interval is final', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  Object.assign(getConfig().tts, { timeoutMs: 30000, model: 's3-pro-free' });
+  const { run, fetch, sent, fallback, controller, complete } = fixture(t);
+  const pending = run({ text: 'おかえり', done: true });
+  t.mock.timers.tick(31000);
+  controller.abort();
+  complete();
+  assert.ok((await pending).isError);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(sent.mock.callCount() + fallback.mock.callCount(), 0);
+  assert.equal(voiceQuota.snapshot().globalUsed, 1);
 });
