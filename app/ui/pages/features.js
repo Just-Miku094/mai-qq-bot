@@ -1,6 +1,6 @@
 // 功能页入口。加载器保留原有等待边界，渲染与写操作按调用接收状态和回调。
 import { closeModelModal, loadFriendFeaturePage, loadIdentityFeaturePage, loadIncidentFeaturePage, modelModalShell, switchTab } from '../app.js';
-import { api } from '../core/api.js';
+import { api, configRevision } from '../core/api.js';
 import { ASSET_KINDS } from '../core/constants.js';
 import { askForConfirmation, identityPilotSettingsPatch, readAssetImage, setBoxError, setHtmlIfChanged, syncGraduatedFeatureNavigation } from '../core/dom-util.js';
 import { esc } from '../core/dom.js';
@@ -228,8 +228,16 @@ function renderIncidentFeaturePageImpl(c, status, incidents = [], options = {}) 
 function saveIncidentFeatureConfig() { return persistIncidentSettings({ loadIncidentFeaturePage: reloadIncidents, clampInt, state }); }
 
 async function loadExperimentalFeatureStatuses() {
+  if (state.graduationPosting?.() || state.tab !== 'settings' || state.settingsSection !== 'experiments') return;
+  const read = state.experimentRead = { epoch: state.settingsFormEpoch };
+  const scope = state.settingsScope();
+  const revision = configRevision(state.config);
   const nodes = experimentStatusNodes();
   const results = await requestExperimentStatuses();
+  if (read !== state.experimentRead || !scope.current() || state.settingsDirty || state.graduationPosting?.()
+    || revision !== configRevision(state.config)) return;
+  const now = experimentStatusNodes();
+  if (Object.keys(nodes).some(key => nodes[key] !== now[key])) return;
   paintExperimentStatuses(state, nodes, results);
 }
 

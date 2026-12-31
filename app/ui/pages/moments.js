@@ -6,7 +6,7 @@
 
 import { dailyWriterFields } from '../core/daily-writer.js';
 import { refreshStatus, renderSettings } from '../app.js';
-import { api } from '../core/api.js';
+import { api, configRevision } from '../core/api.js';
 import { MOMENT_STATUS_LABELS, QZONE_ACTION_LABELS, QZONE_RUN_LABELS } from '../core/constants.js';
 import {
   askForConfirmation, experimentalFeatureLaunchPatch, requestExperimentOwnerUin,
@@ -15,8 +15,9 @@ import {
 import { $, $$, esc } from '../core/dom.js';
 import { chatNameOf, fmtTime, formatChatTitle } from '../core/format.js';
 import { state } from '../core/state.js';
-import { saveConfig } from './settings-save.js';
+import { collectConfigDraft, saveConfig } from './settings-save.js';
 function renderExperimentalSettingsSectionImpl(c) {
+  const guarded = collectConfigDraft('graduation-capability') === 'bounded-v1';
   const enabled = c.identityPilot?.enabled === true;
   const incident = c.incidentPilot || {};
   const livingMemory = c.livingMemory || {};
@@ -86,7 +87,7 @@ function renderExperimentalSettingsSectionImpl(c) {
       </div>
       <div class="hint">群游戏（数字炸弹 / 谁是卧底 / 狼人杀）的详细设置与「正在进行的局」在 <b>设置 → 群游戏</b>；
         这里只控制它是否运行（生命周期）。默认关、白名单制、每群同时一局。</div>
-      <div class="hint" id="experiment-launch-result"></div>
+      <div class="hint" id="experiment-launch-result" data-draft-guard="${guarded ? 'bounded-v1' : ''}"></div>
     </section>`;
 }
 
@@ -170,26 +171,11 @@ async function launchExperimentalFeature(feature, source) {
   if (button) button.disabled = true;
   if (result) result.textContent = '正在上线…';
   try {
-    const response = await api('/api/config', {
+    const send = () => api('/api/config', {
       method: 'POST',
       body: JSON.stringify(experimentalFeatureLaunchPatch({}, feature, ownerUin))
     });
-    state.config = response.config;
-    syncGraduatedFeatureNavigation(state.config);
-    renderSettings();
-    const currentResult = $('#experiment-launch-result');
-    if (currentResult) {
-      currentResult.textContent = feature === 'identity'
-        ? '人物统一印象已固化上线'
-        : feature === 'auto-friend'
-          ? '自动好友添加已固化上线'
-          : feature === 'incidents'
-            ? '异常处理基础设施已固化上线'
-            : feature === 'living-memory'
-              ? '长期语义记忆已固化上线（影子模式）'
-              : '黑话语料库已固化上线';
-    }
-    refreshStatus();
+    await receiveGraduation(feature, ownerUin, button, result, send);
   } catch (error) {
     if (result) result.textContent = error?.status === 409 ? '配置冲突，请重新核对。' : '结果未知，请重新核对当前配置。';
   } finally {
@@ -206,16 +192,11 @@ async function cancelLivingMemoryGraduation(source) {
   button.disabled = true;
   if (result) result.textContent = '正在取消固化…';
   try {
-    const response = await api('/api/config', {
+    const send = () => api('/api/config', {
       method: 'POST',
       body: JSON.stringify({ livingMemory: { enabled: false, graduated: false } })
     });
-    state.config = response.config || state.config;
-    syncGraduatedFeatureNavigation(state.config);
-    renderSettings();
-    const current = $('#experiment-launch-result');
-    if (current) current.textContent = '已取消固化；记忆保留，重新固化后可继续使用。';
-    refreshStatus();
+    await receiveGraduation('cancel', '', button, result, send);
   } catch (error) {
     if (result) result.textContent = error?.status === 409 ? '配置冲突，请重新核对。' : '结果未知，请重新核对当前配置。';
   } finally {
@@ -875,6 +856,88 @@ function bindAdminBriefingRunButton() {
       if (out) out.textContent = `失败：${e.message}`;
     }
   });
+}
+
+// 回执只确认本次要求的结果。管理员由服务端统一策略决定，不能仅凭 HTTP 200 报成功。
+function graduationMatches(response, feature, ownerUin, previous) {
+  const next = response?.config;
+  const record = value => value && typeof value === 'object' && !Array.isArray(value);
+  if (response?.ok !== true || !record(next) || (previous.api && !record(next.api))) return false;
+  const key = feature === 'identity' ? 'identityPilot' : feature === 'incidents' ? 'incidentPilot' : 'livingMemory';
+  const row = next[key];
+  const on = feature !== 'cancel';
+  if (!record(row) || row.graduated !== on || row.enabled !== on) return false;
+  if (feature === 'incidents') return String(row.ownerUin) === String(ownerUin);
+  if (key !== 'livingMemory') return true;
+  return on ? row.mode === 'shadow' : row.mode === (previous.livingMemory?.mode ?? 'shadow');
+}
+
+async function receiveGraduation(feature, ownerUin, button, result, send) {
+  const form = $('#settings-form');
+  const epoch = state.settingsFormEpoch;
+  const config = state.config;
+  const revision = configRevision(config);
+  const snapshot = () => JSON.stringify([config.livingMemory, config.identityPilot, config.incidentPilot,
+    config.admin?.ownerUin, config.allow?.private, config.allowAllWhenEmpty]);
+  const original = snapshot();
+  const key = feature === 'identity' ? 'identityPilot' : feature === 'incidents' ? 'incidentPilot' : 'livingMemory';
+  const rows = state.graduationRows ??= new WeakMap();
+  if (!rows.has(config)) rows.set(config, new Set());
+  rows.get(config).add(key);
+  const controls = () => Array.from(form.querySelectorAll('input[type="checkbox"]'));
+  const fields = controls().map(node => [node, node.checked]);
+  const progress = result.firstChild;
+  const mounted = () => state.settingsFormEpoch === epoch && state.settingsSection === 'experiments'
+    && state.tab === 'settings' && $('#settings-form') === form && !form.dataset.settingsReadOnly
+    && $('#experiment-launch-result') === result && form.contains(result)
+    && document.getElementById(button.id) === button && form.contains(button);
+  // 与普通、静默保存共用写入次序。新编辑仍可主动保存并使本次签收失效。
+  state.settingsSaveEpoch++;
+  const serial = state.settingsSaveEpoch;
+  const owner = state.settingsScope();
+  const active = () => mounted() && serial === state.settingsSaveEpoch;
+  state.graduationPosting = active;
+  const current = () => {
+    if (!active() || !owner.current() || state.settingsDirty || state.settingsSaving?.()
+      || revision !== configRevision(config) || original !== snapshot() || result.firstChild !== progress) return false;
+    const nodes = controls();
+    return nodes.length === fields.length && fields.every(([field, value], i) =>
+      nodes[i] === field && field.checked === value);
+  };
+  const uncertain = '结果未知，请核对当前配置后再操作。';
+  try {
+    const response = await send();
+    if (!current()) return;
+    if (!graduationMatches(response, feature, ownerUin, config)) {
+      result.textContent = uncertain;
+      return;
+    }
+    state.config = response.config;
+    syncGraduatedFeatureNavigation(state.config);
+    renderSettings();
+    const notice = $('#experiment-launch-result');
+    if (state.settingsFormEpoch !== epoch + 1 || state.settingsSaveEpoch !== serial
+      || state.config !== response.config || state.tab !== 'settings' || state.settingsSection !== 'experiments'
+      || state.settingsDirty || !notice || notice === result || !form.contains(notice) || notice.textContent) return;
+    notice.textContent = {
+      identity: '人物统一印象已固化上线',
+      incidents: '异常处理基础设施已固化上线',
+      'living-memory': '长期语义记忆已固化上线（影子模式）',
+      cancel: '已取消固化。记忆保留，重新固化后可继续使用。'
+    }[feature];
+    void Promise.resolve(refreshStatus()).catch(() => {});
+  } catch (error) {
+    if (!current()) return;
+    result.textContent = error?.data?.committed ? uncertain
+      : error?.status === 409 ? '配置冲突，请核对最新配置。'
+        : [400, 401, 403].includes(error?.status) ? '提交被拒绝，请检查配置和权限。' : uncertain;
+  } finally {
+    if (state.graduationPosting === active) state.graduationPosting = null;
+    if (mounted()) {
+      if (result.firstChild === progress) result.textContent = uncertain;
+      button.disabled = false;
+    }
+  }
 }
 
 export {

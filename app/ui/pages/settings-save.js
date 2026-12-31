@@ -49,6 +49,7 @@ import { collectPlatformDraft } from './settings-save/platform.js';
 import { collectAppearanceDraft, collectOneBotDraft } from './settings-save/system.js';
 
 function collectConfigDraft() {
+  if (arguments[0] === 'graduation-capability') return 'bounded-v1';
   let keyIntent;
   const c = state.config;
   const { val, chk } = createDraftReaders();
@@ -63,54 +64,49 @@ function collectConfigDraft() {
   } else if (sec === 'moderation') {
     collectModerationDraft({ patch, c, val, chk, parseList });
   }
-
   if (sec === 'messageTypes') {
     collectMessageTypesDraft({ patch, c, val, chk, intKeepPositive });
   }
-
   if (sec === 'mute') {
     collectMuteDraft({ patch, c, val, chk, intKeepPositive });
   }
-
   if (sec === 'token-saver') {
     collectTokenSaverDraft({ patch, c, $ });
   }
-
   if (sec === 'time-control') {
     collectTimeControlDraft({ patch, chk, state });
   }
-
   if (sec === 'memory') {
     collectMemoryDraft({ patch, c, val, chk, memThreshold, intKeepPositive });
   }
-
   if (sec === 'experiments') {
     collectExperimentsDraft({ patch, c, chk, identityPilotSettingsPatch });
+    // 固化可能已提交而响应尚未到达。仍持有原快照时，其他保存不能夹带旧固化位。
+    for (const key of state.graduationRows?.get(c) || []) {
+      if (!patch[key]) continue;
+      const { enabled, ownerUin } = patch[key];
+      if (enabled === (c[key]?.enabled === true)) delete patch[key];
+      else patch[key] = { enabled, ...(key === 'incidentPilot' && enabled && ownerUin ? { ownerUin } : {}) };
+    }
   }
-
   if (sec === 'groupGame') {
     collectGroupGameDraft({ patch, c, val, chk, clampInt, pickedSessionValues, numKeep });
   }
-
   if (sec === 'reminders') {
     collectRemindersDraft({ patch, c, chk });
   }
-
   if (sec === 'life-feed') {
     collectLifeFeedDraft({ patch, c, val, chk, $, pickedSessionValues, intKeep, intKeepPositive });
   }
-
   if (sec === 'moments') {
     collectMomentsDraft({
       patch, c, val, chk, dailyWriterPatch, $$, clampInt, parseList, pickedSessionValues, intKeep,
       intKeepPositive
     });
   }
-
   if (sec === 'qzone-interactions') {
     collectQzoneDraft({ patch, c, val, chk, clampInt, intKeepPositive });
   }
-
   if (sec === 'api') {
     collectModelDraft({
       patch, c, val, chk, $, clampInt, hasOwnPrice, hostOfUrl, mulOf, state, numKeep, reviewInputError
@@ -118,7 +114,6 @@ function collectConfigDraft() {
     collectFallbackModelDraft({ patch, c, val, chk, hostOfUrl, enteredCredential, reviewInputError });
     keyIntent = collectProviderKeyDraft({ patch, c, val, enteredCredential, reviewInputError });
   }
-
   if (sec === 'asr') {
     collectSpeechRecognitionDraft({
       patch, c, val, chk, ASR_SERVICES, asrHostOf, normalizeAsrMax, enteredCredential, intKeepPositive,
@@ -129,19 +124,15 @@ function collectConfigDraft() {
       patch, c, val, chk, normalizeImageGenMax, enteredCredential, numKeep, reviewInputError
     });
   }
-
   if (sec === 'search') {
     collectSearchDraft({ patch, c, val, chk, enteredCredential, intKeepPositive });
   }
-
   if (sec === 'persona') {
     collectPersonaDraft({ patch, c, val, $$, state, buildPerChatPatch, currentPersonaId });
   }
-
   if (sec === 'allow') {
     collectAccessListsDraft({ patch, c, val, $, parseList });
   }
-
   if (sec === 'chat') {
     // 切换版本时旧状态模块可能仍在。只读核对未改动的原表，不授权写回。
     const parseGroupOverrideDraft = state.groupOverrides?.parseGroupOverrideDraft || ((field, kind) => {
@@ -172,11 +163,9 @@ function collectConfigDraft() {
       privateFileMaxKiBValue, numKeep
     });
   }
-
   if (sec === 'desktop' || sec === 'appearance') {
     collectAppearanceDraft({ patch, c, val, chk, currentAppearance, appearancePatch });
   }
-
   if (sec === 'onebot') {
     collectOneBotDraft({ patch, c, val, chk, clampInt, enteredCredential });
   }

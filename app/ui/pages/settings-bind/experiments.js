@@ -116,9 +116,13 @@ function bindExperimentSwitch(selector, {
 }
 
 function bindExperimentActions(deps) {
-  const { switchTab, $, state, loadExperimentalFeatureStatuses, cancelLivingMemoryGraduation, launchExperimentalFeature } = deps;
+  const { switchTab, $, state, loadExperimentalFeatureStatuses } = deps;
   if (state.settingsSection !== 'experiments') return;
   loadExperimentalFeatureStatuses();
+  const ready = state.experimentRead?.epoch === state.settingsFormEpoch
+    && $('#experiment-launch-result')?.dataset.draftGuard === 'bounded-v1';
+  const launchExperimentalFeature = ready ? deps.launchExperimentalFeature : () => {};
+  const cancelLivingMemoryGraduation = ready ? deps.cancelLivingMemoryGraduation : () => {};
   $('#lm-open-console')?.addEventListener('click', () => switchTab('living-memory'));
   function graduate(button, feature) {
     // 任一端仍是旧版时不调用旧的无保护入口。
