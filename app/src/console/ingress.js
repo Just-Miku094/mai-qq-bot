@@ -85,6 +85,24 @@ function createIngress({
     }
   }
 
+  // 只在停服时短暂取消本次同步归档的锁等待。不能跨 await 或覆盖其他调用的超时。
+  // 持续占锁时保留落库的 release_state，原有启动/过期清扫会按 acked 收尾。
+  function archiveWrite(write) {
+    if (!ingestStopping) return write();
+    const db = store.db;
+    const timeout = db.prepare('PRAGMA busy_timeout').get().timeout;
+    if (!Number.isSafeInteger(timeout) || timeout <= 0) return write();
+    db.exec('PRAGMA busy_timeout=0');
+    try { return write(); }
+    finally { db.exec(`PRAGMA busy_timeout=${timeout}`); }
+  }
+
+  // 刷新失败不能使已入库的占位失去收尾任务，或让业务分发被兜底路径重放。
+  function notifyStored(chatKey) {
+    try { emit('chat-update', chatKey); }
+    catch { log('[ingest] 聊天视图更新失败'); }
+  }
+
   // 入站富化任务：串行执行同会话的富化（保持引用/转发的处理顺序），但不阻塞事件入口。
   const deferredIngestChains = new Map();
   const deferredIngestTasks = new Set();
@@ -205,8 +223,8 @@ function createIngress({
       return options.round && !options.round.current();
     };
     if (stopped()) return;
-    emit('chat-update', chatKey);
-    if (recordOnly && !finalize) return;
+    notifyStored(chatKey);
+    if (recordOnly) return;
     const ackHandled = async () => {
       if (finalize) {
         await options.finalize('handled');
@@ -277,7 +295,9 @@ function createIngress({
     const segments = Array.isArray(event.message) ? event.message : null;
     const senderId = String(event.sender?.user_id ?? event.user_id ?? '');
     const senderName = String(event.sender?.card || event.sender?.nickname || senderId || '');
-    const isSelf = senderId === onebot.selfId;
+    // 私聊回显的 user_id 可能是对端，且 sender 可缺省。不能把自己的回显
+    // 当成管理员来信，在补全后的命令处理里再执行一次审批。
+    const isSelf = (kind === 'private' && event.post_type === 'message_sent') || senderId === onebot.selfId;
 
     // 屏蔽名单：被屏蔽群员的消息直接丢弃 —— 不存档、不触发会话、不进提示词背景。
     // 放在最前面：连合并转发展开这种网络请求都不值得为它做。
@@ -389,85 +409,102 @@ function createIngress({
       deferred
     });
     if (stored.duplicate) { reconnect.duplicate(); return; }
-    emit('chat-update', chatKey);
+    notifyStored(chatKey);
 
     if (!deferred) {
       await dispatchStoredIncoming({ chatKey, kind, id, stored, segments, isSelf, recordOnly, backlog, round });
       return true;
     }
 
+    const signal = ingestAbort.signal;
+    const write = action => recordOnly ? archiveWrite(action) : action();
     let finished = false;
     let blocked = false;
+    const placeholder = () => {
+      if (finished) return null;
+      const row = store.getMessage(chatKey, stored.id);
+      return row?.state === 'deferred' && row.mid === stored.mid && row.eventKind !== 'recalled' ? row : null;
+    };
     const finalizeDeferred = (reason) => {
       if (finished) return '';
       // 群游戏/管理员命令已经消费了这条：必须 ack，不能再放回 pending 让模型看到行动正文。
-      const state = store.finalizeDeferred(chatKey, stored.id,
-        reason === 'handled' ? { state: 'acked' } : undefined);
+      const state = write(() => store.finalizeDeferred(chatKey, stored.id,
+        reason === 'handled' ? { state: 'acked' } : undefined));
       if (!state) return '';
       finished = true;
-      emit('chat-update', chatKey);
+      notifyStored(chatKey);
       return state;
     };
-    const finishWithFallback = async () => {
-      if (ingestAbort.signal.aborted && !blocked) { finalizeDeferred('wake'); return; }
-      if (blocked) {
-        // 黑名单删除失败（SQLITE_BUSY/停库）也不能把正文放给模型：先改写为拦截占位再 ack。
+    // 只重试本行的同步收尾。提交后抛错、撤回或清扫都可能使占位失效。
+    // 拦截删除失败时先抹掉正文，不能把仍含原文的占位直接放行。
+    const archive = () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          store.updateDeferredMessage(chatKey, stored.id, { text: '[内容已拦截]', reply: null, media: [] });
-          store.finalizeDeferred(chatKey, stored.id, { state: 'acked' });
-          emit('chat-update', chatKey);
-        } catch {
-          log(`[ingest] 拦截消息收尾失败（留给启动清扫）`);
+          if (!placeholder()) return;
+          if (blocked && !write(() => store.updateDeferredMessage(chatKey, stored.id,
+            { text: '[内容已拦截]', reply: null, media: [] }))) return;
+          finalizeDeferred('handled');
+          return;
+        } catch (error) {
+          // SQLITE_BUSY 已走完本次锁等待，不能叠加第二个 5 秒。
+          if (attempt || error?.errcode === 5) {
+            log('[ingest] 归档写入失败，留给清扫恢复');
+            return;
+          }
         }
-        return;
       }
-      const current = store.getMessage(chatKey, stored.id);
-      if (!current) return;
-      await dispatchStoredIncoming({ chatKey, kind, id, stored: current, isSelf: false, backlog, finalize: finalizeDeferred });
     };
-    // recordOnly（静默段/重连补课）走单独队列：不能让一大批历史富化把实时消息的
-    // 延迟放行链堵在后面（Issue #85 的同类慢队列问题）。
+    // 成功、降级和停服走同一个出口。沿用入库时的决定，不在查名后重判时间窗。
+    const finishDeferred = () => {
+      if (finished) return;
+      if (recordOnly || blocked) return archive();
+      const current = placeholder();
+      if (!current) return;
+      if (signal.aborted) return finalizeDeferred('wake');
+      return dispatchStoredIncoming({ chatKey, kind, id, stored: current, isSelf: false, backlog, recordOnly,
+        finalize: finalizeDeferred });
+    };
+    // 实时静默消息走单独队列，不让慢查名阻塞后续活跃消息。重连补拉已在入库前富化。
     enqueueDeferredIngest(recordOnly ? `${chatKey}#backlog` : chatKey, {
       run: async () => {
         // 排队期间可能已被兜底清扫按占位符放行：不要再花一次网络预算去覆盖已放行的正文。
-        if (store.getMessage(chatKey, stored.id)?.state !== 'deferred') return;
+        if (signal.aborted) return finishDeferred();
+        if (!placeholder()) return;
         // 队列可能排了很久才轮到：把年龄从"真正开始富化"重新起算，避免刚出队就被清扫放行。
-        store.touchDeferred(chatKey, stored.id);
-        const budget = createTimeBudget(enrichTimeoutMs, { signal: ingestAbort.signal });
+        if (!write(() => store.touchDeferred(chatKey, stored.id))) return;
+        const budget = createTimeBudget(enrichTimeoutMs, { signal });
         let enriched;
         try {
           enriched = await enrichIncomingMessage({
             chatKey, kind, id, segments, replySegment, looksForward, autoExpand, forwardResId,
-            event, media, budget, cfgNow
+            event, media, budget, cfgNow, signal
           });
         } catch {
           log(`[ingest] 延迟富化异常，按占位符处理`);
           enriched = { text, reply: null, media };
         }
-        if (ingestAbort.signal.aborted) { finalizeDeferred('wake'); return; }
+        if (signal.aborted) return finishDeferred();
+        if (recordOnly && !placeholder()) return;
         const finalText = enriched.text || text;
         // 用当前配置而非到达时快照：富化可能等十几秒，期间管理员新增的规则也要生效。
         if (finalText && matchesBlacklistKeyword(finalText, getConfig().store?.blacklistKeywords)) {
           blocked = true;
-          const dropped = store.dropDeferredMessage(chatKey, stored.id);
+          const dropped = write(() => store.dropDeferredMessage(chatKey, stored.id));
           if (dropped) {
             finished = true;
-            emit('chat-update', chatKey);
+            notifyStored(chatKey);
             log(`[ingest] 富化后的正文命中消息关键词黑名单，已丢弃`);
           }
           return;
         }
-        const changed = store.updateDeferredMessage(chatKey, stored.id, {
+        const changed = write(() => store.updateDeferredMessage(chatKey, stored.id, {
           text: finalText,
           reply: enriched.reply,
           media: enriched.media
-        });
-        if (!changed) return;
-        const current = store.getMessage(chatKey, stored.id);
-        if (!current) return;
-        await dispatchStoredIncoming({ chatKey, kind, id, stored: current, isSelf: false, backlog, finalize: finalizeDeferred });
+        }));
+        if (changed) return finishDeferred();
       },
-      fallback: finishWithFallback
+      fallback: finishDeferred
     });
   }
 
