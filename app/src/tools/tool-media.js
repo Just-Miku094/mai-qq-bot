@@ -6,6 +6,7 @@ import {
   downloadImageWithMeta, downloadVideoWithMeta, formatVideoMetaHint
 } from '../llm/gemini-media-inline.js';
 import { readVisualUrl } from '../llm/message-visuals.js';
+import { VIDEO_EVIDENCE_NOTE } from '../llm/video-reply.js';
 import { visionEnabled } from '../llm/vision-scan.js';
 import { transcribeMessageAudio } from './audio-transcribe.js';
 import { midHint, modelVisible, visibleEntry } from './message-visibility.js';
@@ -133,7 +134,7 @@ function mediaToolDefs() {
           let kindHint;
           if (videoCount > 0) {
             lead = `消息 ${args.messageId} 的图片内容${noteText}${knownHint}`;
-            kindHint = `其中 ${videoCount} 条是视频：${formatVideoMetaHint(lastVideoMeta)}`;
+            kindHint = `其中 ${videoCount} 条是视频：${formatVideoMetaHint(lastVideoMeta)}${VIDEO_EVIDENCE_NOTE}`;
           } else if (entryLooksLikeSticker) {
             lead = `消息 ${args.messageId} 的表情包/动画表情${noteText}${knownHint}`;
             kindHint = gifCount > 0
@@ -163,11 +164,13 @@ function mediaToolDefs() {
           if (!entry) return err(`当前会话找不到消息 ${args.messageId}。${midHint(ctx)}`);
           const result = await transcribeMessageAudio(ctx, entry);
           if (!result.ok) return err(result.error);
+          const audioNote = result.caveat
+            ? `以上是自动识别的结果${result.caveat}`
+            : '以上是这段音频的完整转写。直接基于内容回应，不要复述"我转写了"。';
+          const videoTrack = Array.isArray(entry.media) && entry.media.some(item => item?.kind === 'video');
           return ok({
             transcript: sanitizeUserText(result.text),
-            note: result.caveat
-              ? `以上是自动识别的结果${result.caveat}`
-              : '以上是这段音频的完整转写。直接基于内容回应，不要复述"我转写了"。'
+            note: videoTrack ? audioNote + ' ' + VIDEO_EVIDENCE_NOTE : audioNote
           });
         } catch (error) {
           return err(error?.message ?? error);

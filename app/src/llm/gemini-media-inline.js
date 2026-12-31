@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { detectFileImageMime, detectVideoContainer } from '../core/media-file.js';
 import { quotedMediaMid, withMediaSources } from '../core/media-reads.js';
 import { sanitizeUserText } from '../core/util.js';
+import { videoReplyHint } from './video-reply.js';
 import { recentVisualForQuestion } from './visual-followup.js';
 import { messageVisuals, readVisualUrl } from './message-visuals.js';
 import { safeFetchBinary, validateImageUrl } from './safe-fetch.js';
@@ -346,6 +347,8 @@ async function prepareInitialContent({
   if (missed.length) {
     if (manifest.length) appendix.push('【已随本轮自动附带的多模态内容】仅以下附图读取成功，按原消息中的位置区分。', ...manifest);
     appendix.push('【系统提醒】' + missed.join('、') + '未看到画面，不要猜测或拿其他图替代。确实需要时只补查缺失项，仍看不到再请对方重发。');
+  } else if (videoCount && videoCount === attached.length) {
+    appendix.push('【已随本轮自动附带的多模态内容】画面已附带，无需再调 get_message_images。仅凭抽帧无法听到声音。', ...manifest);
   } else if (manifest.length) {
     appendix.push(
       '【已随本轮自动附带的多模态内容（可直接看懂回应，无需再调 get_message_images；表情包当神态口气随口接、勿直译贴纸五官特效，闲聊顺着对方的话接，别拼凑全图做旁白解说。看图排障先核对报错和当前选中项。开关看对应图标的开合，别靠亮暗或数字猜。菜单看它连着哪个按钮。看不清就保留原设置，先给一个能撤回的验证动作，说清看到什么再继续）】',
@@ -355,6 +358,8 @@ async function prepareInitialContent({
   if (audioNotes.length) {
     appendix.push('【已随本轮自动附带的语音内容】', ...audioNotes);
   }
+  // Use the current question, never the quoted caption or a previous request.
+  if (videoCount) appendix.push(videoReplyHint(entries));
   const fullText = appendix.length ? `${baseText}\n\n${appendix.join('\n')}` : baseText;
   if (!attached.length) {
     return {

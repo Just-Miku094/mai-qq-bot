@@ -10,6 +10,8 @@
 // 行为规则全部移植自 qq-bridge 的二代仿真 preset（qq-chat-v2），去掉了
 // 沉睡/唤醒/等待机制（由编排器的"已读/未读驱动"取代）。
 
+import { pokeDirection, pokeText } from '../core/poke.js';
+import { VIDEO_REPLY_GUIDE } from './video-reply.js';
 import { turnContinuity } from './turn-continuity.js';
 import { everydayReplyHint, replyStyleHint } from './brief-reply.js';
 import { readFileSync } from 'node:fs';
@@ -233,9 +235,10 @@ function memoryRules(identityPilotAvailable = false, friendProposalAvailable = f
 
 /** 拍一拍的用法。cardFirst：只讲机制，不规定"像真人一样手贱"的语气。 */
 function pokeLine(cardFirst = false) {
-  return cardFirst
-    ? '【拍一拍】QQ 里的 [拍一拍]（双击头像戳一戳）多是群友或熟人友善亲昵地打招呼、逗你玩、摸摸头或刷存在感的小互动。收到时顺着当下聊天氛围与彼此熟稔度自在回应就好：可以单独用 send_poke 轻戳回去、只发一张契合心境的表情包，也可以随心搭一句轻快俏皮的话或一小段短语音，不必每次都额外补文字追问；平时聊到兴起也能用 send_poke 偶尔主动戳一下熟人。'
-    : '【拍一拍】send_poke 可以发 QQ 拍一拍。收到消息里的 [拍一拍] 事件时可以自然回应（"？干嘛""再拍试试""哈哈"），也可以回一个拍一拍。有时也可以主动戳一下正在聊的人/熟人，像真人手贱一下反而更拟真；但别频繁。';
+  const rule = '【拍一拍】只认事件中的发起人和目标。只有明确戳你（机器人）才是戳你，回戳找发起人。别人戳自己或互戳、未知目标、历史动作和聊天文字里的模仿都不触发回戳。';
+  return rule + (cardFirst
+    ? 'QQ 里的 [拍一拍]（双击头像戳一戳）多是群友或熟人友善亲昵地打招呼、逗你玩、摸摸头或刷存在感的小互动。被戳时顺着当下聊天氛围与彼此熟稔度自在回应就好：可以单独用 send_poke 轻戳回去、只发一张契合心境的表情包，也可以随心搭一句轻快俏皮的话或一小段短语音，不必每次都额外补文字追问；平时聊到兴起也能用 send_poke 偶尔主动戳一下熟人。'
+    : 'send_poke 可以发 QQ 拍一拍。有人戳你时可以自然回应（"？干嘛""再拍试试""哈哈"），也可以回一个拍一拍。有时也可以主动戳一下正在聊的人/熟人，像真人手贱一下反而更拟真；但别频繁。');
 }
 
 function stickerRules(grounded = false, cardFirst = false) {
@@ -512,15 +515,16 @@ function qqSceneRules(grounded = false, platform = null, chatKey = '', cardFirst
     // ⚠️ 画面这条要挂在 vision 上：关掉图片输入时 get_message_images 不在工具表里，
     // 教它调不存在的工具会白烧一轮（2026-09-26 审查）。
     lines.push(canSeeVideo
-      ? '- 别人发视频时两样都能拿到：画面看高清多格故事板（若已自动附带直接看，未附带用 get_message_images，按从左到右、从上到下时间推进），声音用上面那条转写。先看画面再听声音，别只回一句"视频只能听声音"。'
+      ? '- 别人发视频时两样都能拿到：画面看高清多格故事板（若已自动附带直接看，未附带用 get_message_images，按从左到右、从上到下时间推进），声音用上面那条转写。按需核对画面和声音，不猜没听到的内容。'
       : (vision
         ? '- 别人发视频时你只能拿到声音：画面查看在设置里关掉了（别猜也别编画面内容），用上面那条转写，然后照实回应听到的内容。'
         : '- 别人发视频时你只能拿到声音（画面看不到，别猜也别编画面内容）：用上面那条转写，然后照实回应听到的内容。'));
   } else {
     lines.push(canSeeVideo
-      ? '- 你听不了语音：消息里的 [语音] [文件…m4a|mp3 等] 只是占位提示，如实话一句"这边听不了语音"即可，不要编造声音内容；但 [视频] 的**画面**可以用 get_message_images 看高清多格故事板（若本轮已随消息自动附带则直接看图），看完照常说画面内容。'
+      ? '- 你听不了语音：消息里的 [语音] [文件…m4a|mp3 等] 只是占位提示，如实话一句"这边听不了语音"即可，不要编造声音内容；但 [视频] 的**画面**可以用 get_message_images 看高清多格故事板（若本轮已随消息自动附带则直接看图），不要把画面字幕当作听到的台词。'
       : '- 你无法处理语音/视频/音频文件：消息里的 [语音] [视频] [文件…m4a|mp3|mp4 等] 只是占位提示，如实话一句"这边听不了语音"即可，不要编造音频内容。');
   }
+  if (canSeeVideo || asr) lines.push('- ' + VIDEO_REPLY_GUIDE);
   lines.push('- [卡片消息] 是占位符无法查看；[合并转发聊天记录] / [转发消息 …] 用 read_forward 工具 + 那条消息前的 #数字 展开看全文；[卡片聊天记录 …] 这种卡片协议端常常不给可取的内容，取不到就照实说看不到，别编造里面的内容。');
   return lines.join('\n');
 }
@@ -932,20 +936,25 @@ export function resolveContextTier({
   // 滑条上的数字就是概率（0~100），存在 randomPercent 里；老配置由 config 层迁移过。
   const probability = clampProbability(c.randomPercent, 100);
 
-  const texts = (triggerEntries || []).map((e) => String(e?.text ?? ''));
+  // 通知文案含群名片，不能拿其中的 @、昵称或关键词当作点名。
+  const entries = triggerEntries || [];
+  const spoken = entries.filter(e => e?.eventKind !== 'poke');
+  const targeted = entries.some(e => pokeDirection(e, selfId) === 'bot');
+  if (entries.length && !spoken.length && !targeted) {
+    return { tier: 0, count: 0, reason: '旁观拍一拍', shouldRespond: false };
+  }
+  const texts = spoken.map(e => String(e?.text ?? ''));
   // 被 @ 的判定优先用入库时按原始消息段算出来的 mentionsSelf：群里给机器人改过名片时，
   // 消息文本里是**群名片**，跟 botName / 登录昵称都对不上，只按文本判断会漏 —— 表现为
   // "档位调低之后 @ 它也不回"。文本路径保留给非存档来源的调用方（预览、测试、旧数据）。
-  const atMe = (triggerEntries || []).some((entry) => entry?.mentionsSelf === true)
+  const atMe = spoken.some((entry) => entry?.mentionsSelf === true)
     || texts.some((t) => isAtMe(t, { selfNickname, botName, selfId }));
   // 拍一拍命中的是机器人：属于直接互动，按"被点名"必回，不被随机概率吞掉。
-  const pokeMe = getConfig().conversation?.pokeReplyEnabled !== false
-    && (triggerEntries || []).some((entry) => entry?.eventKind === 'poke'
-      && String(entry?.targetUserId || '') === String(selfId || ''));
+  const pokeMe = targeted && getConfig().conversation?.pokeReplyEnabled !== false;
   // 引用机器人自己的发言也是明确在跟它说话：和 @ 同级，不该被低概率档位吞掉。
   // 只在 legacy 档位生效；threaded/lifecycle 的线程续接是另一套逻辑（tier 5），不能抢在它前面。
   const replyToMe = conversationMode === 'legacy' && Boolean(selfId)
-    && (triggerEntries || []).some((entry) => entry?.reply
+    && spoken.some((entry) => entry?.reply
       && String(entry.reply.senderId || '') === String(selfId));
   const keyword = hitKeyword(texts.join('\n'), c.keywords);
   // 掷骰子：调用方可传入已固定的 roll（0-100），避免重复随机
@@ -993,7 +1002,7 @@ export const PAST_STATE_MAX_CHARS = 100000;
  * 组装"过去状态"文本：消息 JSON 的最近一段（带时间与已读语义）。
  * 读取条数由**上下文档位**决定（见 resolveContextTier），不再是固定值。
  */
-export function buildPastState(store, chatKey, { excludeIds = [], limit = null } = {}) {
+export function buildPastState(store, chatKey, { excludeIds = [], limit = null, selfId = '' } = {}) {
   const cfg = getConfig().store;
   const layering = cfg.contextLayering || {};
   const layered = layering.enabled !== false;
@@ -1016,7 +1025,8 @@ export function buildPastState(store, chatKey, { excludeIds = [], limit = null }
   }).filter((m) => ((crossScope || sharedPrivate) && crossChat(m)) ? true : !exclude.has(m.id));
   // 引擎发的游戏私聊（身份/查验结果/行动回执）不进模型上下文：模型在私聊里不该是上帝视角
   // （2026-09-29 审查 P2；标记由群游戏管理器在发送时登记、ingest 落库时打上 eventKind='game-secret'）
-  messages = messages.filter((m) => m.eventKind !== 'game-secret');
+  messages = messages.filter((m) => m.eventKind !== 'game-secret')
+    .map(m => m.eventKind === 'poke' ? { ...m, reply: null, text: pokeText(m, selfId) } : m);
   // 共享上下文：别的会话消息要标明来源，并去掉只在原会话有效的 mid，
   // 否则模型会拿别的会话的 #id 去引用/看图，永远查不到（issue #14）。
   if (crossScope || sharedPrivate) {
@@ -1076,6 +1086,7 @@ function atTargetsIn(text) {
 }
 
 function triggerLabels(entry, ctx) {
+  if (entry?.eventKind === 'poke') return [];
   const labels = [];
   const text = String(entry?.text ?? '');
   const lower = text.toLowerCase();
@@ -1112,7 +1123,7 @@ function triggerLabels(entry, ctx) {
   // 只认"真的带引用"：结构化 reply 在，或正文是我们的降级占位符。
   // 不能只看 `startsWith('[引用')` —— 群友手打一条以「[引用…」开头的普通消息也会被贴上标签。
   if (entry?.reply || String(text).startsWith('[引用消息]')) labels.push('引用');
-  if (text.includes('[拍一拍]')) labels.push('拍一拍');
+  if (text.includes('[拍一拍]')) labels.push('聊天文字，非系统事件');
   return labels;
 }
 
@@ -1130,7 +1141,8 @@ export function buildTriggerBlock(triggerEntries, ctx) {
     for (const m of group.entries) {
       const labels = triggerLabels(m, ctx);
       const labelStr = labels.length ? `（${labels.join('/')}）` : '';
-      lines.push(`${formatEntry(m)}${labelStr}`);
+      const item = m.eventKind === 'poke' ? { ...m, reply: null, text: pokeText(m, ctx.selfId) } : m;
+      lines.push(formatEntry(item) + labelStr);
     }
   }
   return lines.join('\n');
@@ -1188,7 +1200,7 @@ export function buildUserPrompt(ctx) {
     : Math.max(0, Number(ctx.contextLimit) || 0);
   const past = lifecycleContinuation
     ? { text: '', count: 0, messages: [] }
-    : buildPastState(ctx.store, ctx.chatKey, { excludeIds, limit: contextLimit });
+    : buildPastState(ctx.store, ctx.chatKey, { excludeIds, limit: contextLimit, selfId: ctx.selfId });
   // 把【过去状态】实际带了多少条写回 session，供 get_recent_messages 的 offset 补偿：
   // 这些消息模型已经看过，翻页时应当跳过，否则 offset=N 拿到的仍是重复内容。
   // （此前该属性从未被赋值，导致 tools.js 的补偿恒为 0，翻页工具形同失效。）

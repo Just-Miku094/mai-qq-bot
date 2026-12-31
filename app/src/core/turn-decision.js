@@ -1,3 +1,4 @@
+import { isAmbientPoke } from './poke.js';
 import { resolveContextTier } from '../llm/prompt.js';
 import { entryTargetsOtherHuman, isLoneStickerOrNoise } from '../maibot/vitality-governor.js';
 import { resolvePersona } from '../personas.js';
@@ -68,6 +69,12 @@ function predictTier(agent, chatKey, { roll, entries } = {}) {
   const persona = resolvePersona(cfg, chatKey);
   const conversation = conversationConfigForChat(chatKey);
   entries ??= agent.store.peekUnread(chatKey, unreadScanLimit()) || [];
+  // 旧版遗留的未读拍一拍也不能借私聊、重试或线程续接重新叫醒机器人。
+  if (entries.some(m => m?.eventKind === 'poke')) {
+    const selfId = cfg.onebot?.selfId || agent.onebot.selfId;
+    entries = entries.filter(m => !isAmbientPoke(m, selfId));
+    if (!entries.length) return { tier: 0, count: 0, shouldRespond: false, reason: '旁观拍一拍', conversationMode: conversation.mode };
+  }
   if (chatKey.startsWith('private:')) {
     const caps = tokenSaverCapsOf(cfg);
     return {

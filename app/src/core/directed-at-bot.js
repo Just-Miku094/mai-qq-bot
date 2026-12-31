@@ -1,5 +1,6 @@
 // 「这条消息是不是在叫机器人」的纯判定（从 core/orchestrator.js 机械切出，逻辑不变）。
 // 档位、自主节奏、降级闸门与回复纠正共用这一口径；orchestrator 仍 re-export isDirectedAtBot 以兼容旧引用。
+import { pokeDirection, isAmbientPoke } from './poke.js';
 import { getConfig } from './config.js';
 import { isAtMe } from '../llm/prompt.js';
 
@@ -23,11 +24,10 @@ function containsStandaloneName(text, name) {
   return false;
 }
 
-/** 拍一拍命中的是机器人自己（群拍 target_id / 私聊拍自己都会落到 targetUserId）。 */
+/** 拍一拍命中的是机器人自己（群聊私聊都只认明确的目标）。 */
 function isPokeAtBot(message, selfId) {
   if (getConfig().conversation?.pokeReplyEnabled === false) return false;
-  return message?.eventKind === 'poke'
-    && String(message?.targetUserId || '') === String(selfId || '');
+  return pokeDirection(message, selfId) === 'bot';
 }
 
 /** 引用机器人自己的发言：和 @/拍一拍 一样属于直接互动。 */
@@ -38,7 +38,8 @@ function isReplyToBot(message, selfId) {
 
 /** 拍一拍/引用也算"被直接点名"：档位、自主节奏、降级闸门与回复纠正共用这一口径。 */
 export function mentionsOrPokesBot(message, selfId) {
-  return message?.mentionsSelf === true || isPokeAtBot(message, selfId) || isReplyToBot(message, selfId);
+  if (message?.eventKind === 'poke') return isPokeAtBot(message, selfId);
+  return message?.mentionsSelf === true || isReplyToBot(message, selfId);
 }
 
 
@@ -47,7 +48,7 @@ export function mentionsOrPokesBot(message, selfId) {
  * 只用于"该回却没发"的补救判定 —— 不参与是否唤醒（档位那边有自己的判定）。
  */
 export function isDirectedAtBot({ kind, triggerEntries = [], persona = {}, selfId = '', accountNickname = '' } = {}) {
-  if (kind === 'private') return true;
+  if (kind === 'private') return !triggerEntries?.length || triggerEntries.some(m => !isAmbientPoke(m, selfId));
   if (triggerEntries.some((message) => isPokeAtBot(message, selfId))) return true;
   const names = [persona.selfNickname, persona.botName, accountNickname]
     .map((value) => String(value || '').trim())
@@ -55,6 +56,7 @@ export function isDirectedAtBot({ kind, triggerEntries = [], persona = {}, selfI
   const lowered = names.map((name) => name.toLowerCase());
   const nameSet = new Set(lowered);
   return (Array.isArray(triggerEntries) ? triggerEntries : []).some((message) => {
+    if (message?.eventKind === 'poke') return false;
     if (message?.mentionsSelf === true) return true;
     const reply = message?.reply;
     if (reply) {

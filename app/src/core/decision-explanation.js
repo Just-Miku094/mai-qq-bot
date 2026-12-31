@@ -1,3 +1,4 @@
+import { pokeDirection } from './poke.js';
 import { decisionTrace } from './decision-trace.js';
 // 回复决策快照 + 有界持久化。
 // 目的：控制台能回答“这轮为什么回/不回”，而不是只有一条内存里的百分比。
@@ -49,10 +50,9 @@ export function buildDecisionSnapshot({
     pendingCount: entries.length,
     messageIds: idsOf(entries),
     hits: {
-      atMe: entries.some((entry) => entry?.mentionsSelf === true),
-      pokeMe: entries.some((entry) => entry?.eventKind === 'poke'
-        && String(entry?.targetUserId || '') === self),
-      replyToMe: entries.some((entry) => self && String(entry?.reply?.senderId || '') === self),
+      atMe: entries.some((entry) => entry?.eventKind !== 'poke' && entry?.mentionsSelf === true),
+      pokeMe: entries.some(entry => pokeDirection(entry, self) === 'bot'),
+      replyToMe: entries.some((entry) => entry?.eventKind !== 'poke' && self && String(entry?.reply?.senderId || '') === self),
       keyword: /关键词/.test(reason),
       probability: /随机|概率/.test(reason)
     },

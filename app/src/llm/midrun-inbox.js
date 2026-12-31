@@ -1,4 +1,5 @@
 // 运行中未读消息感知与吸收：避免工具多轮耗时期间聊天已翻篇却仍发出过时回复。
+import { isAmbientPoke, pokeText } from '../core/poke.js';
 import { turnRecall } from './supplemental-recall.js';
 import { isDeepStrictEqual } from 'node:util';
 import { buildMultimodalInitialContent } from './gemini-media-inline.js';
@@ -17,7 +18,7 @@ export function resolveDirectDelayWithImageGrace(chatKey, cfg, unread, directDel
 
 // 只处理当前租约创建后到达的消息。积压、重试和延迟富化的旧输入仍由正常唤醒选择。
 function eligible(m, { chatKey, selfId }) {
-  return m && !m.self && m.eventKind !== 'recalled' && !isSelfSender(m.senderId, selfId)
+  return m && !m.self && !isAmbientPoke(m, selfId) && m.eventKind !== 'recalled' && !isSelfSender(m.senderId, selfId)
     && !isBlockedSender(chatKey, m.senderId);
 }
 
@@ -73,7 +74,7 @@ async function prepareInbox(deps, absorbed) {
   const lines = absorbed.map((m) => {
     const idTag = m.mid != null ? `#${m.mid}` : `#${m.id ?? '?'}`;
     const sender = sanitizeUserText(String(m.senderName || m.senderId || '群友'));
-    const text = sanitizeUserText(String(m.text || ''));
+    const text = m.eventKind === 'poke' ? pokeText(m, deps.selfId) : sanitizeUserText(String(m.text || ''));
     return `- [${idTag}] ${sender} (${m.senderId || ''}): ${text}`;
   });
   let baseText = `[系统：在你刚才思考/查工具期间，聊天里又新来了 ${absorbed.length} 条未读消息，请先结合最新消息再决定回复内容（若对方补充了问题/已纠偏或话题已翻篇，优先回应最新消息）]\n${lines.join('\n')}`;

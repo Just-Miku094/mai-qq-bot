@@ -1,5 +1,6 @@
 // send_message / 点名类工具的「目标解析」（引用 replyToMessageId、@ atUserId、成员校验）。
 // 从 tools/tools-core.js 机械切出，逻辑不变；normalizeMid 仍由 tools-core re-export 以兼容旧引用。
+import { pokeDirection } from '../core/poke.js';
 import { displayNameOf } from '../core/display-name.js';
 import { modelVisible, visibleEntry, midHint } from './message-visibility.js';
 
@@ -69,9 +70,8 @@ export function resolveMessageTarget(ctx, { replyToMessageId, atUserId } = {}) {
     const entries = Array.isArray(ctx?.triggerEntries) ? ctx.triggerEntries : [];
     const lastHuman = [...entries].reverse().find((m) => !m?.self && normalizeMid(m?.id));
     const direct = ctx?.kind === 'private' || entries.some((m) => (
-      m?.mentionsSelf === true
-      || (m?.eventKind === 'poke' && String(m?.targetUserId || '') === String(ctx?.selfId || ''))
-      || (m?.reply && String(m.reply.senderId || '') === String(ctx?.selfId || ''))
+      m?.eventKind === 'poke' ? pokeDirection(m, ctx?.selfId) === 'bot'
+        : m?.mentionsSelf === true || (ctx?.selfId && m?.reply && String(m.reply.senderId || '') === String(ctx.selfId))
     ));
     if (direct && lastHuman) {
       reply = normalizeMid(lastHuman.id);

@@ -1,3 +1,4 @@
+import { pokeText } from '../core/poke.js';
 import crypto from 'node:crypto';
 import { filterBlockedHistory } from '../core/blocklist.js';
 import { DATA_DIR, getConfig } from '../core/config.js';
@@ -7,6 +8,7 @@ import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { safeSlice, sanitizeUserText, stripQuoteMessageId, textWithQuote } from '../core/util.js';
 import { readMediaSource } from '../core/media-reads.js';
 import { downloadImageWithMeta, downloadVideoWithMeta, formatVideoMetaHint } from '../llm/gemini-media-inline.js';
+import { VIDEO_EVIDENCE_NOTE } from '../llm/video-reply.js';
 import { visionEnabled } from '../llm/vision-scan.js';
 import { readForwardMessages, readForwardNodesById } from '../onebot/forward-reader.js';
 import { expandForwardNodes } from '../onebot/onebot.js';
@@ -62,7 +64,8 @@ function historyToolDefs() {
               const cross = sharedContext && String(m.chatKey || '') !== String(ctx.chatKey);
               const [kind, id] = cross ? String(m.chatKey || '').split(':') : [];
               const label = !cross ? '' : (kind === 'group' ? `[群 ${id || '?'}]` : `[与 ${id || '另一位好友'}]`);
-              const raw = cross ? `${label} ${stripQuoteMessageId(m.text)}` : textWithQuote(m);
+              const body = m.eventKind === 'poke' ? pokeText(m, ctx.selfId) : null;
+              const raw = body ? (cross ? label + ' ' + body : body) : cross ? `${label} ${stripQuoteMessageId(m.text)}` : textWithQuote(m);
               const room = Math.max(0, MAX_TOTAL - used);
               const text = room > 0 ? safeSlice(raw, Math.min(MAX_LINE, room)) : '[…超出本次读取上限，用更小的 limit 或 get_message_detail]';
               used += text.length;
@@ -132,7 +135,7 @@ function historyToolDefs() {
             const outPayload = {
               ...payload,
               attachedImages: imgs.length,
-              ...(videoHints.length ? { attachedVideos: videoHints.length, videoHints } : {})
+              ...(videoHints.length ? { attachedVideos: videoHints.length, videoHints, videoNote: VIDEO_EVIDENCE_NOTE } : {})
             };
             return { content: imageParts(JSON.stringify(outPayload, null, 1), imgs) };
           };

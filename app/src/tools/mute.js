@@ -1,6 +1,7 @@
 // 机器人自主禁言：不是管理员命令通道，而是"被冒犯时的表达"。
 // 情绪由模型判断，边界由代码硬夹：目标必须是本轮触发者、只对普通成员、
 // 单次时长/同人冷却/每日次数都有上限，默认 dry-run。
+import { pokeDirection } from '../core/poke.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from '../core/paths.js';
@@ -112,9 +113,9 @@ function roleOf(member) {
 }
 
 function isDirectedAtBot(entry, selfId) {
+  if (entry?.eventKind === 'poke') return pokeDirection(entry, selfId) === 'bot';
   return entry?.mentionsSelf === true
-    || (entry?.replySenderId && String(entry.replySenderId) === String(selfId))
-    || (entry?.eventKind === 'poke' && String(entry?.targetUserId || '') === String(selfId));
+    || (entry?.replySenderId && String(entry.replySenderId) === String(selfId));
 }
 
 /** 本轮真正在跟机器人说话的那条；没有直接互动时才退到最后一条人类发言。 */

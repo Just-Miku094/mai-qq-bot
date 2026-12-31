@@ -9,6 +9,7 @@ import { mediaStage, MEDIA_START_BYTES, withMediaBudget } from '../core/media-bu
 import { readMediaSource } from '../core/media-reads.js';
 import { safeSlice, sanitizeUserText } from '../core/util.js';
 import { formatVideoMetaHint, toVisionImage } from '../llm/gemini-media-inline.js';
+import { VIDEO_EVIDENCE_NOTE } from '../llm/video-reply.js';
 import { safeFetchBinary, validateImageUrl } from '../llm/safe-fetch.js';
 import { extractMediaFromSegments } from '../onebot/onebot.js';
 import { resolveFileSegmentUrl } from './audio-transcribe.js';
@@ -151,7 +152,7 @@ export async function classifyAndReadFileBuffer(buffer, {
     if (!result?.buffer?.length) throw new Error('视频抽帧失败，未看到画面');
     return {
       kind: 'video', fileName, videoMeta: result.meta,
-      text: formatVideoMetaHint(result.meta) + '这里只读取了画面，未转写音轨。',
+      text: formatVideoMetaHint(result.meta) + '这里只读取了画面，未转写音轨。' + VIDEO_EVIDENCE_NOTE,
       dataUrls: [`data:image/jpeg;base64,${result.buffer.toString('base64')}`]
     };
   }

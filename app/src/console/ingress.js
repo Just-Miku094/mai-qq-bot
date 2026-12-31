@@ -9,6 +9,7 @@ import {
 import { matchesBlacklistKeyword } from '../core/keyword-rules.js';
 import { createTimeBudget } from '../core/time-budget.js';
 import { isTimeActive } from '../core/time-gate.js';
+import { pokeDirection, pokeId } from '../core/poke.js';
 import { isIsolatedSystemSelfNotice, isSelfSender, safeSlice, sanitizeUserText } from '../core/util.js';
 import {
   formatAmbiguousFriendPendingReply, parseNaturalFriendDecisionCommand
@@ -620,25 +621,32 @@ function createIngress({
   // 拍一拍/贴表情的去重表在 ./notice-dedup.js（notice 没有平台 mid，NULL 不参与唯一约束）。
   const noticeDedup = createNoticeDedup();
 
-  async function ingestPoke(event, arrivedInactive = false) {
-    // OneBot v11: notice_type=notify, sub_type=poke；群拍 target_id，私聊拍自己
+  async function ingestPoke(event, arrivedInactive, receivedSelfId) {
+    // 只用协议身份判方向。缺失目标绝不能用操作人补齐，否则未知事件就变成了自拍。
     const isGroup = event.group_id != null;
-    const id = isGroup ? String(event.group_id) : String(event.user_id);
+    const operatorId = pokeId(event.user_id);
+    if (!operatorId || [event.sender_id, event.operator_id].some(
+      value => value != null && pokeId(value) !== operatorId
+    )) return;
+    const id = isGroup ? pokeId(event.group_id) : operatorId;
     const cfgNow = getConfig();
-    if (!allowed(isGroup ? 'group' : 'private', id, cfgNow)) return;
+    if (!id || !allowed(isGroup ? 'group' : 'private', id, cfgNow)) return;
+    if (isGroup && (cfgNow.blocklist?.[id] || []).map(String).includes(operatorId)) return;
 
-    const operatorId = String(event.user_id ?? '');
-    // 自己拍的拍（send_poke 的 OneBot 回显）不触发处理——与 message_sent 同理，发送时已留档
-    if (operatorId && operatorId === onebot.selfId) return;
-    // 屏蔽名单对拍一拍同样生效（操作者是被屏蔽群员则丢弃）
-    if (isGroup && operatorId && (cfgNow.blocklist?.[id] || []).map(String).includes(operatorId)) return;
-    const targetId = String(event.target_id ?? event.user_id ?? '');
-    const selfId = onebot.selfId;
+    // 排队或查名期间可能已经换号。只认收件时的账号，绝不借后来的登录号反推方向。
+    const declared = pokeId(event.self_id);
+    if (event.self_id != null && (!declared || (receivedSelfId && declared !== receivedSelfId))) return;
+    const selfId = declared || receivedSelfId;
+    const stale = () => ingestAbort.signal.aborted || (onebot.selfId && onebot.selfId !== selfId)
+      || (receivedSelfId && !onebot.selfId);
+    if (stale() || operatorId === selfId) return;
+    const targetId = selfId ? pokeId(event.target_id) : '';
+    const direction = pokeDirection({ eventKind: 'poke', senderId: operatorId, targetUserId: targetId }, selfId);
     // 拍一拍也要记下真实群名片：原先这里硬编码"（拍一拍事件）"，
     // 会覆盖同一 QQ 在普通消息里的真实昵称 —— 记忆整理时取名字会拿到这个占位符，
     // 导致"<uin> 的名字叫（拍一拍事件）"这种脏数据。
     const chatKeyNow = `${isGroup ? 'group' : 'private'}:${id}`;
-    if (noticeDedup.alreadySeen(pokeNoticeKey(chatKeyNow, operatorId, targetId, event))) return;
+    if (noticeDedup.alreadySeen(selfId + '/' + pokeNoticeKey(chatKeyNow, operatorId, targetId, event))) return;
     // 拍一拍/贴表情也在同一条 ingress 串行链上：成员资料查询必须同样有预算，
     // 否则一个慢 get_group_member_info 会卡住这个群的后续消息（Issue #85）。
     const nameBudget = createTimeBudget(
@@ -652,29 +660,30 @@ function createIngress({
           && String(m.senderName || '') && String(m.senderName) !== '（拍一拍事件）');
       operatorName = prior ? String(prior.senderName) : operatorId;
     }
+    if (stale()) return;
     let text;
-    if (String(targetId) === String(selfId)) {
-      // 明确写出主客体：旧文案“你拍了拍你”容易被模型理解成对方拍自己。
-      text = sanitizeUserText(`[拍一拍] ${operatorName} 轻轻戳了你一下`);
-    } else {
+    if (direction === 'bot') text = '[拍一拍] ' + operatorName + ' 轻轻戳了你一下';
+    else if (direction === 'self') text = '[拍一拍] ' + operatorName + ' 戳了自己';
+    else if (direction === 'other') {
       const targetName = isGroup ? (await nameBudget.run(resolveAtName(id, targetId), null)) || targetId : targetId;
-      text = operatorId === targetId ? `[拍一拍] ${operatorName} 戳了自己` : `[拍一拍] ${operatorName} 戳了 ${targetName}`;
-      text = sanitizeUserText(text);
-      // 上面这段文案会进消息存档、进而进提示词，昵称同样是 QQ 侧可控内容
-    }
+      if (stale()) return;
+      text = '[拍一拍] ' + operatorName + ' 戳了 ' + targetName;
+    } else text = '[拍一拍] ' + operatorName + ' 发起了拍一拍，目标未确认';
+
+    // 旁人的互动和不明方向只记历史。拍到机器人时沿用普通入队，是否必回仍由配置决定。
+    const recordOnly = direction !== 'bot' || arrivedInactive || !isTimeActive(chatKeyNow);
     store.appendIncoming(chatKeyNow, {
       mid: null,
       ts: oneBotEventTimeMs(event),
       senderId: operatorId,
       senderName: operatorName,
-      text,
+      text: sanitizeUserText(text),
       media: [],
       eventKind: 'poke',
-      // 拍机器人 = 直接互动：档位判定与回复纠正据此把这条当"被点名"处理
       targetUserId: targetId
-    }, { recordOnly: arrivedInactive || !isTimeActive(chatKeyNow) });
-    emit('chat-update', `${isGroup ? 'group' : 'private'}:${id}`);
-    orchestrator.onIncoming(`${isGroup ? 'group' : 'private'}:${id}`);
+    }, { recordOnly });
+    emit('chat-update', chatKeyNow);
+    if (!recordOnly) orchestrator.onIncoming(chatKeyNow);
   }
 
   async function ingestEmojiLike(event, arrivedInactive = false) {
@@ -748,7 +757,8 @@ function createIngress({
       return ingestOneBotEvent(event, false);
     }
     const arrivedInactive = !isTimeActive(key);
-    const task = (ingress.get(key) || Promise.resolve()).then(() => ingestOneBotEvent(event, arrivedInactive));
+    const receivedSelfId = onebot.selfId;
+    const task = (ingress.get(key) || Promise.resolve()).then(() => ingestOneBotEvent(event, arrivedInactive, receivedSelfId));
     const tail = task.catch(() => log('[ingest] event failed')).finally(() => {
       if (ingress.get(key) === tail) ingress.delete(key);
     });
@@ -756,7 +766,7 @@ function createIngress({
     return task;
   }
 
-  async function ingestOneBotEvent(event, arrivedInactive) {
+  async function ingestOneBotEvent(event, arrivedInactive, receivedSelfId) {
     if (!event || typeof event !== 'object' || ingestAbort.signal.aborted) return;
     if (event.self_id != null && onebot.selfId && String(event.self_id) !== onebot.selfId) return;
     if (event.post_type === 'message' || event.post_type === 'message_sent') {
@@ -817,7 +827,7 @@ function createIngress({
       return handleRecallNotice(event, { store, emit, dedup: noticeDedup });
     }
     if (event.post_type === 'notice' && event.notice_type === 'notify' && event.sub_type === 'poke') {
-      return ingestPoke(event, arrivedInactive);
+      return ingestPoke(event, arrivedInactive, pokeId(receivedSelfId));
     }
     if (event.post_type === 'notice' && event.notice_type === 'group_msg_emoji_like' && event.group_id != null) {
       return ingestEmojiLike(event, arrivedInactive);
