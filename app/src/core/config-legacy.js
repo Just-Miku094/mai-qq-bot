@@ -1,3 +1,5 @@
+import { planCredentialPins, planFallbackPin } from './credential-pins.js';
+import { credentialTarget } from './credential-target.js';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { prepareDailyWriter } from './daily-writer.js';
@@ -314,6 +316,8 @@ export function planLegacyConfigUpdate(current, patch) {
     ? String(patchFbBody.apiKey ?? '').trim()
     : null;
   if (patchFbBody) {
+    delete patchFbBody.apiKeyTarget;
+    delete patchFbBody.hasApiKeyTarget;
     delete patchFbBody.apiKeyHost;
     delete patchFbBody.keyHost;
     delete patchFbBody.hasApiKey;
@@ -326,6 +330,7 @@ export function planLegacyConfigUpdate(current, patch) {
   const prevFallbackHost = String(prevFallback.apiKeyHost || '').trim().toLowerCase();
   const next = migrateConfig(deepMerge(current, safePatch), { quiet: true });
   prepareDailyWriter(current, next, safePatch);
+  planCredentialPins(current, next, safePatch);
   // ── 兜底模型的凭据归属与可用性 ──
   // Key 只在"这次提交了新的非掩码 Key"时改绑到本次目标主机；其他保存只沿用旧绑定。
   // 换了主机却没重填 Key 时保留旧绑定，运行期会因主机不一致拒绝切兜底（见 llm.js 的 pickFallback），
@@ -342,6 +347,7 @@ export function planLegacyConfigUpdate(current, patch) {
     } else {
       fb.apiKeyHost = prevFallbackHost || String(fb.apiKeyHost || '').trim().toLowerCase() || targetHost;
     }
+    planFallbackPin(current, next, submittedNewKey);
     fb.model = String(fb.model || '').trim();
     // 只在这次确实改了 api 段时校验：别的页面保存（插件、技能、外观）不该被一份
     // 早已失效的兜底配置挡住；而改地址/开关/Key 时必须当场把"看起来生效、实际不兜底"挡下。
@@ -353,8 +359,12 @@ export function planLegacyConfigUpdate(current, patch) {
         throw invalidConfig('api.fallback.apiKey is required when the fallback host differs from the primary host');
       }
       // 旧 Key 绑在另一家：换地址后没重填，切兜底也不会生效（运行期同口径）。
-      if (key && targetHost && fb.apiKeyHost && targetHost !== String(fb.apiKeyHost).toLowerCase()) {
-        throw invalidConfig('api.fallback.apiKey belongs to another host; re-enter it after changing the base URL');
+      const target = credentialTarget(String(fb.baseUrl || '').trim() || next.api.baseUrl);
+      if (key && ((targetHost && fb.apiKeyHost && targetHost !== String(fb.apiKeyHost).toLowerCase())
+        || (Object.hasOwn(fb, 'apiKeyTarget') && (!target || fb.apiKeyTarget !== target)))) {
+        throw Object.assign(invalidConfig('api.fallback.apiKey belongs to another host; re-enter it after changing the base URL'), {
+          code: 'INVALID_PROVIDER_KEY'
+        });
       }
     }
   }

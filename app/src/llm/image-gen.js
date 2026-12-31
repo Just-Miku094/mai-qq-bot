@@ -1,3 +1,4 @@
+import { credentialTarget, sameCredentialTarget, usableTarget } from '../core/credential-target.js';
 import { getConfig } from '../core/config.js';
 import { withModelReplacement } from '../core/model-replacement.js';
 import { modelHttpError } from './model-http-error.js';
@@ -73,7 +74,8 @@ export function imageGenKeyStale(imageGen, api) {
   if (!hasAny) return false;   // 从没存过 = "还没填"，不是"要重填"
   // imageGenKeyFor 里含"没记归属的老单槽按当前地址能用"的兜底 —— 与运行时同一口径，
   // 不给升级中的实例制造突然失效（2026-10-02 回归测试抓到过）
-  return !imageGenKeyResolve(imageGen, host).value;
+  return !imageGenKeyResolve(imageGen, host).value
+    || !usableTarget(imageGen, host, credentialTarget(imageGenBaseUrl(imageGen, api)));
 }
 
 /** 实际会用的图片服务主机（控制台「显示」按钮判断"表单里换的主机是不是当前这家"用）。 */
@@ -86,7 +88,7 @@ export function imageGenEffectiveHost(imageGen, api) {
  * 规则：
  *   0. 服务地址命中的预设**声明不需要 Key**（如免 Key 的 pollinations）→ 直接放行，空 Key；
  *   1. imageGen 自己填了 Key、**且它是给当前这个地址存的** → 用它；
- *   2. 没填（或存的那把不属于当前地址），但实际地址与聊天模型 api.baseUrl **同域**
+ *   2. 没填（或存的那把不属于当前地址），但实际地址与聊天模型 api.baseUrl **相同**
  *      （含"没填地址=跟模型同一家"）→ 复用模型 Key；
  *   3. 都不成立 → 拒绝，返回明确错误，绝不把别家的 Key 发给这个地址。
  * 返回值：{ ok, key, reused, error }
@@ -96,6 +98,10 @@ export function resolveImageGenAuth({ imageGen, api, apiKey } = {}) {
   const preset = imageGenServiceOfBaseUrl(effective);
   if (preset && !imageGenServiceNeedsKey(preset)) return { ok: true, key: '', reused: false, error: '' };
   const gHost = hostOf(effective);
+  const target = credentialTarget(effective);
+  if (!target || !usableTarget(imageGen, gHost, target)) {
+    return { ok: false, key: '', reused: false, error: '图片服务地址已变更，请核对地址并重新填写密钥。' };
+  }
   const own = String(imageGen?.apiKey || '').trim();
   if (own && own !== '******' && imageGenKeyApplies(imageGen, gHost)) {
     return { ok: true, key: own, reused: false, error: '' };
@@ -105,8 +111,7 @@ export function resolveImageGenAuth({ imageGen, api, apiKey } = {}) {
   // 运行时取值走 imageGenKeyResolve（与保存路径同一口径；不再另开一个字符串包装导出）
   const remembered = imageGenKeyResolve(imageGen, gHost).value;
   if (remembered) return { ok: true, key: remembered, reused: false, error: '' };
-  const aHost = hostOf(api?.baseUrl);
-  if (gHost && aHost && gHost === aHost) {
+  if (sameCredentialTarget(effective, api?.baseUrl)) {
     const modelKey = String(apiKey || '').trim();
     if (modelKey && modelKey !== '******') return { ok: true, key: modelKey, reused: true, error: '' };
     return { ok: true, key: '', reused: false, error: '' };   // 同域但模型也没 Key：让请求自己去撞 401
@@ -125,7 +130,7 @@ export function resolveImageGenAuth({ imageGen, api, apiKey } = {}) {
     key: '',
     reused: false,
     error: '图片生成没有可用的 API Key：这里填的服务地址与聊天模型不是同一家，'
-      + '不会把模型那把 Key 发给它。请在「图片生成」里单独填 Key，或把地址改成与模型相同的主机。'
+      + '不会把模型那把 Key 发给它。请在「图片生成」里单独填 Key，或把地址改成与模型相同的服务地址。'
   };
 }
 
@@ -209,6 +214,7 @@ async function generateImageOnce({
       return await modelscopeImage({ base, body, model, size, extra, auth, controller, fetchFn, pollMs: modelscopePollMs });
     }
     const res = await fetchFn(`${base}/images/generations`, {
+      redirect: 'error',
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -265,6 +271,7 @@ async function modelscopeImage({ base, body, model, size, extra, auth, controlle
     ...(auth.key ? { authorization: `Bearer ${auth.key}` } : {})
   };
   const res = await fetchFn(`${base}/images/generations`, {
+    redirect: 'error',
     method: 'POST',
     headers,
     body: JSON.stringify({ model, prompt: body, n: 1, ...(size ? { size } : {}), ...extra }),
@@ -287,6 +294,7 @@ async function modelscopeImage({ base, body, model, size, extra, auth, controlle
       if (controller.signal.aborted) throw controller.signal.reason ?? new Error('图片生成超时');
       await sleepWithSignal(Math.max(0, Number(pollMs) || 0), controller.signal);
       const taskRes = await fetchFn(`${base}/tasks/${encodeURIComponent(taskId)}`, {
+        redirect: 'error',
         method: 'GET',
         headers: {
           ...(auth.key ? { authorization: `Bearer ${auth.key}` } : {}),

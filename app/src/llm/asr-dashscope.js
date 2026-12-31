@@ -31,6 +31,7 @@ export async function dashscopeTranscribe(wavBuffer, {
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
     const res = await fetchFn(dashscopeEndpoint(baseUrl), {
+      redirect: 'error',
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
       body: JSON.stringify({

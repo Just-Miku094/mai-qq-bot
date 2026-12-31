@@ -61,6 +61,7 @@ export async function synthesizeSpeech({
   const releaseTimeGuard = watchTimeWindow((error) => controller.abort(error));
   try {
     const res = await fetchFn(`${base}/audio/speech`, {
+      redirect: 'error',
       method: 'POST',
       headers: {
         'content-type': 'application/json',

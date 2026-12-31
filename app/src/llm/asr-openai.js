@@ -54,6 +54,7 @@ export async function openAiCompatibleTranscribe(wavBuffer, {
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
     const res = await fetchFn(transcriptionEndpoint(baseUrl), {
+      redirect: 'error',
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}` },
       body: form,

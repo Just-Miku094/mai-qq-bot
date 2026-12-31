@@ -1,3 +1,4 @@
+import { speechModels, speechUpload } from '../config/speech-list.js';
 import { replacementCatalog } from '../../core/model-replacement-targets.js';
 import { REPLACEMENT_CHANNELS } from '../../core/model-replacement-config.js';
 // 提供商（模型接入）与本机 ASR 安装路由
@@ -5,9 +6,9 @@ import { REPLACEMENT_CHANNELS } from '../../core/model-replacement-config.js';
 // 这里只搬路由；ASR 安装的状态机（子进程/日志/删除托管目录）仍留在 createApp 里，
 // 通过 snapshot/remove/start 三个闭包注入 —— 它和 stop() 的生命周期绑在一起，别硬拆。
 import { isContainerRuntime } from '../../core/runtime.js';
-import { peekInitializedConfig, asrApiKey, asrCredentialForSlot, asrCredentials } from '../../core/config.js';
+import { peekInitializedConfig, asrCredentialForSlot, asrCredentials } from '../../core/config.js';
 import {
-  fetchModelsFrom, fetchProviderModels, currentProviders, setProviderKey, testAllProviders,
+  fetchProviderModels, currentProviders, setProviderKey, testAllProviders,
   testOneProvider, testModelChat, probeThinking, upsertProvider,
   addModelsToProvider, removeModelFromProvider
 } from '../../core/providers.js';
@@ -67,18 +68,12 @@ export function registerProviderRoutes(router, deps = {}) {
     return json(res, 200, { apiKey: p?.apiKey || '' });
   });
   router.add('POST', '/api/asr/models', async (req, res) => {
-    const cfgNow = getConfig();
+    const current = speechUpload(req, res);
     try {
       const body = await readBody(req);
-      const baseUrl = String(body.baseUrl || cfgNow.asr?.baseUrl || '').trim();
-      const submitted = String(body.apiKey ?? '').trim();
-      const trimSlash = (value) => String(value || '').trim().replace(/[/]+$/, '').toLowerCase();
-      const knownBase = trimSlash(cfgNow.asr?.baseUrl);
-      const target = trimSlash(baseUrl);
-      const apiKey = (submitted && submitted !== '******')
-        ? submitted
-        : (target && target === knownBase ? asrApiKey(cfgNow) : '');
-      const all = await fetchModelsFrom(baseUrl, apiKey);
+      if (!current()) return json(res, 409, { ok: false, code: 'CONFIG_STALE', error: '配置已变化，请重新加载' });
+      const cfgNow = getConfig();
+      const all = await speechModels(cfgNow, 'asr', body);
       // 用户要求：只取语音模型。列表里通常混着几百个 LLM，全给出来等于找不到东西。
       // 正向：转写类（whisper / sensevoice / ASR / speech-to-text / 转写…）。
       //   ⚠️ 关键词表必然不完备：硅基流动的 XingChenGSR 是语音识别，名字里却没有 asr
@@ -101,8 +96,8 @@ export function registerProviderRoutes(router, deps = {}) {
         ttsSample: tts.slice(0, 3),
         total: all.length
       });
-    } catch (error) {
-      return json(res, 502, { ok: false, error: String(error?.message ?? error) });
+    } catch {
+      return json(res, 502, { ok: false, error: '获取模型列表失败，请核对服务地址与密钥' });
     }
   });
   router.add('GET', '/api/asr/install-status', async (req, res) => {

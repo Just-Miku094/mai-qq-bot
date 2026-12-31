@@ -1,3 +1,4 @@
+import { asrTarget, usableTarget } from './credential-target.js';
 // Production configuration adapter.
 //
 // The historical normalizer/persistence implementation remains in
@@ -216,13 +217,15 @@ export function asrProvider(cfg = getConfig()) {
 export function asrCredentials(cfg = getConfig()) {
   const asr = cfg?.asr || {};
   const provider = asrProvider(cfg);
+  const slot = legacy.asrCredentialSlot(provider, asr.baseUrl);
   const pick = (kind, providerField, hostField) => {
+    if (kind === 'apiKey' && !usableTarget(asr, slot, asrTarget(asr))) return '';
     const stored = String(asr?.[kind] || '').trim();
     if (stored && legacy.asrCredentialApplies(asr, provider, stored, providerField, hostField)) return stored;
     return legacy.asrCredentialFor(asr, kind, provider, asr?.baseUrl);
   };
   return {
-    slot: legacy.asrCredentialSlot(provider, asr?.baseUrl),
+    slot,
     apiKey: pick('apiKey', 'apiKeyProvider', 'apiKeyHost'),
     secretId: pick('secretId', 'secretIdProvider'),
     secretKey: pick('secretKey', 'secretKeyProvider')
@@ -232,6 +235,8 @@ export function asrCredentials(cfg = getConfig()) {
 export function asrApiKey(cfg = getConfig()) {
   const resolved = asrCredentials(cfg).apiKey;
   if (resolved) return resolved;
+  const asr = cfg?.asr;
+  if (!usableTarget(asr, legacy.asrCredentialSlot(asrProvider(cfg), asr?.baseUrl), asrTarget(asr))) return '';
   // provider 只是"升级默认值"（用户没选过）时，不拿部署级的环境变量 Key 去请求一个他没选过的服务：
   // 从控制台保存一次即固化 provider（并清掉这个标记），那时 env Key 照常生效（2026-09-26 审查 P2）
   if (cfg?.asr?.providerDefaulted === true) return '';

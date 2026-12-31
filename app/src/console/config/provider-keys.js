@@ -7,6 +7,10 @@ import { sectionBody } from './form-fields.js';
 
 // 服务端维护密钥映射。整节替换和局部提交必须写入同一份映射。
 function stampServerKeys(node, nextKeys) {
+  for (const target of [node, sectionBody(node)]) {
+    delete target.apiKeyTargets;
+    delete target.hasApiKeyTargets;
+  }
   sectionBody(node).keys = nextKeys;
   node.keys = nextKeys;
 }

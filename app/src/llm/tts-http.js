@@ -17,6 +17,7 @@ export async function callJson(fetchFn, url, { method = 'POST', headers = {}, bo
   const releaseTimeGuard = watchTimeWindow((error) => controller.abort(error));
   try {
     const res = await fetchFn(url, {
+      redirect: 'error',
       method,
       headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify(body),

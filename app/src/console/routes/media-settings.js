@@ -1,3 +1,4 @@
+import { speechModels, speechUpload } from '../config/speech-list.js';
 // 语音（TTS）与图片生成（ImageGen）设置/试听/试画路由
 // （从 console/app.js 拆出，2026-10-31 结构整治 M3）。
 // 明文 Key 端点沿用 keyEndpointAllowed：只允许本机控制台或带令牌的请求。
@@ -6,7 +7,6 @@ import { generateImage, imageGenEffectiveHost, resolveImageGenAuth } from '../..
 import { TTS_SERVICES, ttsServiceOfBaseUrl, ttsKeyFor } from '../../llm/tts-presets.js';
 import { IMAGEGEN_SERVICES } from '../../llm/image-gen-presets.js';
 import { imageGenAvailable, imageGenKeyOwnedBy } from '../../core/config.js';
-import { fetchModelsFrom } from '../../core/providers.js';
 import { resolveApiKey } from '../../llm/llm.js';
 import { imageType } from '../../core/image-type.js';
 
@@ -28,9 +28,11 @@ export function registerMediaSettingsRoutes(router, deps = {}) {
     return json(res, 200, { ok: true, apiKey: key });
   });
   router.add('POST', '/api/tts/models', async (req, res) => {
-    const cfgNow = getConfig();
+    const current = speechUpload(req, res);
     try {
       const body = await readBody(req);
+      if (!current()) return json(res, 409, { ok: false, code: 'CONFIG_STALE', error: '配置已变化，请重新加载' });
+      const cfgNow = getConfig();
       const provider = String(body.provider || cfgNow.tts?.provider || 'openai').trim().toLowerCase();
       if (provider !== 'openai') {
         // 火山（v1/v3）与 MiniMax 没有"列模型"的公开接口：模型名/音色按服务商文档内置。
@@ -46,13 +48,7 @@ export function registerMediaSettingsRoutes(router, deps = {}) {
           note: svc?.note || '这一家没有可拉的模型列表：按服务商文档填模型名与音色。'
         });
       }
-      const baseUrl = String(body.baseUrl || cfgNow.tts?.baseUrl || '').trim();
-      const submitted = String(body.apiKey ?? '').trim();
-      const norm = (v) => String(v || '').trim().replace(/[/]+$/, '').toLowerCase();
-      const apiKey = (submitted && submitted !== '******')
-        ? submitted
-        : (norm(baseUrl) === norm(cfgNow.tts?.baseUrl) ? ttsKeyFor(cfgNow.tts) : '');
-      const all = await fetchModelsFrom(baseUrl, apiKey);
+      const all = await speechModels(cfgNow, 'tts', body);
       const isTtsModel = (id) => {
         const name = String(id);
         if (/whisper|sensevoice|asr|recognition|stt|transcri/i.test(name)) return false;   // ASR 不是 TTS
@@ -65,8 +61,8 @@ export function registerMediaSettingsRoutes(router, deps = {}) {
         ttsOnly: models.length > 0,
         total: all.length
       });
-    } catch (error) {
-      return json(res, 400, { ok: false, error: String(error?.message ?? error) });
+    } catch {
+      return json(res, 400, { ok: false, error: '获取模型列表失败，请核对服务地址与密钥' });
     }
   });
   router.add('POST', '/api/tts/test', createVoicePreview(deps));

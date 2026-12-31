@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test, after } from 'node:test';
+import { test, after, beforeEach } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,12 +9,15 @@ const { normalizeModelReplacement, configureModelReplacement } = await import('.
 const { createModelReplacement } = await import('../src/core/model-replacement.js');
 const { replacementTargetPatch, replacementCatalog } = await import('../src/core/model-replacement-targets.js');
 const { modelHttpError, isModelReplacementError } = await import('../src/llm/model-http-error.js');
-const { DEFAULT_CONFIG, updateConfig, getConfig, reloadConfig } = await import('../src/core/config.js');
+const { DEFAULT_CONFIG, updateConfig, getConfig, reloadConfig, setRuntimeConfig } = await import('../src/core/config.js');
 const { chatCompletionWithRetry } = await import('../src/llm/llm.js');
 const { synthesizeSpeech } = await import('../src/llm/tts.js');
 const { generateImage } = await import('../src/llm/image-gen.js');
 const { runProvider } = await import('../src/tools/audio-transcribe.js');
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
+// Independent configurations may use the same fake key at distinct endpoints.
+// Never inherit a target binding or a queue cursor from another test.
+beforeEach(() => setRuntimeConfig(structuredClone(DEFAULT_CONFIG)));
 const entry = (model, source = 'catalog') => ({ source, providerId: model, model });
 function fixture(channel = 'chat', entries = ['A', 'B', 'C']) {
   const c = structuredClone(DEFAULT_CONFIG);

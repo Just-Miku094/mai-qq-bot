@@ -96,22 +96,25 @@ export async function fetchLiveMagpieProvider(cfg = {}, { force = false, timeout
   const headers = apiKey ? { authorization: `Bearer ${apiKey}` } : {};
   try {
     const res = await fetchImpl(`${mcfg.baseUrl}/models`, {
+      redirect: 'error',
       headers,
       signal: AbortSignal.timeout(Math.max(200, Number(timeoutMs) || 2000))
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const payload = await res.json();
     const list = Array.isArray(payload?.data) ? payload.data : [];
+    const reflected = value => apiKey && (value === apiKey || (apiKey.length >= 8 && value.includes(apiKey)));
     const models = [];
     const modelNames = {};
     const modelReasoning = {};
     for (const item of list) {
       const id = String(item?.id ?? '').trim();
-      if (!id || models.includes(id)) continue;
+      if (!id || reflected(id) || models.includes(id)) continue;
       models.push(id);
       const label = String(item?.magpie_label || item?.display_name || id).trim();
-      modelNames[id] = label || id;
-      modelReasoning[id] = Array.isArray(item?.reasoning_levels) ? [...item.reasoning_levels] : [];
+      modelNames[id] = !label || reflected(label) ? id : label;
+      modelReasoning[id] = Array.isArray(item?.reasoning_levels)
+        ? item.reasoning_levels.filter(level => typeof level === 'string' && !reflected(level)) : [];
     }
     const result = {
       enabled: true,
@@ -122,7 +125,9 @@ export async function fetchLiveMagpieProvider(cfg = {}, { force = false, timeout
     return result;
   } catch (error) {
     const fbModels = fallbackModelsFromCfg(cfg);
-    const errMsg = String(error?.message ?? error);
+    const code = error?.code ?? error?.message;
+    const errMsg = ['ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND'].includes(code)
+      ? code : '模型目录暂时不可用';
     return {
       enabled: true,
       provider: buildProviderShape(mcfg.baseUrl, fbModels, {}, {}, apiKey),

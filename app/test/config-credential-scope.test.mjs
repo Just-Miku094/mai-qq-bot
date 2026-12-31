@@ -71,6 +71,8 @@ test('ASR respects host slots, a newly entered key and empty destinations', () =
   const target = { provider: 'openai', baseUrl: other };
   assert.equal(asrApiKey(check(cfg, { asr: target })), '');
   cfg.asr.keys = { 'openai|second.invalid': { apiKey: 'remembered' } };
+  assert.throws(() => check(cfg, { asr: target }), refused);
+  cfg.asr.apiKeyTargets = { 'openai|second.invalid': other };
   assert.equal(asrApiKey(check(cfg, { asr: target })), 'remembered');
   assert.equal(asrApiKey(check(cfg, { asr: { ...target, apiKey: 'new' } })), 'new');
   assert.throws(() => check(cfg, { asr: { ...target, baseUrl: other.replace('https', 'http') } }), refused);
@@ -115,6 +117,8 @@ test('image key must be entered or explicitly bound when changing destinations',
   assert.throws(() => check(cfg, { imageGen: { baseUrl: other } }), refused);
   cfg.imageGen.apiKeyHost = 'first.invalid';
   cfg.imageGen.keys = { 'second.invalid': 'remembered' };
+  assert.throws(() => check(cfg, { imageGen: { baseUrl: other } }), refused);
+  cfg.imageGen.apiKeyTargets = { 'second.invalid': other };
   const next = check(cfg, { imageGen: { baseUrl: other } });
   assert.equal(next.imageGen.apiKey, 'remembered');
   assert.equal(check(cfg, { imageGen: { baseUrl: other, apiKey: 'fresh' } }).imageGen.apiKey, 'fresh');
@@ -191,6 +195,10 @@ test('credentials from an inactive slot cannot be claimed by a different slot', 
   assert.throws(() => check(cfg, { tts: { service: 'custom', baseUrl: other, apiKeyInput: 'saved' } }), refused);
   assert.throws(() => check(cfg, { imageGen: { baseUrl: first, apiKey: 'picture' } }), refused);
   assert.ok(check(cfg, { asr: { provider: 'tencent', secretKey: 'tencent-key' } }));
+  assert.throws(() => check(cfg, { asr: { baseUrl: other, apiKey: 'second' } }), refused);
+  assert.throws(() => check(cfg, { imageGen: { baseUrl: other, apiKey: 'picture' } }), refused);
+  cfg.asr.apiKeyTargets = { 'openai|second.invalid': other };
+  cfg.imageGen.apiKeyTargets = { 'second.invalid': other };
   assert.ok(check(cfg, { asr: { baseUrl: other, apiKey: 'second' } }));
   assert.ok(check(cfg, { imageGen: { baseUrl: other, apiKey: 'picture' } }));
 });

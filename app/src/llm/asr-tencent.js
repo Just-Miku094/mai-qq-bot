@@ -83,6 +83,7 @@ export async function tencentTranscribe(wavBuffer, {
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
     const res = await fetchFn(`https://${TENCENT_ASR_HOST}`, {
+      redirect: 'error',
       method: 'POST',
       headers: {
         Authorization: authorization,

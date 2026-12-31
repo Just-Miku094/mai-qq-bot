@@ -28,7 +28,7 @@ ${String(secretKey || '')}`;
     + `&client_id=${encodeURIComponent(apiKey || '')}&client_secret=${encodeURIComponent(secretKey || '')}`;
   if (signal?.aborted) throw signal.reason ?? new Error('已中止');
   const timeout = AbortSignal.timeout(timeoutMs);
-  const res = await fetchFn(url, { method: 'POST', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+  const res = await fetchFn(url, { redirect: 'error', method: 'POST', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
   // 有界读（256KB 足够换 token 的响应）：上游畸形/超大时中途中断（2026-10-09 审查）
   const body = await readTextBounded(res, 256 * 1024);
   let data = null;
@@ -79,6 +79,7 @@ export async function baiduTranscribe(pcmBuffer, {
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
     const res = await fetchFn(BAIDU_SPEECH_URL, {
+      redirect: 'error',
       method: 'POST', headers, body: JSON.stringify(payload), signal: controller.signal
     });
     // 有界读（1MB）：转写结果本应很小，超限视为上游异常并中断（2026-10-09 审查）

@@ -1,3 +1,4 @@
+import { usableTarget, speechTarget } from '../core/credential-target.js';
 // TTS 服务预设（对标 asr 的服务预设）：OpenAI 兼容家族为主 + 每家的常用模型与音色表。
 // 音色列表的来源与限制（2026-09-28 实测）：硅基流动没有 /v1/audio/voices 端点（404），
 // OpenAI 也没有"列音色"的接口 —— 音色只能内置；模型名可点「获取模型列表」从官网拉全量。
@@ -301,6 +302,7 @@ export function ttsServiceOf(cfg) {
 export function ttsKeyFor(cfg, serviceId = '') {
   const current = ttsServiceOf(cfg)?.id || '';
   const id = serviceId || current;
+  if (current === id && !usableTarget(cfg, id, speechTarget(cfg?.baseUrl, ttsServiceOf(cfg)))) return '';
   // 用**自有属性**读映射：serviceId 来自端点查询串（外部可控），`keys['constructor']` 会命中原型链，
   // 把函数源码当成"这家存过的 Key"（与 config-legacy 的 imageGenKeyFor 同款，2026-10-03 全量审查）
   const map = cfg?.keys;

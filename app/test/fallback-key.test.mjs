@@ -34,11 +34,13 @@ test('保存兜底 Key 时按目标地址写入归属钉', () => {
   assert.equal(fb.apiKeyHost, 'backup.example.com');
 });
 
-test('同一主机换路径不算换家，Key 继续可用', () => {
+test('同一主机换租户路径必须重新授权，拒绝时保留原凭据和地址', () => {
   reset();
   saveFallback();
-  updateConfig({ api: { fallback: { baseUrl: 'https://backup.example.com/v2' } } });
+  assert.throws(() => updateConfig({ api: { fallback: { baseUrl: 'https://backup.example.com/v2' } } }),
+    { code: 'INVALID_PROVIDER_KEY' });
   const fb = getConfig().api.fallback;
+  assert.equal(fb.baseUrl, 'https://backup.example.com/v1');
   assert.equal(fb.apiKey, 'BACKUP-KEY');
   assert.equal(fb.apiKeyHost, 'backup.example.com');
 });

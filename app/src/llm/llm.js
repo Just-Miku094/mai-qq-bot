@@ -1,3 +1,4 @@
+import { credentialTarget, sameCredentialTarget } from '../core/credential-target.js';
 // OpenAI 兼容 Chat Completions 客户端（非流式）。
 // 支持工具调用、usage 统计和可选模型。
 import { applyDailyWriter } from '../core/daily-writer.js';
@@ -14,7 +15,7 @@ import {
 } from './usage-accounting.js';
 import { stripLoneSurrogates } from '../core/util.js';
 import { normalizeThinkingIntent, resolveThinkingPatch, activeProvider, isAnthropicApi, modelServiceOfBaseUrl, effectiveThinkingRaw, hostOf } from '../core/provider-presets.js';
-import { MAGPIE_PROVIDER_ID, resolveMagpieApiKey } from '../core/magpie-provider.js';
+import { MAGPIE_PROVIDER_ID, normalizeMagpieConfig, resolveMagpieApiKey } from '../core/magpie-provider.js';
 import { isAcpApi, acpChatCompletion } from '../maibot/acp-client.js';
 import { isAcpAccessStop } from '../maibot/acp-access.js';
 import { resolveModelPrice, priceAt } from '../pricing/model-prices.js';
@@ -85,11 +86,20 @@ function getOpencodeSessionId() {
  */
 export function resolveApiKey(cfg) {
   const pid = String(cfg?.api?.provider ?? '').trim();
-  if (pid === MAGPIE_PROVIDER_ID) return resolveMagpieApiKey(cfg);
+  const destination = cfg?.api?.baseUrl;
+  if (pid === MAGPIE_PROVIDER_ID) {
+    if (destination && !sameCredentialTarget(destination, normalizeMagpieConfig(cfg.magpie).baseUrl)) return '';
+    return resolveMagpieApiKey(cfg);
+  }
   if (pid) {
-    const fromCatalog = String(cfg?.providerKeys?.[pid] ?? '').trim();
+    const rows = Array.isArray(cfg.providers) ? cfg.providers.filter(x => x?.id === pid) : [];
+    const p = rows[0];
+    // A key-only legacy lookup has no request target. Once an endpoint
+    // exists, require one matching directory row, including its tenant path.
+    if (destination && (rows.length !== 1 || !sameCredentialTarget(destination, p.baseURL ?? p.baseUrl)
+      || (p.baseUrl != null && !sameCredentialTarget(destination, p.baseUrl)))) return '';
+    const fromCatalog = Object.hasOwn(cfg.providerKeys || {}, pid) ? String(cfg.providerKeys[pid] ?? '').trim() : '';
     if (fromCatalog && fromCatalog !== '******') return fromCatalog;
-    const p = (cfg?.providers || []).find((x) => x.id === pid);
     const legacy = String(p?.apiKey ?? '').trim();
     if (legacy && legacy !== '******') return legacy;
     return '';
@@ -274,7 +284,9 @@ function pickFallback(args) {
   // 备用地址换了主机、却没单独给 Key 时**绝不沿用主渠道那把** —— 那等于把 A 家的密钥发给 B 家
   // （这类事故本项目在 asr / 生图 / tts 上都修过，兜底模型是最后一个漏口）。
   // 文档里 api.fallback.apiKey 本就是"另一个服务商的 key"；留空就当"没配兜底"，退回主渠道的错。
-  if (fbBase && fbHost !== hostOf(api.baseUrl) && !fbKey) {
+  const target = credentialTarget(fbBase || api.baseUrl);
+  if (!target || (fbKey && Object.hasOwn(fb, 'apiKeyTarget') && target !== fb.apiKeyTarget)) return null;
+  if (fbBase && !sameCredentialTarget(fbBase, api.baseUrl) && !fbKey) {
     log.warn(`[llm] 兜底地址 ${fbHost} 与主渠道不同却没配 api.fallback.apiKey，本次不切兜底`);
     return null;
   }
@@ -292,8 +304,8 @@ function pickFallback(args) {
   return {
     ...(fromAcp ? apiNoAcp : api),
     ...(fromAcp ? { apiFormat: String(fb.apiFormat || '') } : {}),
-    baseUrl: fb.baseUrl || api.baseUrl,
-    apiKey: fb.apiKey || api.apiKey,
+    baseUrl: fbBase || api.baseUrl,
+    apiKey: fbKey || api.apiKey,
     model: fb.model,
     timeoutMs: Number(fb.timeoutMs) || api.timeoutMs
   };
@@ -866,6 +878,7 @@ export async function listModels() {
   }
   const anthropicModels = isAnthropicApi(cfg);
   const res = await fetch(joinUrl(anthropicModels ? anthropicBase(cfg.baseUrl) : cfg.baseUrl, anthropicModels ? '/v1/models' : '/models'), {
+    redirect: 'error',
     headers: anthropicModels ? anthropicHeaders(cfg.apiKey) : authHeaders(cfg.apiKey, cfg.baseUrl),
     signal: AbortSignal.timeout(15000)
   });

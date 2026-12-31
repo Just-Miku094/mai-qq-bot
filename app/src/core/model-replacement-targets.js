@@ -1,3 +1,5 @@
+import { catalogEntry, matchesEndpoint } from './provider-credentials.js';
+import { sameCredentialTarget, credentialTarget, asrTarget, pinnedTarget, speechTarget, imageCredentialTarget } from './credential-target.js';
 import { createHash } from 'node:crypto';
 import { TTS_SERVICES, ttsServiceOfBaseUrl, ttsServiceOf, ttsKeyFor, ttsVoicesFor, ttsVoiceSlot } from '../llm/tts-presets.js';
 import { IMAGEGEN_SERVICES, imageGenServiceOfBaseUrl } from '../llm/image-gen-presets.js';
@@ -18,7 +20,10 @@ const baseOf = (v) => clean(v).replace(/\/+$/, '');
 const modelId = (m) => typeof m === 'string' ? m : m?.id;
 const own = (obj, k) => obj && Object.hasOwn(obj, k) ? obj[k] : undefined;
 const usableKey = (key) => clean(key) !== '******' ? clean(key) : '';
-function catalogProvider(cfg, id) { return (cfg.providers || []).find((p) => p.id === id); }
+function catalogProvider(cfg, id) {
+  const entry = catalogEntry(cfg, id);
+  return entry && matchesEndpoint(entry, entry.baseURL) ? entry : null;
+}
 function catalogKey(cfg, p) { return usableKey(own(cfg.providerKeys, p.id)) || usableKey(p.apiKey); }
 
 /** Credential-free, complete registered model catalog plus media presets. */
@@ -62,7 +67,7 @@ export function replacementTargetPatch(cfg, channel, entry) {
     }
     baseUrl = baseOf(p.baseURL);
     key = catalogKey(cfg, p);
-    if (!baseUrl) throw Object.assign(new Error('替换模型缺少服务地址。'), { httpStatus: 400 });
+    if (!credentialTarget(baseUrl)) throw Object.assign(new Error('替换模型缺少服务地址。'), { httpStatus: 400 });
     if (channel === 'chat') {
       requireKey(key, '聊天模型');
       return { api: { ...cfg.api, provider: p.id, baseUrl, model: entry.model, apiKey: '' } };
@@ -82,10 +87,13 @@ export function replacementTargetPatch(cfg, channel, entry) {
     const slot = asrCredentialSlot(provider, baseUrl);
     // 无归属的旧单槽凭据只允许在当前同一地址（原生云服务还要求同一 provider）上沿用，
     // 与运行期 asrCredentialFor 的兼容口径一致；换主机/换厂商仍只认明确归属的凭据。
-    const sameEndpoint = baseOf(old.baseUrl) === baseUrl
-      && (provider === 'openai' || String(old.provider || '').trim().toLowerCase() === provider);
+    const dest = asrTarget({ provider, baseUrl });
+    const sameEndpoint = old.provider === provider && (dest ? dest === asrTarget(old) : !baseUrl);
+    const pin = pinnedTarget(old, slot);
+    const allowed = !dest || (pin !== null ? pin === dest : sameEndpoint || (service && old.provider !== provider));
     const credentials = {};
     for (const kind of ['apiKey', 'secretId', 'secretKey']) {
+      if (!allowed) { credentials[kind] = ''; continue; }
       const owned = asrCredentialForSlot(old, kind, slot).value;
       credentials[kind] = owned || (sameEndpoint ? asrCredentialFor(old, kind, provider, baseUrl) : '');
     }
@@ -98,6 +106,7 @@ export function replacementTargetPatch(cfg, channel, entry) {
     const next = { ...old, ...credentials, provider, baseUrl, model: entry.model, providerDefaulted: false,
       apiKeyProvider: provider, apiKeyHost: provider === 'openai' ? asrEndpointHost(baseUrl) : '',
       secretIdProvider: provider, secretKeyProvider: provider,
+      ...(dest ? { apiKeyTargets: { ...old.apiKeyTargets, [slot]: dest } } : {}),
       keys: { ...old.keys, [slot]: credentials }
     };
     if (provider === 'tencent') next.tencentEngineModelType = entry.model;
@@ -108,9 +117,13 @@ export function replacementTargetPatch(cfg, channel, entry) {
     const old = cfg.tts || {};
     service ||= ttsServiceOfBaseUrl(baseUrl);
     const id = service?.id || 'custom';
-    const sameEndpoint = baseOf(old.baseUrl) === baseUrl;
+    const dest = speechTarget(baseUrl, service);
+    const sameEndpoint = dest && ttsServiceOf(old)?.id === id
+      && speechTarget(old.baseUrl, ttsServiceOf(old)) === dest;
     // A generic 'custom' credential is NOT transferable to another custom host.
-    const stored = id !== 'custom' || sameEndpoint ? ttsKeyFor(old, id) : '';
+    const pin = pinnedTarget(old, id);
+    const preset = id !== 'custom' && id !== ttsServiceOf(old)?.id && speechTarget(service.baseUrl, service) === dest;
+    const stored = (pin !== null ? pin === dest : sameEndpoint || preset) ? ttsKeyFor(old, id) : '';
     key = usableKey(stored) || key;
     requireKey(key, '语音回复');
     const candidates = ttsVoicesFor(id, entry.model);
@@ -122,6 +135,7 @@ export function replacementTargetPatch(cfg, channel, entry) {
     if (id === 'siliconflow' && !voice.startsWith(entry.model + ':')) voice = `${entry.model}:${voice.split(':').pop()}`;
     const next = { ...old, provider: service?.provider || 'openai', baseUrl,
       model: entry.model === 'default' ? '' : entry.model, voice,
+      apiKeyTargets: { ...old.apiKeyTargets, [id]: dest },
       apiKey: key, apiKeyService: id, keys: { ...old.keys, [id]: key }, voices: { ...old.voices, [id]: voice },
       voiceSlots: { ...old.voiceSlots, ...(old.voice ? { [ttsVoiceSlot(old.baseUrl, old.model)]: old.voice } : {}), [voiceSlot]: voice }
     };
@@ -134,11 +148,13 @@ export function replacementTargetPatch(cfg, channel, entry) {
     const owned = imageGenKeyResolve(old, host);
     // 旧配置的单槽 Key 可能没记 apiKeyHost（运行期在同一地址仍会用它）。只有目标
     // 就是当前同一地址时才沿用；换主机绝不把无归属的旧 Key 递过去。
-    const sameEndpoint = baseOf(old.baseUrl || cfg.api?.baseUrl) === baseUrl;
-    key = (owned.owned || sameEndpoint ? owned.value : '') || key;
+    const sameEndpoint = sameCredentialTarget(imageCredentialTarget(old, cfg.api), baseUrl);
+    const pin = pinnedTarget(old, host);
+    key = ((pin !== null ? pin === credentialTarget(baseUrl) : sameEndpoint) ? owned.value : '') || key;
     const preset = imageGenServiceOfBaseUrl(baseUrl);
     if (preset?.shape !== 'pollinations') requireKey(key, '图片生成');
     return { imageGen: { ...old, baseUrl, model: entry.model,
+      ...(key ? { apiKeyTargets: { ...old.apiKeyTargets, [host]: imageCredentialTarget({ baseUrl }) } } : {}),
       apiKey: key, apiKeyHost: key ? host : '', keys: { ...old.keys, ...(key ? { [host]: key } : {}) },
       // Provider-specific image arguments must not follow a switch to another API.
       extraBody: sameEndpoint ? old.extraBody : {}
