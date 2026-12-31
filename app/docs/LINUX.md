@@ -548,7 +548,7 @@ daily retention sweep (whichever limit hits first).
 node src/ops.js backup --dry-run
 node src/ops.js backup --confirm --keep=4
 
-# 恢复演练：解密最近一份备份到临时目录 + SQLite integrity_check
+# 恢复演练：在私有临时目录检查最近的归档、配置、业务表与 SQLite 完整性
 node src/ops.js backup --drill
 
 # 恢复：先 --dry-run 看条目，再 --confirm；服务起不来会自动回滚
@@ -562,10 +562,18 @@ and private messages, so they are encrypted by default; the key file must be
 kept separately from the backups (losing it makes the archive unrecoverable).
 `--no-encrypt` exists only as an explicit escape hatch.
 
-`restore` stops the service, moves the current data directory to
-`data.pre-restore-<timestamp>`, extracts the archive, starts the service and
-checks it. If it does not come back, the previous directory is restored
-automatically. The old qq-bridge data must not be overwritten.
+Run `restore --dry-run` first. It performs the same archive, configuration,
+database and pending legacy-message checks as `backup --drill`. Both use
+private temporary storage and leave the target and service untouched.
+Only a trusted archive with a supported messages database is eligible.
+A successful check cannot guarantee that the service will start.
+
+`restore --confirm` repeats those checks and prepares a verified tree on the
+target filesystem before it stops the service. It keeps the old data under
+`data.pre-restore-<timestamp>-<suffix>`. If startup fails, the operation
+attempts to put the previous directory back. A failed rollback or a first
+restore with no prior snapshot requires operator review. Never overwrite
+the old qq-bridge data. See [OPS.md](OPS.md) for limits and key handling.
 
 ## Validation
 

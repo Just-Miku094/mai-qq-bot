@@ -88,7 +88,7 @@ function paintControlPanel(data, {
     </section>
     <section class="settings-card">
       <div class="control-section-title">
-        <div><h3>数据备份</h3><span class="muted">只显示备份与校验；真正恢复需 SSH 执行命令</span></div>
+        <div><h3>数据备份</h3><span class="muted">校验不影响运行。恢复需两次确认，执行时会重新校验。</span></div>
         <div class="settings-actions u-m-0">
           <button type="button" class="btn btn-small" id="control-backup-refresh">刷新</button>
           <button type="button" class="btn btn-primary btn-small" id="control-backup-run">立即备份</button>

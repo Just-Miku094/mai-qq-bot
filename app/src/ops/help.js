@@ -109,7 +109,7 @@ SSH 配置、防火墙、定时任务、可升级包、TLS 证书到期、备份
               stack-credentials/（默认不含；恢复时不会自动写回，需人工取用）
 --no-encrypt  不加密（仅在明确知道备份不会离开主机时使用）
 --key-file    指定密钥文件
---drill       恢复演练：解密最近一份备份到临时目录并跑 SQLite integrity_check，
+--drill       在私有临时目录检查最近一份归档的结构、配置、SQLite 完整性及业务表，
               不碰生产数据；定时演练要求密钥在文件里（unit 不带环境变量）。
 
 环境变量: QQ_AGENT_DATA_DIR / QQ_AGENT_BACKUP_DIR / QQ_AGENT_SERVICE /
@@ -118,13 +118,13 @@ SSH 配置、防火墙、定时任务、可升级包、TLS 证书到期、备份
   restore: `用法: node src/ops.js restore --from <备份文件> [--data=目录] [--service=服务名] [--dry-run]
        [--confirm] [--key-file=文件] [--no-encrypt]
 
-解密 -> 校验归档路径 -> 停服务 -> 旧数据留档 -> 解包 -> 起服务 -> 检查状态。
+私有目录解密及完整检查 -> 同盘预备 -> 复核 -> 停服 -> 旧数据留档 -> 切换与启动检查。
 服务起不来时自动回滚到恢复前的数据（留在 data.pre-restore-*）。
 
 --from        备份文件（.tar.gz.enc 或 .tar.gz）
 --data        目标数据目录（默认沿用配置）
 --service     要停/启的 systemd 用户服务名（自定义部署时必须与 deploy.sh --service 一致）
---dry-run     只解密/列目录，不写任何数据
+--dry-run     在私有临时目录完整检查，不写目标目录、不停服（优先于 --confirm）
 --confirm     实际执行（必需）
 --key-file    指定密钥文件
 --no-encrypt  归档未加密时使用`,

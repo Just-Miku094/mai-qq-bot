@@ -101,7 +101,7 @@ npm run test:coverage                          # Node 内置覆盖率基线（�
 | `audit-host` | `ops/audit-host.sh` | 主机只读体检：失败单元、内存/磁盘/journald、Docker 容器与重启次数、监听端口、SSH 安全、防火墙、定时任务、可升级包、TLS 证书到期、备份现状 | 接手机器后的检查、例行巡检 |
 | `audit-prune` | —（改进方案 #5 新增） | 删除 `data/audit-log/` 下超过保留月数的 `audit-YYYYMM.jsonl`（控制台写操作的审计留痕）；默认保留 6 个月，先 `--dry-run` 预演 | 每月定时执行（`qq-agent-audit-prune.timer`）；磁盘吃紧时手动执行 |
 | `backup` | `ops/backup-qq-agent-data.sh` | 停止服务数秒 → AES-256-GCM 加密打包数据目录（`*.tar.gz.enc`）→ 启动服务 → 仅保留最近 N 份；任何失败路径都会重新启动服务 | 每周定时执行（配合 `.timer`）；重大变更前手动执行 |
-| `restore` | —（0.9.9 新增） | 解密 → 路径校验 → 停服务 → 检查实例锁（仍被占用则拒绝）→ 旧数据移到 `data.pre-restore-*` → 解包 → 启动并确认 `is-active`；失败自动回滚。先 `--dry-run` 看归档条目，再 `--confirm` | 迁移、灾难恢复、备份演练 |
+| `restore` | — | `--dry-run` 私有副本完整检查，`--confirm` 重验并在停服前准备数据，切换后检查启动结果 | 迁移、灾难恢复、备份演练 |
 | `prune` | —（0.9.9 新增） | 只删除 `state='acked'` 且超过保留期的消息；`pending` / `held` 永远不删。`--days=N` 不传时读 `store.retentionDays`（0 = 不删） | 历史消息占用磁盘时；先 `--dry-run` |
 | `scan` | `ops/scan-undefined-calls.py` + `ops/check-undefined-calls.sh` | 将注释/字符串/正则/模板串抹白后，查找「已调用但本文件既未定义也未 import」的函数名；默认只记录、不阻断（退出码 0）；`--strict` 下有可疑调用**或目录不存在**则退出 1（2026-10-03：路径写错也要让 CI 变红） | 修改 `src/*.js` 后；也可挂载到服务 `ExecStartPost` |
 | `doctor` | —（2026-10-30 新增） | 生成诊断包：巡检 + 脱敏配置 + 存储占用 + 插件清单 + 异常台账 + 出站副作用账本状态（`effects.json`，含最近 unknown 的 id/动作/会话）+ 最近日志；只读 | 用户报 issue 时让对方先跑；自己排障时省去逐项收集 |
@@ -135,6 +135,16 @@ npm run test:coverage                          # Node 内置覆盖率基线（�
 ```bash
 systemctl --user show -p MainPID --value qq-agent-linux.service   # 部署前后 PID 应相同
 ```
+
+## 恢复前检查
+
+`backup --drill`、控制台校验和 `restore --dry-run` 使用相同的检查。它们会在私有临时目录解密、解包、核对配置并检查数据库副本，不取目标维护锁，不会停止服务或覆盖数据。`backup --dry-run` 仍只预览创建计划。只恢复来自可信来源的备份。通过检查不能证明凭据有效、插件可信或服务一定能启动。
+
+- 只接受普通 `.tar.gz` 或 `.tar.gz.enc` 文件。压缩输入至多 17 GiB，单个条目 8 GiB，合计展开 16 GiB，最多 10 万项、32 层。只允许普通文件和目录。未知格式、稀疏成员、重复路径与链接均拒绝。顶层 `stack-credentials/` 计入检查范围，但跳过提取，禁止自动安装。保留至少 256 MiB 空间余量，并留足私有归档、展开内容、单库副本和同盘准备目录的空间。命令行检查限时 30 分钟，网页预检限时 5 分钟。
+- 数据应位于根下或唯一的一层目录。配置文件须为 UTF-8 对象且不超过 8 MiB。至少含支持的 `messages.sqlite`，不能以纯配置或旧 JSON 代替。可选库存在时按对应业务结构检查。保留合法 WAL 的已提交数据，无法判定一致性的附属文件需重新制作一致备份。未导入的历史消息 JSON 每份不超过 32 MiB。旧版或自定义表结构不受支持时应保留原包，先在隔离目录确认兼容性。
+- `--dry-run` 优先于 `--confirm`。正式恢复会重新查验所选文件并在目标同盘预先复制、回读和比对，再取得维护锁，复核原包、目标与准备树。不要改动检查中的文件。服务启动失败时会尝试回滚。若没有旧目录或回滚失败，保留原件，检查服务和留档目录后再人工处理。强制终止后可能留有受限临时目录，请核对所属任务和存活状态，切勿批量清理。
+- 控制台的 HTTP 202 只表示已排队，执行时还会复核文件身份与内容。网页和新任务只报告固定结果或错误分类。已有环境密钥时可在网页校验，不能把明文交给延时任务。请在具备相同凭据的受信任终端中执行，或迁移到仅本人可读写的密钥文件后移除环境密钥，再使用网页排队。不要直接把口令写成密钥文件，文件需为原始 32 字节密钥或对应的 64 位十六进制文本。确认能打开历史归档后再更换配置。
+- 更新后若常驻后端尚未重新加载，新网页会暂时禁止维护操作。刷新并确认后端已支持完整检查。旧网页或旧客户端在此期间也不要发起维护。升级和回退前先确认没有排队或执行中的维护任务。新网页后台交接使用独立的确认标记，回退到需要手工 `--confirm` 的旧命令行时，未启动的新任务会被拒绝。
 
 ## 备份/恢复与单实例锁
 
@@ -181,10 +191,10 @@ node src/ops.js backup --confirm --include-stack-creds
 # 密钥：QQ_AGENT_BACKUP_KEY（64 位 hex 或口令）优先；否则用
 # ~/.config/qq-agent/backup.key（首次备份自动生成，丢失则备份不可恢复）
 
-# 恢复演练（解密最近一份备份到临时目录 + SQLite integrity_check，不碰生产数据）
+# 恢复演练（私有临时目录中核验最近的归档、配置、业务结构和 SQLite 完整性）
 node src/ops.js backup --drill
 
-# 恢复（确认前先 --dry-run 看归档条目；服务起不来会自动回滚）
+# 恢复（先 --dry-run 完整检查，--confirm 执行时重新检查）
 node src/ops.js restore --from ~/qq-agent/backups/qq-agent-data-xxxx.tar.gz.enc --dry-run
 node src/ops.js restore --from ~/qq-agent/backups/qq-agent-data-xxxx.tar.gz.enc --confirm
 
@@ -327,7 +337,7 @@ node src/ops.js install-timers --confirm
 - `qq-agent-backup.timer`：`OnCalendar=Sun *-*-* 04:10:00`、`Persistent=true`，
   调用 `node src/ops.js backup --confirm`；
 - `qq-agent-backup-drill.timer`：每月执行一次 `ops backup --drill`（演练不需要 `--confirm`），
-  验证备份可解密、tar 与 SQLite 完整性；
+  验证备份可解密、归档与配置有效、SQLite 完整且业务表符合要求；
 - `process-guard.timer`：`OnBootSec=3min`、`OnUnitActiveSec=10min`，
   调用 `node src/ops.js guard --confirm`；
 - `qq-agent-health.timer`：`OnBootSec=5min`、`OnUnitActiveSec=5min`，

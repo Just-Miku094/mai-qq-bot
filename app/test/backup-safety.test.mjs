@@ -1,5 +1,7 @@
+import os from 'node:os';
+import { restoreTarget } from '../src/ops/restore-install.js';
 // 备份路径的安全锚点：软链数据目录、损坏密钥文件、服务原本停止状态。
-// 行为级测试需要真的停 systemd 服务；这里锚住关键分支，防止以后被"简化"掉。
+// 恢复语义另用独立目录和假服务做行为回归。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -15,8 +17,18 @@ const keySource = fs.readFileSync(path.join(repo, 'src', 'core', 'backup-key.js'
 test('备份：数据目录软链按真实目录打包，恢复替换真实目录', () => {
   assert.match(tarSource, /fs\.realpathSync\(dataDir\)[\s\S]{0,160}path\.dirname\(sourceDir\)/,
     'tar 打包必须解析 dataDir 软链，否则会归档 symlink 条目');
-  assert.match(backup, /fs\.realpathSync\(cfg\.dataDir\)[\s\S]{0,240}const pre = `\$\{targetDir\}/,
-    '恢复必须替换软链指向的真实目录，保留软链布局');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'backup-target-'));
+  try {
+    const target = path.join(root, 'volume'), link = path.join(root, 'data');
+    fs.mkdirSync(target);
+    fs.symlinkSync(target, link, 'junction');
+    const identity = restoreTarget(link);
+    assert.equal(identity.target, fs.realpathSync(target));
+    identity.verify();
+    fs.renameSync(target, path.join(root, 'before'));
+    fs.mkdirSync(target);
+    assert.throws(identity.verify, { code: 'target' });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
 test('备份密钥：只在文件不存在时生成，绝不覆盖已损坏的旧密钥', () => {

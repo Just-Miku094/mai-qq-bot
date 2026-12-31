@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { initializeSchema } from '../src/core/store-schema.js';
 import { openDatabase } from '../src/core/sqlite.js';
 import { acquireMaintenanceLock } from '../src/core/maintenance.js';
 import { buildTar } from './helpers/tar.mjs';
@@ -26,14 +27,14 @@ function seedDataDir(dir) {
   fs.writeFileSync(path.join(dir, 'config.json'), '{"server":{"token":"restore-me"}}\n');
   const db = openDatabase(path.join(dir, 'messages.sqlite'));
   try {
-    db.exec('CREATE TABLE IF NOT EXISTS t (x INTEGER); INSERT INTO t VALUES (1);');
+    initializeSchema({ db, transactionDepth: 0 });
   } finally {
     db.close();
   }
 }
 
 function runOps(args, { key = KEY, env = {} } = {}) {
-  return spawnSync(process.execPath, [OPS, ...args], {
+  return spawnSync(process.execPath, ['--import', new URL('./helpers/backup-no-service.mjs', import.meta.url).href, OPS, ...args], {
     encoding: 'utf8',
     env: { ...process.env, QQ_AGENT_BACKUP_KEY: key, QQ_AGENT_SERVICE: 'qq-agent-missing-test', ...env },
     timeout: 120000
@@ -109,7 +110,7 @@ test('备份演练：没有 SQLite 或 SQLite 损坏必须失败，不能假绿'
   ]));
   const noDbDrill = runOps(['backup', '--drill', '--from', noDb, '--no-encrypt', '--data', data]);
   assert.notEqual(noDbDrill.status, 0, noDbDrill.stdout + noDbDrill.stderr);
-  assert.match(`${noDbDrill.stdout}${noDbDrill.stderr}`, /没有任何 SQLite|缺少 messages\.sqlite/);
+  assert.match(`${noDbDrill.stdout}${noDbDrill.stderr}`, /缺少消息库/);
 
   const corrupt = path.join(root, 'corrupt.tar.gz');
   fs.writeFileSync(corrupt, buildTar([
@@ -118,7 +119,7 @@ test('备份演练：没有 SQLite 或 SQLite 损坏必须失败，不能假绿'
   ]));
   const corruptDrill = runOps(['backup', '--drill', '--from', corrupt, '--no-encrypt', '--data', data]);
   assert.notEqual(corruptDrill.status, 0, corruptDrill.stdout + corruptDrill.stderr);
-  assert.match(`${corruptDrill.stdout}${corruptDrill.stderr}`, /integrity_check 失败/);
+  assert.match(`${corruptDrill.stdout}${corruptDrill.stderr}`, /数据库完整性检查失败/);
 });
 
 test('--include-stack-creds 从部署路径取 snowluma/.env（不是源码父目录）', { skip: skipTar }, (t) => {
@@ -191,9 +192,11 @@ test('备份前发现数据目录仍被实例占用（锁存活）必须中止�
 
 test('恢复会清掉源主机遗留的运行态锁/中断标记', { skip: skipTar }, (t) => {
   const root = tempDir(t);
+  seedDataDir(path.join(root, 'source'));
   const arch = path.join(root, 'state.tar.gz');
   fs.writeFileSync(arch, buildTar([
     { name: 'config.json', data: '{"server":{"token":"x"}}' },
+    { name: 'messages.sqlite', data: fs.readFileSync(path.join(root, 'source/messages.sqlite')) },
     { name: '.auto-update.lock', data: '{"pid":1}' },
     { name: '.deploy-in-progress', data: '{}' },
     { name: '.deploy.lock', type: '5' },
@@ -286,4 +289,40 @@ test('维护锁：另一个维护任务持锁时，备份直接拒绝且不生�
   } finally {
     lock.release();
   }
+});
+
+test('queued restore and backup confirmations are distinct from manual CLI flags', {
+  skip: skipTar || process.platform !== 'linux'
+}, t => {
+  const root = tempDir(t);
+  const data = path.join(root, 'data');
+  const backups = path.join(root, 'backups');
+  const keyFile = path.join(root, 'key');
+  const target = path.join(root, 'target');
+  seedDataDir(data);
+  const stamp = file => {
+    const st = fs.statSync(file, { bigint: true });
+    return [st.dev, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(':');
+  };
+  const queued = (args, ...flags) => runOps([...args, '--json', '--queued', ...flags], { key: '' });
+  const backup = ['backup', '--data', data, '--backup-dir', backups,
+    '--key-file', keyFile, '--key-identity', 'missing'];
+  for (const flags of [[], ['--confirm'], ['--confirm', '--queued-confirm-v1']]) {
+    assert.equal(queued(backup, ...flags).status, 1);
+    assert.equal(fs.existsSync(keyFile) || fs.existsSync(backups), false);
+  }
+  const made = queued(backup, '--queued-confirm-v1');
+  assert.equal(made.status, 0);
+  assert.deepEqual(JSON.parse(made.stdout), { ok: true });
+  const file = path.join(backups, newest(backups, '.enc'));
+  const restore = ['restore', '--from', file, '--data', target,
+    '--key-file', keyFile, '--key-identity', stamp(keyFile), '--source-identity', stamp(file)];
+  for (const flags of [[], ['--confirm'], ['--confirm', '--queued-confirm-v1']]) {
+    assert.equal(queued(restore, ...flags).status, 1);
+    assert.equal(fs.existsSync(target), false);
+  }
+  const recovered = queued(restore, '--queued-confirm-v1');
+  assert.equal(recovered.status, 0);
+  assert.equal(JSON.parse(recovered.stdout).ok, true);
+  assert.deepEqual(fs.readFileSync(path.join(data, 'config.json')), fs.readFileSync(path.join(target, 'config.json')));
 });
