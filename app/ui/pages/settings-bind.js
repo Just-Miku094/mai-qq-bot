@@ -194,6 +194,15 @@ function bindSettingsModelsAndKeys(c) {
     const el = document.getElementById('provider-action-hint');
     if (el) el.textContent = state.lastProviderHint;
   }
+  // 旧版密钥显示器没有地址归属。滚动发布期间仅允许保留草稿，不回读别家的密钥。
+  if (!$('#cfg-apikey')?.providerOwner) {
+    for (const id of ['cfg-apikey-toggle', 'test-provider-btn', 'fetch-current-models-btn',
+      'probe-thinking-btn', 'confirm-add-provider-btn']) $('#' + id)?.addEventListener('click', ev => {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      setProviderHint('页面版本已变化，请保留草稿，刷新后再操作。');
+    }, true);
+  }
   bindProviderRequests({ api, enteredCredential, $, openModelAddModal, setProviderHint });
   bindProviderModelRows({ loadSettings, api, enteredCredential, $, esc, state, setProviderHint });
   bindProviderPreset({ MODEL_SERVICES_UI, $, hostOfUrl, syncThinkingUi });

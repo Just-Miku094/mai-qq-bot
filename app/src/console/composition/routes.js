@@ -51,7 +51,7 @@ export function createConsoleRoutes({
   const { isStopping, getReconnectStats } = intake;
   const {
     server, httpTasks, router, metrics, stableJson, json, readBody, setConsoleCookie, writeConsoleAccess,
-    safeConfigWithAsrStatus, keyEndpointAllowed, storedKeyAllowedFor, sanitizeProvider, tokenFpOf,
+    safeConfigWithAsrStatus, keyEndpointAllowed, sanitizeProvider, tokenFpOf,
     auditWrite, getBoundServerHost, setBoundServerHost
   } = createConsoleHttp({
     isStopping, getIncidentPilot: () => pilots.incidentPilot, log, managedAsrExists, sessions
@@ -106,7 +106,7 @@ export function createConsoleRoutes({
 
   registerProviderRoutes(router, {
     json, readBody, getConfig, auditWrite,
-    keyEndpointAllowed, storedKeyAllowedFor, sanitizeProvider,
+    keyEndpointAllowed, sanitizeProvider,
     asrInstallSnapshot, removeLocalAsrFiles, startAsrInstall,
     getAsrRunning: () => asrInstall.running, log
   });

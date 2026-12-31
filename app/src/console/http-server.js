@@ -337,25 +337,6 @@ function createConsoleHttp({
   }
 
   /**
-   * 已保存的 Key 只允许发往配置里已知的地址。
-   * 目的只是不让"随手填个地址点测试"把已保存的 Key 送出去，**它不构成安全边界**：
-   * 控制台令牌本身就是完全管理凭据，持有令牌的人可以直接从 /api/api-key 等端点读到明文
-   * Key（见 keyEndpointAllowed 的第一条分支：令牌通过即放行）；也可以先 POST /api/providers
-   * 把自己的地址注册进来，再走这个回退。前端正常流程都显式传 Key，只有"测试当前配置的
-   * provider"会用到回退，而那个地址本来就等于配置里的值。
-   */
-  function storedKeyAllowedFor(cfgNow, baseUrl) {
-    const norm = (v) => String(v || '').trim().replace(/\/+$/, '').toLowerCase();
-    const target = norm(baseUrl);
-    if (!target) return true;   // 没给地址 = 用配置里的那个
-    const known = [
-      norm(cfgNow.api?.baseUrl),
-      ...(cfgNow.providers || []).map((p) => norm(p?.baseURL))
-    ].filter(Boolean);
-    return known.includes(target);
-  }
-
-  /**
    * 提供商对象脱敏：去掉明文 apiKey，只留 hasKey。
    * upsertProvider / addModelsToProvider / removeModelFromProvider 的返回值都带
    * 明文 key（来自 withResolvedKey），不能直接 json 给前端。
@@ -518,7 +499,7 @@ function createConsoleHttp({
 
   return {
     server, httpTasks, router, metrics, stableJson, json, readBody, setConsoleCookie, writeConsoleAccess,
-    safeConfigWithAsrStatus, keyEndpointAllowed, storedKeyAllowedFor, sanitizeProvider, tokenFpOf,
+    safeConfigWithAsrStatus, keyEndpointAllowed, sanitizeProvider, tokenFpOf,
     auditWrite, getBoundServerHost, setBoundServerHost
   };
 }

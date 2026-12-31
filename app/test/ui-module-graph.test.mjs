@@ -680,7 +680,7 @@ test('设置绑定叶模块无求值副作用，无旧 VM 重名，无孤立或�
   }
 });
 
-test('设置绑定保留原有 92 处事件与 ASR 三处成对注册和回收、两处地址监听，模型选择回调可失效', { skip: SKIP }, () => {
+test('设置绑定事件、ASR 注册与回收、模型请求和回执等待边界', { skip: SKIP }, () => {
   const graph = analyzeAll();
   const counts = { events: {}, cleanup: {}, property: 0, timers: 0, requests: 0, waits: 0 };
   function visit(node) {
@@ -704,10 +704,17 @@ test('设置绑定保留原有 92 处事件与 ASR 三处成对注册和回收�
       if (key !== 'parent' && key !== 'loc' && key !== 'range') visit(value);
     }
   }
-  for (const file of [bindingShell, ...bindingParts]) visit(graph.get(file).ast);
+  for (const file of [bindingShell, ...bindingParts]) {
+    const { timers, waits } = counts;
+    visit(graph.get(file).ast);
+    // 服务提交不再排 500ms 整页重载。连通性与列表共用的处理器等待 action，
+    // 两处具体请求各自等待响应，确保 finally 在当前任务完成后才释放按钮。
+    if (file === 'pages/settings-bind/provider-rows.js') assert.equal(counts.timers - timers, 0);
+    if (file === 'pages/settings-bind/connectivity.js') assert.equal(counts.waits - waits, 3);
+  }
   assert.deepEqual(counts, {
     events: { click: 55, change: 27, input: 12, keydown: 2, pagehide: 1 },
-    cleanup: { input: 1, change: 1, pagehide: 1 }, property: 2, timers: 3, requests: 24, waits: 46
+    cleanup: { input: 1, change: 1, pagehide: 1 }, property: 2, timers: 2, requests: 24, waits: 47
   });
 });
 

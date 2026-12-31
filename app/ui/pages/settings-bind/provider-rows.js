@@ -1,6 +1,6 @@
 'use strict';
 
-function bindProviderModelRows({ loadSettings, api, enteredCredential, $, esc, state, setProviderHint }) {
+function bindProviderModelRows({ api, $, esc, state, setProviderHint }) {
   // 模型列表行：ID + 显示名
   let modelRows = [{ id: '', name: '' }];
   function renderModelRows() {
@@ -38,33 +38,32 @@ function bindProviderModelRows({ loadSettings, api, enteredCredential, $, esc, s
   });
 
   const confirmAddProviderBtn = $('#confirm-add-provider-btn');
-  if (confirmAddProviderBtn) confirmAddProviderBtn.addEventListener('click', async () => {
-    const norm = (u) => String(u || '').trim().replace(/[/]+$/, '');
-    const baseUrl = $('#cfg-baseurl').value.trim();
-    const rawKey = enteredCredential('#cfg-apikey');
-    const models = modelRows.map((r) => ({ id: r.id.trim(), name: (r.name || r.id).trim() })).filter((m) => m.id);
-    const pid = $('#cfg-provider')?.value || '';
-    // 先按选中项找；没有选中项（直接填地址的部署）就按地址匹配已有提供商——
-    // 否则这类部署"给当前服务补个模型"会被误要求填 Key（2026-09-27 实测）。
-    const cur = (state.providers || []).find((x) => x.id === pid)
-      || (state.providers || []).find((x) => norm(x.baseURL) === norm(baseUrl));
-    // 空/掩码 = 沿用已保存的 Key（合并块里预填的就是它）；只有填了新明文才覆盖。
-    const keyKept = !rawKey || rawKey === '******';
-    if (!baseUrl) { setProviderHint('请填写 Base URL'); return; }
-    if (keyKept && !(cur && norm(cur.baseURL) === norm(baseUrl) && cur.hasKey)) {
-      setProviderHint('请填写 API Key（新服务必须带密钥）'); return;
-    }
-    if (!models.length) { setProviderHint('请至少添加一个模型（先点「获取列表」勾选，或手动填一行）'); return; }
+  if (!confirmAddProviderBtn) return;
+  confirmAddProviderBtn.providerGuard = 1;
+  confirmAddProviderBtn.addEventListener('click', async () => {
+    const owner = $('#cfg-apikey')?.providerOwner;
+    if (!owner) { setProviderHint('页面版本已变化，请保留草稿，刷新后再操作。'); return; }
+    const task = owner.begin(confirmAddProviderBtn);
+    if (!task) return;
     try {
-      const preset = document.querySelector('#new-service-preset')?.value || '';
-      const apiKey = keyKept ? '' : rawKey;
-      const r = await api('/api/providers', { method: 'POST', body: JSON.stringify({ baseUrl, apiKey, models, preset }) });
-      setProviderHint(r.created ? '已添加并切换为当前服务。' : '已保存（同地址合并模型，Key 未改动）。');
-      modelRows = [{ id: '', name: '' }];
-      renderModelRows();
-      setTimeout(() => loadSettings(), 500);
+      const { baseUrl, apiKey } = task.body;
+      const models = modelRows.map(r => ({ id: r.id.trim(), name: (r.name || r.id).trim() })).filter(m => m.id);
+      const providers = (state.providers || []).filter(x => owner.clean(x.baseURL) === owner.clean(baseUrl));
+      if (!apiKey && (providers.length !== 1 || !providers[0].hasKey)) {
+        setProviderHint('请填写 API Key（新服务必须带密钥）'); return;
+      }
+      if (!models.length) { setProviderHint('请至少添加一个模型（先点「获取列表」勾选，或手动填一行）'); return; }
+      const preset = $('#new-service-preset')?.value || '';
+      const r = await api('/api/providers', {
+        method: 'POST', body: JSON.stringify({ ...task.body, models, preset })
+      });
+      if (!task.current()) return;
+      // 本操作只提交服务和模型，不能清空本页其他草稿或在延迟回调里重新加载整页。
+      setProviderHint((r.created ? '已添加并切换为当前服务。' : '已保存服务和模型。') + '请保留其他草稿，刷新后查看最新配置。');
     } catch (e) {
-      setProviderHint(`添加失败：${e.message}`);
+      if (task.current()) setProviderHint(e.status === 409 ? owner.refresh : '添加失败，请核对服务地址、模型和 API Key。');
+    } finally {
+      task.finish();
     }
   });
 }

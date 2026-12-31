@@ -28,6 +28,7 @@ function bindProviderPreset({ MODEL_SERVICES_UI, $, hostOfUrl, syncThinkingUi })
           : `${svc ? svc.note : ''}（请填你的服务地址与 API Key）`;
       }
     }
+    keyBox?.providerOwner?.reconcile();
     syncThinkingUi(input?.value || '');
   });
 }

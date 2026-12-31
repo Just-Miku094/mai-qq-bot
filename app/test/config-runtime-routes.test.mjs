@@ -276,3 +276,22 @@ test('changing only the daily writer does not restart the scheduler or change th
   assert.equal((await h.save({ dailyMoments: { enabled: true } })).status, 200);
   assert.ok(h.calls.includes('dailyMoments'));
 });
+
+test('a stale picker cannot move the catalog key through legacy config save', async () => {
+  const h = harness();
+  const first = 'https://service.invalid/One';
+  const last = 'https://service.invalid/Two';
+  const providers = [{ id: 'left', baseURL: first }, { id: 'right', baseURL: last }];
+  updateConfig({ api: { provider: 'left', baseUrl: first }, providers, providerKeys: { left: 'fixture-left', right: 'fixture-right' } });
+  const before = fs.readFileSync(file);
+  for (const patch of [
+    { api: { provider: 'right', baseUrl: first } },
+    { api: { __replace__: { provider: 'left', baseUrl: first.toLowerCase() } } },
+    { providers: [{ id: 'left', baseURL: last }] }
+  ]) {
+    assert.equal((await h.save(patch)).status, 409);
+    assert.ok(fs.readFileSync(file).equals(before));
+    assert.deepEqual(h.calls, []);
+  }
+  assert.equal((await h.save({ api: { provider: 'right', baseUrl: last } })).status, 200);
+});

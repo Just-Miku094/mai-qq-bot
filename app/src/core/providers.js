@@ -1,5 +1,7 @@
 // 多提供商模型目录：统一使用 OpenAI 兼容接口，由控制台维护。
-import { getConfig, peekInitializedConfig, updateConfig } from './config.js';
+import { catalogEntry, matchesEndpoint, normalizeBaseUrl, providerKeyValue, providerTarget } from './provider-credentials.js';
+import { getConfig, getConfigGeneration, peekInitializedConfig, updateConfig } from './config.js';
+import { redactSecretFields } from './secret-keys.js';
 import { deepMerge, isPlainObject } from './config-merge.js';
 import { assertTimeAllowed, watchTimeWindow } from './time-gate.js';
 import { readJsonBounded } from './http-body.js';
@@ -11,20 +13,8 @@ export function currentProviders() {
   return (cfg.providers || []).map((p) => withResolvedKey(p, cfg));
 }
 
-function catalogEntry(config, id) {
-  if (typeof id !== 'string' || !id || id !== id.trim() || id === '__replace__'
-    || Object.hasOwn(Object.prototype, id) || !Array.isArray(config?.providers)) return null;
-  const entries = config.providers.filter(p => p?.id === id);
-  return entries.length === 1 ? entries[0] : null;
-}
-
 function rejectKey() {
   throw Object.assign(new Error('提供商密钥归属无效'), { httpStatus: 400, code: 'INVALID_PROVIDER_KEY' });
-}
-
-function matchesEndpoint(provider, url) {
-  const base = normalizeBaseUrl(provider?.baseURL ?? provider?.baseUrl);
-  return Boolean(base && base === normalizeBaseUrl(url));
 }
 
 // Key changes are constructed from the authoritative catalog only. A stale
@@ -79,10 +69,6 @@ export function setProviderKey(providerId, apiKey) {
 
 // ── 手动管理提供商/模型（设置页“模型 API”） ──────────────────────────────
 
-function normalizeBaseUrl(raw) {
-  return String(raw || '').trim().replace(/\/+$/, '');
-}
-
 function hostDisplayName(baseUrl) {
   try {
     const u = new URL(baseUrl);
@@ -107,22 +93,6 @@ function normalizeModelInput(models) {
   return out;
 }
 
-/** 从当前配置里取 provider.apiKey 对应的真实值（含旧版 top-level key 回退）。 */
-function providerKeyValue(provider, cfg = getConfig()) {
-  if (provider && typeof provider === 'object') {
-    // ⚠️ **目录优先**（2026-10-04 复审 P3 修正）：`providerKeys` 是权威存储 —— 控制台的
-    // 「设置 Key」和 upsert 都写它，providers[] 里按约定不留明文；`providers[].apiKey` 只是
-    // 老配置的残留。原来是内联优先，于是"控制台刚写进去的新 Key"会被一份更旧的内联值盖掉，
-    // 而一次与 Key 无关的「加模型」就会静默换掉实际发出的那把。
-    // 目录没有才回退内联（老实例只有内联那一份，不能因此失效）。
-    const catalogKey = String(cfg?.providerKeys?.[provider.id] ?? '').trim();
-    if (catalogKey && catalogKey !== '******') return catalogKey;
-    const top = String(provider.apiKey ?? '').trim();
-    if (top && top !== '******') return top;
-  }
-  return '';
-}
-
 /** 提供商对象里 apiKey 可能是掩码/引用，请求前必须解出真实 key。 */
 function withResolvedKey(p, cfg = getConfig()) {
   const real = providerKeyValue(p, cfg);
@@ -131,7 +101,7 @@ function withResolvedKey(p, cfg = getConfig()) {
 
 /**
  * 重建 providers 列表之前，先把**内联**在 `providers[].apiKey` 里的旧式 Key 归档进
- * `providerKeys`。下面几处（加模型 / 删模型 / upsert / 探测落盘）都要重建整份列表，
+ * `providerKeys`。下面几处（加模型 / 删模型 / upsert）都要重建整份列表，
  * 而 deepMerge 对数组是**整体替换**，所以重建时必须把 apiKey 剥掉（providers[] 里不留明文）；
  * 但剥之前不归档的话，老配置（Key 直接写在 providers[] 里）一次「加/删模型」就**永久丢失** ——
  * 实测：装完运行期解析得到 Key，加一次模型之后变成空串，控制台也没处找回来（2026-10-04 复审 P2）。
@@ -169,10 +139,11 @@ function opencodeHeaders(baseUrl, model = '') {
 }
 
 /** 用指定 baseUrl/key 获取模型列表（OpenAI /models）。 */
-export async function fetchModelsFrom(baseUrl, apiKey, timeoutMs = 15000) {
+export async function fetchModelsFrom(baseUrl, apiKey, timeoutMs = 15000, options = {}) {
   const base = normalizeBaseUrl(baseUrl);
   if (!base) throw new Error('请先填写 Base URL');
   const res = await fetch(`${base}/models`, {
+    ...(options.rejectRedirects ? { redirect: 'error' } : {}),
     headers: { ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}), ...opencodeHeaders(base) },
     signal: AbortSignal.timeout(timeoutMs)
   });
@@ -181,6 +152,20 @@ export async function fetchModelsFrom(baseUrl, apiKey, timeoutMs = 15000) {
   const data = await readJsonBounded(res, 2 * 1024 * 1024);
   const list = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : []);
   return list.map((m) => String(m.id ?? m.model ?? m)).filter(Boolean);
+}
+
+// ASR and voice model pickers share the raw reader. Keep the console's
+// credential reflection and redirect policy local to the model-service route.
+export async function fetchProviderModels(baseUrl, apiKey) {
+  try {
+    const ids = await fetchModelsFrom(baseUrl, apiKey, 15000, { rejectRedirects: true });
+    return ids.filter(id => !apiKey || (id.trim() !== apiKey
+      && !id.includes('Bearer ' + apiKey)
+      && (apiKey.length < 8 || !id.includes(apiKey))));
+  } catch (error) {
+    if (/^获取模型列表失败：HTTP [1-5][0-9]{2}$/.test(error?.message)) throw error;
+    throw new Error('获取模型列表失败，请检查服务地址和连接');
+  }
 }
 
 /** 用用户提供的 baseUrl + apiKey + modelId 发送一次最小 chat 测试请求。 */
@@ -195,6 +180,7 @@ export async function testModelChat({ baseUrl, apiKey, model }) {  assertTimeAll
   try {
     controller.signal.throwIfAborted();
     const res = await fetch(`${base}/chat/completions`, {
+      redirect: 'error',
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -213,16 +199,15 @@ export async function testModelChat({ baseUrl, apiKey, model }) {  assertTimeAll
     // 有界读（256KB）：测试请求的响应本应很小（2026-10-09 审查）
     let body = {};
     try { body = await readJsonBounded(res, 256 * 1024); } catch { body = {}; }
-    if (!res.ok) {
-      const errText = String(body?.error?.message ?? body?.message ?? '').slice(0, 200);
-      return { ok: false, httpStatus: res.status, latencyMs, note: `HTTP ${res.status}${errText ? `：${errText}` : ''}` };
-    }
-    const reply = String(body?.choices?.[0]?.message?.content ?? '').trim().slice(0, 60);
-    return { ok: true, httpStatus: res.status, latencyMs, note: reply ? `模型回复：「${reply}」` : '请求成功（无文本返回）' };
+    if (!res.ok) return { ok: false, httpStatus: res.status, latencyMs, note: `HTTP ${res.status}` };
+    // This is a connectivity test, not a channel for reflecting upstream text.
+    const content = body?.choices?.[0]?.message?.content;
+    const note = typeof content === 'string' && content.trim() ? '请求成功，已收到模型回复' : '请求成功（无文本返回）';
+    return { ok: true, httpStatus: res.status, latencyMs, note };
   } catch (error) {
     const latencyMs = Date.now() - startedAt;
     const msg = String(error?.cause?.message ?? error?.message ?? error);
-    return { ok: false, latencyMs, note: msg === '超时' ? '连接超时' : `网络错误：${msg}` };
+    return { ok: false, latencyMs, note: msg === '超时' ? '连接超时' : '网络请求失败，请检查服务地址和连接' };
   } finally {
     releaseTimeGuard();
     clearTimeout(timer);
@@ -239,19 +224,14 @@ export async function testModelChat({ baseUrl, apiKey, model }) {  assertTimeAll
 export async function probeThinking({ providerId = '', baseUrl = '', apiKey = '', model = '', thinking = undefined, extraBody = undefined } = {}) {
   assertTimeAllowed('');
   const cfg = getConfig();
-  let p = currentProviders().find((x) => x.id === providerId) || null;
-  // 地址回退链带上顶层 api.*：大量部署（包括本机实测的这台）不建 provider 记录，
-  // 直接用 api.baseUrl + api.apiKey 连接（2026-09-27 服务器实测踩到）。
+  const p = catalogEntry(cfg, providerId);
   const base = normalizeBaseUrl(baseUrl || p?.baseURL || cfg?.api?.baseUrl || '');
-  // Key 只认调用方传入的那把：路由已按"已知地址"守卫解析过。
-  // 这里不再回退 p.apiKey / cfg.api.apiKey —— 否则等于把已存明文 Key 送到任意 baseUrl（终审 P1）。
+  // The route has already resolved ownership. Never reacquire another key here.
   const key = String(apiKey || '').trim();
   const modelId = String(model || cfg?.api?.model || (p?.models || [])[0] || '').trim();
   if (!base) throw new Error('请先填写 Base URL');
   if (!modelId) throw new Error('请先选择/填写模型 ID');
-  // 渠道形状按"实测地址"解析：p.preset 只在 provider 存的地址与实测地址同主机时才可信——
-  // 换了地址未保存就探测，按旧家形状发参数会得出错误结论（审查 2026-09-28）。
-  const presetApplies = !!(p?.preset && p.baseURL && hostOf(p.baseURL) === hostOf(base));
+  const presetApplies = !!(p?.preset && matchesEndpoint(p, base));
   const service = modelServiceOfBaseUrl(base)
     || (presetApplies ? modelServiceById(p.preset) : null);
   const serviceId = (presetApplies ? p.preset : '') || service?.id || '';
@@ -265,11 +245,12 @@ export async function probeThinking({ providerId = '', baseUrl = '', apiKey = ''
   //  - 选择是 off / 未设(on)：测"这个渠道能不能关掉思考" → canDisable 有结论（含近似档说明）；
   //  - 选择是具体档位：只报"该档位实发与思考 token"，不下"可关闭"的结论。
   const testingOff = intent === 'on' || intent === 'off';
-  const resolved = resolveThinkingPatch(serviceId, testingOff ? 'off' : intent, cfg?.api?.thinkingParams);
+  const current = matchesEndpoint(cfg.api, base) && (cfg.api.provider || '') === providerId;
+  const resolved = resolveThinkingPatch(serviceId, testingOff ? 'off' : intent, current ? cfg.api.thinkingParams : undefined);
   const sendPatch = resolved?.patch || null;
   const offPatch = testingOff ? sendPatch : null;
   const approx = resolved?.approx === true;
-  const extra = (extraBody !== undefined ? extraBody : cfg?.api?.extraBody);
+  const extra = current ? (extraBody !== undefined ? extraBody : cfg.api.extraBody) : undefined;
   const body = {
     model: modelId,
     messages: [{ role: 'user', content: '只回复数字：1+1=?' }],
@@ -281,6 +262,9 @@ export async function probeThinking({ providerId = '', baseUrl = '', apiKey = ''
   // 与 chatCompletion 同款守卫：thinkingParams / extraBody 带 stream:true 时，探测响应的
   // 解析失败会被吞成空对象、得出"实测已关闭"的错误结论落盘（复审 2026-09-28）。
   if (body.stream === true) body.stream = false;
+  // User-specified extra fields may override model. Preserve the outbound
+  // request, but do not record its verdict under a model we never probed.
+  const finish = startProbe(cfg, p, { baseUrl: base, providerId, modelId, key, effectiveModel: body.model });
   const startedAt = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('超时')), 25000);
@@ -288,6 +272,7 @@ export async function probeThinking({ providerId = '', baseUrl = '', apiKey = ''
   try {
     controller.signal.throwIfAborted();
     const res = await fetch(`${base}/chat/completions`, {
+      redirect: 'error',
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -305,15 +290,15 @@ export async function probeThinking({ providerId = '', baseUrl = '', apiKey = ''
       const errText = String(payload?.error?.message ?? payload?.message ?? '').slice(0, 300);
       // 有的渠道会在 400 里列出合法档位枚举 —— 直接解析缓存，省得逐个试。
       const m = errText.match(/expected one of\s+["']?([a-z| ]+)["']?/i);
-      const levels = m ? m[1].split('|').map((s) => s.trim()).filter(Boolean) : null;
+      const levels = m ? m[1].split('|').map(s => s.trim())
+        .filter(s => ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(s)) : null;
       const result = {
         ok: false, latencyMs, serviceId,
-        sentPatch: sendPatch,
-        note: `探测请求失败 HTTP ${res.status}${errText ? `：${errText}` : ''}`,
+        sentPatch: redactSecretFields(sendPatch),
+        note: `探测请求失败 HTTP ${res.status}`,
         ...(levels ? { levels } : {})
       };
-      saveProbe(p, result, base);
-      return result;
+      return finish(result);
     }
     const usage = payload?.usage || {};
     const reasoningTokens = Number(usage?.completion_tokens_details?.reasoning_tokens) || 0;
@@ -335,26 +320,42 @@ export async function probeThinking({ providerId = '', baseUrl = '', apiKey = ''
     } else {
       note = `已按「${intent}」档实测：思考 token ${reasoningTokens || 0}${hasReasoning ? '' : '（未见思考痕迹）'}；本次不含"能否关闭"的结论，选「关闭」再测即可。`;
     }
-    const result = { ok: true, latencyMs, serviceId, sentPatch: sendPatch, hasReasoning, canDisable, reasoningTokens, note };
-    saveProbe(p, result, base);
-    return result;
+    const result = { ok: true, latencyMs, serviceId, sentPatch: redactSecretFields(sendPatch), hasReasoning, canDisable, reasoningTokens, note };
+    return finish(result);
   } catch (error) {
     const latencyMs = Date.now() - startedAt;
     const msg = String(error?.cause?.message ?? error?.message ?? error);
-    const result = { ok: false, latencyMs, serviceId, sentPatch: sendPatch, note: msg === '超时' ? '探测超时' : `探测失败：${msg}` };
-    saveProbe(p, result, base);
-    return result;
+    const result = { ok: false, latencyMs, serviceId, sentPatch: redactSecretFields(sendPatch), note: msg === '超时' ? '探测超时' : '探测失败，请检查服务地址和连接' };
+    return finish(result);
   } finally {
     releaseTimeGuard();
     clearTimeout(timer);
   }
 }
 
-/** 探测结果落盘（控制台展示「已实测」标记用）。
- *  归属按"实测地址"算（审查 2026-09-28）：实测地址与 provider 存的地址同主机 → 记到该 provider 名下；
- *  否则记到 api.thinkingProbe 并带上实测的 baseUrl——换地址后旧结论自动作废，也
- *  不会把测自新地址的结论挂在旧 provider 上。 */
-function saveProbe(provider, result, probedBase = '') {
+// A draft may be tested but is never durable evidence for a different
+// address, selected model or credential. Reject superseded completions even
+// when a later configuration switches back to the original endpoint.
+const probeRuns = new WeakMap();
+function startProbe(cfg, provider, { baseUrl, providerId, modelId, key, effectiveModel }) {
+  const generation = getConfigGeneration();
+  const ticket = {};
+  probeRuns.set(cfg, ticket);
+  return result => {
+    let persisted = false;
+    try {
+      if (effectiveModel === modelId && getConfig() === cfg && generation === getConfigGeneration() && probeRuns.get(cfg) === ticket) {
+        const owner = providerTarget(cfg, { baseUrl, providerId });
+        if (owner.apiKey === key && owner.providerId === providerId) {
+          persisted = saveProbe(cfg, provider, result, baseUrl, providerId, modelId);
+        }
+      }
+    } catch { /* A persistence failure cannot change the upstream verdict. */ }
+    return { ...result, persisted };
+  };
+}
+
+function saveProbe(cfg, provider, result, probedBase, providerId, modelId) {
   const snapshot = {
     checkedAt: Date.now(),
     ok: result.ok === true,
@@ -363,39 +364,27 @@ function saveProbe(provider, result, probedBase = '') {
     levels: Array.isArray(result.levels) ? result.levels : undefined,
     note: String(result.note || '').slice(0, 300)
   };
-  try {
-    const sameHost = !!(provider?.id && provider.id.startsWith('custom_')
-      && provider.baseURL && probedBase
-      && hostOf(provider.baseURL) === hostOf(probedBase));
-    if (sameHost) {
-      const resolved = currentProviders();
-      archiveInlineProviderKeys(resolved);   // 先归档内联 Key，再重建（否则剥掉即丢失）
-      const providers = resolved.map((x) => {
-        const { apiKey: _ak, ...rest } = x;
-        return rest;
-      });
-      const target = providers.find((x) => x.id === provider.id);
-      if (target) {
-        target.thinkingProbe = snapshot;
-        updateConfig({ providers });
-        return;
-      }
-    }
-    updateConfig({ api: { thinkingProbe: { ...snapshot, baseUrl: normalizeBaseUrl(probedBase || '') } } });
-  } catch { /* 落盘失败不影响探测结果本身 */ }
+  const current = matchesEndpoint(cfg.api, probedBase) && (cfg.api.provider || '') === providerId;
+  if (current && cfg.api.model && modelId !== cfg.api.model) return false;
+  if (provider?.id?.startsWith('custom_') && matchesEndpoint(provider, probedBase)) {
+    if (!current && !provider.models?.includes(modelId)) return false;
+    // Update only the matching record. Avoid rebuilding the key directory
+    // or issuing a second config write after the ownership check.
+    const providers = cfg.providers.map(p => p === provider ? { ...p, thinkingProbe: snapshot } : p);
+    updateConfig({ providers });
+  } else {
+    if (!current) return false;
+    updateConfig({ api: { thinkingProbe: { ...snapshot, baseUrl: probedBase } } });
+  }
+  return true;
 }
 
 /** 测试一个提供商端点（按 providerId 查目录，或直接给 baseUrl/apiKey）。 */
 export async function testOneProvider({ providerId = '', baseUrl = '', apiKey = '' } = {}) {
-  let p = currentProviders().find((x) => x.id === providerId);
-  if (!p) {
-    const base = normalizeBaseUrl(baseUrl);
-    if (!base) return { ok: false, verdict: 'no-endpoint', note: '没有端点地址', latencyMs: 0 };
-    p = { id: providerId || '__tmp__', displayName: hostDisplayName(base), baseURL: base, apiKey: apiKey || '', models: [] };
-  } else if (apiKey && apiKey !== '******') {
-    p = { ...p, apiKey };
-  }
-  return testProvider(p);
+  const base = normalizeBaseUrl(baseUrl);
+  if (!base && !providerId) return { ok: false, verdict: 'no-endpoint', note: '没有端点地址', latencyMs: 0 };
+  const target = providerTarget(getConfig(), { providerId, baseUrl: base, apiKey });
+  return testProvider({ baseURL: target.baseUrl, apiKey: target.apiKey });
 }
 
 /** 新建提供商；若同 baseURL 已存在则合并模型。返回 { provider, created }。
@@ -509,6 +498,7 @@ export async function testProvider(p, timeoutMs = 12000) {
   const timer = setTimeout(() => controller.abort(new Error('超时')), timeoutMs);
   try {
     const res = await fetch(`${p.baseURL}/models`, {
+      redirect: 'error',
       headers: {
         ...(p.apiKey ? { authorization: `Bearer ${p.apiKey}` } : {}),
         ...opencodeHeaders(p.baseURL)
@@ -535,7 +525,7 @@ export async function testProvider(p, timeoutMs = 12000) {
   } catch (error) {
     const latencyMs = Date.now() - startedAt;
     const msg = String(error?.cause?.message ?? error?.message ?? error);
-    return { ok: false, latencyMs, verdict: 'error', note: msg === '超时' ? '连接超时' : `网络错误：${msg}` };
+    return { ok: false, latencyMs, verdict: 'error', note: msg === '超时' ? '连接超时' : '网络请求失败，请检查服务地址和连接' };
   } finally {
     clearTimeout(timer);
   }

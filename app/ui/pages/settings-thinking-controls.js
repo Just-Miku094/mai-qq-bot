@@ -3,8 +3,9 @@ import { enhanceSeg } from '../core/segment.js';
 
 /** 思考区随界面上的 Base URL 联动（未保存也要跟着变）：切换供应商后段位与提示必须换家。 */
 function updateThinkingControls(url, paramsOverride, splitOverride, {
-  state, splitRowsHtml, hostOfUrl, isSplitThinking, thinkingAdvancedSummary, thinkingSegHtml, thinkingHintText
+  state, splitRowsHtml, isSplitThinking, thinkingAdvancedSummary, thinkingSegHtml, thinkingHintText
 }) {
+  const probeUrl = value => String(value || '').trim().replace(/[/]+$/, '');
   const fake = {
     api: {
       ...(state.config?.api || {}),
@@ -46,12 +47,12 @@ function updateThinkingControls(url, paramsOverride, splitOverride, {
   // 实测结论，会和提示行的「未实测」自相矛盾（审查 2026-09-28）。
   const noteNode = document.getElementById('probe-thinking-result');
   if (noteNode && state.lastProbeNote) {
-    const urlHost = hostOfUrl(fake.api.baseUrl);
+    const urlHost = probeUrl(fake.api.baseUrl);
     const probeP = (fake.providers || []).find((x) => x.id === fake.api?.provider);
     const probeAlive = (probeP && probeP.thinkingProbe && probeP.thinkingProbe.ok !== false
-        && hostOfUrl(probeP.baseURL) === urlHost)
+        && probeUrl(probeP.baseURL) === urlHost)
       || (fake.api?.thinkingProbe && fake.api.thinkingProbe.ok !== false
-        && hostOfUrl(fake.api.thinkingProbe.baseUrl) === urlHost);
+        && probeUrl(fake.api.thinkingProbe.baseUrl) === urlHost);
     if (!probeAlive) {
       state.lastProbeNote = '';
       noteNode.hidden = true;

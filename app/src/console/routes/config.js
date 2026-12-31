@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { modelSwitchAllowed } from '../../core/provider-credentials.js';
 import { reloadConfig } from '../../core/config.js';
 import { configureModelReplacement, REPLACEMENT_CHANNELS } from '../../core/model-replacement-config.js';
 import { replacementTargetPatch } from '../../core/model-replacement-targets.js';
@@ -96,6 +97,9 @@ export function registerConfigRoutes(router, deps = {}) {
     const auditBefore = structuredClone(getConfig());
     const { patch, error } = prepareConfigPatch(body, auditBefore, { stableJson, getBoundServerHost });
     if (error) return json(res, 409, { ok: false, error });
+    if (!modelSwitchAllowed(auditBefore, patch, req.headers)) {
+      return json(res, 409, { ok: false, error: '模型服务与密钥归属不一致，请刷新目录后重新选择。' });
+    }
     let next;
     const force = new URL(req.url, 'http://127.0.0.1').searchParams.get('force') === '1';
     try {

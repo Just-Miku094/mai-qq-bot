@@ -2,7 +2,8 @@
 import { MODEL_SERVICES_UI } from '../core/constants.js';
 import { esc } from '../core/dom.js';
 
-function thinkingView({ currentThinkingRaw, hostOfUrl, renderThinkingSeg, thinkingStops, uiServiceOfUrl }) {
+function thinkingView({ currentThinkingRaw, renderThinkingSeg, thinkingStops, uiServiceOfUrl }) {
+  const probeUrl = value => String(value || '').trim().replace(/[/]+$/, '');
   function modelServiceOptionsHtml(currentUrl) {
     // 默认选中"当前地址对应的那家"（认不出来就选「自定义」）——避免下拉停在第一项、
     // 与实际在用的服务不一致（2026-09-27 控制台实测发现：实际用 Command Code，
@@ -26,7 +27,7 @@ function thinkingView({ currentThinkingRaw, hostOfUrl, renderThinkingSeg, thinki
     const extra = c.api?.extraBody && Object.keys(c.api.extraBody || {}).length ? ' · 额外参数已设置' : '';
     // 探测结论只在"记录的地址与当前地址同一家"时显示（与提示行同口径）——否则换了供应商还挂着"已实测"。
     const probeRec = c.api?.thinkingProbe && c.api.thinkingProbe.ok !== false
-      && hostOfUrl(c.api.thinkingProbe.baseUrl) === hostOfUrl(c.api?.baseUrl) ? c.api.thinkingProbe : null;
+      && probeUrl(c.api.thinkingProbe.baseUrl) === probeUrl(c.api?.baseUrl) ? c.api.thinkingProbe : null;
     const probe = probeRec ? ' · 已实测' : '';
     return `（当前：${label}${extra}${probe}）`;
   }
@@ -54,13 +55,13 @@ function thinkingView({ currentThinkingRaw, hostOfUrl, renderThinkingSeg, thinki
   function thinkingHintText(c) {
     const service = uiServiceOfUrl(c.api?.baseUrl);
     // 探测结果只在"记录的地址与当前地址同一家"时展示——换了供应商就该显示"未实测"。
-    const urlHost = hostOfUrl(c.api?.baseUrl);
+    const urlHost = probeUrl(c.api?.baseUrl);
     const providerProbe = (() => {
       const p = (c.providers || []).find((x) => x.id === c.api?.provider);
-      return p && p.thinkingProbe?.ok !== false && hostOfUrl(p.baseURL) === urlHost ? p.thinkingProbe : null;
+      return p && p.thinkingProbe?.ok !== false && probeUrl(p.baseURL) === urlHost ? p.thinkingProbe : null;
     })();
     const apiProbe = c.api?.thinkingProbe && c.api.thinkingProbe.ok !== false
-      && hostOfUrl(c.api.thinkingProbe.baseUrl) === urlHost ? c.api.thinkingProbe : null;
+      && probeUrl(c.api.thinkingProbe.baseUrl) === urlHost ? c.api.thinkingProbe : null;
     const probe = providerProbe || apiProbe || null;
     const bits = [];
     const hasParams = c.api?.thinkingParams && Object.keys(c.api.thinkingParams || {}).length > 0;

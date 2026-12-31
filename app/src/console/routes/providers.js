@@ -5,14 +5,14 @@ import { REPLACEMENT_CHANNELS } from '../../core/model-replacement-config.js';
 // 这里只搬路由；ASR 安装的状态机（子进程/日志/删除托管目录）仍留在 createApp 里，
 // 通过 snapshot/remove/start 三个闭包注入 —— 它和 stop() 的生命周期绑在一起，别硬拆。
 import { isContainerRuntime } from '../../core/runtime.js';
-import { asrApiKey, asrCredentialForSlot, asrCredentials } from '../../core/config.js';
+import { peekInitializedConfig, asrApiKey, asrCredentialForSlot, asrCredentials } from '../../core/config.js';
 import {
-  fetchModelsFrom, currentProviders, setProviderKey, testAllProviders,
+  fetchModelsFrom, fetchProviderModels, currentProviders, setProviderKey, testAllProviders,
   testOneProvider, testModelChat, probeThinking, upsertProvider,
   addModelsToProvider, removeModelFromProvider
 } from '../../core/providers.js';
-import { resolveApiKey } from '../../llm/llm.js';
-import { fetchLiveMagpieProvider, MAGPIE_PROVIDER_ID, normalizeMagpieBaseUrl, normalizeMagpieConfig, resolveMagpieApiKey } from '../../core/magpie-provider.js';
+import { fetchLiveMagpieProvider, MAGPIE_PROVIDER_ID } from '../../core/magpie-provider.js';
+import { browserRequest, catalogEntry, keyCommandAllowed, matchesEndpoint, providerSubmission, providerTarget } from '../../core/provider-credentials.js';
 
 export function registerProviderRoutes(router, deps = {}) {
   const json = deps.json;
@@ -20,7 +20,6 @@ export function registerProviderRoutes(router, deps = {}) {
   const getConfig = deps.getConfig;
   const auditWrite = deps.auditWrite;
   const keyEndpointAllowed = deps.keyEndpointAllowed;
-  const storedKeyAllowedFor = deps.storedKeyAllowedFor;
   const sanitizeProvider = deps.sanitizeProvider;
   const asrInstallSnapshot = deps.asrInstallSnapshot;
   const removeLocalAsrFiles = deps.removeLocalAsrFiles;
@@ -28,7 +27,7 @@ export function registerProviderRoutes(router, deps = {}) {
   const getAsrRunning = deps.getAsrRunning;
   const log = deps.log;
   if (!router || !json || !readBody || !getConfig || !auditWrite || !keyEndpointAllowed
-    || !storedKeyAllowedFor || !sanitizeProvider || !asrInstallSnapshot || !removeLocalAsrFiles
+    || !sanitizeProvider || !asrInstallSnapshot || !removeLocalAsrFiles
     || !startAsrInstall || !getAsrRunning || !log) {
     throw new Error('registerProviderRoutes 需要 router/json/readBody/getConfig/auditWrite/密钥守卫/ASR 闭包/log');
   }
@@ -165,67 +164,37 @@ export function registerProviderRoutes(router, deps = {}) {
     return json(res, 200, { apiKey: cred[field] || '' });
   });
   router.add('POST', '/api/providers/fetch-models', async (req, res) => {
-    const cfgNow = getConfig();
     try {
       const body = await readBody(req);
-      const baseUrl = String(body.baseUrl || cfgNow.api.baseUrl || '');
-      const submitted = String(body.apiKey ?? '').trim();
-      // 掩码 / 空 → 用服务端已保存的 Key，但仅限配置里已知的地址（见 storedKeyAllowedFor）。
-      const apiKey = (submitted && submitted !== '******')
-        ? submitted
-        : (storedKeyAllowedFor(cfgNow, baseUrl) ? String(cfgNow.api.apiKey || '') : '');
-      const models = await fetchModelsFrom(baseUrl, apiKey);
+      const { baseUrl, apiKey } = providerTarget(getConfig(), body, req.headers, { defaultCurrent: true });
+      const models = await fetchProviderModels(baseUrl, apiKey);
       return json(res, 200, { ok: true, models });
     } catch (error) {
+      if (error?.httpStatus === 409) return json(res, 409, { ok: false, error: '服务或密钥归属已变化，请刷新页面并重新填写。' });
       return json(res, 502, { ok: false, error: String(error?.message ?? error) });
     }
   });
   router.add('POST', '/api/providers/test-one', async (req, res) => {
     try {
-      const cfgNow = getConfig();
       const body = await readBody(req);
-      const pid = String(body.providerId ?? '');
-      const isMagpie = pid === MAGPIE_PROVIDER_ID;
-      const magpieBase = normalizeMagpieConfig(cfgNow.magpie).baseUrl;
-      const targetBase = String(body.baseUrl || (isMagpie ? magpieBase : ''));
-      const submittedKey = String(body.apiKey ?? '').trim();
-      const magpieKeyAllowed = isMagpie && /^https?:\/\//i.test(targetBase.trim()) && normalizeMagpieBaseUrl(targetBase) === magpieBase;
-      const result = await testOneProvider({
-        providerId: pid,
-        baseUrl: targetBase,
-        apiKey: (submittedKey && submittedKey !== '******')
-          ? submittedKey
-          : (magpieKeyAllowed ? resolveMagpieApiKey(cfgNow) : '')
-      });
+      const target = providerTarget(getConfig(), body, req.headers);
+      const result = await testOneProvider(target);
       return json(res, 200, { ok: true, result });
     } catch (error) {
+      if (error?.httpStatus === 409) return json(res, 409, { ok: false, error: '服务或密钥归属已变化，请刷新页面并重新填写。' });
       return json(res, 500, { ok: false, error: String(error?.message ?? error) });
     }
   });
   router.add('POST', '/api/providers/test-chat', async (req, res) => {
-    const cfgNow = getConfig();
     try {
       const body = await readBody(req);
-      const submitted = String(body.apiKey ?? '').trim();
-      const pid = String(body.providerId ?? '');
-      const isMagpie = pid === MAGPIE_PROVIDER_ID || cfgNow.api?.provider === MAGPIE_PROVIDER_ID;
-      const magpieBase = normalizeMagpieConfig(cfgNow.magpie).baseUrl;
-      const targetBase = String(body.baseUrl || (pid === MAGPIE_PROVIDER_ID ? magpieBase : ''));
-      const magpieKeyAllowed = /^https?:\/\//i.test(targetBase.trim()) && normalizeMagpieBaseUrl(targetBase) === magpieBase;
-      // 掩码 / 空 → 说明客户端没有新 Key，用服务端已保存的；但只发往配置里已知的地址
-      // （见 storedKeyAllowedFor：否则等于把明文 Key 送到调用方指定的任意主机）。
-      const apiKey = (submitted && submitted !== '******')
-        ? submitted
-        : (pid === MAGPIE_PROVIDER_ID
-          ? (magpieKeyAllowed ? resolveMagpieApiKey(cfgNow) : '')
-          : (storedKeyAllowedFor(cfgNow, targetBase) ? (isMagpie ? (magpieKeyAllowed ? resolveMagpieApiKey(cfgNow) : '') : resolveApiKey(cfgNow)) : ''));
       const result = await testModelChat({
-        baseUrl: targetBase,
-        apiKey,
+        ...providerTarget(getConfig(), body, req.headers),
         model: String(body.model ?? '')
       });
       return json(res, 200, { ok: true, result });
     } catch (error) {
+      if (error?.httpStatus === 409) return json(res, 409, { ok: false, error: '服务或密钥归属已变化，请刷新页面并重新填写。' });
       return json(res, 400, { ok: false, error: String(error?.message ?? error) });
     }
   });
@@ -239,23 +208,15 @@ export function registerProviderRoutes(router, deps = {}) {
         ? body.thinking : undefined;
       const extraInput = (body.extraBody && typeof body.extraBody === 'object' && !Array.isArray(body.extraBody))
         ? body.extraBody : undefined;
-      const baseUrlIn = String(body.baseUrl ?? '');
-      const submitted = String(body.apiKey ?? '').trim();
-      // 与「测试连通性」「获取列表」同一条守卫：掩码/空 Key 时只把服务端已存的明文 Key
-      // 发给配置里已知的地址——不能因为调用方随手填个地址就把 Key 送出去（终审发现漏了这条）。
-      const apiKeyResolved = (submitted && submitted !== '******')
-        ? submitted
-        : (storedKeyAllowedFor(getConfig(), baseUrlIn || getConfig().api.baseUrl) ? resolveApiKey(getConfig()) : '');
       const result = await probeThinking({
-        providerId: String(body.providerId ?? ''),
+        ...providerTarget(getConfig(), body, req.headers, { defaultCurrent: true }),
         model: String(body.model ?? ''),
         thinking: thinkingInput,
-        extraBody: extraInput,
-        baseUrl: baseUrlIn,
-        apiKey: apiKeyResolved
+        extraBody: extraInput
       });
       return json(res, 200, { ok: true, result });
     } catch (error) {
+      if (error?.httpStatus === 409) return json(res, 409, { ok: false, error: '服务或密钥归属已变化，请刷新页面并重新填写。' });
       return json(res, 400, { ok: false, error: String(error?.message ?? error) });
     }
   });
@@ -263,14 +224,14 @@ export function registerProviderRoutes(router, deps = {}) {
     try {
       const body = await readBody(req);
       const r = upsertProvider({
-        baseUrl: String(body.baseUrl ?? ''),
-        apiKey: String(body.apiKey ?? ''),
+        ...providerSubmission(getConfig(), body, req.headers),
         models: body.models || [],
         preset: String(body.preset ?? '')
       });
       auditWrite('providers.upsert', String(r.provider?.id ?? ''), { req, after: sanitizeProvider(r.provider) });
       return json(res, 200, { ok: true, ...r, provider: sanitizeProvider(r.provider) });
     } catch (error) {
+      if (error?.httpStatus === 409) return json(res, 409, { ok: false, error: '服务或密钥归属已变化，请刷新页面并重新填写。' });
       auditWrite('providers.upsert', '', { req, ok: false, error: String(error?.message ?? error) });
       return json(res, 400, { ok: false, error: String(error?.message ?? error) });
     }
@@ -278,6 +239,10 @@ export function registerProviderRoutes(router, deps = {}) {
   router.add('POST', '/api/providers/models', async (req, res) => {
     try {
       const body = await readBody(req);
+      if ((browserRequest(req.headers) || Object.hasOwn(body, 'baseUrl')) && (typeof body.baseUrl !== 'string'
+        || !matchesEndpoint(catalogEntry(getConfig(), body.providerId), body.baseUrl))) {
+        return json(res, 409, { ok: false, error: '模型目录已变化，请重新获取列表。' });
+      }
       const p = addModelsToProvider(String(body.providerId ?? ''), body.models || []);
       if (!p) return json(res, 404, { ok: false, error: '提供商不存在' });
       auditWrite('providers.models.add', String(body.providerId ?? ''), { req, after: sanitizeProvider(p) });
@@ -305,13 +270,22 @@ export function registerProviderRoutes(router, deps = {}) {
   });
   router.add('POST', '/api/providers/set-key', async (req, res) => {
     const body = await readBody(req);
-    const updated = setProviderKey(String(body.providerId ?? ''), String(body.apiKey ?? ''));
+    const entry = catalogEntry(peekInitializedConfig(), body.providerId);
+    if (!entry || entry.id === MAGPIE_PROVIDER_ID) return json(res, 404, { ok: false, error: '提供商不存在' });
+    if (!keyCommandAllowed(entry, body, req.headers)) {
+      return json(res, 409, { ok: false, error: '服务目录已变化，请刷新后重新填写。' });
+    }
+    const updated = setProviderKey(entry.id, body.apiKey ?? '');
     if (!updated) return json(res, 404, { ok: false, error: '提供商不存在' });
     // 只记 hasKey（明文 Key 由 core 的脱敏链兜底，即使误传也不会落盘）
     auditWrite('providers.key.set', String(body.providerId ?? ''), { req, after: { hasKey: !!updated.apiKey } });
     return json(res, 200, { ok: true, hasKey: !!updated.apiKey });
   });
   router.add('POST', '/api/providers/test-all', async (req, res) => {
+    const cfg = getConfig();
+    if ((cfg.providers || []).some(p => !p?.id || p.id === MAGPIE_PROVIDER_ID || !catalogEntry(cfg, p.id))) {
+      return json(res, 409, { ok: false, error: '服务编号不明确，请先检查服务目录。' });
+    }
     const results = await testAllProviders(currentProviders());
     const okCount = Object.values(results).filter((r) => r.ok).length;
     return json(res, 200, { ok: true, results, okCount, total: Object.keys(results).length });

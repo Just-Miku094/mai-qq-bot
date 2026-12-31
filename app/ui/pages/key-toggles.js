@@ -132,6 +132,104 @@ function keyTargets(id) {
   return ['cfg-searchprovider'];
 }
 
+// 每次挂载的表单独占一个作用域。地址和密钥各自有代次，改回原值也不让旧结果复活。
+// 不把密钥放进 state、dataset 或弹窗参数。请求当次读取，换目标后立即丢弃。
+function bindProviderOwner(field, toggle) {
+  const address = $('#cfg-baseurl');
+  if (!address) return;
+  const provider = $('#cfg-provider');
+  const preset = $('#new-service-preset');
+  const clean = v => String(v || '').trim().replace(/\/+$/, '');
+  const base = () => String(address.value || '').trim();
+  const target = () => JSON.stringify([provider?.value, preset?.value, clean(base())]);
+  const alert = text => {
+    const hint = $('#provider-action-hint');
+    if (hint) hint.textContent = text;
+    state.lastProviderHint = '';
+  };
+  const refill = '服务已更换，请重新填写这家的 API Key。';
+  const refresh = '页面版本或服务信息已变化，请保留草稿，刷新后再操作。';
+  let previous = target(), generation = 0;
+  const active = new Map();
+  let list; // 只保留最近一次有效的列表，换目标或换密钥时释放。
+  function issue(models, current) { list = { models, current }; }
+  function accepts(models) { return list?.models === models && list.current(); }
+  const mounted = () => field === $('#cfg-apikey') && field.isConnected !== false
+    && address === $('#cfg-baseurl') && provider === $('#cfg-provider') && preset === $('#new-service-preset');
+  function invalidate() {
+    generation++;
+    list = null;
+    for (const task of active.values()) task.finish();
+    state.lastProbeNote = '';
+    const note = $('#probe-thinking-result');
+    if (note) { note.hidden = true; note.textContent = ''; }
+    const result = $('#provider-test-result');
+    if (result) result.textContent = '';
+    alert('');
+  }
+  function reconcile() {
+    if (!mounted() || previous === target()) return;
+    previous = target();
+    invalidate();
+    pendingReveals.delete(field);
+    preShowValues.delete(field);
+    revealedValues.delete(field);
+    field.value = '';
+    field.type = 'password';
+    toggle.dataset.revealed = '0';
+    toggle.textContent = '显示';
+    alert(refill);
+  }
+  function savedTarget() {
+    const pid = state.config?.api?.provider || '';
+    const saved = pid && (state.providers || []).find(p => p.id === pid);
+    return mounted() && String(provider?.value || '') === pid
+      && clean(base()) === clean(state.config?.api?.baseUrl)
+      && (!pid || (saved && clean(saved.baseURL) === clean(base())));
+  }
+  function begin(button) {
+    reconcile();
+    if (!mounted() || active.has(button)) return null;
+    const baseUrl = base();
+    if (!clean(baseUrl)) { alert('请填写完整的服务地址。'); return null; }
+    const epoch = generation;
+    const scope = state.settingsScope();
+    const apiKey = enteredCredential('#cfg-apikey');
+    const label = button.textContent;
+    const model = $('#cfg-model')?.value;
+    const task = {
+      body: { baseUrl, apiKey, ...(apiKey ? { keyTarget: baseUrl } : {}) },
+      current: () => epoch === generation && mounted() && scope.current()
+        && previous === target() && apiKey === enteredCredential('#cfg-apikey') && model === $('#cfg-model')?.value,
+      finish() {
+        if (active.get(button) !== task) return;
+        active.delete(button);
+        button.disabled = false;
+        button.textContent = label;
+      }
+    };
+    active.set(button, task);
+    button.disabled = true;
+    return task;
+  }
+  for (const el of [address, provider, preset]) {
+    el?.addEventListener('input', reconcile);
+    el?.addEventListener('change', reconcile);
+  }
+  field.addEventListener('input', () => { invalidate(); reconcile(); });
+  // 资源滚动发布时，旧绑定没有完整地址校验。先在捕获阶段拦住，不能交给旧处理器。
+  for (const selector of ['#test-provider-btn', '#fetch-current-models-btn', '#probe-thinking-btn', '#confirm-add-provider-btn']) {
+    const btn = $(selector);
+    btn?.addEventListener('click', ev => {
+      if (btn.providerGuard === 1) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      alert(refresh);
+    }, true);
+  }
+  field.providerOwner = { begin, reconcile, savedTarget, issue, accepts, clean, refresh };
+}
+
 function bindKeyToggles() {
   for (const entry of KEY_TOGGLES) {
     const btn = $(`#${entry.btn}`);
@@ -142,6 +240,7 @@ function bindKeyToggles() {
     const field = $('#' + entry.input);
     if (field) {
       field.addEventListener('input', () => pendingReveals.delete(field));
+      if (entry.input === 'cfg-apikey') bindProviderOwner(field, btn);
       const invalidate = () => {
         pendingReveals.delete(field);
         if (btn.dataset.revealed !== '1') return;
@@ -151,7 +250,7 @@ function bindKeyToggles() {
         btn.textContent = '显示';
         preShowValues.delete(field);
       };
-      for (const id of keyTargets(entry.input)) {
+      if (entry.input !== 'cfg-apikey') for (const id of keyTargets(entry.input)) {
         const target = $('#' + id);
         target?.addEventListener('input', invalidate);
         target?.addEventListener('change', invalidate);
@@ -210,6 +309,7 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
   const input = $(`#${inputId}`);
   const btn = $(`#${btnId}`);
   if (!input || !btn) return;
+  input.providerOwner?.reconcile();
   const noteEl = resolveNoteEl(inputId, note);
   // 显示/隐藏的判据用按钮上的标记，**不读 input.type** —— 渲染测试用的 DOM 垫片
   // （test/render-test.mjs）不把 type="password" 属性映射成 .type 属性，读它永远得到
@@ -233,6 +333,10 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
     // 先把明文取回来**再**翻按钮状态（2026-10-01 审查）：原来是先翻再 await，端点 401 /
     // 网络失败时按钮已经写着「隐藏」、框里却还是掩码，用户会以为"显示成功了但没值"，
     // 再点一下走的是隐藏分支、更莫名其妙。取不到就什么都不动，只把原因写进提示。
+    if (inputId === 'cfg-apikey' && !input.providerOwner?.savedTarget()) {
+      if (noteEl) noteEl.textContent = '读取失败：当前地址没有保存过可显示的密钥，请重新输入。';
+      return;
+    }
     const pending = {};
     pendingReveals.set(input, pending);
     const config = state.config;
@@ -241,6 +345,7 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
     const values = targets.map(node => node?.value);
     const currentRequest = () => pendingReveals.get(input) === pending && input.isConnected !== false
       && input === $('#' + inputId) && btn === $('#' + btnId) && (input.value || '') === before
+      && (inputId !== 'cfg-apikey' || input.providerOwner?.savedTarget())
       && config === state.config && provider === config?.api?.provider
       && targets.every((node, index) => node?.value === values[index]);
     let real;

@@ -70,7 +70,8 @@ function showModelPicker({ state, closeModelModal, loadSettings, modelModalShell
  *   2. 双列模式：若模型 id 普遍带 "/"（OpenRouter 风格的 vendor/model），
  *      拆成左厂商 / 右模型两列，比一长条列表好找得多；否则保持单列 + 搜索
  */
-function showModelAdd(baseUrl, apiKey, remoteModels, { state, closeModelModal, loadSettings, modelModalShell }) {
+function showModelAdd(baseUrl, _apiKey, remoteModels, { state, closeModelModal, modelModalShell }) {
+  const owner = $('#cfg-apikey')?.providerOwner;
   const providers = state.providers || [];
   const existingProvider = providers.find((p) => (p.baseURL || '').replace(/\/+$/, '') === baseUrl.replace(/\/+$/, ''));
   const existingIds = new Set(existingProvider?.models || []);
@@ -183,25 +184,42 @@ function showModelAdd(baseUrl, apiKey, remoteModels, { state, closeModelModal, l
   renderRight();
 
   overlay.querySelector('#ma-cancel').addEventListener('click', () => closeModelModal(overlay));
-  overlay.querySelector('#ma-apply').addEventListener('click', async () => {
+  const apply = overlay.querySelector('#ma-apply');
+  apply.providerGuard = 1;
+  const live = () => overlay.isConnected !== false && overlay.dataset.closing !== '1'
+    && $('#ma-apply') === apply;
+  apply.addEventListener('click', async () => {
+    if (!live()) return;
+    if (!owner?.accepts(remoteModels)) {
+      countEl.textContent = '设置已变化，请关闭弹窗后重新获取列表。';
+      return;
+    }
     const picked = [...overlay.querySelectorAll('.ma-check:checked')].map((el) => el.value);
     const newModels = picked.filter((m) => !existingIds.has(m));
     if (!newModels.length) {
       closeModelModal(overlay);
       return;
     }
+    const task = owner.begin(apply);
+    if (!task) return;
     try {
+      if (!existingProvider && !task.body.apiKey) {
+        countEl.textContent = '新增服务需要密钥，请填写 API Key 后重新获取列表。';
+        return;
+      }
+      const models = newModels.map(m => ({ id: m, name: m }));
       const body = existingProvider
-        ? { providerId: existingProvider.id, models: newModels.map((m) => ({ id: m, name: m })) }
-        : { baseUrl, apiKey, models: newModels.map((m) => ({ id: m, name: m })) };
+        ? { providerId: existingProvider.id, baseUrl, models }
+        : { ...task.body, models };
       const endpoint = existingProvider ? '/api/providers/models' : '/api/providers';
       await api(endpoint, { method: 'POST', body: JSON.stringify(body) });
+      if (!task.current() || !live()) return;
       closeModelModal(overlay);
-      $('#provider-action-hint').textContent = `已加入 ${newModels.length} 个模型。`;
-      loadSettings();
+      $('#provider-action-hint').textContent = '已加入 ' + newModels.length + ' 个模型。请保留其他草稿，刷新后查看最新配置。';
     } catch (e) {
-      $('#provider-action-hint').textContent = `加入失败：${e.message}`;
-      closeModelModal(overlay);
+      if (task.current() && live()) countEl.textContent = e.status === 409 ? owner.refresh : '加入失败，请核对配置后重试。';
+    } finally {
+      task.finish();
     }
   });
 }
