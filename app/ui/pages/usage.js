@@ -721,11 +721,15 @@ function renderUsagePage(stats, st, prices) {
 
   // 「按模型」表的展开/收起（超过 20 行才显示）。2026-10-09 审查：这个按钮原先只被
   // fill() 改文案，全仓没有点击监听、也没有地方置 expanded —— 是死的，模型多时永远看不全。
-  box.querySelector('#models-expand')?.addEventListener('click', () => {
+  box.querySelector('#models-expand')?.addEventListener('click', (event) => {
+    // 轮询和命中缓存后的强刷都复用这个按钮，不能再用首次渲染时的旧统计。
+    const latest = state.usageLastData;
+    if (state.tab !== 'usage' || latest?.range !== state.usageRange
+      || box.querySelector('#models-expand') !== event.currentTarget) return;
     const tbody = box.querySelector('[data-table="models"] tbody');
     if (!tbody) return;
     tbody.dataset.expanded = tbody.dataset.expanded === '1' ? '0' : '1';
-    updateUsagePage(stats, st, prices);
+    updateUsagePage(latest.stats, latest.st, latest.prices);
   });
 
   // 未定价提示条：每个模型一个按钮，点开就是定价弹窗（填完立即重算）
@@ -1070,79 +1074,59 @@ function updateUsagePage(stats, st, prices) {
 
 async function loadUsageView({ force = false } = {}) {
   const box = $('#usage-page');
-  if (!box) return;
+  if (!box || state.tab !== 'usage') return;
 
-  // ── 轮询刷新：只更新数值，不重建 DOM ──
-  if (!force) {
-    // 首载失败过的话，错误页里没有 [data-field] 骨架：轮询只改数值会永远停在"加载失败"
-    // （切走再回来才自愈）。发现没有骨架就直接走一次强制重建（2026-10-12 审查）。
-    if (!$('#usage-page [data-field="runs"]')) return loadUsageView({ force: true });
-    try {
-      const [stats, st] = await Promise.all([
-        api(`/api/usage/stats?range=${state.usageRange}`),
-        api('/api/status')
-      ]);
-      // 用户可能已经切走页签了，那就别动了
-      if (state.tab !== 'usage') return;
-      state.usageStats = stats;
-      // ⚠️ 价格不用再请求：启动时已加载进 state.modelPrices（/api/model-prices），
-      //    更新时按需拉取即可。曾经这里请求了一个**不存在的** /api/usage/prices，
-      //    404 会让整个 Promise.all reject → 用量页永远加载失败。
-      updateUsagePage(stats, st, state.modelPrices || {});
-    } catch (e) { /* 轮询失败静默，不打扰用户 */ }
-    return;
-  }
-
-  // ── 强制重建 ──
-  const token = ++state.usageLoadToken;
   const range = state.usageRange;
-
-  // ★ 先用上一次的数据立即渲染（如果有的话），而不是先画骨架等网络。
-  //   后端统计的冷启动实测约 200ms（要遍历全部会话文件），热数据只要 24ms；
-  //   但缓存 TTL 只有 5 秒、轮询 4 秒一次，切回用量页时缓存经常已经过期，
-  //   于是每次都要等那 200ms —— 表现就是"点过去黑一下"。
-  //   有旧数据时直接先画出来（0ms 可见），再在后台拉新的覆盖。
-  const cached = state.usageLastData && state.usageLastData.range === range ? state.usageLastData : null;
-  if (cached) {
-    state.usageStats = cached.stats;
-    renderUsagePage(cached.stats, cached.st, cached.prices);
-  } else {
-    box.innerHTML = renderUsageSkeleton();
+  // 进入页签、切换范围和手动刷新都同步发起强刷。每次建立新的页面代次，
+  // 即使切走又切回同一范围，旧请求也不能取得新页面的写入权。
+  const previous = state.usageView;
+  if (!force) {
+    if (previous?.box === box && previous.range === range && previous.loading) return;
+    // 首载失败后没有数字卡片，下次轮询自动拉齐四项并重建页面。
+    if (!$('#usage-page [data-field="runs"]')) return loadUsageView({ force: true });
+    if (previous && (previous.box !== box || previous.range !== range)) return loadUsageView({ force: true });
   }
+  const view = force || !previous ? { box, range, loading: force } : previous;
+  state.usageView = view;
+  const token = ++state.usageLoadToken;
+  const current = () => state.usageView === view && state.usageLoadToken === token
+    && state.tab === 'usage' && state.usageRange === range && $('#usage-page') === box;
+  const cached = state.usageLastData?.range === range ? state.usageLastData : null;
 
   try {
-    const [stats, st, priceData, cfgData] = await Promise.all([
-      api(`/api/usage/stats?range=${range}`),
-      api('/api/status'),
-      // 价格表：模型行的「别名 / 近似」标记要用它。设置页只在打开时才加载，
-      // 所以这里自己拉一份（并行，不额外增加等待）。
+    if (force) {
+      if (cached) {
+        state.usageStats = cached.stats;
+        renderUsagePage(cached.stats, cached.st, cached.prices);
+      } else {
+        box.innerHTML = renderUsageSkeleton();
+      }
+    }
+
+    // 轮询只读统计和状态。价格或配置读取失败时，使用提交时仍有效的本地值。
+    const requests = [api(`/api/usage/stats?range=${range}`), api('/api/status')];
+    if (force) requests.push(
       api('/api/model-prices').catch(() => null),
-      // 配置：成本口径（官方价 / 渠道倍率 / 按月付）与引导卡状态要用
       api('/api/config').catch(() => null)
-    ]);
+    );
+    const [stats, st, priceData, cfgData] = await Promise.all(requests);
+    if (!current()) return;
+
     if (priceData) state.modelPrices = priceData;
     if (cfgData) state.config = cfgData;
     const prices = state.modelPrices || {};
-    // 竞态：期间用户切走了页签、或又点了别的时间范围 → 这次结果作废
-    if (token !== state.usageLoadToken) return;
-    if (state.tab !== 'usage' || state.usageRange !== range) return;
-
     state.usageStats = stats;
     state.usageLastData = { range, stats, st, prices };
 
-    if (cached) {
-      // 已有页面：只更新数值，不重建（避免打断用户的滚动/交互）
-      updateUsagePage(stats, st, prices);
-    } else {
-      // ⚠️ renderUsagePage 不返回字符串 —— 它内部自己写 box.innerHTML、
-      //    绑定事件、并调用 updateUsagePage 填数值。
-      //    所以这里只能"直接调用"，不能再赋值（赋 undefined 会把页面清空）。
-      renderUsagePage(stats, st, prices);
-    }
+    // 轮询与缓存命中只更新数值和表格，保留滚动位置与交互状态。
+    if (force && !cached) renderUsagePage(stats, st, prices);
+    else updateUsagePage(stats, st, prices);
   } catch (e) {
-    if (token !== state.usageLoadToken) return;
-    // 旧数据还在页面上就别用错误覆盖它（用户至少能看到上一次的数字）
-    if (!cached) box.innerHTML = `<div class="empty-hint">用量加载失败：${esc(e?.message || e)}</div>`;
+    if (force && !cached && current()) {
+      box.innerHTML = `<div class="empty-hint">用量加载失败：${esc(e?.message || e)}</div>`;
+    }
+  } finally {
+    if (force && current()) view.loading = false;
   }
 }
 
