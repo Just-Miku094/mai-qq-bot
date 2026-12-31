@@ -48,7 +48,7 @@ function setup(t) {
     const { baseUrl, apiKey, ...rest } = JSON.parse(options.body);
     assert.ok(!keys.some(k => JSON.stringify([rest, baseUrl, options.headers]).includes(k)));
     requests.push({
-      ...gate, path, baseUrl, key: keyIndex(apiKey),
+      ...gate, path, baseUrl, bound: options.configSnapshot === state.config, key: keyIndex(apiKey),
       keyBound: !!baseUrl && rest.keyTarget === baseUrl, hasExtra: rest.extraBody !== undefined,
       hasProvider: Boolean(rest.providerId)
     });
@@ -276,7 +276,10 @@ for (const registered of [true, false]) {
     assert.equal(r.baseUrl, registered ? first : second);
     assert.equal(r.hasProvider, registered);
     if (!registered) assert.equal(r.keyBound, true);
-    r.resolve({});
+    assert.equal(r.bound, true);
+    r.resolve({ ok: true, provider: {
+      id: registered ? 'selected' : 'new', baseURL: registered ? first : second, models: ['new-model']
+    } });
     await tick();
     assert.match(f.$('#provider-action-hint').textContent, /已加入/);
     assert.equal(f.keyIndex(f.$('#cfg-apikey').value), 1);
@@ -358,3 +361,53 @@ test('手动确认迟到不改写新表单或清空编辑', appDom, async t => {
   assert.equal(f.keyIndex(f.key.value), 1);
   assert.doesNotMatch(observations(f), /已添加|已保存/);
 });
+
+
+for (const registered of [true, false]) {
+  for (const cause of ['empty', 'wrong provider', 'wrong target', 'missing model', '409', 'lost reply']) {
+    test('模型弹窗不认领缺失或过期回执 / ' + cause + ' / ' + registered, appDom, async t => {
+      const f = setup(t);
+      if (!registered) f.change();
+      f.use(1);
+      const button = await openList(f);
+      button.click();
+      assert.equal(f.requests.length, 2);
+      const provider = {
+        id: registered ? 'selected' : 'new', baseURL: registered ? first : second, models: ['new-model']
+      };
+      if (cause === 'wrong provider') provider.id = registered ? 'other' : '';
+      if (cause === 'wrong target') provider.baseURL = registered ? second : first;
+      if (cause === 'missing model') provider.models = ['different'];
+      const r = f.requests[1];
+      if (cause === '409' || cause === 'lost reply') r.reject(Object.assign(new Error('untrusted-message'),
+        { status: cause === '409' ? 409 : 0 }));
+      else r.resolve(cause === 'empty' ? {} : { ok: true, provider });
+      await tick();
+      assert.doesNotMatch(f.w.document.body.textContent, /untrusted-message/);
+      assert.match(f.$('#ma-count').textContent, /刷新/);
+      assert.equal(f.keyIndex(f.key.value), 1);
+      button.click();
+      assert.equal(f.requests.length, 2);
+    });
+  }
+}
+
+for (const change of ['trigger save', 'edit', 'switch tab', 'owner replaced', 'close']) {
+  test('加入列表不认领迟到回执 / ' + change, appDom, async t => {
+    const f = setup(t);
+    f.use(0);
+    const button = await openList(f);
+    button.click();
+    assert.equal(f.requests.length, 2);
+    if (change === 'trigger save') f.state.settingsSaveEpoch++;
+    if (change === 'edit') f.use(1);
+    if (change === 'switch tab') f.state.tab = 'control';
+    if (change === 'owner replaced') f.state.providers[0] = structuredClone(f.state.providers[0]);
+    if (change === 'close') f.$('#ma-cancel').click();
+    f.$('#provider-action-hint').textContent = 'new-view';
+    f.requests[1].resolve({ ok: true, provider: { id: 'selected', baseURL: first, models: ['new-model'] } });
+    await tick();
+    assert.equal(f.$('#provider-action-hint').textContent, 'new-view');
+    assert.equal(f.requests.length, 2);
+  });
+}

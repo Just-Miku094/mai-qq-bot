@@ -1,6 +1,73 @@
 // 模型切换、勾选和删除。每个弹窗保有独立的选择集与事件回调。
-import { api } from '../core/api.js';
+import { api, configRevision } from '../core/api.js';
 import { $, esc } from '../core/dom.js';
+
+// 同一次挂载、同一本目录和同一份签名配置才能认领操作。
+// 选择与删除会重载设置，不能覆盖草稿。添加只消费勾选项并保留页面草稿。
+function modelDialogGuard(state, overlay, adding = false) {
+  const modelDialogOwners = modelDialogGuard.owners ??= new WeakMap();
+  const configSnapshot = state.config;
+  const revision = configRevision(configSnapshot);
+  const scope = state.settingsScope?.();
+  const providers = state.providers;
+  const page = $('#cfg-apikey')?.providerOwner;
+  const entries = (providers || []).map(p => [p, p.id, p.baseURL, p.anthropicOrigin, JSON.stringify(p.models)]);
+  const fields = ['#cfg-baseurl', '#cfg-provider', '#cfg-model', '#new-service-preset'].map(id => {
+    const field = $(id);
+    return [id, field, field?.value];
+  });
+  const marker = {};
+  modelDialogOwners.set(state, marker);
+  const dirty = () => state.settingsDirty || [state.modelReplacementDirty, state.modelReplacementTriggerDirty]
+    .some(group => Object.values(group || {}).some(Boolean));
+  const live = () => modelDialogOwners.get(state) === marker && overlay.isConnected
+    && overlay.dataset.closing !== '1';
+  const current = () => live() && scope?.current() && state.tab === 'settings' && state.settingsSection === 'api'
+    && page === $('#cfg-apikey')?.providerOwner && page?.snapshot?.() === true
+    && !state.providerCatalogUnavailable && providers === state.providers && entries.length === providers?.length
+    && entries.every(([p, id, base, anthropic, models], i) => providers[i] === p && p.id === id
+      && base === p.baseURL && anthropic === p.anthropicOrigin && models === JSON.stringify(p.models))
+    && fields.every(([id, node, value]) => node === $(id) && value === node?.value)
+    && revision && api.protection === 'scoped-v1' && configRevision.protection === 'scoped-v1'
+    && configRevision(configSnapshot) === revision && (adding || !dirty())
+    && !state.settingsSaving?.() && !state.graduationPosting?.() && $('#save-cfg-btn')?.getAttribute('aria-busy') !== 'true';
+  function notice(text) {
+    if (!live()) return;
+    const slot = overlay.querySelector('[role="status"]');
+    if (slot) slot.textContent = text;
+  }
+
+  let busy = false;
+  async function run(row, send, onSuccess, confirm) {
+    if (busy || !row.isConnected) return;
+    if (!current()) {
+      notice('请先处理草稿或刷新配置，再重新打开。');
+      return;
+    }
+    busy = true;
+    const model = row.dataset.model;
+    const owns = () => current() && row.isConnected && row.dataset.model === model;
+    try {
+      if (confirm && !await confirm()) { busy = false; return; }
+      if (!owns()) { busy = false; return; }
+      const accepted = await send(configSnapshot);
+      if (!owns()) return;
+      if (!accepted) { notice('未收到有效回执，请刷新核对。'); return; }
+      await onSuccess();
+    } catch (error) {
+      if (owns()) notice(error?.status === 409 ? '配置已变化，请刷新后核对。' : '无法确认操作结果，请刷新核对。');
+    }
+    // 写出后不重试，重新打开必须再确认。版本过期时由服务端拒绝。
+  }
+  return { current, configSnapshot, run };
+}
+
+function modelReceiptMatches(result, baseUrl, id) {
+  const p = result?.provider;
+  const clean = v => typeof v === 'string' ? v.trim().replace(/\/+$/, '') : '';
+  return result?.ok === true && typeof p?.id === 'string' && !!p.id.trim() && (!id || p.id === id) && typeof p.baseURL === 'string'
+    && clean(p.baseURL) === clean(baseUrl) && Array.isArray(p.models);
+}
 
 /** 选择模型：左提供商 / 右模型，点击模型后保存到当前 api 配置并关闭。 */
 function showModelPicker({ state, closeModelModal, loadSettings, modelModalShell }) {
@@ -14,8 +81,9 @@ function showModelPicker({ state, closeModelModal, loadSettings, modelModalShell
     body: `
       <div class="model-modal-left" id="mm-left"></div>
       <div class="model-modal-right" id="mm-right"></div>`,
-    foot: `<button class="btn" id="mm-cancel">取消</button>`
+    foot: `<span role="status" class="hint"></span><button class="btn" id="mm-cancel">取消</button>`
   });
+  const guard = modelDialogGuard(state, overlay);
   const left = overlay.querySelector('#mm-left');
   const right = overlay.querySelector('#mm-right');
   const current = state.config?.api?.provider;
@@ -38,22 +106,18 @@ function showModelPicker({ state, closeModelModal, loadSettings, modelModalShell
         <span class="muted u-xs">${esc(m)}</span>
       </div>`).join('') || '<div class="muted u-p-10">该提供商下没有模型</div>';
     right.querySelectorAll('.mm-model').forEach((el) => {
-      el.addEventListener('click', async () => {
-        const pid = el.dataset.pid;
-        const model = el.dataset.model;
-        try {
-          // 只更新 provider/model/baseUrl；apiKey 保持当前已保存值，不把密钥回写到接口请求里
-          await api('/api/config', {
-            method: 'POST',
-            body: JSON.stringify({ api: { provider: pid, model, baseUrl: p.baseURL, apiFormat: p.anthropicOrigin ? 'anthropic' : 'openai' } })
-          });
-          closeModelModal(overlay);
-          loadSettings();
-        } catch (e) {
-          $('#provider-hint').textContent = `选择失败：${e.message}`;
-          closeModelModal(overlay);
-        }
-      });
+      const model = el.dataset.model;
+      el.addEventListener('click', () => guard.run(el, async configSnapshot => {
+        if (el.dataset.model !== model || el.dataset.pid !== p.id || !p.models.includes(model)) return false;
+        const selection = { provider: p.id, model, baseUrl: p.baseURL, apiFormat: p.anthropicOrigin ? 'anthropic' : 'openai' };
+        const result = await api('/api/config', {
+          method: 'POST', configSnapshot, body: JSON.stringify({ api: selection })
+        });
+        return result?.ok === true && !!configRevision(result.config) && Object.entries(selection).every(([k, v]) => result.config?.api?.[k] === v);
+      }, () => {
+        closeModelModal(overlay);
+        return loadSettings();
+      }));
     });
   }
   renderLeft();
@@ -73,7 +137,8 @@ function showModelPicker({ state, closeModelModal, loadSettings, modelModalShell
 function showModelAdd(baseUrl, _apiKey, remoteModels, { state, closeModelModal, modelModalShell }) {
   const owner = $('#cfg-apikey')?.providerOwner;
   const providers = state.providers || [];
-  const existingProvider = providers.find((p) => (p.baseURL || '').replace(/\/+$/, '') === baseUrl.replace(/\/+$/, ''));
+  const matchesBase = providers.filter(p => owner?.clean(p.baseURL) === owner?.clean(baseUrl));
+  const existingProvider = matchesBase[0];
   const existingIds = new Set(existingProvider?.models || []);
   const all = (remoteModels || []).slice();
 
@@ -112,6 +177,7 @@ function showModelAdd(baseUrl, _apiKey, remoteModels, { state, closeModelModal, 
            <button class="btn btn-primary" id="ma-apply">加入列表</button>`
   });
 
+  const guard = modelDialogGuard(state, overlay, true);
   const searchEl = overlay.querySelector('#ma-search');
   const countEl = overlay.querySelector('#ma-count');
   const right = overlay.querySelector('#ma-right');
@@ -186,16 +252,21 @@ function showModelAdd(baseUrl, _apiKey, remoteModels, { state, closeModelModal, 
   overlay.querySelector('#ma-cancel').addEventListener('click', () => closeModelModal(overlay));
   const apply = overlay.querySelector('#ma-apply');
   apply.providerGuard = 1;
+  let submitted = false;
   const live = () => overlay.isConnected !== false && overlay.dataset.closing !== '1'
     && $('#ma-apply') === apply;
   apply.addEventListener('click', async () => {
-    if (!live()) return;
-    if (!owner?.accepts(remoteModels)) {
+    if (!live() || submitted) return;
+    if (matchesBase.length > 1 || !guard.current() || !owner?.accepts(remoteModels)) {
       countEl.textContent = '设置已变化，请关闭弹窗后重新获取列表。';
       return;
     }
     const picked = [...overlay.querySelectorAll('.ma-check:checked')].map((el) => el.value);
     const newModels = picked.filter((m) => !existingIds.has(m));
+    if (newModels.some(m => !all.includes(m))) {
+      countEl.textContent = '列表已变化，请重新获取。';
+      return;
+    }
     if (!newModels.length) {
       closeModelModal(overlay);
       return;
@@ -212,12 +283,18 @@ function showModelAdd(baseUrl, _apiKey, remoteModels, { state, closeModelModal, 
         ? { providerId: existingProvider.id, baseUrl, models }
         : { ...task.body, models };
       const endpoint = existingProvider ? '/api/providers/models' : '/api/providers';
-      await api(endpoint, { method: 'POST', body: JSON.stringify(body) });
-      if (!task.current() || !live()) return;
+      submitted = true;
+      const result = await api(endpoint, { method: 'POST', configSnapshot: guard.configSnapshot, body: JSON.stringify(body) });
+      if (!guard.current() || !task.current() || !live()) return;
+      if (!modelReceiptMatches(result, baseUrl, existingProvider?.id)
+          || !newModels.every(m => result.provider.models.includes(m))) {
+        countEl.textContent = '回执不完整，请保留草稿并刷新核对。';
+        return;
+      }
       closeModelModal(overlay);
       $('#provider-action-hint').textContent = '已加入 ' + newModels.length + ' 个模型。请保留其他草稿，刷新后查看最新配置。';
     } catch (e) {
-      if (task.current() && live()) countEl.textContent = e.status === 409 ? owner.refresh : '加入失败，请核对配置后重试。';
+      if (guard.current() && task.current() && live()) countEl.textContent = e?.status === 409 ? owner.refresh : '结果未确认，请保留草稿并刷新核对。';
     } finally {
       task.finish();
     }
@@ -236,9 +313,10 @@ function showModelDelete({ state, closeModelModal, loadSettings, modelModalShell
     body: `
       <div class="model-modal-left" id="md-left"></div>
       <div class="model-modal-right" id="md-right"></div>`,
-    foot: `<button class="btn" id="md-cancel">关闭</button>`,
+    foot: `<span role="status" class="hint"></span><button class="btn" id="md-cancel">关闭</button>`,
     danger: true
   });
+  const guard = modelDialogGuard(state, overlay);
   const left = overlay.querySelector('#md-left');
   const right = overlay.querySelector('#md-right');
   let activePid = providers[0].id;
@@ -260,20 +338,21 @@ function showModelDelete({ state, closeModelModal, loadSettings, modelModalShell
         <button class="mm-del">删除</button>
       </div>`).join('') || '<div class="muted u-p-10">该提供商下没有模型</div>';
     right.querySelectorAll('.mm-model').forEach((el) => {
-      el.querySelector('.mm-del').addEventListener('click', async (e) => {
+      const model = el.dataset.model;
+      el.querySelector('.mm-del').addEventListener('click', e => {
         e.stopPropagation();
-        const model = el.dataset.model;
-        if (!await askForConfirmation(`确定从「${p.displayName || p.id}」删除模型 ${model}？`)) return;
-        try {
-          await api('/api/providers/models', {
-            method: 'DELETE',
-            body: JSON.stringify({ providerId: p.id, modelId: model })
+        if (el.dataset.model !== model || !p.models.includes(model)) return;
+        return guard.run(el, async configSnapshot => {
+          const result = await api('/api/providers/models', {
+            method: 'DELETE', configSnapshot,
+            body: JSON.stringify({ providerId: p.id, baseUrl: p.baseURL, modelId: model })
           });
-          renderRight();
-          loadSettings();
-        } catch (err) {
-          alert(`删除失败：${err.message}`);
-        }
+          return modelReceiptMatches(result, p.baseURL, p.id) && !result.provider.models.includes(model)
+            && p.models.every(m => m === model || result.provider.models.includes(m));
+        }, () => {
+          closeModelModal(overlay);
+          return loadSettings();
+        }, () => askForConfirmation('确定从「' + (p.displayName || p.id) + '」删除模型 ' + model + '？'));
       });
     });
   }
