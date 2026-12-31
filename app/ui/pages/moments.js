@@ -90,52 +90,89 @@ function renderExperimentalSettingsSectionImpl(c) {
     </section>`;
 }
 
-async function launchExperimentalFeature(feature) {
-  const button = feature === 'identity'
-    ? $('#launch-identity-feature')
-    : feature === 'auto-friend'
-      ? $('#launch-auto-friend-feature')
-      : feature === 'incidents'
-        ? $('#launch-incident-feature')
-        : feature === 'living-memory'
-          ? $('#launch-living-memory-feature')
-          : $('#launch-slang-feature');
+// 对话框可以跨越重绘、另一次保存或用户改后又改回。只认发起操作的那一版表单。
+function graduationConfirmation(feature, source) {
   const result = $('#experiment-launch-result');
-  let ownerUin = feature === 'slang'
-    ? state.config?.slangPilot?.ownerUin
-      || state.config?.identityPilot?.friendProposal?.ownerUin
-      || ''
-    : feature === 'incidents'
-      ? state.config?.incidentPilot?.ownerUin
-        || state.config?.identityPilot?.friendProposal?.ownerUin
-        || state.config?.slangPilot?.ownerUin
-        || ''
-      : state.config?.identityPilot?.friendProposal?.ownerUin || '';
-  const ownerAllowed = state.config?.allowAllWhenEmpty === true
-    || (state.config?.allow?.private || []).map(String).includes(String(ownerUin));
-  if (
-    ['auto-friend', 'slang', 'incidents'].includes(feature)
-    && (!/^\d{5,15}$/.test(ownerUin) || !ownerAllowed)
-  ) {
-    ownerUin = await requestExperimentOwnerUin(feature, ownerUin);
-    if (!ownerUin) return;
+  if (!source?.button || typeof source.revision !== 'function') {
+    if (result) result.textContent = '页面组件已更新，请保留改动并刷新后再试。';
+    return;
   }
-  const message = feature === 'identity'
-    ? '固化上线人物统一印象？上线后会按 QQ 号聚合白名单会话中的身份和既有印象，并显示独立页面。'
-    : feature === 'auto-friend'
-      ? '固化上线自动好友添加？Agent 可提交好友候选，管理员批准后会立即发送申请；收到的好友申请仍需管理员审批。发送结果未知时不会自动重试。'
-      : feature === 'incidents'
-        ? '固化上线异常处理基础设施？上线后会记录异常、向管理员告警，并允许逐群控制自动、阻塞或继续。结果未知的旧写入不会自动重试。'
-        : feature === 'living-memory'
-          ? '固化上线长期语义记忆？上线后会显示独立管理页，并以影子模式开始收集与召回；不会立刻把记忆注入 QQ 回复。'
-          : '固化上线黑话语料库？上线后会启用本地发现和审批流程，并显示独立页面。';
-  if (!await askForConfirmation(message)) return;
+  const spec = {
+    identity: ['launch-identity-feature', 'identityPilot', '固化上线人物统一印象？上线后会按 QQ 号聚合白名单会话中的身份和既有印象，并显示独立页面。'],
+    incidents: ['launch-incident-feature', 'incidentPilot', '固化上线异常处理基础设施？上线后会记录异常、向管理员告警，并允许逐群控制自动、阻塞或继续。结果未知的旧写入不会自动重试。'],
+    'living-memory': ['launch-living-memory-feature', 'livingMemory', '固化上线长期语义记忆？上线后会显示独立管理页，并以影子模式开始收集与召回。不会立刻把记忆注入 QQ 回复。'],
+    cancel: ['lm-ungraduate', 'livingMemory', '取消固化长期语义记忆？会同时关闭开关。已保存的记忆不会删除，重新固化后可以继续使用。']
+  };
+  if (!Object.hasOwn(spec, feature)) return;
+  const [id, key, message] = spec[feature];
+  const { button, revision } = source;
+  const form = $('#settings-form');
+  const config = state.config;
+  const epoch = state.settingsFormEpoch;
+  const mounted = () => $('#settings-form') === form && state.settingsFormEpoch === epoch
+    && $('#' + id) === button && form.contains(button) && form.contains(result)
+    && $('#experiment-launch-result') === result;
+  if (!form || !config || !result || button.disabled || !mounted()
+    || form.graduationLock?.epoch === epoch || state.tab !== 'settings' || state.settingsSection !== 'experiments'
+    || form.dataset.section !== 'experiments' || form.dataset.settingsReadOnly
+    || (config[key]?.graduated === true) !== (feature === 'cancel')) return;
+  if (state.settingsDirty || state.settingsSaving?.()) {
+    result.textContent = '请先保存或放弃草稿，等保存完成后再确认。';
+    return;
+  }
+
+  const scope = state.settingsScope();
+  const version = revision(config);
+  const snapshot = () => JSON.stringify([config[key], ...(feature === 'incidents'
+    ? [config.allowAllWhenEmpty, config.allow?.private, config.admin?.ownerUin, config.identityPilot?.friendProposal?.ownerUin,
+      config.slangPilot?.ownerUin] : [])]);
+  const saved = snapshot();
+  const fields = () => Array.from(form.querySelectorAll('input[type="checkbox"]'));
+  const before = fields().map(node => [node, node.checked]);
+  const lock = form.graduationLock = { epoch };
+  let ownerUin;
+  function current() {
+    if (lock !== form.graduationLock || !scope.current() || !mounted() || button.disabled
+      || form.dataset.settingsReadOnly || form.dataset.section !== 'experiments'
+      || state.settingsDirty || state.settingsSaving?.() || version !== revision(config)
+      || saved !== snapshot()) return false;
+    const now = fields();
+    return now.length === before.length && before.every(([node, checked], i) => node === now[i] && node.checked === checked);
+  }
+  function release() {
+    if (lock !== form.graduationLock) return;
+    delete form.graduationLock;
+    if (lock.posted && mounted()) button.disabled = false;
+  }
+  async function confirm() {
+    if (feature === 'incidents') {
+      let admin = String(config.incidentPilot?.ownerUin || config.identityPilot?.friendProposal?.ownerUin
+        || config.slangPilot?.ownerUin || '').trim();
+      const allowed = value => /^\d{5,15}$/.test(value) && (config.allowAllWhenEmpty === true
+        || (config.allow?.private || []).map(String).includes(value));
+      if (!allowed(admin)) admin = await requestExperimentOwnerUin(feature, admin);
+      if (!current() || !allowed(admin)) return false;
+      ownerUin = admin;
+    }
+    return askForConfirmation(message);
+  }
+  return { button, result, current, release, confirm, lock, get ownerUin() { return ownerUin; } };
+}
+
+async function launchExperimentalFeature(feature, source) {
+  if (feature === 'cancel') return;
+  const ticket = graduationConfirmation(feature, source);
+  if (!ticket) return;
+  const { button, result } = ticket;
+  if (!await ticket.confirm().catch(() => false) || !ticket.current()) return ticket.release();
+  ticket.lock.posted = true;
+  const ownerUin = ticket.ownerUin;
   if (button) button.disabled = true;
   if (result) result.textContent = '正在上线…';
   try {
     const response = await api('/api/config', {
       method: 'POST',
-      body: JSON.stringify(experimentalFeatureLaunchPatch(state.config, feature, ownerUin))
+      body: JSON.stringify(experimentalFeatureLaunchPatch({}, feature, ownerUin))
     });
     state.config = response.config;
     syncGraduatedFeatureNavigation(state.config);
@@ -154,23 +191,19 @@ async function launchExperimentalFeature(feature) {
     }
     refreshStatus();
   } catch (error) {
-    if (button) button.disabled = false;
-    if (result) result.textContent = `上线失败：${error.message}`;
-    throw error;
+    if (result) result.textContent = error?.status === 409 ? '配置冲突，请重新核对。' : '结果未知，请重新核对当前配置。';
+  } finally {
+    ticket.release();
   }
 }
 
-async function cancelLivingMemoryGraduation() {
-  const button = $('#lm-ungraduate');
-  if (button?.disabled) return;
-  if (button) button.disabled = true;
-  if (!await askForConfirmation(
-    '取消固化长期语义记忆？会同时关闭开关并隐藏左侧入口；已保存的记忆不会删除，重新固化后可以继续使用。'
-  )) {
-    if (button) button.disabled = false;
-    return;
-  }
-  const result = $('#experiment-launch-result');
+async function cancelLivingMemoryGraduation(source) {
+  const ticket = graduationConfirmation('cancel', source);
+  if (!ticket) return;
+  const { button, result } = ticket;
+  if (!await ticket.confirm().catch(() => false) || !ticket.current()) return ticket.release();
+  ticket.lock.posted = true;
+  button.disabled = true;
   if (result) result.textContent = '正在取消固化…';
   try {
     const response = await api('/api/config', {
@@ -184,8 +217,9 @@ async function cancelLivingMemoryGraduation() {
     if (current) current.textContent = '已取消固化；记忆保留，重新固化后可继续使用。';
     refreshStatus();
   } catch (error) {
-    if (button) button.disabled = false;
-    if (result) result.textContent = `取消失败：${error.message}`;
+    if (result) result.textContent = error?.status === 409 ? '配置冲突，请重新核对。' : '结果未知，请重新核对当前配置。';
+  } finally {
+    ticket.release();
   }
 }
 

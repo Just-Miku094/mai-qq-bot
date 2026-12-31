@@ -120,10 +120,20 @@ function bindExperimentActions(deps) {
   if (state.settingsSection !== 'experiments') return;
   loadExperimentalFeatureStatuses();
   $('#lm-open-console')?.addEventListener('click', () => switchTab('living-memory'));
-  $('#lm-ungraduate')?.addEventListener('click', () => cancelLivingMemoryGraduation().catch(() => {}));
-  Object.entries({ '#launch-identity-feature': 'identity', '#launch-auto-friend-feature': 'auto-friend', '#launch-slang-feature': 'slang', '#launch-incident-feature': 'incidents', '#launch-living-memory-feature': 'living-memory' }).forEach(([selector, feature]) => {
-    $(selector)?.addEventListener('click', () =>
-      launchExperimentalFeature(feature).catch(() => {}));
+  function graduate(button, feature) {
+    // 任一端仍是旧版时不调用旧的无保护入口。
+    if (launchExperimentalFeature.length !== 2 || cancelLivingMemoryGraduation.length !== 1) {
+      const node = $('#experiment-launch-result');
+      if (node) node.textContent = '页面组件已更新，请保留改动并刷新后再试。';
+      return;
+    }
+    const source = { button, revision: deps.configRevision };
+    const request = feature ? launchExperimentalFeature(feature, source) : cancelLivingMemoryGraduation(source);
+    request.catch(() => {});
+  }
+  $('#lm-ungraduate')?.addEventListener('click', event => graduate(event.currentTarget));
+  Object.entries({ '#launch-identity-feature': 'identity', '#launch-incident-feature': 'incidents', '#launch-living-memory-feature': 'living-memory' }).forEach(([selector, feature]) => {
+    $(selector)?.addEventListener('click', event => graduate(event.currentTarget, feature));
   });
   for (const selector of ['#cfg-identity-pilot-enabled', '#cfg-incident-pilot-enabled', '#cfg-living-memory-enabled']) {
     bindExperimentSwitch(selector, deps);
