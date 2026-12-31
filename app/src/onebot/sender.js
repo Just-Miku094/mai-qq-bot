@@ -11,6 +11,9 @@ import { unavailableTarget } from '../core/delivery-guard.js';
 import { assertCanSend, chatAllowed } from '../core/access.js';
 import { isTimeActive } from '../core/time-gate.js';
 import { platformToolAllowed, privateFileMaxKiB } from '../core/platform-gates.js';
+import {
+  accountId, captureOwnership, invalidateSelfTarget, ownsSelfTarget, recordSelfTarget, targetMessageId
+} from './event-ownership.js';
 import { preparePrivateTextFile, privateTextFileError } from './private-text-file.js';
 import { displayNameOf } from '../core/display-name.js';
 import { createLogger } from '../core/logger.js';
@@ -448,6 +451,19 @@ export class SendQueue {
     } catch { /* 输入状态只是装饰 */ }
   }
 
+  // Only ordinary messages and QQ voice have a checked delivery envelope.
+  // Keep receipt ownership local to this send, outside the public result/outbox.
+  #appendSelf(chatKey, owner, data, message) {
+    const stored = this.store.appendSelf(chatKey, message);
+    const mid = targetMessageId(message.mid);
+    if (!mid || stored?.mid !== mid || stored.chatKey !== chatKey || !chatKey.startsWith('group:')) return;
+    const verified = owner && captureOwnership(this.onebot, data) === owner
+      && (data?.group_id == null || 'group:' + accountId(data.group_id) === chatKey);
+    if (stored.duplicate) {
+      if (!verified || !ownsSelfTarget(this.onebot, owner, chatKey, stored)) invalidateSelfTarget(this.onebot, chatKey, mid);
+    } else if (verified) recordSelfTarget(this.onebot, owner, chatKey, stored);
+  }
+
   async #deliver(chatKey, options, payload, send) {
     await this.#assertNotMuted(chatKey);
     // gameScoped：只由群游戏管理器对"本局在册玩家"设置（access.assertCanSend 里放宽 allow.private）
@@ -457,8 +473,10 @@ export class SendQueue {
     const id = this.store.beginSend(chatKey, options.runId, payload);
     try {
       let data = null;
+      let owner = null;
       for (let attempt = 1; ; attempt += 1) {
         try {
+          owner = chatKey.startsWith('group:') ? captureOwnership(this.onebot) : null;
           data = await send();
           break;
         } catch (error) {
@@ -490,7 +508,7 @@ export class SendQueue {
         log.warn('[sender] 消息已送达但 outbox 记账失败（该行留在 sending，待人工核对）:',
           accountingError?.message ?? accountingError);
       }
-      return data;
+      return { data, owner };
     } catch (error) {
       // 记账口径与重试判定一致：能证明没送达的算 failed（可被"重试失败批次"捞回来），
       // 其余算 unknown（持有待人工核对）。以前只看 error.outcome —— 那只在 OneBotActionError 上有，
@@ -588,7 +606,7 @@ export class SendQueue {
         // 先亮"正在输入"再等间隔：对方看到的状态是"它正在打字"，而不是干等（私聊限定）。
         await this.#signalTyping(kind, id, options);
         if (gap > 0) await sleepAbortable(gap, options.signal);
-        const data = await this.#deliver(chatKey, options, { type: 'text', text }, () => (
+        const { data, owner } = await this.#deliver(chatKey, options, { type: 'text', text }, () => (
           mentionParts
             ? this.onebot.sendRichText(kind, id, mentionParts, {
               replyToMessageId: i === 0 ? options.replyToMessageId : null,
@@ -604,7 +622,7 @@ export class SendQueue {
         let targetUserId = this.#replyTarget(chatKey, options);
         if (!targetUserId && kind === 'private') targetUserId = String(id);
         this.#afterSent(() => {
-          this.store.appendSelf(chatKey, {
+          this.#appendSelf(chatKey, owner, data, {
           text,
           ts,
           mid: data?.message_id ?? null,
@@ -655,7 +673,7 @@ export class SendQueue {
       this.#assertCurrent(chatKey, options);
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
       this.#checkRate(chatKey, false);
-      const data = await this.#deliver(chatKey, options, { type: 'forward', nodes: nodes.length }, () => this.onebot.sendForwardMsg(kind, id, nodes, {
+      const { data } = await this.#deliver(chatKey, options, { type: 'forward', nodes: nodes.length }, () => this.onebot.sendForwardMsg(kind, id, nodes, {
         signal: options.signal
       }));
       const ts = Date.now();
@@ -687,7 +705,7 @@ export class SendQueue {
       this.#checkRate(chatKey, false);
       await this.#signalTyping(kind, id, options); // 私聊发表情前同样先亮输入状态
       await sleepAbortable(randInt(600, 1500), options.signal); // 发表情前真人式的短暂停顿
-      const data = await this.#deliver(chatKey, options, { type: 'sticker', id: sticker.id }, () => this.onebot.sendSticker(kind, id, sticker.url, {
+      const { data, owner } = await this.#deliver(chatKey, options, { type: 'sticker', id: sticker.id }, () => this.onebot.sendSticker(kind, id, sticker.url, {
         replyToMessageId: options.replyToMessageId ?? null,
         atUserId: options.atUserId ?? null,
         signal: options.signal
@@ -696,7 +714,7 @@ export class SendQueue {
       let targetUserId = this.#replyTarget(chatKey, options);
       if (!targetUserId && kind === 'private') targetUserId = String(id);
       this.#afterSent(() => {
-        this.store.appendSelf(chatKey, {
+        this.#appendSelf(chatKey, owner, data, {
         text: `[表情包:${sticker.desc || sticker.localNote || sticker.id}]`,
         ts,
         mid: data?.message_id ?? null,
@@ -722,7 +740,7 @@ export class SendQueue {
       this.#checkRate(chatKey, false);
       await this.#signalTyping(kind, id, options);
       await sleepAbortable(randInt(600, 1500), options.signal);
-      const data = await this.#deliver(chatKey, options, { type: 'image', id: image.id }, () => this.onebot.sendImage(kind, id, image.url, {
+      const { data, owner } = await this.#deliver(chatKey, options, { type: 'image', id: image.id }, () => this.onebot.sendImage(kind, id, image.url, {
         replyToMessageId: options.replyToMessageId ?? null,
         atUserId: options.atUserId ?? null,
         signal: options.signal
@@ -731,7 +749,7 @@ export class SendQueue {
       let targetUserId = this.#replyTarget(chatKey, options);
       if (!targetUserId && kind === 'private') targetUserId = String(id);
       this.#afterSent(() => {
-        this.store.appendSelf(chatKey, {
+        this.#appendSelf(chatKey, owner, data, {
         text: `[图片:${image.desc || image.localNote || image.id}]`,
         ts,
         mid: data?.message_id ?? null,
@@ -759,13 +777,13 @@ export class SendQueue {
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
       this.#checkRate(chatKey, false);
       await sleepAbortable(randInt(600, 1500), options.signal);
-      const data = await this.#deliver(chatKey, options, { type: 'ai-voice', character },
+      const { data, owner } = await this.#deliver(chatKey, options, { type: 'ai-voice', character },
         () => this.onebot.call('send_group_ai_record', {
           group_id: Number(id), character, text
         }, 60000, options.signal));
       const ts = Date.now();
       this.#afterSent(() => {
-        this.store.appendSelf(chatKey, {
+        this.#appendSelf(chatKey, owner, data, {
           text: `[QQ语音]${String(label || text).slice(0, 60)}`,
           ts,
           mid: data?.message_id ?? null,
@@ -815,7 +833,7 @@ export class SendQueue {
         if (String(error?.message || '').startsWith('发送频率超限')) throw privateTextFileError('PRIVATE_FILE_RATE_LIMITED');
         throw error;
       }
-      const data = await this.#deliver(chatKey, { ...options, gameScoped: false }, { type: 'file', name }, async () => {
+      const { data } = await this.#deliver(chatKey, { ...options, gameScoped: false }, { type: 'file', name }, async () => {
         check();
         try {
           return await this.onebot.call('upload_private_file', { user_id: id, file, name }, 120000, options.signal);
@@ -849,7 +867,7 @@ export class SendQueue {
       this.#assertCurrent(chatKey, options);
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
       this.#checkRate(chatKey, false);
-      const data = await this.#deliver(chatKey, options, { type: 'file', name },
+      const { data } = await this.#deliver(chatKey, options, { type: 'file', name },
         () => this.onebot.call('upload_group_file', {
           group_id: Number(id), file, name
         }, 120000, options.signal));
@@ -881,7 +899,7 @@ export class SendQueue {
       this.#assertCurrent(chatKey, options);
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
       this.#checkRate(chatKey, false);
-      const data = await this.#deliver(chatKey, options, { type: 'album-photo', albumId },
+      const { data } = await this.#deliver(chatKey, options, { type: 'album-photo', albumId },
         () => this.onebot.call('upload_image_to_qun_album', {
           group_id: Number(id), album_id: albumId, album_name: albumName || albumId, file
         }, 120000, options.signal));
@@ -909,7 +927,7 @@ export class SendQueue {
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
       this.#checkRate(chatKey, false);
       await sleepAbortable(randInt(600, 1500), options.signal);
-      const data = await this.#deliver(chatKey, options, { type: 'voice', seconds }, () => this.onebot.sendRecord(kind, id, file, {
+      const { data, owner } = await this.#deliver(chatKey, options, { type: 'voice', seconds }, () => this.onebot.sendRecord(kind, id, file, {
         replyToMessageId: options.replyToMessageId ?? null,
         atUserId: options.atUserId ?? null,
         signal: options.signal
@@ -918,7 +936,7 @@ export class SendQueue {
       let targetUserId = this.#replyTarget(chatKey, options);
       if (!targetUserId && kind === 'private') targetUserId = String(id);
       this.#afterSent(() => {
-        this.store.appendSelf(chatKey, {
+        this.#appendSelf(chatKey, owner, data, {
         text: `[语音${seconds ? `${seconds}秒` : ''}:${String(label || '').slice(0, 220)}]`,
         ts,
         mid: data?.message_id ?? null,
@@ -940,7 +958,7 @@ export class SendQueue {
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
       this.#checkRate(chatKey, false);
       await sleepAbortable(randInt(300, 900), options.signal);
-      const data = await this.#deliver(chatKey, options, { type: 'poke', targetUserId },
+      const { data } = await this.#deliver(chatKey, options, { type: 'poke', targetUserId },
         () => this.onebot.sendPoke(kind, id, targetUserId, options.signal));
       const ts = Date.now();
       const target = kind === 'group' && targetUserId != null ? ` ${targetUserId}` : '对方';
@@ -967,7 +985,7 @@ export class SendQueue {
       if (options.runId && this.store.hasUncertainEffects(options.runId)) throw new Error('Previous send delivery is uncertain');
       this.#checkRate(chatKey, false);
       await sleepAbortable(randInt(300, 900), options.signal);
-      const data = await this.#deliver(chatKey, options,
+      const { data, owner } = await this.#deliver(chatKey, options,
         { type: 'face', faceId: String(face?.id ?? ''), faceName: face?.name ?? '' },
         () => this.onebot.sendFace(kind, id, face?.id, {
           replyToMessageId: options.replyToMessageId ?? null,
@@ -978,7 +996,7 @@ export class SendQueue {
       const ts = Date.now();
       const label = (options.text ? String(options.text) : '') + (face?.name ? `[表情：${face.name}]` : `[表情：${face?.id ?? ''}]`);
       this.#afterSent(() => {
-        this.store.appendSelf(chatKey, { text: label, ts, mid: data?.message_id ?? null, eventKind: 'face' });
+        this.#appendSelf(chatKey, owner, data, { text: label, ts, mid: data?.message_id ?? null, eventKind: 'face' });
       this.onSent?.({ chatKey, text: label, messageId: data?.message_id ?? null });
       });      return data;
     });

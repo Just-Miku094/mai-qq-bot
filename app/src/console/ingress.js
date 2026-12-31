@@ -15,11 +15,12 @@ import {
   formatAmbiguousFriendPendingReply, parseNaturalFriendDecisionCommand
 } from '../identity/friend-request-ux.js';
 import { syncExternalSelfEcho } from '../maibot/external-self-sync.js';
-import { faceNameOf } from '../onebot/face-catalog.js';
+import { captureOwnership, observeOwnership, recordSelfTarget, invalidateSelfTarget, ownsSelfTarget, targetMessageId } from '../onebot/event-ownership.js';
+import { ingestReaction } from './reaction-ingress.js';
 import { forwardResIdFromSegment, readForwardMessages, readForwardNodesById } from '../onebot/forward-reader.js';
 import { expandForwardNodes, extractMediaFromSegments, segmentsToText } from '../onebot/onebot.js';
 import { allowed } from './http-auth.js';
-import { createNoticeDedup, emojiNoticeKey, pokeNoticeKey } from './notice-dedup.js';
+import { createNoticeDedup, pokeNoticeKey } from './notice-dedup.js';
 import { handleRecallNotice } from './recall-sync.js';
 
 function createIngress({
@@ -27,16 +28,17 @@ function createIngress({
   livingMemory, orchestrator, heartFlow, sendIdentityAdminText, sender, catchUpDelayMs
 }) {
   // ── 入站事件处理 ──
-  let atNameCache = new Map(); // groupId:userId -> name
-  async function resolveAtName(groupId, userId, signal = ingestAbort.signal) {
-    const key = `${groupId}:${userId}`;
+  const atNameCache = new Map(); // account:groupId:userId -> name
+  async function resolveAtName(groupId, userId, signal = ingestAbort.signal, current = null) {
+    const account = String(onebot.selfId || '');
+    const key = `${account}:${groupId}:${userId}`;
     if (atNameCache.has(key)) return atNameCache.get(key);
     try {
       signal.throwIfAborted();
       const info = await onebot.getGroupMemberInfo(groupId, userId, signal);
       signal.throwIfAborted();
       const name = info?.card || info?.nickname || null;
-      if (name) {
+      if (name && account === String(onebot.selfId || '') && (!current || current())) {
         atNameCache.set(key, String(name));
         if (atNameCache.size > 500) atNameCache.clear(); // 简单防膨胀
         return String(name);
@@ -108,6 +110,15 @@ function createIngress({
   const deferredIngestTasks = new Set();
   let ingestAbort = new AbortController();
   let ingestStopping = false;
+  // Collection and reactions stop accepting work immediately. Deferred message
+  // enrichment has its own shorter shutdown phase and may finish independently.
+  let admission = new AbortController();
+  function arrival(event) {
+    const owner = captureOwnership(onebot, event);
+    if (!owner || ingestStopping) return null;
+    const signal = AbortSignal.any([admission.signal, owner.signal]);
+    return { owner, signal, current: () => !signal.aborted && owner.current() };
+  }
 
   function enqueueDeferredIngest(chatKey, job) {
     const previous = deferredIngestChains.get(chatKey) || Promise.resolve();
@@ -285,7 +296,7 @@ function createIngress({
     }
   }
 
-  async function ingestMessage(kind, id, event, arrivedInactive = false, backlog = false, round = null) {
+  async function ingestMessage(kind, id, event, arrivedInactive = false, backlog = false, round = null, receipt = arrival(event)) {
     // Catch-up calls this directly, bypassing handleOneBotEvent.
     if (historyExcludesOneBotEvent(DATA_DIR, event)) return;
     const cfgNow = getConfig();
@@ -408,7 +419,21 @@ function createIngress({
       recordOnly,
       deferred
     });
-    if (stored.duplicate) { reconnect.duplicate(); return; }
+    const trustedEcho = isSelf && !round && kind === 'group' && receipt?.current()
+      && senderId === receipt.owner.account && stored.mid === targetMessageId(event.message_id)
+      && [event.user_id, event.sender?.user_id].every(v => v == null || pokeId(v) === senderId);
+    if (stored.duplicate) {
+      if (!round && receipt?.current() && stored.self && stored.chatKey === chatKey
+          && (!trustedEcho || !ownsSelfTarget(onebot, receipt.owner, chatKey, stored))) {
+        invalidateSelfTarget(onebot, chatKey, stored.mid);
+      }
+      reconnect.duplicate();
+      return;
+    }
+    // A replay or a history row carrying 'self' cannot create evidence of authorship.
+    if (trustedEcho) {
+      recordSelfTarget(onebot, receipt.owner, chatKey, stored);
+    }
     notifyStored(chatKey);
 
     if (!deferred) {
@@ -533,6 +558,7 @@ function createIngress({
     }, round)
   });
   function scheduleCatchUp(status) {
+    observeOwnership(onebot, status);
     if (!ingestStopping) {
       atNameCache.clear();
       reconnect.schedule(status);
@@ -723,64 +749,6 @@ function createIngress({
     if (!recordOnly) orchestrator.onIncoming(chatKeyNow);
   }
 
-  async function ingestEmojiLike(event, arrivedInactive = false) {
-    // OneBot（SnowLuma / NapCat 命名）：notice_type=group_msg_emoji_like、
-    // sub_type=add|remove、likes:[{emoji_id, count}]，message_id 是被贴的那条消息。
-    // 设计取舍：贴的是**机器人自己发的消息**才唤醒本轮（那是对它发言的反馈）；
-    // 群友之间互相贴只落一条记录（acked），进未来运行的上下文，不单独叫醒它 ——
-    // 否则活跃群里每个表情回应都触发一次运行，太吵。
-    const groupId = String(event.group_id ?? '');
-    if (!groupId) return;
-    const cfgNow = getConfig();
-    if (!allowed('group', groupId, cfgNow)) return;
-    const operatorId = String(event.user_id ?? '');
-    if (operatorId && operatorId === onebot.selfId) return;   // 自己贴的自己在发送时不重复记
-    if (operatorId && (cfgNow.blocklist?.[groupId] || []).map(String).includes(operatorId)) return;
-    const chatKeyNow = `group:${groupId}`;
-    if (noticeDedup.alreadySeen(emojiNoticeKey(chatKeyNow, operatorId, event))) return;
-    const nameBudget = createTimeBudget(
-      Math.max(200, Math.min(15000, Number(cfgNow.messageTypes?.enrichTimeoutMs) || 5000)),
-      { signal: ingestAbort.signal }
-    );
-    let operatorName = (await nameBudget.run(resolveAtName(groupId, operatorId), null)) || '';
-    if (!operatorName) {
-      const prior = (store.recent(chatKeyNow, { limit: 500 }) || [])
-        .find((m) => !m.self && String(m.senderId) === operatorId && String(m.senderName || ''));
-      operatorName = prior ? String(prior.senderName) : operatorId;
-    }
-    const likes = Array.isArray(event.likes) ? event.likes : [];
-    const parts = likes.map((like) => {
-      const emojiId = String(like?.emoji_id ?? '');
-      const name = faceNameOf(emojiId);
-      const count = Number(like?.count) || 1;
-      return `${name ? `「${name}」` : ''}${emojiId || '?'}${count > 1 ? `×${count}` : ''}`;
-    }).filter(Boolean).join('、') || '一个表情';
-    let toSelf = false;
-    if (event.message_id != null) {
-      try { toSelf = store.findByMid?.(chatKeyNow, event.message_id)?.self === true; } catch { toSelf = false; }
-    }
-    const verb = event.sub_type === 'remove' ? '撤回了表情回应' : '贴了表情';
-    const text = sanitizeUserText(toSelf
-      ? `[贴表情] ${operatorName} ${verb}：${parts}（贴的是你说的那条）`
-      : `[贴表情] ${operatorName} ${verb}：${parts}`);
-    // 只有"贴"才当唤醒源：撤回表情不是对发言的反馈，把它也当唤醒源会让"某人撤回一个表情"
-    // 也叫醒一轮（2026-10-07 复审 P3）。撤回照旧落记录 —— 但必须 recordOnly：
-    // 唤醒标记（pending）是"要跑一轮"的信号，只记不跑的行留在未读里会永远吊着，
-    // 直到下一个无关事件把它顺手带进上下文。
-    const wakeSelf = toSelf && event.sub_type !== 'remove';
-    store.appendIncoming(chatKeyNow, {
-      mid: null,
-      ts: oneBotEventTimeMs(event),
-      senderId: operatorId,
-      senderName: operatorName,
-      text,
-      media: [],
-      eventKind: 'emoji-like'
-    }, { recordOnly: arrivedInactive || !isTimeActive(chatKeyNow) || !wakeSelf });
-    emit('chat-update', chatKeyNow);
-    if (wakeSelf) orchestrator.onIncoming(chatKeyNow);
-  }
-
   const ingress = new Map();
   async function handleOneBotEvent(event) {
     if (ingestStopping) return Promise.resolve();
@@ -795,7 +763,9 @@ function createIngress({
     }
     const arrivedInactive = !isTimeActive(key);
     const receivedSelfId = onebot.selfId;
-    const task = (ingress.get(key) || Promise.resolve()).then(() => ingestOneBotEvent(event, arrivedInactive, receivedSelfId));
+    const receipt = event?.post_type === 'message' || event?.post_type === 'message_sent'
+      || event?.notice_type === 'group_msg_emoji_like' ? arrival(event) : null;
+    const task = (ingress.get(key) || Promise.resolve()).then(() => ingestOneBotEvent(event, arrivedInactive, receivedSelfId, receipt));
     const tail = task.catch(() => log('[ingest] event failed')).finally(() => {
       if (ingress.get(key) === tail) ingress.delete(key);
     });
@@ -803,12 +773,12 @@ function createIngress({
     return task;
   }
 
-  async function ingestOneBotEvent(event, arrivedInactive, receivedSelfId) {
+  async function ingestOneBotEvent(event, arrivedInactive, receivedSelfId, receipt) {
     if (!event || typeof event !== 'object' || ingestAbort.signal.aborted) return;
     if (event.self_id != null && onebot.selfId && String(event.self_id) !== onebot.selfId) return;
     if (event.post_type === 'message' || event.post_type === 'message_sent') {
       // Echoes are deduplicated by message ID; shared-protocol observe mode also records old-instance replies.
-      if (event.message_type === 'group' && event.group_id != null) return ingestMessage('group', String(event.group_id), event, arrivedInactive);
+      if (event.message_type === 'group' && event.group_id != null) return ingestMessage('group', String(event.group_id), event, arrivedInactive, false, null, receipt);
       if (event.message_type === 'private' && event.user_id != null) {
         // message_sent 回显：user_id 可能是「自己」（适配器差异），对端在 target_id。
         // 认错就会多出一个 private:<机器人自己的号> 的幽灵会话（2026-11-13 实测 308 条）。
@@ -845,7 +815,7 @@ function createIngress({
             return;
           }
         }
-        return ingestMessage('private', peerId, event, arrivedInactive);
+        return ingestMessage('private', peerId, event, arrivedInactive, false, null, receipt);
       }
       return;
     }
@@ -867,7 +837,9 @@ function createIngress({
       return ingestPoke(event, arrivedInactive, pokeId(receivedSelfId));
     }
     if (event.post_type === 'notice' && event.notice_type === 'group_msg_emoji_like' && event.group_id != null) {
-      return ingestEmojiLike(event, arrivedInactive);
+      return ingestReaction(event, arrivedInactive, receipt, {
+        onebot, store, orchestrator, resolveAtName, noticeDedup, notifyStored
+      });
     }
     if (
       event.post_type === 'request'
@@ -892,6 +864,7 @@ function createIngress({
   }
 
   function resumeIngress() {
+    if (admission.signal.aborted) admission = new AbortController();
     if (ingestAbort.signal.aborted) ingestAbort = new AbortController();
     ingestStopping = false;
   }
@@ -900,6 +873,7 @@ function createIngress({
     // 先关闭入站入口，再 abort：否则停服过程中到达的事件会在等待快照之后
     // 再入队，store.close() 时撞上已关闭的数据库。
     ingestStopping = true;
+    admission.abort();
     reconnect.clear();
   }
 

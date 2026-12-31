@@ -29,14 +29,19 @@ export function createNoticeDedup({ ttlMs = 10 * 60_000, max = 2000, now = Date.
   // 直接调用解构参数的默认值会被判成未定义调用（同一约定见 capabilities.js）。
   const nowFn = now;
   const seen = new Map();
+  function has(key) {
+    const at = nowFn();
+    for (const [k, ts] of seen) {
+      if (at - ts <= ttlMs) break;
+      seen.delete(k);
+    }
+    return seen.has(key);
+  }
   return {
+    has,
     alreadySeen(key) {
+      if (has(key)) return true;
       const at = nowFn();
-      for (const [k, ts] of seen) {
-        if (at - ts <= ttlMs) break;   // Map 按插入顺序，最早的在前
-        seen.delete(k);
-      }
-      if (seen.has(key)) return true;
       if (seen.size >= max) {
         const oldest = seen.keys().next().value;
         if (oldest !== undefined) seen.delete(oldest);

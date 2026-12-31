@@ -118,7 +118,7 @@ test('actual ingestMessage blocks catch-up before config lookup or any write', a
   const dir = fixture(t);
   const accepted = new Error('accepted before storage');
   const fn = instantiateFunction('ingestMessage', {
-    DATA_DIR: dir, historyExcludesOneBotEvent,
+    DATA_DIR: dir, historyExcludesOneBotEvent, arrival: () => null,
     getConfig: () => { throw accepted; }
   });
   assert.equal(await fn('group', '12345', event(cutoff + 1)), undefined);

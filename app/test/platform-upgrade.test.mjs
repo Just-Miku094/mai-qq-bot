@@ -479,6 +479,9 @@ it('表情回应通知：贴别人的消息只记录；贴机器人的消息才�
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  const wakes = [];
+  app.orchestrator.onIncoming = key => wakes.push(key);
+  app.onebot.connected = true;
   const recentTexts = () => app.store.recent('group:1', { limit: 20 }).map((m) => m.text);
 
   // ① 贴的是别人的消息 → 只记录（不进 pending、不唤醒）
@@ -493,7 +496,10 @@ it('表情回应通知：贴别人的消息只记录；贴机器人的消息才�
   assert.equal(app.store.unreadCount('group:1'), unreadBefore, '贴别人的消息不该叫醒它');
 
   // ② 贴的是机器人自己发的消息 → pending（可以唤醒它回应）
-  app.store.appendSelf('group:1', { text: '我说的', mid: 9002, ts: Date.now(), eventKind: 'message' });
+  await app.onebot.onEvent({
+    post_type: 'message_sent', message_type: 'group', group_id: 1, message_id: 9002, user_id: 888,
+    self_id: 888, sender: { user_id: 888 }, message: [{ type: 'text', data: { text: '我说的' } }]
+  });
   await app.onebot.onEvent({
     post_type: 'notice', notice_type: 'group_msg_emoji_like', sub_type: 'add',
     group_id: 1, user_id: 42, message_id: 9002, likes: [{ emoji_id: '14', count: 1 }],
@@ -524,4 +530,5 @@ it('表情回应通知：贴别人的消息只记录；贴机器人的消息才�
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.ok(recentTexts().some((t) => t.includes('撤回了表情回应')), '撤回要落记录（进下次运行的上下文）');
   assert.equal(app.store.unreadCount('group:1'), unreadBeforeRemove, '撤回不该叫醒它');
+  assert.deepEqual(wakes, ['group:1']);
 });

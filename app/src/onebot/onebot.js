@@ -1,5 +1,6 @@
 // OneBot v11 客户端：WebSocket 只收事件，HTTP API 负责发送与查询。
 import WebSocket from 'ws';
+import { accountId, observeOwnership } from './event-ownership.js';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileDetails } from '../core/media-file.js';
 import { sanitizeUserText, escapeCqText, formatQuoteRef } from '../core/util.js';
@@ -85,18 +86,29 @@ export class OneBotActionError extends Error {
   }
 }
 
+// Preserve the adapter's login result for existing consumers. An asynchronous
+// acceptance or conflicting retcode, however, cannot certify an account.
+const unconfirmedLogins = new WeakSet();
+const verifiedLoginId = info => unconfirmedLogins.has(info) ? '' : accountId(info?.user_id);
+function confirmed({ status, retcode }) {
+  return status === 'ok' ? retcode == null || retcode === 0 || retcode === '0'
+    : status == null && (retcode === 0 || retcode === '0');
+}
+
 // HTTP 与 WS 共享判定。异步受理还没有确认送达，不能写 sent 或盲目重试。
 function responseData(action, body, httpStatus = null) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new OneBotActionError(`OneBot ${action} 响应格式无效`, { action, httpStatus });
+  }
+  if (action === 'get_login_info' && body.data && typeof body.data === 'object' && !confirmed(body)) {
+    unconfirmedLogins.add(body.data);
   }
   const ordinary = action === 'send_group_msg' || action === 'send_private_msg';
   if (ordinary || action === 'send_group_ai_record') {
     const { status, retcode } = body;
     const validCode = Number.isSafeInteger(retcode)
       || (typeof retcode === 'string' && /^(?:0|-?[1-9]\d*)$/.test(retcode));
-    const success = status === 'ok' ? retcode == null || retcode === 0 || retcode === '0'
-      : status == null && (retcode === 0 || retcode === '0');
+    const success = confirmed(body);
     const mid = body.data?.message_id;
     const validId = typeof mid === 'number' ? Number.isSafeInteger(mid) && mid !== 0
       : typeof mid === 'string' && /^-?[1-9]\d*$/.test(mid);
@@ -190,6 +202,7 @@ export class OneBotClient {
   #closedByUs;
   #requests = new AbortController();
   #login = null;
+  #verifiedSelfId = null;
   #draining = false;
 
   onStatus(fn) {
@@ -201,6 +214,7 @@ export class OneBotClient {
     if (!connected) this.#login?.abort();
     this.connected = connected;
     if (connected) this.everConnected = true;
+    observeOwnership(this, { connected });
     for (const fn of this.statusListeners) {
       try { fn({ connected, everConnected: this.everConnected, error: this.lastConnectError }); } catch { /* ignore */ }
     }
@@ -276,6 +290,35 @@ export class OneBotClient {
     // 旧连接被作废后其迟到事件直接忽略，避免重复重连/状态错乱。
     const isCurrent = (s) => this.socket === s;
 
+    // A WS frame can update the fallback selfId, but cannot authenticate itself
+    // for reactions or collection. Verify independently on this socket. Coalesce
+    // changes during a lookup and let a later frame retry a failed lookup.
+    let checkingLogin = true;
+    let firstFrameIdentity = null;
+    let retryAt = 0;
+    const verifyFrameAccount = async (allowTail = true) => {
+      if (checkingLogin || this.#verifiedSelfId || !this.selfId || Date.now() < retryAt) return;
+      const login = this.#login;
+      const identity = this.selfInfo;
+      if (login.signal.aborted || !isCurrent(socket)) return;
+      checkingLogin = true;
+      try {
+        const info = await this.call('get_login_info', {}, TEXT_TIMEOUT_MS, login.signal);
+        if (!login.signal.aborted && isCurrent(socket) && identity === this.selfInfo
+            && verifiedLoginId(info) === this.selfId) {
+          this.#verifiedSelfId = this.selfId;
+          observeOwnership(this);
+        }
+      } catch { /* No proof on a failed or interrupted lookup. */ }
+      finally {
+        checkingLogin = false;
+        if (!this.#verifiedSelfId && isCurrent(socket) && !login.signal.aborted) {
+          if (allowTail && identity !== this.selfInfo) void verifyFrameAccount(false);
+          else retryAt = Date.now() + TEXT_TIMEOUT_MS;
+        }
+      }
+    };
+
     socket.on('open', async () => {
       if (!isCurrent(socket)) return;
       this.lastConnectError = '';
@@ -285,7 +328,7 @@ export class OneBotClient {
       clearTimeout(this.reconnectTimer);
       if (this.#draining) { socket.terminate(); return; }
       this.#startHeartbeat(socket);
-      // 2026-10-06 复审 P2：selfInfo 全仓库只有这一处赋值，首连恰好失败一次（NapCat 重启
+      // 2026-10-06 复审 P2：首连恰好失败一次（NapCat 重启
       // 竞态、HTTP 端瞬时不可达）就 selfId 恒空 —— 被艾特判定恒 false（degrade 模式下整体
       // 装死）、自己发的 message_sent 被当群友消息（有自回复循环风险）。带退避重试；
       // 连续失败则挂 60 秒单发重试直到拿到或连接失效（isCurrent 兜住旧 socket 迟到回调）。
@@ -293,19 +336,27 @@ export class OneBotClient {
       // 账号绑定闸门误判成同一账号，用新登录去执行旧账号的待办（公开写错号）。
       const previousSelfId = this.selfId;
       this.selfInfo = null;
+      this.#verifiedSelfId = '';
       const login = this.#login = new AbortController();
       this.#setStatus(true);
       let attempt = 0;
       while (!login.signal.aborted && isCurrent(socket)) {
         try {
+          const identity = this.selfInfo;
           const info = await this.call('get_login_info', {}, TEXT_TIMEOUT_MS, login.signal);
           if (login.signal.aborted || !isCurrent(socket)) return;
           if (!info || !String(info.user_id ?? '').trim()) throw new Error('get_login_info 返回空');
           // 握手等待期间如果 WS 事件已确认另一个账号，迟到的 HTTP 不能再把身份改回去。
           if (this.selfId && this.selfId !== String(info.user_id)) break;
           const changed = this.selfId !== String(info.user_id);
+          // The first matching frame during login needs no extra request.
+          // A switch (including A-B-A) needs a fresh independent confirmation.
+          if (identity === this.selfInfo || (!identity && firstFrameIdentity === this.selfInfo)) {
+            this.#verifiedSelfId = verifiedLoginId(info);
+          }
           this.selfInfo = info;
           if (changed) this.#setStatus(true);
+          else observeOwnership(this);
           if (previousSelfId && String(info.user_id) !== previousSelfId) {
             console.warn('[onebot] 登录账号已变化');
           }
@@ -322,6 +373,8 @@ export class OneBotClient {
         }
       }
       if (login.signal.aborted || !isCurrent(socket)) return;
+      checkingLogin = false;
+      void verifyFrameAccount();
       // 表情目录补缺（fetch_sys_faces）：离线导出表是某次快照，新表情只有线上有。
       // 每进程只试一次、失败静默，不阻塞建联（face-catalog.js 内部处理）。
       refreshFaceCatalog(this)
@@ -353,6 +406,8 @@ export class OneBotClient {
           const previous = this.selfId;
           this.selfInfo = { ...(this.selfInfo || {}), user_id: eventSelfId };
           if (previous) this.selfInfo.nickname = '';
+          else firstFrameIdentity = this.selfInfo;
+          this.#verifiedSelfId = '';
           this.#setStatus(true);
           if (previous) {
             console.warn('[onebot] 登录账号已变化');
@@ -360,6 +415,7 @@ export class OneBotClient {
         }
       }
       try { this.onEvent(frame); } catch { console.error("OneBot event handler failed"); }
+      if (!this.#verifiedSelfId) void verifyFrameAccount();
       // 只改时间戳，不拦截事件：新鲜度是"观测"，不是门禁。
       this.lastEventAt = Date.now();
       if (frame.post_type === 'meta_event' && frame.meta_event_type === 'heartbeat') {
@@ -532,6 +588,12 @@ export class OneBotClient {
 
   get selfId() {
     return this.selfInfo?.user_id != null ? String(this.selfInfo.user_id) : '';
+  }
+
+  get verifiedSelfId() {
+    // A client used without the socket transport may be supplied a login
+    // identity directly. Every socket starts with an explicitly empty proof.
+    return this.#verifiedSelfId ?? verifiedLoginId(this.selfInfo);
   }
 
   get selfNickname() {
@@ -782,7 +844,9 @@ export class OneBotClient {
           && identity === this.selfInfo && String(info?.user_id ?? '').trim()) {
         const changed = this.selfId !== String(info.user_id);
         this.selfInfo = info;
+        this.#verifiedSelfId = verifiedLoginId(info);
         if (changed && this.connected) this.#setStatus(true);
+        else observeOwnership(this);
       }
     } catch { /* 沿用旧 selfInfo */ }
     return this.selfInfo;
