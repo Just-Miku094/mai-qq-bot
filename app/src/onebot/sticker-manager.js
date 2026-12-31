@@ -1,15 +1,18 @@
 // 运行期表情库管理：同步 QQ 收藏表情 + 本地认知层（备注/笔记/使用计数）。
 // 纯函数在 stickers.js；这里管缓存、TTL 和 OneBot 交互。
 import crypto from 'node:crypto';
-import { CONTRACT_VERSION, mergePartialSnapshot, CollectionReceipts } from '../local/sticker-reliability.js';
+import { CONTRACT_VERSION, CollectionReceipts } from '../local/sticker-reliability.js';
 import fs from 'node:fs';
+import { stickerCall, stickerDelay, stickerScope } from './sticker-work.js';
+import { StickerFavorites, saveFavorite } from './sticker-favorites.js';
+import { StickerLedger } from './sticker-ledger.js';
 import path from 'node:path';
 import { extractMediaFromSegments } from './onebot.js';
 import { DATA_DIR, getConfig } from '../core/config.js';
 import { IMAGE_EXTENSIONS, imageType } from '../core/image-type.js';
 import { resolveSelfName } from '../core/util.js';
 import {
-  loadStickerStore, saveStickerStore, mergeStickerLibrary, STICKER_SYNC_LIMIT,
+  loadStickerStore, saveStickerStore,
   findSticker, formatStickerList, applyStickerNote, markStickerUsed,
   normalizeStickerEntry
 } from './stickers.js';
@@ -48,7 +51,7 @@ export class StickerManager {
     this.onebot = onebot;
     if (CONTRACT_VERSION !== 1) throw new Error('Unsupported sticker policy contract');
     this.collectionReceipts = new CollectionReceipts(DATA_DIR);
-    this.judging = new Set();
+    this.judging = new Map();
     this.judgedImages = new WeakMap();
     this.saving = new Map();
     this.visualIndex = new StickerVisualIndex(DATA_DIR);
@@ -60,8 +63,7 @@ export class StickerManager {
       this.entries = [];
       this.storageError = error;
     }
-    this.syncedAt = 0;
-    this.syncing = null;
+    this.ledger = new StickerLedger(DATA_DIR);
     this.collectQuota = createQuota({ windowMs: 3600_000 });   // #9 双闸：每会话 + 全局（替换旧的 collectTimes 数组）
   }
 
@@ -81,69 +83,37 @@ export class StickerManager {
 
   saveEntries(entries) {
     this.assertStorageWritable();
-    saveStickerStore(entries);
-    this.entries = entries;
-  }
-
-  /** 同步 QQ 收藏表情（带 TTL 缓存；force 立即刷新）。失败时退回本地缓存。 */
-  async sync(force = false) {
-    if (!this.enabled) return { entries: this.entries, fromCache: true, disabled: true };
     try {
-      this.assertStorageWritable();
+      saveStickerStore(entries);
+      this.entries = entries;
     } catch (error) {
-      return {
-        entries: this.entries,
-        fromCache: true,
-        error: String(error?.message ?? error)
-      };
+      const file = path.join(DATA_DIR, 'stickers.json');
+      try { fs.rmSync(`${file}.${process.pid}.tmp`, { force: true }); } catch { /* 保留写入错误 */ }
+      // rename 后 chmod 仍可能失败。保留已经入库的文件，避免把引用变成坏链。
+      try {
+        if (fs.readFileSync(file, 'utf8') === JSON.stringify(entries, null, 2)) this.entries = entries;
+      } catch { /* 没有写入证据 */ }
+      throw error;
     }
-    const ttl = 60000;
-    const now = Date.now();
-    if (!force && this.syncedAt && now - this.syncedAt < ttl) {
-      return { entries: this.entries, fromCache: true };
-    }
-    if (this.syncing) {
-      if (!force) return this.syncing;
-      // 强同步不能被在途的普通同步吞掉：调用方（QQ 收藏自动收藏路径）刚加完收藏就
-      // force 同步，要的是"这份结果包含刚加的那条"；复用加收藏之前发起的在途请求，
-      // 新 emoji 不在 entries 里 → 随后的 peek 落空、备注永久丢失（2026-10-07 复审）。
-      // 等它 settle（成败都算）再实实在在地拉一次，并接管 this.syncing 的所有权，
-      // 免得旧请求收尾时把链尾清掉。
-      const inflight = this.syncing;
-      const chained = inflight.catch(() => {}).then(() => this.#runSync());
-      this.syncing = chained;
-      chained.then(() => { if (this.syncing === chained) this.syncing = null; }, () => { if (this.syncing === chained) this.syncing = null; });
-      return chained;
-    }
-    const run = this.#runSync();
-    this.syncing = run;
-    // 只有还归自己所有时才清：链式强同步会把 this.syncing 换成新链尾。
-    run.then(() => { if (this.syncing === run) this.syncing = null; }, () => { if (this.syncing === run) this.syncing = null; });
-    return run;
   }
 
-  #runSync() {
-    return (async () => {
-      try {
-        // 同步窗口固定按上限拉，**不能**挂在 sticker.promptMaxStickers 上 ——
-        // 那个设置只决定"系统提示里常驻几条"，改小它会让同步只拉到一小截，
-        // 而 mergeStickerLibrary 会把没出现在这次响应里的 QQ 收藏剪掉（连同备注、使用计数）。
-        const count = STICKER_SYNC_LIMIT;
-        const account = String(this.onebot.selfId || '');
-        const data = await this.onebot.call('fetch_custom_face_detail', { count });
-        if (String(this.onebot.selfId || '') !== account) throw new Error('Account changed during sticker sync');
-        const fetched = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : null);
-        if (!fetched) throw new Error('fetch_custom_face_detail 返回 data 不是数组');
-        // 只有拿到合法数组才合并，避免异常响应清空本地库
-        const nextEntries = mergePartialSnapshot(this.entries, fetched, mergeStickerLibrary);
-        this.saveEntries(nextEntries);
-        this.syncedAt = Date.now();
-        return { entries: this.entries, fromCache: false };
-      } catch (error) {
-        // 同步失败不致命：本地缓存继续用
-        return { entries: this.entries, fromCache: true, error: String(error?.message ?? error) };
-      }
-    })();
+  // 控制台只读本代同步时间，不因查看资产页而启动刷新。
+  get syncedAt() {
+    const session = this.favorites;
+    if (session?.generation?.aborted || session?.account !== String(this.onebot?.selfId ?? '')) return 0;
+    return session.syncedAt ?? 0;
+  }
+
+  #favorites(scope) {
+    if (this.favorites?.generation !== scope.generation) this.favorites = new StickerFavorites(scope);
+    return this.favorites;
+  }
+
+  /** 同步 QQ 收藏表情。普通读命中缓存或合流，强刷始终独立排队。 */
+  async sync(force = false, scope = stickerScope(this.onebot)) {
+    if (!this.enabled) return { entries: this.entries, fromCache: true, disabled: true };
+    if (!scope.current()) return { entries: this.entries, fromCache: true };
+    return this.#favorites(scope).sync(this, scope, force);
   }
 
   async list(query = '', limit = 48, force = false) {
@@ -234,7 +204,7 @@ export class StickerManager {
    * 不落盘就只能靠会过期的 URL 发出去 —— 2026-09-27 实测就有一条已 400）。
    * 顺手当校验用：非图片/超大直接抛错。
    */
-  #writeAsset(imageBuffer, id) {
+  #writeAsset(imageBuffer, id, current = () => true) {
     const buffer = Buffer.isBuffer(imageBuffer) ? imageBuffer : Buffer.from(imageBuffer || []);
     if (!buffer.length) throw new Error('图片内容为空');
     if (buffer.length > MAX_STICKER_BYTES) throw new Error('图片不能超过 8 MiB');
@@ -253,10 +223,19 @@ export class StickerManager {
       throw new Error('表情路径非法');
     }
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, buffer, { mode: 0o600, flush: true });
-    fs.renameSync(tmp, file);
-    return { relativeFile, file };
+    const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(tmp, buffer, { flag: 'wx', mode: 0o600, flush: true });
+      if (!current()) throw new Error('收藏已取消');
+      // 保留现有 ID、路径格式。并发同号或遗留文件一律不覆盖，也不认领后清理。
+      if (fs.existsSync(file) || this.entries.some(entry => entry.id === id || entry.localFile === relativeFile)) {
+        throw new Error('同名表情已存在');
+      }
+      fs.renameSync(tmp, file);
+      return { relativeFile, file };
+    } finally {
+      try { fs.rmSync(tmp, { force: true }); } catch { /* 不影响已提交的文件 */ }
+    }
   }
 
   addManual({
@@ -289,7 +268,9 @@ export class StickerManager {
     try {
       this.saveEntries(nextEntries);
     } catch (error) {
-      try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+      if (!this.entries.includes(entry)) {
+        try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+      }
       throw error;
     }
     this.visualIndex.observe(entry, imageBuffer);
@@ -369,34 +350,54 @@ export class StickerManager {
    * 只处理别人发来的图片，同一张图只判断一次，每小时判断次数受限；
    * 判断失败/图片取不到就安静放弃，绝不影响聊天。
    */
-  async autoCollect(chatKey, message) {
-    const cfg = getConfig().sticker || {};
-    if (cfg.autoCollect !== true || cfg.collectEnabled === false || !this.enabled || this.#isOwn(message)) return null;
+  async autoCollect(chatKey, message, options = {}) {
     const candidates = collectionCandidates(message);
-    if (!candidates.length) return null;
+    if (!candidates.length || this.#isOwn(message)) return null;
+    const owner = stickerScope(this.onebot, options);
+    const scope = { ...owner, current: () => owner.current() && this.#stillAllowed(null, true) };
+    if (!scope.current()) return null;
+    const cfg = getConfig().sticker || {};
     const now = Date.now();
     const policy = this.#judgePolicy();
     const eligible = [];
     for (const candidate of candidates) {
       const { media, key } = candidate;
-      const gate = this.collectionEligibility(chatKey, media, message, { batch: true });
-      if (!gate.ok || !gate.fresh || this.judging.has(key)
+      if (!scope.current()) return null;
+      // 只有 QQ 的内容文件名能直接定位旧意向。普通链接等下载取得实际哈希后再核对。
+      const hash = stickerIdentity({ file: media.file });
+      const resume = this.#unfinishedFavorite(scope, hash);
+      const gate = this.collectionEligibility(chatKey, media, message, { batch: true, resume });
+      if (!gate.ok || !gate.fresh || this.judging.get(policy.hash + ':' + key)?.current()
         || this.declined.get(key + ':' + policy.hash) > now) continue;
-      eligible.push({ ...candidate, seen: gate.seen });
+      eligible.push({ ...candidate, seen: gate.seen, resume });
     }
-    if (this.sightingsDirty) this.#saveSightings();
-    if (!eligible.length || this.judgeCooldownUntil > now
-      || !this.collectPeek(now, chatKey).ok || !this.#dailyAvailable(cfg.maxCollectPerDay)) return null;
-    eligible.sort((a, b) => Number(b.sticker) - Number(a.sticker) || b.seen - a.seen);
+    if (!scope.current()) return null;
+    this.ledger.flush();
+    if (!eligible.length) return null;
+    eligible.sort((a, b) => Number(a.resume) - Number(b.resume)
+      || Number(b.sticker) - Number(a.sticker) || b.seen - a.seen);
     const candidate = eligible[0];
+    if (candidate.resume) return this.#finishFavorite(scope, candidate.key);
+    if (this.judgeCooldownUntil > now
+      || !this.collectPeek(now, chatKey).ok || !this.ledger.available(cfg.maxCollectPerDay)) return null;
     this.judgeTimes = (this.judgeTimes || []).filter(t => now - t < 3600000);
     if (this.judgeTimes.length >= Math.max(1, Number(cfg.maxCollectPerHour) || 10)) return null;
+    if (!scope.current()) return null;
+    // 取链接期间先占位以防并发穿透；真正进入判图后，即便被撤回也计费。
     this.judgeTimes.push(now);
-    this.judging.add(candidate.key);
+    const activeKey = policy.hash + ':' + candidate.key;
+    this.judging.set(activeKey, scope);
     try {
-      return await this.#tryCandidate(chatKey, message, candidate, policy);
+      return await this.#tryCandidate(chatKey, message, candidate, policy, scope);
+    } catch (error) {
+      if (scope.current()) throw error;
+      return null;
     } finally {
-      this.judging.delete(candidate.key);
+      if (this.judging.get(activeKey) === scope) this.judging.delete(activeKey);
+      if (!scope.judged) {
+        const index = this.judgeTimes.indexOf(now);
+        if (index >= 0) this.judgeTimes.splice(index, 1);
+      }
     }
   }
 
@@ -410,6 +411,28 @@ export class StickerManager {
       || (this.onebot?.selfId != null && String(message?.senderId) === String(this.onebot.selfId));
   }
 
+  #unfinishedFavorite(scope, hash) {
+    return !!scope.account && /^[A-F0-9]{32}$/.test(hash)
+      && this.collectionReceipts.needsFinish(scope.account + ':' + hash)
+      && getConfig().sticker?.saveToQqFavorites !== false
+      && this.entries.some(e => e.source === 'qq' && !e.hidden && String(e.md5 || '').toUpperCase() === hash);
+  }
+
+  // 已入库只用于定位。强刷本账号的远端证据，绝不重提、覆盖旧备注或回退本地。
+  async #finishFavorite(scope, hash) {
+    const key = scope.account + ':' + hash;
+    const current = () => scope.current() && getConfig().sticker?.saveToQqFavorites !== false;
+    if (!current() || this.saving.has(key)) return null;
+    this.saving.set(key, scope);
+    try {
+      const receipt = await saveFavorite(this, { ...scope, current }, key, { verdict: { contentMd5: hash } },
+        () => false, null, (id, value) => this.#setEntryMd5(id, value));
+      return receipt.entry;
+    } finally {
+      if (this.saving.get(key) === scope) this.saving.delete(key);
+    }
+  }
+
   #knownImage(media) {
     const key = stickerIdentity(media);
     const urlKey = stickerIdentity({ url: media.url });
@@ -417,18 +440,24 @@ export class StickerManager {
       || (e.srcKey && (e.srcKey === key || e.srcKey === urlKey || e.srcKey === media.url)));
   }
 
-  async #tryCandidate(chatKey, message, { media, key, imageIndex }, policy) {
+  async #tryCandidate(chatKey, message, { media, key, imageIndex }, policy, scope) {
     let pick = null;
     let usedUrl = media.url;
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       // 图片链接是一次性的：每次重新取一条新链接再下载，失败就再来一次
-      const url = await this.#refreshImageUrl(message, media);
+      if (!scope.current()) return null;
+      const url = await this.#refreshImageUrl(message, media, scope.signal);
+      if (!scope.current()) return null;
       usedUrl = url;
       try {
-        pick = await this.judgeImage({ url, message, policy });
+        scope.judged = true;
+        pick = await stickerCall(scope.signal, 90000, signal =>
+          this.judgeImage({ url, message, policy, signal, current: scope.current }));
+        if (!scope.current()) return null;
         this.judgeFailStreak = 0;
         break;
       } catch (error) {
+        if (!scope.current()) return null;
         if (this.#transportLikeError(error)) {
           this.judgeFailStreak = (this.judgeFailStreak || 0) + 1;
           if (this.judgeFailStreak >= 2) {
@@ -445,10 +474,7 @@ export class StickerManager {
           return null;
         }
         if (attempt < 3) {
-          await new Promise((resolve) => {
-            const timer = setTimeout(resolve, 800 * attempt);
-            timer.unref?.();
-          });
+          await stickerDelay(scope.signal, 800 * attempt);
           continue;
         }
         // 三次都拿不到图就安静放弃，不要打扰群聊
@@ -464,13 +490,14 @@ export class StickerManager {
     }
     log.info('[sticker] 判断：' + (pick.save ? '收下' : '不收') + ' —— ' + (pick.reason || '（没说理由）'));
     if (pick.save !== true) {
+      if (this.#unfinishedFavorite(scope, pick.contentMd5)) return this.#finishFavorite(scope, pick.contentMd5);
       this.#deferCandidate(key, policy, 7 * 86400000);
       return null;
     }
     if (!pick.contentMd5) return null;
     return this.collect(message.mid, {
       url: usedUrl, srcKey: key, note: pick.note || '自动收藏', chatKey,
-      imageIndex, verdict: pick, automatic: true
+      imageIndex, verdict: pick, automatic: true, origin: scope, signal: scope.signal
     });
   }
 
@@ -480,82 +507,22 @@ export class StickerManager {
       && (!verdict || (verdict.save === true && (!verdict.policyHash || verdict.policyHash === this.#judgePolicy().hash)));
   }
 
-  async #saveFavorite({ url, note, verdict }, account, key, onSubmit) {
-    const hash = verdict.contentMd5;
-    const assertAccount = () => {
-      if (String(this.onebot.selfId || '') !== account) throw new Error('Account changed');
-    };
-    const receipt = await this.collectionReceipts.run(key,
-      async () => {
-        assertAccount();
-        onSubmit();
-        const res = await this.onebot.call('add_custom_face', { file: url }, 60000, null);
-        assertAccount();
-        return String(res?.emoji_id || res?.resId || res?.data?.emoji_id || '').trim();
-      },
-      async () => {
-        assertAccount(); await this.sync(true); assertAccount();
-        return this.entries.find(e => e.source === 'qq' && String(e.md5 || '').toUpperCase() === hash)?.id;
-      },
-      async (id) => {
-        assertAccount(); await this.sync(true); assertAccount();
-        if (!this.peek(id)) throw new Error('Remote success, local index not ready');
-        this.note(id, { note });
-        this.#setEntryMd5(id, hash);
-        this.visualIndex.save(this.peek(id), this.judgedImages.get(verdict)?.signature);
-      },
-      () => !!onSubmit && String(this.onebot.selfId || '') === account
-        && this.#stillAllowed(verdict, true) && getConfig().sticker?.saveToQqFavorites !== false
-        && !this.entries.some(e => String(e.md5 || '').toUpperCase() === hash));
-    log.info('[sticker] 收藏回执：' + receipt.state);
-    if (!receipt.emojiId) return null;
-    return { ...(this.peek(receipt.emojiId) || { id: receipt.emojiId, source: 'qq' }), collectionState: receipt.state };
-  }
-
-  /**
-   * QQ 收藏表情的容量状态（非会员 500 个）：控制台据此说明"新收藏会进本地库（发出去是图片）"。
-   * 复用 #qqFavoritesFull 的 10 分钟缓存，别多打一次接口。
-   */
   async qqFavoritesState() {
-    const full = await this.#qqFavoritesFull();
-    const count = Number.isFinite(this.qqCount) ? this.qqCount : null;
-    return { count, limit: 500, full, checkedAt: this.qqCountAt || 0 };
-  }
-
-  /** QQ 收藏表情有上限（非会员 500 个）；满了就改存本地库。结果缓存 10 分钟。 */
-  async #qqFavoritesFull() {
-    const now = Date.now();
-    if (this.qqCountAt && now - this.qqCountAt < 600000) return this.qqFull === true;
-    if (typeof this.onebot?.call !== 'function') return false;
-    // 失败也记一笔（60 秒）：协议端不可达时，表情页不必每次都等它超时（2026-09-27 审查 P2）
-    if (this.qqFailAt && now - this.qqFailAt < 60000) return false;
-    try {
-      const data = await this.onebot.call('fetch_custom_face_detail', { count: 500 }, 30000, null);
-      const list = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : null);
-      if (!list) return false;
-      this.qqCountAt = now;
-      this.qqCount = list.length;
-      this.qqFull = list.length >= 500;
-      if (this.qqFull) log.info('[sticker] QQ 收藏表情已满（' + list.length + '/500），这张改存本地库');
-      return this.qqFull;
-    } catch {
-      this.qqFailAt = now;
-      return false;
+    const scope = stickerScope(this.onebot);
+    if (scope.current()) {
+      const session = this.#favorites(scope);
+      const full = await session.full(this.onebot, scope);
+      if (scope.current()) return { count: session.count ?? null, limit: 500, full, checkedAt: session.checkedAt || 0 };
     }
+    return { count: null, limit: 500, full: false, checkedAt: 0 };
   }
 
   /** 链接会过期，多图消息重新按标识定位，绝不拿第一张顶替。 */
-  async #refreshImageUrl(message, media) {
+  async #refreshImageUrl(message, media, signal) {
     const fallback = media.url;
     if (message?.mid == null || typeof this.onebot?.getMsg !== 'function') return fallback;
     try {
-      const data = await Promise.race([
-        this.onebot.getMsg(message.mid),
-        new Promise((resolve) => {
-          const timer = setTimeout(() => resolve(null), 20000);
-          timer.unref?.();
-        })
-      ]);
+      const data = await stickerCall(signal, 20000, combined => this.onebot.getMsg(message.mid, combined));
       const segments = Array.isArray(data?.message) ? data.message : [];
       const item = collectionCandidates({ media: extractMediaFromSegments(segments) })
         .find(x => x.key === stickerIdentity(media))?.media;
@@ -566,99 +533,19 @@ export class StickerManager {
   }
 
   // 自动和工具共用同一份观察记录。重复工具调用不增加次数。
-  collectionEligibility(chatKey, media, message, { batch = false } = {}) {
+  collectionEligibility(chatKey, media, message, { batch = false, resume = false } = {}) {
     const cfg = getConfig().sticker || {};
     if (!this.enabled || cfg.collectEnabled === false) return { ok: false, reason: '收藏功能未开启' };
     if (this.#isOwn(message) || media?.fromFile) return { ok: false, reason: '不收藏自己发的图片或文件附件' };
     const key = stickerIdentity(media);
     const mid = String(message?.mid ?? '').trim().replace(/^#/, '');
     if (!chatKey || !key || !mid) return { ok: false, reason: '图片缺少可核实的标识' };
-    if (this.#knownImage(media)) return { ok: false, reason: '库中已有此图或已隐藏，不再收藏' };
+    if (!resume && this.#knownImage(media)) return { ok: false, reason: '库中已有此图或已隐藏，不再收藏' };
     const min = Math.max(2, Number(cfg.autoCollectMinSeen) || 2);
-    const { seen, fresh } = this.#bumpSighting(chatKey, key, mid, min);
-    if (!batch && this.sightingsDirty) this.#saveSightings();
+    const { seen, fresh } = this.ledger.observe(String(this.onebot?.selfId || ''), chatKey, key, mid, min);
+    if (!batch) this.ledger.flush();
     return { ok: seen >= min, seen, min, fresh,
       reason: '尚未达到重复使用门槛；不要重复调用收藏工具，也不要要求用户重复发图。' };
-  }
-
-  #sightingsPath() {
-    return path.join(DATA_DIR, 'sticker-sightings.json');
-  }
-
-  #readSightings() {
-    if (this.sightings && Date.now() - (this.sightingsAt || 0) < 30000) return this.sightings;
-    try {
-      const db = JSON.parse(fs.readFileSync(this.#sightingsPath(), 'utf8'));
-      this.sightings = (db && typeof db === 'object') ? db : {};
-    } catch { this.sightings = {}; }
-    if (!this.sightings.items || typeof this.sightings.items !== 'object') this.sightings.items = {};
-    this.sightingsAt = Date.now();
-    return this.sightings;
-  }
-
-  #saveSightings() {
-    try {
-      const file = this.#sightingsPath();
-      const tmp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.sightings), { mode: 0o600 });
-      fs.renameSync(tmp, file);
-      this.sightingsAt = Date.now();
-      this.sightingsDirty = false;
-    } catch { /* 落盘失败不影响聊天 */ }
-  }
-
-  /** 记一次"这张图在这个会话出现过"，返回累计次数。 */
-  #bumpSighting(chatKey, key, mid, min) {
-    const db = this.#readSightings();
-    const id = `${String(chatKey || '')}|${String(key || '')}`;
-    const now = Date.now();
-    const TTL = 7 * 86400000;
-    // Unified collection policy v5: only distinct platform messages count.
-    // Legacy counters cannot prove distinct observations, so rebuild them conservatively.
-    const cur = db.items[id]?.version === 2 ? db.items[id] : { version: 2, events: [] };
-    cur.events = (Array.isArray(cur.events) ? cur.events : [])
-      .filter(e => now - Number(e?.at || 0) < TTL);
-    if (cur.events.some(e => e.mid === mid)) return { seen: cur.events.length, fresh: false };
-    cur.events = cur.events.slice(1 - Math.max(32, min));
-    cur.events.push({ mid, at: now });
-    this.sightingsDirty = true;
-    cur.n = cur.events.length;
-    cur.at = now;
-    db.items[id] = cur;
-    // 过期清理 + 硬上限（只留最近的 3000 条）
-    const keys = Object.keys(db.items);
-    if (keys.length > 4000) {
-      for (const k of keys) {
-        if (now - Number(db.items[k]?.at || 0) > TTL) delete db.items[k];
-      }
-      const left = Object.keys(db.items);
-      if (left.length > 3000) {
-        left.sort((a, b) => Number(db.items[b]?.at || 0) - Number(db.items[a]?.at || 0));
-        for (const k of left.slice(3000)) delete db.items[k];
-      }
-    }
-    return { seen: cur.n, fresh: true };
-  }
-
-  #dailyAvailable(max) {
-    const db = this.#readSightings();
-    const today = new Date().toISOString().slice(0, 10);
-    return db.day !== today || Number(db.dayCount || 0) < Math.max(1, Number(max) || 6);
-  }
-
-  // 同步预占。确定没有写入才退回，跨日退款不动次日计数。
-  #reserveDailySlot() {
-    const db = this.#readSightings();
-    const day = new Date().toISOString().slice(0, 10);
-    if (db.day !== day) { db.day = day; db.dayCount = 0; }
-    db.dayCount = Number(db.dayCount || 0) + 1;
-    this.#saveSightings();
-    return () => {
-      const latest = this.#readSightings();
-      if (latest.day !== day) return;
-      latest.dayCount = Math.max(0, Number(latest.dayCount || 0) - 1);
-      this.#saveSightings();
-    };
   }
 
   /** 把内容哈希写回某条目（QQ 收藏条目的 md5 来自服务端，本地算的这份用于跨链接判重）。 */
@@ -734,8 +621,12 @@ export class StickerManager {
       }
       const file = path.join(DATA_DIR, 'sticker-judge-cache.json');
       const tmp = `${file}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ version: 1, entries: db }), { mode: 0o600 });
-      fs.renameSync(tmp, file);
+      try {
+        fs.writeFileSync(tmp, JSON.stringify({ version: 1, entries: db }), { mode: 0o600 });
+        fs.renameSync(tmp, file);
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
       this.judgeCache = db; this.judgeCacheAt = now;
     } catch { /* 缓存写失败不影响收藏 */ }
   }
@@ -747,12 +638,21 @@ export class StickerManager {
   }
 
   /** 判断一张图值不值得收（工具收藏与自动收藏共用同一口径：只收真正的表情包）。 */
-  async judgeImage({ url = '', signal = null, policy = this.#judgePolicy() } = {}) {
+  async judgeImage({ url = '', signal = null, policy = this.#judgePolicy(), current } = {}) {
     if (!url) return { save: false, reason: '这条消息里没有可收藏的图片' };
-    const timeout = AbortSignal.timeout(90000);
-    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const safeUrl = await validateImageUrl(url);
-    const { buffer } = await safeFetchBinary(safeUrl, 4 * 1024 * 1024, combined);
+    // 自动路径在调用前已设置 90 秒总限时，手动路径在这里取得同样的预算。
+    if (!current) return stickerCall(signal, 90000, combined =>
+      this.#judgeImage(url, policy, combined, () => !combined.aborted));
+    return this.#judgeImage(url, policy, signal, current);
+  }
+
+  async #judgeImage(url, policy, signal, current) {
+    const active = () => !signal?.aborted && current();
+    if (!active()) return null;
+    const safeUrl = await stickerCall(signal, 0, () => validateImageUrl(url, { signal }));
+    if (!active()) return null;
+    const { buffer } = await stickerCall(signal, 0, () => safeFetchBinary(safeUrl, 4 * 1024 * 1024, signal));
+    if (!active()) return null;
     const mime = imageType(buffer);
     if (!mime) throw new Error('图片格式不支持');
     const contentMd5 = crypto.createHash('md5').update(buffer).digest('hex').toUpperCase();
@@ -762,25 +662,27 @@ export class StickerManager {
     const judgeKey = contentMd5 + ':' + policy.hash;
     const cached = this.#readJudgeCache()[judgeKey];
     const activeKey = 'judge:' + judgeKey;
-    if (this.judging.has(activeKey)) return null;
-    this.judging.add(activeKey);
+    if (this.judging.get(activeKey)?.current()) return null;
+    const task = { current: active };
+    this.judging.set(activeKey, task);
     try {
-      const signature = await fingerprintImage(buffer, combined).catch(() => null);
-      combined.throwIfAborted();
+      const signature = await stickerCall(signal, 0, () => fingerprintImage(buffer, signal)).catch(() => null);
+      if (!active()) return null;
       if (this.visualIndex.matches(signature, this.entries)) {
         return { save: false, reason: '图库已有近似静态表情，保留原图', contentMd5 };
       }
       const verdict = cached && Date.now() - Number(cached.at || 0) < 7 * 86400000
         ? { save: cached.save === true, note: cached.note, reason: cached.reason, cached: true }
-        : await this.#judgeSticker('data:' + mime + ';base64,' + buffer.toString('base64'), policy, combined);
-      if (!verdict) return null;
+        : await stickerCall(signal, 0, () =>
+          this.#judgeSticker('data:' + mime + ';base64,' + buffer.toString('base64'), policy, signal, active));
+      if (!active() || !verdict) return null;
       if (!verdict.cached) this.#writeJudgeCache(judgeKey, verdict);
       // 仅供本次入库，图像字节不进判定缓存、日志或工具返回。
       const result = { ...verdict, contentMd5, policyHash: policy.hash };
       if (result.save) this.judgedImages.set(result, { buffer, signature });
       return result;
     } finally {
-      this.judging.delete(activeKey);
+      if (this.judging.get(activeKey) === task) this.judging.delete(activeKey);
     }
   }
 
@@ -814,7 +716,7 @@ export class StickerManager {
   }
 
   /** 一次极小的视觉判断：这张图收不收？收的话备注写什么？ */
-  async #judgeSticker(dataUrl, { criteria, botName }, signal) {
+  async #judgeSticker(dataUrl, { criteria, botName }, signal, active) {
     const tool = {
       type: 'function',
       function: {
@@ -861,7 +763,7 @@ export class StickerManager {
     });
     // 只接受明确的最终决定。内容过滤时终止，格式缺失最多补问一次。
     let response = await ask(messagesUsed);
-    if (/filter|safety/i.test(response?.finishReason || '')) return null;
+    if (!active() || /filter|safety/i.test(response?.finishReason || '')) return null;
     let args = parseStickerPick(response);
     if (!args) {
       response = await ask([...messagesUsed, { role: 'user', content: '请用 submit_sticker_pick 提交布尔值 save。' }]);
@@ -880,29 +782,37 @@ export class StickerManager {
     const { automatic, verdict, chatKey = '' } = opts;
     const hash = verdict?.contentMd5;
     const signature = this.judgedImages.get(verdict)?.signature;
-    const account = String(this.onebot?.selfId || '');
-    const key = account + ':' + hash;
+    const owner = opts.origin || stickerScope(this.onebot, opts);
+    const scope = automatic
+      ? { ...owner, current: () => owner.current() && this.#stillAllowed(verdict, true) }
+      : { signal: opts.signal, current: () => !opts.signal?.aborted };
+    const key = owner.account + ':' + hash;
     const cfg = getConfig().sticker || {};
-    if (!this.#stillAllowed(verdict, automatic)) {
+    if (!scope.current() || !this.#stillAllowed(verdict, automatic)) {
       if (automatic) return null;
       throw new Error('收藏设置已变更，未收藏');
     }
+    const duplicate = () => this.entries.some(e => String(e.md5 || '').toUpperCase() === hash)
+      || this.visualIndex.matches(signature, this.entries);
+    const setMd5 = (id, value) => this.#setEntryMd5(id, value);
     if (hash) {
-      if (this.entries.some(e => String(e.md5 || '').toUpperCase() === hash) || this.saving.has(key)
-        || this.visualIndex.matches(signature, this.entries)
-        || (signature && [...this.saving.values()].some(other => visuallyClose(signature, other)))) {
+      // 旧意向只能核对和收尾，不能改存本地，也不占用新配额。
+      if (!this.saving.has(key) && this.collectionReceipts.hasIntent(key)) {
+        if (!automatic) throw new Error('已存在 QQ 收藏回执，请勿重复操作');
+        const receipt = await saveFavorite(this, scope, key, opts, () => false, null, setMd5);
+        return receipt.entry;
+      }
+      if (duplicate() || this.saving.has(key)
+        || (signature && [...this.saving.values()].some(other =>
+          other.account === owner.account && visuallyClose(signature, other.signature)))) {
         if (automatic) return null;
         throw new Error('该表情已存在或正在收藏，请勿重复操作');
       }
-      // 上次 QQ 写入可能已成功。即便此时 QQ 满了，也只能核对回执，不能再存一份。
-      if (this.collectionReceipts.hasIntent(key)) {
-        if (!automatic) throw new Error('已存在 QQ 收藏回执，请勿重复操作');
-        return this.#saveFavorite(opts, account, key);
-      }
     }
-    if (automatic && !this.#dailyAvailable(cfg.maxCollectPerDay)) return null;
+    if (automatic && (!hash || !this.ledger.available(cfg.maxCollectPerDay))) return null;
     const now = Date.now();
     this.#configureCollectQuota();
+    if (!scope.current()) return null;
     const gate = this.collectQuota.tryConsume(chatKey, now);
     if (!gate.ok) {
       if (automatic) return null;
@@ -910,22 +820,33 @@ export class StickerManager {
         ? '本会话收藏太频繁了（每小时有上限），过一会儿再收'
         : '收藏太频繁了（全局每小时有上限），过一会儿再收');
     }
-    if (hash) this.saving.set(key, signature);
-    const refundDaily = automatic ? this.#reserveDailySlot() : null;
+    const slot = { account: owner.account, signature };
+    if (hash) this.saving.set(key, slot);
+    let refundDaily;
     let keepSlot = false;
     try {
-      if (automatic && cfg.saveToQqFavorites !== false && typeof this.onebot?.call === 'function'
-        && !(await this.#qqFavoritesFull())) {
-        // 一旦提交给 QQ，超时也可能已收藏，保留名额并交给回执核实。
-        return await this.#saveFavorite(opts, account, key, () => { keepSlot = true; });
+      if (!scope.current()) return null;
+      if (automatic) refundDaily = this.ledger.reserve();
+      if (!scope.current()) return null;
+      if (automatic && cfg.saveToQqFavorites !== false && typeof this.onebot?.call === 'function') {
+        const full = await this.#favorites(scope).full(this.onebot, scope);
+        if (!scope.current() || duplicate()) return null;
+        if (!full) {
+          const canSubmit = () => getConfig().sticker?.saveToQqFavorites !== false && !duplicate();
+          const receipt = await saveFavorite(this, scope, key, opts, canSubmit, () => { keepSlot = true; }, setMd5);
+          if (receipt.state === 'rejected') keepSlot = false;
+          log.info('[sticker] 收藏回执：' + receipt.state);
+          return receipt.entry;
+        }
       }
-      if (automatic && (!this.#stillAllowed(verdict, true) || String(this.onebot?.selfId || '') !== account)) return null;
-      const saved = await this.#collect(messageId, opts);
-      keepSlot = !!saved && saved.duplicate !== true;
-      if (keepSlot) this.visualIndex.save(saved, signature);
+      const saved = await this.#collect(messageId, opts, scope, () => { keepSlot = true; });
+      if (saved && keepSlot && scope.current()) this.visualIndex.save(saved, signature);
       return saved;
+    } catch (error) {
+      if (automatic && !scope.current() && !keepSlot) return null;
+      throw error;
     } finally {
-      if (hash) this.saving.delete(key);
+      if (hash && this.saving.get(key) === slot) this.saving.delete(key);
       if (!keepSlot) {
         this.collectQuota.refund(chatKey, now);
         refundDaily?.();
@@ -933,7 +854,7 @@ export class StickerManager {
     }
   }
 
-  async #collect(messageId, { url, note = '', srcKey = '', signal, imageIndex = 1, verdict } = {}) {
+  async #collect(messageId, { url, note = '', srcKey = '', imageIndex = 1, verdict }, { signal, current }, committed) {
     note = String(note ?? '').slice(0, 300);
     if (!getConfig().sticker?.collectEnabled) throw new Error('收藏表情功能未开启');
     url = String(url || '');
@@ -952,8 +873,13 @@ export class StickerManager {
     let contentMd5 = '';
     try {
       signal?.throwIfAborted();
-      const buffer = this.judgedImages.get(verdict)?.buffer
-        || (await safeFetchBinary(await validateImageUrl(url), MAX_STICKER_BYTES, signal)).buffer;
+      let buffer = this.judgedImages.get(verdict)?.buffer;
+      if (!buffer) {
+        const safeUrl = await stickerCall(signal, 0, () => validateImageUrl(url, { signal }));
+        if (!current()) return null;
+        buffer = (await stickerCall(signal, 0, () => safeFetchBinary(safeUrl, MAX_STICKER_BYTES, signal))).buffer;
+      }
+      if (!current() || this.entries.some(entry => entry.id === id)) return null;
       // 内容哈希：同一张图换链接/换消息 id 重发时，不该再收一份
       contentMd5 = crypto.createHash('md5').update(buffer).digest('hex').toUpperCase();
       if (verdict?.contentMd5 && contentMd5 !== verdict.contentMd5) throw new Error('图片与判定内容不一致');
@@ -966,7 +892,8 @@ export class StickerManager {
         log.info('[sticker] 同一张图已在库里，不重复收藏：' + dup.id);
         return { ...dup, duplicate: true };
       }
-      const asset = this.#writeAsset(buffer, id);
+      if (!current()) return null;
+      const asset = this.#writeAsset(buffer, id, current);
       localFile = asset.relativeFile;
       assetFile = asset.file;
     } catch (error) {
@@ -991,12 +918,14 @@ export class StickerManager {
       updatedAt: new Date().toISOString()
     };
     try {
+      if (!current()) return null;
       this.saveEntries([...this.entries, entry]);
-    } catch (error) {
-      // 写库失败就别把刚落的图留在磁盘上（与 addManual 同款：失败要收尾干净）
-      try { fs.rmSync(assetFile, { force: true }); } catch { /* 清不掉无害 */ }
-      throw error;
+      return entry;
+    } finally {
+      if (this.entries.includes(entry)) committed();
+      else if (!this.entries.some(item => item.localFile === localFile)) {
+        try { fs.rmSync(assetFile, { force: true }); } catch { /* 不清理其他文件 */ }
+      }
     }
-    return entry;
   }
 }

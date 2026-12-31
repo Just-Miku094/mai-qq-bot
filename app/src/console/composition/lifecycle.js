@@ -214,6 +214,7 @@ export function createConsoleLifecycle({
       graceMs: shutdownGraceMs, log, stopIngress, abortIngress, onebot, orchestrator, stopProducers,
       dailyMoments, lifeFeed, qzoneInteractions, groupGame, groupDigest, adminBriefing,
       styleDistiller, autoUpdate, pluginRegistry, mcpManager, livingMemory, sender,
+      collectionTasks: intake.collectionTasks, expireCollections: intake.expireCollections,
       ingress, deferredIngestTasks, httpTasks, startup, stopPilots, server, sseClients, memory, sessions, store
     }).finally(async () => {
       try {

@@ -133,7 +133,10 @@ for (const [name, type, atArrival, atInsert, atEnd] of [
     const row = f.store.findByMid(chat, 41);
     assert.equal(row.state, state);
     assert.equal(f.store.unreadCount(chat), Number(live));
-    assert.deepEqual(f.calls, live ? observers : []);
+    // An active insertion still goes to chat. New automatic collections cannot
+    // start if enrichment ends in a quiet window.
+    const expected = atEnd ? observers : observers.filter(name => name !== 'sticker');
+    assert.deepEqual(f.calls, live ? expected : []);
     assert.deepEqual(f.states(), type === 'text' ? [state] : ['deferred', state]);
     assert.equal(f.notices.at(-1), state);
     if (type === 'at') assert.match(row.text, /member/);

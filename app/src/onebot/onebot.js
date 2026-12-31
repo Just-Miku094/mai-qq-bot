@@ -103,6 +103,18 @@ function responseData(action, body, httpStatus = null) {
   if (action === 'get_login_info' && body.data && typeof body.data === 'object' && !confirmed(body)) {
     unconfirmedLogins.add(body.data);
   }
+  // 受理不等于收藏成功。失败包若仍带回执也不能退还名额后重提。
+  if (action === 'add_custom_face' || action === 'fetch_custom_face_detail') {
+    if (confirmed(body)) return body.data;
+    const { status, retcode, data } = body;
+    const code = Number.isSafeInteger(retcode) || (typeof retcode === 'string' && /^-?[1-9]\d*$/.test(retcode));
+    const rejected = (status === 'failed' || status == null)
+      && ((status === 'failed' && retcode == null) || (code && ![0, 1].includes(Number(retcode))))
+      && (data == null || (typeof data === 'object' && !Array.isArray(data) && !Object.keys(data).length));
+    throw new OneBotActionError('OneBot 收藏请求未确认', {
+      action, outcome: rejected ? 'failed' : 'unknown', httpStatus, retcode
+    });
+  }
   const ordinary = action === 'send_group_msg' || action === 'send_private_msg';
   if (ordinary || action === 'send_group_ai_record') {
     const { status, retcode } = body;

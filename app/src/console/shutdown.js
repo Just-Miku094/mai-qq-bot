@@ -7,6 +7,7 @@ export async function drainApplication({
   graceMs, log, stopIngress, abortIngress, onebot, orchestrator, stopProducers,
   dailyMoments, lifeFeed, qzoneInteractions, groupGame, groupDigest, adminBriefing,
   styleDistiller, autoUpdate, pluginRegistry, mcpManager, livingMemory, sender,
+  collectionTasks = [], expireCollections,
   ingress, deferredIngestTasks, httpTasks, startup, stopPilots, server, sseClients,
   memory, sessions, store
 }) {
@@ -45,12 +46,13 @@ export async function drainApplication({
   // Enrichment already has a durable placeholder. Don't let an unresponsive lookup
   // consume the grace period allocated to conversations and active codecs.
   const enrichment = waitPending(accepted, Math.min(grace, 600)).then(abortIngress);
-  const work = () => [...httpTasks, ...orchestrator.runTasks, ...media.pending()];
+  const work = () => [...httpTasks, ...orchestrator.runTasks, ...media.pending(), ...collectionTasks];
   const barrier = () => [...accepted(), ...work(), ...sessions.pendingWrites()];
   await settle([enrichment, ...producers, waitPending(work, grace),
     run('send', () => sender.drain({ timeoutMs: remaining(grace) }))], grace, grace);
 
   abortIngress();
+  expireCollections?.();
   orchestrator.beginShutdown();
   media.cancel();
   const pending = barrier();

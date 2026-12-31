@@ -1,4 +1,4 @@
-import { withMediaConversation } from '../core/media-budget.js';
+import { createCollectionIntake } from './collection-ingress.js';
 import { createHash } from 'node:crypto';
 import { EffectLedger } from '../core/effects.js';
 import { createReconnect, catchUpMissedMessages } from './reconnect.js';
@@ -113,6 +113,7 @@ function createIngress({
   // Collection and reactions stop accepting work immediately. Deferred message
   // enrichment has its own shorter shutdown phase and may finish independently.
   let admission = new AbortController();
+  const collections = createCollectionIntake({ store, stickers, log });
   function arrival(event) {
     const owner = captureOwnership(onebot, event);
     if (!owner || ingestStopping) return null;
@@ -267,10 +268,7 @@ function createIngress({
         text: stored.text
       });
     }
-    if (!isSelf) {
-      Promise.resolve(withMediaConversation(chatKey, () => stickers.autoCollect?.(chatKey, stored))).catch(() =>
-        log('[sticker] 自动收藏失败'));
-    }
+    if (!isSelf) collections.start(options);
     if (
       !isSelf
       && (
@@ -437,7 +435,7 @@ function createIngress({
     notifyStored(chatKey);
 
     if (!deferred) {
-      await dispatchStoredIncoming({ chatKey, kind, id, stored, segments, isSelf, recordOnly, backlog, round });
+      await dispatchStoredIncoming({ chatKey, kind, id, stored, segments, isSelf, recordOnly, backlog, round, receipt });
       return true;
     }
 
@@ -486,7 +484,7 @@ function createIngress({
       const current = placeholder();
       if (!current) return;
       if (signal.aborted) return finalizeDeferred('wake');
-      return dispatchStoredIncoming({ chatKey, kind, id, stored: current, isSelf: false, backlog, recordOnly,
+      return dispatchStoredIncoming({ chatKey, kind, id, stored: current, isSelf: false, backlog, recordOnly, receipt,
         finalize: finalizeDeferred });
     };
     // 实时静默消息走单独队列，不让慢查名阻塞后续活跃消息。重连补拉已在入库前富化。
@@ -864,6 +862,7 @@ function createIngress({
   }
 
   function resumeIngress() {
+    collections.resume();
     if (admission.signal.aborted) admission = new AbortController();
     if (ingestAbort.signal.aborted) ingestAbort = new AbortController();
     ingestStopping = false;
@@ -889,6 +888,7 @@ function createIngress({
   const isStopping = () => ingestStopping;
 
   return {
+    collectionTasks: collections.tasks, expireCollections: collections.expire,
     deferredIngestTasks, ingress, scheduleCatchUp, handleOneBotEvent, resumeIngress, stopIngress,
     clearCatchUp, abortIngress, isStopping, getReconnectStats: reconnect.stats
   };
