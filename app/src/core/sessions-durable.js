@@ -24,13 +24,13 @@ export function syncDir(dir) {
   try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
 
-function statOf(file) {
+export function statOf(file) {
   const st = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
   if (st) check(st.isFile() && st.nlink === 1n && owner(st));
   return st;
 }
 
-function same(a, b) {
+export function same(a, b) {
   return a === b || (a && b && a.ino === b.ino && a.dev === b.dev &&
     a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.size === b.size);
 }
@@ -55,7 +55,7 @@ export function snapshot(file, limit = 8388608) {
 
 // The service holds the instance lock. Recheck identity even under that lock
 // so an unexpected local replacement never gets silently overwritten.
-export function replace(file, raw, previous, tmp) {
+export function replace(file, raw, previous, tmp, progress) {
   const dir = path.dirname(file);
   tmp ||= path.join(dir, '.usage-' + process.pid + '-' + randomUUID() + '.tmp');
   const fd = fs.openSync(tmp, 'wx', 0o600);
@@ -70,10 +70,28 @@ export function replace(file, raw, previous, tmp) {
     const ready = snapshot(tmp, raw.length);
     check(ready?.stat.ino === created.ino && ready.stat.dev === created.dev && ready.raw.equals(raw));
     check(same(previous?.stat, statOf(file)));
-    fs.renameSync(tmp, file);
+    // Never infer whether rename took effect from its return/exception alone.
+    // The in-memory owner can recognize this exact inode on a later attempt.
+    if (progress) progress.candidate = ready.stat;
+    try {
+      fs.renameSync(tmp, file);
+    } catch (error) {
+      // A failed return may still have consumed the staging name. In that
+      // case never recreate a subsequently missing destination.
+      if (progress) {
+        try {
+          const left = statOf(tmp);
+          progress.renamed = left?.ino !== ready.stat.ino || left.dev !== ready.stat.dev;
+        } catch { progress.renamed = true; }
+      }
+      throw error;
+    }
+    if (progress) progress.renamed = true;
     created = null;
     syncDir(dir);
-    check(snapshot(file, raw.length)?.raw.equals(raw));
+    const published = snapshot(file, raw.length);
+    check(published?.stat.ino === ready.stat.ino && published.stat.dev === ready.stat.dev && published.raw.equals(raw));
+    if (progress) progress.published = published.stat;
   } finally {
     if (created) {
       const st = statOf(tmp);

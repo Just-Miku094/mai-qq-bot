@@ -13,7 +13,7 @@ import { SESSIONS_DIR, cleanupTmp, readStored, trySessionFiles } from './session
 import { loadIndex, appendIndex, fileMeta } from './sessions-index.js';
 import { enforceKeepFiles, pruneSessions } from './sessions-retention.js';
 import { compressEntry, storageStats } from './sessions-storage.js';
-import { persist, persistThrottled, invalidateWrite } from './sessions-persistence.js';
+import { finishArchive, persist, persistThrottled, invalidateWrite } from './sessions-persistence.js';
 
 // 留档文件枚举/读取口径单独成模块（见 core/session-files.js）：ops 与其他读盘方
 // 也要用同一套 `.json` / `.json.gz` 规则，但不能为此 import 本模块（会连带 config 副作用）。
@@ -172,8 +172,9 @@ export class SessionRegistry {
     this._lastPersistAt?.delete(id);   // 节流时间戳随会话结束清理，防止 map 无限增长
     // 作废在途的异步写：否则它可能在本函数同步落盘之后把旧的 running 快照 rename 回来
     invalidateWrite(this, id);
-    const persisted = persist(s);
-    const summary = summarize(s);
+    const persisted = finishArchive(s);
+    // A caller is free to reuse or change the returned object after finish.
+    const summary = structuredClone(summarize(s));
     const idx = this.index.findIndex((e) => e.id === id);
     if (idx >= 0) this.index[idx] = summary;
     else this.index.unshift(summary);

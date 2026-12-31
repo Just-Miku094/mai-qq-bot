@@ -22,7 +22,8 @@ function validate(data, receipt = false) {
   }
   if (Object.hasOwn(data, 'byFeature')) check(object(data.byFeature));
   if (Object.hasOwn(data, '_sessionReceipts')) {
-    check(Array.isArray(data._sessionReceipts) && data._sessionReceipts.every(uuid));
+    check(Array.isArray(data._sessionReceipts) && data._sessionReceipts.every(uuid)
+      && new Set(data._sessionReceipts).size === data._sessionReceipts.length);
   }
   if (Object.hasOwn(data, '_receiptSeal') || Object.hasOwn(data, '_sessionReceipts')) {
     check(Array.isArray(data._sessionReceipts) && data._receiptSeal === seal(data._sessionReceipts));
@@ -68,8 +69,20 @@ export function frontier(dayKey) {
   } catch { return null; }
 }
 
+export function checkStart(start, dayKey) {
+  check(object(start));
+  const n = Object.keys(start).length;
+  if (n === 1 && start.absent === true) return;
+  if (n === 1 && typeof start.rollover === 'string') {
+    check(/^\d{4}-\d{2}-\d{2}$/u.test(start.rollover) && start.rollover < dayKey);
+    return;
+  }
+  check(n === 4 && amount(start.runs) && amount(start.tokens) && Number.isSafeInteger(start.count)
+    && start.count >= 0 && start.count <= start.runs && typeof start.prefix === 'string'
+    && /^[a-f0-9]{64}$/u.test(start.prefix));
+}
+
 function compatible(data, start) {
-  check(start);
   if (start.absent || start.rollover) return (data.runs ?? 0) === (data._sessionReceipts?.length ?? 0);
   const ids = data._sessionReceipts ?? [];
   return ids.length >= start.count && seal(ids.slice(0, start.count)) === start.prefix
@@ -96,18 +109,25 @@ function unsealCurrent(prior, dayKey) {
 
 // Both the daily count and its opaque idempotency key live in one rename.
 // Copy the previous day durably first. A retry may find that exact copy.
-export function applyUsage(delta, feature, key, start) {
+export function applyUsage(delta, feature, key, start, progress) {
   validate(delta);
   let target = today;
   let prior = snapshot(target);
   let data = prior && validate(JSON.parse(prior.raw));
   if (key) {
-    check(start && (data || start.absent));
+    checkDelta(delta, key);
+    checkStart(start, delta.dayKey);
+    // Only the live owner can distinguish its very first publication from
+    // a missing already-published ledger. Cold recovery never assumes absence.
+    check(data || (start.absent && progress?.first && !progress.applied && !progress.renamed));
+    if (data && progress) progress.first = false;
     if (data && data.dayKey < delta.dayKey) check(start.rollover === data.dayKey);
   }
   if (data && data.dayKey !== delta.dayKey) {
-    privateDir(days, true);
     if (data.dayKey < delta.dayKey) {
+      check(!progress?.applied && !progress?.renamed);
+      privateDir(days, true);
+      syncDir(DATA_DIR);
       const old = path.join(days, data.dayKey + '.json');
       const existing = snapshot(old);
       if (!existing) replace(old, prior.raw, null);
@@ -115,6 +135,7 @@ export function applyUsage(delta, feature, key, start) {
       data = null;
     } else {
       // Never roll today's file backwards to repair an earlier day.
+      privateDir(days);
       target = path.join(days, delta.dayKey + '.json');
       prior = snapshot(target);
       check(prior);
@@ -124,12 +145,15 @@ export function applyUsage(delta, feature, key, start) {
   }
   data ??= { dayKey: delta.dayKey };
   if (key) {
-    checkDelta(delta, key);
     data._sessionReceipts ??= [];
     check(compatible(data, start));
     const applied = data._sessionReceipts.includes(key);
     check((data.totalTokens ?? 0) >= (start.tokens ?? 0) + (applied ? delta.totalTokens : 0));
+    if (progress?.applied || progress?.renamed) check(applied);
     if (applied) {
+      if (progress) progress.applied = true;
+      check(data._sessionReceipts.indexOf(key) >= (start.count ?? 0));
+      for (const field of fields) check((data[field] ?? 0) >= delta[field]);
       check(data.runs > (start.runs ?? 0) && data.byFeature?.chat?.tokens >= delta.totalTokens);
       syncDir(path.dirname(target));
       return;
@@ -143,5 +167,6 @@ export function applyUsage(delta, feature, key, start) {
   if (target === today && prior && JSON.parse(prior.raw).dayKey === delta.dayKey) {
     unsealCurrent(prior, delta.dayKey);
   }
-  replace(target, raw, prior);
+  replace(target, raw, prior, undefined, progress);
+  if (progress) progress.applied = true;
 }

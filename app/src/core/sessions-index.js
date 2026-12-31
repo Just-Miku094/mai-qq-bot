@@ -156,9 +156,9 @@ function compactIndex(registry) {
     const previous = fs.lstatSync(INDEX_FILE, { throwIfNoEntry: false }) ? { stat: archiveStat(INDEX_FILE) } : null;
     replace(INDEX_FILE, Buffer.from(body ? `${body}\n` : ''), previous, tmp);
     registry._indexLines = registry.index.length;
-  } catch (error) {
+  } catch {
     // 索引写不了不影响正确性：下次启动退化为全量扫描
-    console.error('[sessions] 索引压实失败:', error?.message ?? error);
+    console.error('[sessions] 索引压实失败');
   }
 }
 

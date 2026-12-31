@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { sessionFile, SESSIONS_DIR } from './sessions-archive.js';
-import { commitTerminal } from './sessions-settlement.js';
+import { terminalJob, attemptTerminal } from './sessions-settlement.js';
 import { settlementDelta } from './sessions-usage.js';
 
 /**
@@ -10,7 +10,7 @@ import { settlementDelta } from './sessions-usage.js';
  * 都会同步 writeFileSync 整个会话 JSON（含提示词与所有消息，越跑越大）。
  * 同步写盘阻塞 event loop，排在后面的 SSE 广播/HTTP 响应全被拖慢。
  *
- * 可靠性：finish() 仍走 persist 直接落最终态，所以留档完整性不变；
+ * 可靠性：finish() 同步尝试写入固定的终态快照；
  * 代价是进程崩溃时可能丢失尚未提交的运行中进度（索引摘要不受影响，在内存里）。
  */
 export function persistThrottled(registry, writes, s) {
@@ -55,9 +55,9 @@ function flushAsync(registry, writes, s, state) {
   let payload;
   try {
     payload = JSON.stringify(s);
-  } catch (error) {
+  } catch {
     state.busy = false;
-    console.error('[sessions] 会话序列化失败:', error?.message ?? error);
+    console.error('[sessions] 会话序列化失败');
     return;
   }
   const file = sessionFile(s.id);
@@ -90,9 +90,9 @@ function flushAsync(registry, writes, s, state) {
         return;
       }
       fs.chmodSync(file, 0o600);
-    } catch (error) {
+    } catch {
       try { await fs.promises.rm(tmp, { force: true }); } catch { /* ignore */ }
-      console.error('[sessions] 异步落盘失败:', error?.message ?? error);
+      console.error('[sessions] 异步落盘失败');
     } finally {
       settle();
     }
@@ -102,9 +102,20 @@ function flushAsync(registry, writes, s, state) {
   task.then(release, release);
 }
 
+export function finishArchive(s) {
+  try {
+    const job = terminalJob(s, settlementDelta(s));
+    if (!attemptTerminal(job)) console.warn('[sessions] 结束记录待核对');
+    return !!job.terminal.published;
+  } catch {
+    console.warn('[sessions] 结束记录无法验证');
+    return false;
+  }
+}
+
 export function persist(s) {
   try {
-    if (s.status !== 'running' && s.status !== 'waiting') return commitTerminal(s, settlementDelta(s));
+    if (s.status !== 'running' && s.status !== 'waiting') return finishArchive(s);
     // 会话 JSON 含完整聊天记录、系统提示词与逐轮模型输入输出：目录 0700 / 文件 0600，
     // 与 config.json 的口径一致（原来不带 mode，权限正确性全靠 data/ 恰好是 0700）。
     // rename 后显式 chmod：btrfs 上 writeFileSync 的 mode 会丢失（Issue #11）。
@@ -117,8 +128,8 @@ export function persist(s) {
     fs.renameSync(tmp, sessionFile(s.id));
     fs.chmodSync(sessionFile(s.id), 0o600);
     return true;
-  } catch (error) {
-    console.error('[sessions] 持久化失败:', error?.message ?? error);
+  } catch {
+    console.error('[sessions] 持久化失败');
     return false;
   }
 }
