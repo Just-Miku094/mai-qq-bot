@@ -2,7 +2,7 @@
 import { closeModelModal, loadFriendFeaturePage, loadIdentityFeaturePage, loadIncidentFeaturePage, modelModalShell, switchTab } from '../app.js';
 import { api, configRevision } from '../core/api.js';
 import { ASSET_KINDS } from '../core/constants.js';
-import { askForConfirmation, identityPilotSettingsPatch, readAssetImage, setBoxError, setHtmlIfChanged, syncGraduatedFeatureNavigation } from '../core/dom-util.js';
+import { askForConfirmation, readAssetImage, setBoxError, setHtmlIfChanged, syncGraduatedFeatureNavigation } from '../core/dom-util.js';
 import { esc } from '../core/dom.js';
 import { iconSvg } from '../core/icons.js';
 import { chatNameOf, clampInt, fmtTime, fmtTok, formatChatTitle } from '../core/format.js';
@@ -189,7 +189,7 @@ function renderFriendFeaturePageImpl(c, status) {
 
 function saveFriendFeatureConfig() {
   return persistFriendSettings({
-    loadFriendFeaturePage: reloadFriends, identityPilotSettingsPatch, syncGraduatedFeatureNavigation,
+    loadFriendFeaturePage: reloadFriends, syncGraduatedFeatureNavigation,
     clampInt, state
   });
 }

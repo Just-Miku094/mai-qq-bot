@@ -333,6 +333,7 @@ function renderAsrSection(c) {
 // TTS 与生图这两套因为后端也要用同一份判断——Key 归属、请求形状——所以放后端）。
 // 免 Key 的那家（pollinations）会把 Key 栏置灰并写明不用填。
 async function bindImageGenPreset() {
+  const configSnapshot = state.config;
   const svc = document.querySelector('#cfg-img-service');
   if (!svc) return;
   const q = (sel) => document.querySelector(sel);
@@ -348,7 +349,7 @@ async function bindImageGenPreset() {
     const r = await api('/api/imagegen/presets');
     services = Array.isArray(r?.services) ? r.services : [];
   } catch { presetsOk = false; }
-  if (svc.isConnected === false) return;
+  if (svc.isConnected === false || configSnapshot !== state.config) return;
   if (!services.length) presetsOk = false;
   const hostOf = (u) => { try { return new URL(String(u || '').trim()).host.toLowerCase(); } catch { return ''; } };
   const match = (url) => {
@@ -413,6 +414,7 @@ async function bindImageGenPreset() {
 // 前端不另抄一份（抄一份就会有"改了表忘了改另一处"的漂移）。音色没有可查的接口（两家都实测 404），
 // 只能内置；模型可点「获取模型列表」从官网拉全量。
 async function bindTtsControls() {
+  const configSnapshot = state.config;
   const svc = document.querySelector('#cfg-tts-service');
   if (!svc) return;
   const q = (sel) => document.querySelector(sel);
@@ -430,7 +432,7 @@ async function bindTtsControls() {
     const r = await api('/api/tts/presets');
     services = Array.isArray(r?.services) ? r.services : [];
   } catch { /* 保持原配置，交由下方失败分支处理 */ }
-  if (svc.isConnected === false) return;
+  if (svc.isConnected === false || configSnapshot !== state.config) return;
   if (!services.length) {
     // 不猜服务商。回退到任一厂商都可能让新 Key 和别家的地址错配。
     svc.innerHTML = '<option value="">（预设表拉取失败）</option>';
@@ -722,19 +724,44 @@ async function bindTtsControls() {
   voicePick?.addEventListener('change', () => { if (voiceInput) voiceInput.value = voicePick.value; });
   const modelsHint = q('#tts-models-hint');
   const fetchBtn = q('#tts-fetch-models-btn');
+  let fetchEpoch = 0, activeList = null;
+  const invalidate = () => {
+    fetchEpoch++;
+    activeList?.abort();
+    activeList = null;
+    if (modelsHint) { modelsHint.hidden = true; modelsHint.textContent = ''; }
+    if (modelPick) { modelPick.hidden = true; modelPick.innerHTML = ''; }
+  };
+  for (const input of [svc, baseUrlInput, q('#cfg-tts-key')]) {
+    input?.addEventListener('input', invalidate);
+    input?.addEventListener('change', invalidate);
+  }
   if (fetchBtn) fetchBtn.addEventListener('click', async () => {
+    invalidate();
+    const epoch = fetchEpoch;
+    const scope = state.settingsScope();
+    const address = baseUrlInput?.value;
+    const selected = svc.value;
+    const current = () => fetchEpoch === epoch && scope.current() && fetchBtn.isConnected !== false
+      && configSnapshot === state.config && address === baseUrlInput?.value && selected === svc.value;
+    if (api.protection !== 'scoped-v1' || !current()) {
+      if (modelsHint) { modelsHint.hidden = false; modelsHint.textContent = '请保留草稿并刷新后再试。'; }
+      return;
+    }
+    activeList = new AbortController();
     if (modelsHint) { modelsHint.hidden = false; modelsHint.textContent = '拉取中…'; }
     try {
       const rawKey = enteredCredential('#cfg-tts-key');
       const r = await api('/api/tts/models', {
-        method: 'POST',
+        configSnapshot, signal: activeList.signal, method: 'POST',
         body: JSON.stringify({
           baseUrl: baseUrlInput?.value?.trim() || '',
           apiKey: rawKey === '******' ? '' : rawKey,
           provider: currentService()?.provider || 'openai'
         })
       });
-      if (!r.ok) { if (modelsHint) modelsHint.textContent = r.error || '拉取失败'; return; }
+      if (!current() || rawKey !== enteredCredential('#cfg-tts-key')) return;
+      if (!r.ok) { if (modelsHint) modelsHint.textContent = '拉取失败'; return; }
       // 这一家没有可拉的模型列表（火山/豆包/MiniMax）：把"该填什么"如实说出来，
       // 而不是显示"共 0 个"让人以为按钮坏了（2026-09-28 用户实测反馈）
       if (r.unsupported || !(r.models || []).length) {
@@ -746,7 +773,12 @@ async function bindTtsControls() {
       if (modelsHint) {
         modelsHint.textContent = `共 ${r.models.length} 个${r.ttsOnly ? '（已按语音合成过滤）' : '（没认出语音模型，给的是全量）'}，选一个填进上面的输入框`;
       }
-    } catch (e) { if (modelsHint) modelsHint.textContent = `失败：${e.message}`; }
+    } catch (e) {
+      if (current() && modelsHint) modelsHint.textContent = e?.status === 409
+        ? '配置已变化，请保留草稿并刷新后再试。' : '拉取失败，请重新核对服务地址和密钥。';
+    } finally {
+      if (fetchEpoch === epoch) activeList = null;
+    }
   });
 }
 

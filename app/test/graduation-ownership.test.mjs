@@ -56,6 +56,8 @@ function setup(t, action = 'launch', { mode = 'shadow', owner = admin, slow = fa
     unexpected.push('non-fixture request');
     throw new Error('unplanned request');
   };
+  w.api.protection = 'scoped-v1';
+  w.api.configRevision = w.configRevision;
   w.syncGraduatedFeatureNavigation(config);
   render('experiments');
   t.after(() => assert.deepEqual(unexpected, []));

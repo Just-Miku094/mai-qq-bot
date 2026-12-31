@@ -83,6 +83,9 @@ async function prepare(page, origin, theme) {
       return route.fulfill({ status: 404, json: {} });
     }
     if (path === '/api/onebot/groups') counts.groups++;
+    if (path === '/api/config') return route.fulfill({
+      json: records[path], headers: { 'X-Config-Revision': 'form-read', 'X-Config-Protection': 'scoped-v1' }
+    });
     return route.fulfill({ json: records[path] });
   });
   return { counts, unknown, gates, requests };

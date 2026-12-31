@@ -1,9 +1,7 @@
-import { isDeepStrictEqual as equal } from 'node:util';
 import { isPlainObject } from '../../core/config-merge.js';
 import { planConfigUpdate, readConfigSnapshot } from '../../core/config.js';
 import { withProviderKeyIntent } from '../../core/providers.js';
 import { prepareConfigPatch, isRemoteBinding } from './prepare-patch.js';
-import { createRevisions } from './revisions.js';
 import { checkCredentialScope } from './credential-scope.js';
 import { configEffects } from './effects.js';
 
@@ -41,18 +39,10 @@ function parseDraft(body) {
   return { section, patch, keyIntent };
 }
 
-export function createCheckedSettings(deps, { applyRuntime, serializeConfigWrite }) {
+export function createCheckedSettings(deps, { applyRuntime, guard }) {
   const { readBody, json, emit, updateConfig, auditWrite, getBoundServerHost } = deps;
-  const revisions = createRevisions();
+  const { revisions, header: revisionHeader, serialize: serializeConfigWrite } = guard;
   const stopped = () => deps.isStopping?.() === true;
-
-  function revisionHeader(res, current) {
-    if (!res.setHeader || stopped()) return;
-    try {
-      const snap = readConfigSnapshot();
-      if (equal(snap.config, current)) res.setHeader('X-Config-Revision', revisions.issue(snap));
-    } catch { /* Keep legacy reads available on disk conflict, without a writable revision. */ }
-  }
 
   function reject(res, reason, control = 'form') {
     const [status, error] = errors[reason];
@@ -87,6 +77,7 @@ export function createCheckedSettings(deps, { applyRuntime, serializeConfigWrite
       if (!commit) return json(res, 200, {
         ok: true, ...effects, revision: revisions.issue(snap, draft)
       });
+      if (!effects.changed) revisionHeader(res, snap.config);
       if (!effects.changed) return json(res, 200, {
         ok: true, committed: false, changed: false, warnings: [], restart: []
       });
@@ -111,6 +102,7 @@ export function createCheckedSettings(deps, { applyRuntime, serializeConfigWrite
     } catch { partial = true; }
     try { emit('status', { configUpdated: true }); } catch { partial = true; }
     if (partial) return reject(res, 'RUNTIME');
+    revisionHeader(res, next);
     return json(res, 200, { ok: true, committed: true, changed: true, warnings: [], restart: effects.restart });
   }
 

@@ -218,7 +218,11 @@ test('shutdown reaps the active process group and removes its private input befo
   const command = `
     const { spawn } = require('node:child_process');
     const helper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], { stdio: 'inherit' });
-    require('node:fs').writeFileSync(process.argv[1], JSON.stringify([process.pid, helper.pid]));
+    // Publish the two PIDs together. An empty file must never signal readiness.
+    const fs = require('node:fs');
+    const ready = process.argv[1];
+    fs.writeFileSync(ready + '.tmp', JSON.stringify([process.pid, helper.pid]), { flag: 'wx' });
+    fs.renameSync(ready + '.tmp', ready);
   `;
   const job = withMediaBudget({ bytes: 4 }, () => withMediaInput(Buffer.from('data'), null, async file => {
     privateDir = dirname(file);

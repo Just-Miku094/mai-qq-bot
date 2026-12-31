@@ -16,7 +16,8 @@ function bindTranscriptionService({
     try { return new URL(value).origin; } catch { return ''; }
   };
   // 槽位与后端一致。另记来源以防同一供应商改主机、协议后沿用上次输入。
-  const target = () => asrSlotOf(selected()?.provider, urlEl?.value) + ':' + origin(urlEl?.value);
+  const target = () => JSON.stringify([modeSel?.value, serviceSel?.value, selected()?.provider,
+    String(urlEl?.value || '').trim().replace(/\/+$/, '')]);
   let previous = target();
   const resetCredentials = () => {
     previous = target();
@@ -25,7 +26,11 @@ function bindTranscriptionService({
     const usable = !service?.needsBaseUrl || (origin(urlEl?.value) && (service.provider === 'openai'
       ? origin(urlEl.value).startsWith('https:') || origin(urlEl.value) === origin(savedAsr?.baseUrl)
       : origin(urlEl.value) === origin(service.baseUrl)));
-    const kinds = usable && savedAsr?.keySlots?.[slot];
+    // A saved host slot is not evidence that a different tenant path owns it.
+    const targetPath = v => String(v || '').trim().replace(/\/+$/, '');
+    const changedPath = origin(urlEl?.value) && origin(urlEl?.value) === origin(savedAsr?.baseUrl)
+      && targetPath(urlEl?.value) !== targetPath(savedAsr?.baseUrl);
+    const kinds = usable && !changedPath && savedAsr?.keySlots?.[slot];
     const setCred = (id, kind) => {
       const el = $(id);
       if (el) el.value = Array.isArray(kinds) && kinds.includes(kind) ? '******' : '';
@@ -45,6 +50,7 @@ function bindTranscriptionService({
     urlEl.asrTargetCurrent = () => mounted() && target() === previous;
   }
   const syncAsrFields = () => {
+    addressChanged();
     if (!mounted()) return;
     const mode = modeSel ? modeSel.value : 'local';
     const localBox = $('#asr-local-mode');

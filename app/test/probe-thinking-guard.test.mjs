@@ -3,6 +3,7 @@
 // 注意：控制台启动期会自己对 api.baseUrl 做价目探测（/api/pricing 等），目标服务器上
 // 会混进无关流量——断言只认"探测请求"（body 里带 1+1= 那条）。
 // 用法：node --test test/probe-thinking-guard.test.mjs（数据目录自动建临时目录）。
+import { formHeaders } from './helpers/config-form.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -49,9 +50,9 @@ const { createApp } = await import('../src/console/app.js');
 const app = createApp({ log: () => {} });
 const consolePort = await app.start();
 
-const postProbe = (baseUrl) => fetch(`http://127.0.0.1:${consolePort}/api/providers/probe-thinking`, {
+const postProbe = async (baseUrl) => fetch(`http://127.0.0.1:${consolePort}/api/providers/probe-thinking`, {
   method: 'POST',
-  headers: { 'content-type': 'application/json' },
+  headers: { ...await formHeaders(consolePort), 'content-type': 'application/json' },
   body: JSON.stringify({ baseUrl, apiKey: '', model: 'm1' })
 });
 // 只看探测请求（probeThinking 发的消息内容是「只回复数字：1+1=?」），启动期价目探测不算

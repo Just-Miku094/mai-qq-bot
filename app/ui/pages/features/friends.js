@@ -1,6 +1,11 @@
 import { api } from '../../core/api.js';
 import { $, esc } from '../../core/dom.js';
 
+// A save belongs to the rendered form, not to the most recent background GET.
+function friendFormSnapshots() {
+  return paintFriendSettings.snapshots ??= new WeakMap();
+}
+
 function paintFriendSettings(c, status, {
   loadFriendFeaturePage, setHtmlIfChanged, iconSvg, fmtTime, fmtTok, saveFriendFeatureConfig
 }) {
@@ -127,21 +132,22 @@ function paintFriendSettings(c, status, {
       </section>
     </details>`;
   if (!setHtmlIfChanged(box, __html)) return;
+  const receipt = $('#friend-feature-save-result');
+  if (receipt) friendFormSnapshots().set(receipt, c);
   $('#friend-feature-refresh')?.addEventListener('click', () => loadFriendFeaturePage());
   $('#friend-feature-save')?.addEventListener('click', saveFriendFeatureConfig);
 }
 
 async function persistFriendSettings({
-  loadFriendFeaturePage, identityPilotSettingsPatch, syncGraduatedFeatureNavigation, clampInt,
+  loadFriendFeaturePage, syncGraduatedFeatureNavigation, clampInt,
   state
 }) {
-  const c = state.config || await api('/api/config');
   const result = $('#friend-feature-save-result');
+  const c = friendFormSnapshots().get(result);
+  if (!result || !c) return;
   const patch = {
-    identityPilot: identityPilotSettingsPatch(
-      c,
-      c.identityPilot?.enabled === true,
-      {
+    identityPilot: {
+      friendProposal: {
         ownerUin: $('#cfg-identity-friend-owner')?.value?.trim() || '',
         mode: $('#cfg-identity-friend-mode')?.value === 'prompt' ? 'prompt' : 'triggered',
         activeDispatchEnabled: $('#cfg-identity-friend-dispatch')?.checked === true,
@@ -149,7 +155,6 @@ async function persistFriendSettings({
         cooldownDays: clampInt($('#cfg-identity-friend-cooldown')?.value, 1, 365, 30),
         maxPending: clampInt($('#cfg-identity-friend-max-pending')?.value, 1, 100, 10),
         triggered: {
-          ...(c.identityPilot?.friendProposal?.triggered || {}),
           probability: Math.min(1, Math.max(0, Number($('#cfg-friend-trigger-probability')?.value) / 100 || 0)),
           historyDays: clampInt($('#cfg-friend-trigger-history-days')?.value, 1, 365, 30),
           minMessages: clampInt($('#cfg-friend-trigger-min-messages')?.value, 0, 10000, 50),
@@ -172,23 +177,32 @@ async function persistFriendSettings({
           }
         }
       },
-      {
+      incomingFriendRequest: {
         autoWhitelist: $('#cfg-identity-incoming-auto-whitelist')?.checked !== false,
         maxPending: clampInt($('#cfg-identity-incoming-max-pending')?.value, 1, 500, 50)
       }
-    )
+    }
   };
-  if (result) result.textContent = '保存中…';
+  result.textContent = '保存中…';
+  const tab = state.tab;
+  const current = () => state.tab === tab && result === $('#friend-feature-save-result')
+    && friendFormSnapshots().get(result) === c;
   try {
     const response = await api('/api/config', {
-      method: 'POST',
+      method: 'POST', configSnapshot: c,
       body: JSON.stringify(patch)
     });
+    if (!current() || tab !== 'friends') return;
+    if (!response?.config || !api.configRevision?.(response.config)) {
+      result.textContent = '未确认保存结果，请保留草稿并刷新后再检查。';
+      return;
+    }
+    friendFormSnapshots().set(result, response.config);
     state.config = response.config;
     syncGraduatedFeatureNavigation(state.config);
     await loadFriendFeaturePage();
   } catch (error) {
-    if (result) result.textContent = `保存失败：${error.message}`;
+    if (current()) result.textContent = `保存失败：${error.message}`;
   }
 }
 

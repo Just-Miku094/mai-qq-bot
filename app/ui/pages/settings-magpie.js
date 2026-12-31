@@ -107,6 +107,11 @@ function renderMagpieBridgeCard(c, magpieStatus = null) {
 }
 
 function bindMagpieBridgeEvents({ loadSettings }) {
+  const configSnapshot = state.config;
+  const write = (path, options) => {
+    if (state.config !== configSnapshot || api.protection !== 'scoped-v1') throw new Error('请保留草稿并刷新后再试。');
+    return api(path, { ...options, configSnapshot });
+  };
   const toggle = $('#cfg-magpie-enabled');
   const quotaAlertToggle = $('#cfg-magpie-quota-alert');
   const urlInput = $('#cfg-magpie-url');
@@ -121,7 +126,7 @@ function bindMagpieBridgeEvents({ loadSettings }) {
       const baseUrl = readBaseUrl();
       setHint(enabled ? '正在开启并读取 Magpie 模型…' : '正在关闭 Magpie 网关接入…');
       try {
-        await api('/api/config', { method: 'POST', body: JSON.stringify({ magpie: { enabled, baseUrl } }) });
+        await write('/api/config', { method: 'POST', body: JSON.stringify({ magpie: { enabled, baseUrl } }) });
         await loadSettings();
       } catch (e) {
         setHint(`操作失败：${e?.message || e}`);
@@ -135,7 +140,7 @@ function bindMagpieBridgeEvents({ loadSettings }) {
       quotaAlertToggle.disabled = true;
       setHint(quotaAlertEnabled ? '正在开启 Antigravity 额度不足私聊提醒…' : '正在关闭 Antigravity 额度不足私聊提醒…');
       try {
-        await api('/api/config', { method: 'POST', body: JSON.stringify({ magpie: { quotaAlertEnabled } }) });
+        await write('/api/config', { method: 'POST', body: JSON.stringify({ magpie: { quotaAlertEnabled } }) });
         await loadSettings();
       } catch (e) {
         quotaAlertToggle.checked = !quotaAlertEnabled;
@@ -151,13 +156,15 @@ function bindMagpieBridgeEvents({ loadSettings }) {
       refreshBtn.disabled = true;
       setHint('正在刷新 Magpie 模型列表…');
       try {
+        let snapshot = configSnapshot;
         if (toggle?.checked) {
-          await api('/api/config', { method: 'POST', body: JSON.stringify({ magpie: { enabled: true, baseUrl } }) });
+          const saved = await write('/api/config', { method: 'POST', body: JSON.stringify({ magpie: { enabled: true, baseUrl } }) });
+          snapshot = saved?.config;
         }
-        const data = await api('/api/providers?refresh=1');
-        state.providers = data.providers || [];
-        state.magpieStatus = data.magpie || null;
-        await loadSettings();
+        if (state.config !== configSnapshot || api.protection !== 'scoped-v1') throw new Error('请保留草稿并刷新后再试。');
+        const owner = state.settingsScope();
+        await api('/api/providers?refresh=1', { configSnapshot: snapshot });
+        if (owner.current()) await loadSettings();
       } catch (e) {
         setHint(`刷新失败：${e?.message || e}`);
       } finally {
@@ -174,7 +181,7 @@ function bindMagpieBridgeEvents({ loadSettings }) {
       modelSelect.disabled = true;
       setHint(`正在切换到 Magpie 模型 ${model}…`);
       try {
-        await api('/api/config', {
+        await write('/api/config', {
           method: 'POST',
           body: JSON.stringify({ api: { provider: 'magpie', baseUrl, apiFormat: 'openai', model } })
         });
@@ -199,7 +206,7 @@ function bindMagpieBridgeEvents({ loadSettings }) {
       btn.disabled = true;
       setHint(`正在切换思考程度为「${THINKING_LABELS[level] || level}」…`);
       try {
-        await api('/api/config', {
+        await write('/api/config', {
           method: 'POST',
           body: JSON.stringify({ api: { thinking: nextThinking, thinkingByService: { [host]: nextThinking } } })
         });

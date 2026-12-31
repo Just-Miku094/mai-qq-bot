@@ -1,3 +1,4 @@
+import { formHeaders } from './helpers/config-form.mjs';
 // 图片生成的配置接口（2026-09-30 审查回归）：
 //  - GET /api/config 下发的 imageGen.available / hasApiKey 是"给界面看的派生结论"，
 //    前端会把整段 imageGen 展开回传（...g），不剥掉就会写进 config.json；
@@ -44,7 +45,7 @@ async function boot(t, mutate) {
   const request = async (route, { method = 'GET', body, headers = {} } = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
       method,
-      headers: { 'content-type': 'application/json', ...headers },
+      headers: { ...(route === '/api/config' && method === 'GET' ? {} : await formHeaders(port)), 'content-type': 'application/json', ...headers },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     return { status: response.status, body: await response.json() };

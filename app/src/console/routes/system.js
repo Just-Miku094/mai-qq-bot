@@ -1,3 +1,4 @@
+import { deviceGuard } from '../config/device-guard.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { queryAudit } from '../../core/audit-log.js';
@@ -277,10 +278,14 @@ function registerSystemRoutes({
   });
 
   router.add('GET', '/api/api-key', async (req, res) => {
+    const blocked = deviceGuard(router, { json }).check(req, res);
+    if (blocked) return blocked.response;
     return json(res, 200, { apiKey: String(getConfig().api.apiKey || '') });
   }, { keyEndpoint: true });
 
   router.add('GET', '/api/fallback-key', async (req, res) => {
+    const blocked = deviceGuard(router, { json }).check(req, res);
+    if (blocked) return blocked.response;
     return json(res, 200, { apiKey: String(getConfig().api?.fallback?.apiKey || '') });
   }, { keyEndpoint: true });
 

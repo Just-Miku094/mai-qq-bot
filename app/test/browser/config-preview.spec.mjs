@@ -39,13 +39,14 @@ for (const width of [320, 390, 1280]) {
   test('review catalog credential, cancel and confirm once at ' + width, async ({ page }) => {
     let committed = false;
     const drafts = [];
+    await page.route('**/api/providers', route => route.fulfill({ json: { providers: [{ id: 'fixture', baseURL: 'https://model.invalid/v1', models: [], hasKey: true }] } }));
     await page.route('**/api/config', async route => {
       expect(route.request().method()).toBe('GET');
       const data = await (await page.request.get('/api/config')).json();
       data.api.provider = 'fixture';
       data.api.baseUrl = 'https://model.invalid/v1';
       data.api.temperature = committed ? 0.4 : 0.6;
-      await route.fulfill({ headers: { 'x-config-revision': committed ? 'next' : revision }, json: data });
+      await route.fulfill({ headers: { 'x-config-protection': 'scoped-v1', 'x-config-revision': committed ? 'next' : revision }, json: data });
     });
     await page.route('**/api/config/preview', async route => {
       drafts.push(route.request().postDataJSON());
@@ -313,9 +314,14 @@ test('revealed keys never become a new grant and a late reveal cannot erase typi
   expect(JSON.stringify(drafts)).not.toContain(marker);
   expect(drafts[0].patch.api.fallback).not.toHaveProperty('apiKey');
   await page.click('#cfg-review-cancel');
-  await page.locator('#cfg-fallback-baseurl').fill('https://other.invalid/v1');
+  const address = page.locator('#cfg-fallback-baseurl');
+  const initial = await address.inputValue();
+  await address.fill('https://other.invalid/v1');
   await expect(field).toHaveValue('');
   await expect(field).toHaveAttribute('type','password');
+  await toggle.click();
+  expect(reads).toBe(1);
+  await address.fill(initial);
   const returned = page.waitForResponse('**/api/fallback-key');
   try {
     await toggle.click();
@@ -325,6 +331,10 @@ test('revealed keys never become a new grant and a late reveal cannot erase typi
     gate.resolve();
   }
   await (await returned).finished();
+  await expect(field).toHaveValue('new-input');
+  await address.fill('https://other.invalid/v1');
+  await expect(field).toHaveValue('');
+  await field.fill('new-input');
   await page.locator('#save-cfg-btn').click();
   await inspect(page);
   await expect(field).toHaveValue('new-input');

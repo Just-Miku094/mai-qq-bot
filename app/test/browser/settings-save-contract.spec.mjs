@@ -5,7 +5,8 @@ import { login, switchTo } from './helpers.mjs';
 // Only the loopback fixture serves static files, authentication and read-only
 // data. All mutations terminate in these routes, including unexpected writes.
 const marker = 'save-fixture-' + 'canary';
-const revision = marker + '-initial';
+// A form revision is deliberately sent in a header. Keep the secret canary independent.
+const revision = 'fixture-form-revision-initial';
 const plan = {
   ok: true, revision: marker + '-plan', changedSections: ['api', marker],
   impacts: ['credentials', marker], warnings: [marker], error: marker
@@ -51,7 +52,7 @@ async function setup({ page, baseURL }, width, theme, reduced, hold) {
       return route.abort();
     }
     if (request.method() === 'GET') {
-      if (pathname === direct) return route.fulfill({ json: config, headers: { 'X-Config-Revision': revision } });
+      if (pathname === direct) return route.fulfill({ json: config, headers: { 'X-Config-Protection': 'scoped-v1', 'X-Config-Revision': revision } });
       if (pathname === '/api/providers') return route.fulfill({ json: { providers: [] } });
       if (pathname === '/api/onebot/groups') return route.fulfill({ json: { groups: [] } });
       return route.continue();
@@ -63,12 +64,15 @@ async function setup({ page, baseURL }, width, theme, reduced, hold) {
       return route.fulfill({ status: 405, json: {} });
     }
     const data = request.postDataJSON();
-    posts.push({ path: pathname, data });
+    posts.push({ path: pathname, data, revisionHeader: request.headers()['x-config-revision'] });
     if (hold === pathname) await gate.promise;
     const json = pathname === preview ? plan : {
       ok: true, config: { ...config, send: data.send || config.send }
     };
-    try { await route.fulfill({ json }); } finally { sent.resolve(); }
+    const headers = pathname === direct
+      ? { 'X-Config-Protection': 'scoped-v1', 'X-Config-Revision': 'fixture-form-revision-next' }
+      : {};
+    try { await route.fulfill({ json, headers }); } finally { sent.resolve(); }
   });
   await page.goto('/');
   await switchTo(page, 'settings');
@@ -88,8 +92,12 @@ async function section(page, next, discard = false) {
 async function audit(page, probe, info, paths) {
   const { posts, counts, width, theme, reduced } = probe;
   expect(posts.map(post => post.path)).toEqual(paths);
-  for (const { path, data } of posts) {
-    if (path !== preview) continue;
+  for (const { path, data, revisionHeader } of posts) {
+    if (path === direct) {
+      expect(revisionHeader === revision).toBe(true);
+      continue;
+    }
+    expect(path).toBe(preview);
     expect(data.revision === revision && data.section === 'api').toBe(true);
     expect(data.keyIntent?.providerId === 'fixture' && data.keyIntent?.key === marker).toBe(true);
     expect(!JSON.stringify(data.patch).includes(marker) && !Object.hasOwn(data.patch.api, 'apiKey')).toBe(true);

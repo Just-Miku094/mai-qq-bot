@@ -112,7 +112,7 @@ function refreshReviewedForm(config, render, message) {
 
 function bindConfigReview(button, collect, render) {
   const initial = state.config;
-  const revision = configRevision(initial);
+  let revision = configRevision(initial);
   const section = state.settingsSection || 'api';
   const form = $('#settings-form');
   let cancel;
@@ -127,7 +127,8 @@ function bindConfigReview(button, collect, render) {
   button.addEventListener('click', async () => {
     if (!current() || publishing) return;
     cancel?.();
-    if (uncertain || !revision || state.config !== initial) {
+    revision = configRevision(initial);
+    if (uncertain || api.protection !== 'scoped-v1' || !revision || state.config !== initial) {
       reviewMessage('当前版本无法确认。草稿已保留，请核对后重读配置。');
       return;
     }
@@ -167,7 +168,7 @@ function bindConfigReview(button, collect, render) {
     const editEpoch = state.settingsEditEpoch;
     function unchanged() {
       if (section === 'asr' && editEpoch !== state.settingsEditEpoch) return false;
-      if (!current() || edited || state.config !== initial) return false;
+      if (!current() || edited || state.config !== initial || revision !== configRevision(initial)) return false;
       try { return JSON.stringify(collect()) === draft; } catch { return false; }
     }
     async function submit() {

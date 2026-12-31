@@ -73,7 +73,7 @@ async function prepare({ page, baseURL }, { width, mode = 'shadow', graduated = 
       constructor() { super(); mock.ready = true; }
       close() {}
     };
-    const headers = () => ({ 'X-Config-Revision': 'fake-revision-' + mock.revision });
+    const headers = () => ({ 'X-Config-Protection': 'scoped-v1', 'X-Config-Revision': 'fake-revision-' + mock.revision });
     window.fetch = async (url, opts = {}) => {
       const target = new URL(url, window.location.href);
       const api = target.pathname;

@@ -53,7 +53,7 @@ async function fixtures(page, origin, theme) {
       counts.writes++;
       return route.fulfill({ status: 405, json: {} });
     }
-    if (url.pathname === '/api/config') return route.fulfill({ headers: { 'x-config-revision': 'mock-revision' }, json: cfg });
+    if (url.pathname === '/api/config') return route.fulfill({ headers: { 'x-config-protection': 'scoped-v1', 'x-config-revision': 'mock-revision' }, json: cfg });
     if (url.pathname === '/api/providers') return route.fulfill({ json: { providers: [provider] } });
     return route.continue();
   });

@@ -54,6 +54,9 @@ function setup(t) {
     });
     return gate.promise;
   };
+  w.configRevision = Object.assign(() => 'first', { protection: 'scoped-v1' });
+  w.api.protection = 'scoped-v1';
+  w.api.configRevision = w.configRevision;
   function edit(selector, value, event = 'input') {
     const node = $(selector);
     node.value = value;

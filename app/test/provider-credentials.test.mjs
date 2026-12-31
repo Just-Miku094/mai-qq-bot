@@ -28,6 +28,9 @@ registerProviderRoutes(web.router, {
   ...web, getConfig, log: noop, asrInstallSnapshot: noop, getAsrRunning: noop, removeLocalAsrFiles: noop,
   startAsrInstall: noop
 });
+const { deviceGuard } = await import('../src/console/config/device-guard.js');
+const { readConfigSnapshot } = await import('../src/core/config.js');
+const { revisions } = deviceGuard(web.router, web);
 const outgoing = [];
 const transport = globalThis.fetch;
 const clean = text => ![token, ...Object.values(allKeys)].some(secret => text.includes(secret));
@@ -71,7 +74,7 @@ function reset(change = noop) {
 async function post(op, body, browser = true) {
   outgoing.length = 0;
   const origin = 'http://127.0.0.1:' + port;
-  const headers = { 'content-type': 'application/json', 'x-console-token': token };
+  const headers = { 'x-config-revision': revisions.issue(readConfigSnapshot()), 'content-type': 'application/json', 'x-console-token': token };
   if (browser === true) headers.origin = origin;
   else if (browser) Object.assign(headers, browser);
   const { status, text } = await new Promise((resolve, reject) => {

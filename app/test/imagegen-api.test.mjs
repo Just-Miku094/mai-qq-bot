@@ -1,3 +1,4 @@
+import { formHeaders } from './helpers/config-form.mjs';
 // 图片生成（#21）的配置面与守卫（2026-09-30 审查补）：
 //  1) GET /api/imagegen/key 存在且带 keyEndpoint 守卫（原来界面上有「显示」按钮却没这条路由，
 //     点了没反应、已存的 Key 读不回来）；
@@ -39,6 +40,7 @@ test('GET /api/imagegen/key 存在且带密钥守卫；本机可读回明文', a
   cfg.onebot.httpUrl = 'http://127.0.0.1:1';
   cfg.api = { ...cfg.api, baseUrl: 'https://example.com/v1', apiKey: 'k', model: 'm' };
   cfg.imageGen = { ...cfg.imageGen, enabled: true, baseUrl: 'https://img.example.com/v1', model: 'img-1', apiKey: 'sk-img-secret-12345678' };
+  cfg.imageGen.apiKeyHost = new URL(cfg.imageGen.baseUrl).host;
   updateConfig(cfg);
   const app = createApp({ log: () => {} });
   t.after(async () => {
@@ -66,7 +68,7 @@ test('GET /api/imagegen/key 存在且带密钥守卫；本机可读回明文', a
   });
 
   // 本机控制台：能读回明文（修复前该按钮点了没反应、Key 根本读不回来）
-  const ok = await raw({ 'x-console-token': 'any', host: `127.0.0.1:${port}` });
+  const ok = await raw({ ...await formHeaders(port), 'x-console-token': 'any', host: `127.0.0.1:${port}` });
   assert.equal(ok.status, 200, ok.text);
   assert.equal(ok.body?.apiKey, 'sk-img-secret-12345678');
 
@@ -158,6 +160,7 @@ test('POST /api/imagegen/test 的预览 data URL 用实际字节的 MIME（JPEG 
     enabled: true,
     baseUrl: 'https://img.example.com/v1',
     model: 'cogview-3-flash',
+    apiKeyHost: "img.example.com",
     apiKey: 'sk-img-secret-12345678'
   };
   updateConfig(cfg);
@@ -227,9 +230,10 @@ test('老配置的单槽 Key 在切走并新填别家后仍能切回取用（切
   });
   await app.start();
 
-  const req = (pathname, body) => new Promise((resolve) => {
+  const req = async (pathname, body, headers) => send(pathname, body, headers || await formHeaders(port));
+  const send = (pathname, body, headers) => new Promise((resolve) => {
     const r = http.request(
-      { host: '127.0.0.1', port, path: pathname, method: body === undefined ? 'GET' : 'POST', headers: { 'content-type': 'application/json' } },
+      { host: '127.0.0.1', port, path: pathname, method: body === undefined ? 'GET' : 'POST', headers: { ...headers, 'content-type': 'application/json' } },
       (res) => {
         let text = '';
         res.setEncoding('utf8');
@@ -281,10 +285,11 @@ test('切换生图服务预设：Key 按主机记忆（存过取回 / 没存过�
   });
   await app.start();
 
-  const req = (pathname, { method = 'GET', body } = {}) => new Promise((resolve) => {
+  const req = async (pathname, options) => send(pathname, options, await formHeaders(port));
+  const send = (pathname, { method = 'GET', body } = {}, headers) => new Promise((resolve) => {
     const payload = body === undefined ? null : JSON.stringify(body);
     const r = http.request(
-      { host: '127.0.0.1', port, path: pathname, method, headers: { 'content-type': 'application/json' } },
+      { host: '127.0.0.1', port, path: pathname, method, headers: { ...headers, 'content-type': 'application/json' } },
       (res) => {
         let text = '';
         res.setEncoding('utf8');

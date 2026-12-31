@@ -15,6 +15,7 @@ const fixture = t => {
     writes.push({ url, body: JSON.parse(opts.body) });
     return { ok: true, config: structuredClone(config) };
   };
+  window.api.protection = 'scoped-v1';
   const change = (id, value, name = 'change') => {
     field(id).value = value;
     field(id).dispatchEvent(new window.Event(name, { bubbles: true }));

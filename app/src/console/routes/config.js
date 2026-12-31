@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { modelSwitchAllowed } from '../../core/provider-credentials.js';
-import { reloadConfig } from '../../core/config.js';
+import { deviceGuard, sensitiveChange, stale } from '../config/device-guard.js';
+import { checkCredentialScope } from '../config/credential-scope.js';
+import { planConfigUpdate, reloadConfig } from '../../core/config.js';
 import { configureModelReplacement, REPLACEMENT_CHANNELS } from '../../core/model-replacement-config.js';
 import { replacementTargetPatch } from '../../core/model-replacement-targets.js';
 import { isRemoteBinding, prepareConfigPatch } from '../config/prepare-patch.js';
@@ -25,22 +27,8 @@ export function registerConfigRoutes(router, deps = {}) {
     return [...keys].filter((k) => JSON.stringify(a?.[k]) !== JSON.stringify(b?.[k])).sort();
   };
 
-  // 保存/重载都会先改内存或磁盘、再做可能持续数秒的子系统重排；两个请求交错时，
-  // 后完成的那个会拿自己的旧快照覆盖前一个的副作用。整条路由排队执行。
-  let configWriteTail = Promise.resolve();
-  const serializeConfigWrite = (handler) => async (req, res, body) => {
-    const previous = configWriteTail;
-    let release;
-    configWriteTail = new Promise((resolve) => { release = resolve; });
-    await previous.catch(() => {});
-    try {
-      return await handler?.(req, res, body);
-    } finally {
-      release();
-    }
-  };
-
-  const checked = createCheckedSettings(deps, { applyRuntime, serializeConfigWrite });
+  const guard = deviceGuard(router, deps);
+  const checked = createCheckedSettings(deps, { applyRuntime, guard });
   router.add('GET', '/api/config', async (req, res) => {
     const cfgNow = getConfig();
     // 不把任何真实 Key 暴露给前端：递归清空所有密钥类字段，用 hasKey 表示"有密钥"。
@@ -54,8 +42,8 @@ export function registerConfigRoutes(router, deps = {}) {
   router.add('POST', '/api/config/commit', checked.commit);
   // Only the named queue is writable here; never apply other form settings or
   // accept a client-supplied cursor. Share the config write lock with save/reload.
-  router.add('POST', '/api/model-replacement', serializeConfigWrite(async (req, res) => {
-    const body = await readBody(req);
+  router.add('POST', '/api/model-replacement', guard.uploaded(readBody, async (req, res, body) => {
+    if (req.aborted || res.destroyed || deps.isStopping?.()) return guard.unavailable(res);
     const rulesOnly = body && Object.hasOwn(body, 'triggers');
     const allowed = rulesOnly ? ['channel', 'triggers', 'revision'] : ['channel', 'enabled', 'entries', 'revision'];
     if (!body || typeof body !== 'object' || Array.isArray(body)
@@ -91,20 +79,36 @@ export function registerConfigRoutes(router, deps = {}) {
     emit('status', { configUpdated: true });
     return json(res, 200, { ok: true, channel: body.channel, chain: next.modelReplacement[body.channel] });
   }));
-  router.add('POST', '/api/config', serializeConfigWrite(async (req, res) => {
-    const body = await readBody(req);
+  router.add('POST', '/api/config', guard.uploaded(readBody, async (req, res, body) => {
     // 读取大请求期间其他接口可能已写入配置。用读完后的同一份快照处理表单、审计与运行时差异。
+    const sensitive = sensitiveChange(body);
+    const guarded = sensitive || guard.sent(req);
+    const blocked = guard.check(req, res, sensitive && !guard.explicitPair(req, body));
+    if (blocked) return blocked.response;
+    const raw = sensitive ? structuredClone(body) : null;
     const auditBefore = structuredClone(getConfig());
     const { patch, error } = prepareConfigPatch(body, auditBefore, { stableJson, getBoundServerHost });
     if (error) return json(res, 409, { ok: false, error });
     if (!modelSwitchAllowed(auditBefore, patch, req.headers)) {
       return json(res, 409, { ok: false, error: '模型服务与密钥归属不一致，请刷新目录后重新选择。' });
     }
+    if (sensitive) {
+      try {
+        checkCredentialScope(auditBefore, planConfigUpdate(auditBefore, patch), raw);
+      } catch {
+        return json(res, 400, { ok: false, code: 'CONFIG_INVALID', error: '请核对服务设置与密钥归属' });
+      }
+    }
     let next;
     const force = new URL(req.url, 'http://127.0.0.1').searchParams.get('force') === '1';
     try {
-      next = updateConfig(patch, { force });
+      next = updateConfig(patch, guarded ? { protectedWrite: true } : { force });
     } catch (error) {
+      if (guarded) {
+        if (error?.httpStatus === 409) return stale(json, res);
+        if (error?.httpStatus === 503) return guard.unavailable(res);
+        return json(res, error?.httpStatus === 400 ? 400 : 500, { ok: false, code: 'CONFIG_WRITE_FAILED', error: '配置未写入，请检查设置' });
+      }
       auditWrite('config.update', 'config', { req, before: auditBefore, ok: false, error: String(error?.message ?? error) });
       if (error?.code === 'CONFIG_CONFLICT') {
         return json(res, 409, {
@@ -118,12 +122,25 @@ export function registerConfigRoutes(router, deps = {}) {
       // 文件系统/内部错误没有这个标记，按 500 处理并进异常面板。
       throw error;
     }
-    auditWrite('config.update', 'config', { req, before: auditBefore, after: next, changed: changedTopKeys(auditBefore, next) });
-    const result = await applyRuntime(auditBefore, next, { reload: false, mcpRequested: Boolean(patch.mcp) });
+    let result;
+    try {
+      const changed = changedTopKeys(auditBefore, next);
+      if (sensitive) {
+        const fields = ['api', 'tts', 'asr', 'imageGen', 'magpie', 'providers', 'providerKeys',
+          'livingMemory', 'incidentPilot', 'identityPilot'];
+        auditWrite('config.update', 'config', { req, changed: changed.filter(k => fields.includes(k)),
+          after: { api: { hasApiKey: !!next.api?.apiKey } } });
+      } else auditWrite('config.update', 'config', { req, before: auditBefore, after: next, changed });
+      result = await applyRuntime(auditBefore, next, { reload: false, mcpRequested: Boolean(patch.mcp), protectedWrite: guarded });
+      if (guarded && (result.error || result.warnings?.length)) throw new Error('runtime');
+      if (!result.error) emit('status', { configUpdated: true });
+    } catch (error) {
+      if (!guarded) throw error;
+      return json(res, 500, { ok: false, committed: true, code: 'CONFIG_RUNTIME', error: '配置已保存，请刷新核实运行状态' });
+    }
     if (result.error) return json(res, 500, {
       ok: false, error: result.error, config: safeConfigWithAsrStatus(result.config)
     });
-    emit('status', { configUpdated: true });
     checked.revisionHeader(res, result.config);
     return json(res, 200, {
       ok: true, config: safeConfigWithAsrStatus(result.config), configConflict: getConfigConflict()
@@ -132,7 +149,7 @@ export function registerConfigRoutes(router, deps = {}) {
 
   // 配置冲突时用户选择“重新加载磁盘配置”：丢内存快照、重新读盘，并按与保存路径相同的
   // 口径重排所有缓存配置的子系统；单个子系统起不来只记警告，不把整次重载判失败。
-  router.add('POST', '/api/config/reload', serializeConfigWrite(async (req, res) => {
+  router.add('POST', '/api/config/reload', guard.serialize(async (req, res) => {
     // 只读地看一眼磁盘版本做前置校验：不调用 loadConfig()，避免它更新基线后让后续保存
     // 把这份被拒绝的配置当成“自己的版本”静默覆盖。
     let diskToken = '';

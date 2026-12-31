@@ -429,7 +429,7 @@ test('P3 E4：启动回放服务端外观，进设置时保留本地明暗并更
   let renders = 0;
   w.renderSettings = () => { renders++; };
   await w.loadSettings();
-  assert.deepEqual(calls, ['/api/config', '/api/persona-templates', '/api/providers', '/api/vision/results', '/api/model-prices']);
+  assert.deepEqual(calls, ['/api/config', '/api/persona-templates', '/api/vision/results', '/api/model-prices', '/api/providers']);
   assert.equal(renders, 1);
   assert.equal(theme(), 'light');
   assert.equal(w.getThemePref(), 'light');

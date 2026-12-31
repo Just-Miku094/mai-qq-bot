@@ -1,3 +1,4 @@
+import { getConfigGeneration } from '../../core/config.js';
 import { synthesizeSpeech } from '../../llm/tts.js';
 
 const counts = { active: 0, ok: 0, disconnected: 0, shutdown: 0, timeout: 0, limited: 0, failed: 0 };
@@ -11,6 +12,7 @@ export function voicePreviewStats() {
 export function createVoicePreview({ json, getConfig, readBody, stopSignal, synthesize = synthesizeSpeech }) {
   return async (req, res) => {
     const cfg = getConfig().tts;
+    const generation = getConfigGeneration();
     const ms = Math.min(120000, Math.max(5000, Number(cfg?.timeoutMs) || 30000));
     const deadlineAt = Date.now() + ms;
     const controller = new AbortController();
@@ -44,6 +46,7 @@ export function createVoicePreview({ json, getConfig, readBody, stopSignal, synt
       const work = async () => {
         const body = await readBody(req);
         check();
+        if (generation !== getConfigGeneration()) throw Object.assign(new Error(), { code: 'STALE_PREVIEW' });
         const text = String(body.text ?? '').trim().slice(0, 80) || 'おはよう！今日は何して遊ぶ？';
         const emotion = String(body.emotion ?? '').trim().slice(0, 32);
         return synthesize({ cfg, text, emotion, signal, deadlineAt });
@@ -60,6 +63,7 @@ export function createVoicePreview({ json, getConfig, readBody, stopSignal, synt
         res.setHeader('Connection', 'close');
         res.once?.('finish', () => { if (req.complete === false) req.destroy?.(); });
       }
+      if (error?.code === 'STALE_PREVIEW') return json(res, 409, { ok: false, error: '配置已变化，请刷新后再试听' });
       if (outcome === 'shutdown') return json(res, 503, { ok: false, error: '服务正在停止' });
       if (outcome === 'timeout' || error?.name === 'TimeoutError' || error?.code === 'FISH_TIMEOUT') {
         outcome = 'timeout';

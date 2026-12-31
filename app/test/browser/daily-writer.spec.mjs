@@ -6,6 +6,7 @@ test('daily writer has an independent route and can return to the shared write s
   await login(page);
   // Keep this fixture local to the page. Never enable a provider, schedule or external action.
   let writer;
+  await page.route('**/api/providers', route => route.fulfill({ json: { providers: [] } }));
   await page.route('**/api/config', async route => {
     if (route.request().method() === 'POST') {
       const patch = route.request().postDataJSON();
@@ -18,7 +19,7 @@ test('daily writer has an independent route and can return to the shared write s
     original.runtime.dailyWriter = { ...defaults, mode: 'auto', ...writer };
     original.api.model = defaults.model;
     original.dailyMoments.writer = writer;
-    await route.fulfill({ headers: { 'x-config-revision': 'fixture-get' }, json: route.request().method() === 'POST' ? { ok: true, config: original } : original });
+    await route.fulfill({ headers: { 'x-config-protection': 'scoped-v1', 'x-config-revision': 'fixture-get' }, json: route.request().method() === 'POST' ? { ok: true, config: original } : original });
   });
   await page.route('**/api/config/preview', async route => {
     const draft = route.request().postDataJSON();

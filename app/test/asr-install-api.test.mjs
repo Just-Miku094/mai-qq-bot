@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { formHeaders } from './helpers/config-form.mjs';
 import { test } from 'node:test';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-asr-install-'));
@@ -175,7 +176,7 @@ test('删除本机转写：只删托管目录，配置里指向别处的文件�
   const request = async (route, { method = 'GET', body } = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
       method,
-      headers: { 'content-type': 'application/json' },
+      headers: { ...(route === '/api/config' ? await formHeaders(port) : {}), 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     return { status: response.status, body: await response.json() };
@@ -191,7 +192,8 @@ test('删除本机转写：只删托管目录，配置里指向别处的文件�
   // 额外塞一个"用户自己的"模型在托管目录外，确保删除不会连它一起删
   const outside = path.join(root, 'my-own-model.bin');
   fs.writeFileSync(outside, 'mine');
-  await request('/api/config', { method: 'POST', body: { asr: { localModel: outside } } });
+  const saved = await request('/api/config', { method: 'POST', body: { asr: { localModel: outside } } });
+  assert.equal(saved.status, 200);
 
   // 不可逆删除（约 500MB 模型+构建产物）必须显式 confirm：不带 confirm 的请求一律 409，
   // 托管目录原地保留（2026-10-07 复审 P3；此前唯一防线是前端对话框）。
@@ -242,7 +244,7 @@ test('安装进行中不许删除（会被构建写回去，白白浪费一次�
   const post = async (route, body) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { ...(route === '/api/config' ? await formHeaders(port) : {}), 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     return { status: response.status, body: await response.json() };

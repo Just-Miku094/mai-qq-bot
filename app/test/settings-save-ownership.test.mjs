@@ -14,6 +14,8 @@ function fixture(t, section = 'chat') {
     posts.push({ url, ...gate });
     return gate.promise;
   };
+  w.api.protection = 'scoped-v1';
+  w.api.configRevision = w.configRevision;
   w.askConfigConflict = () => {
     const gate = Promise.withResolvers();
     choices.push(gate);

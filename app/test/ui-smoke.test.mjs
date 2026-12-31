@@ -79,6 +79,8 @@ function loadPage() {
     return {
       ok: true,
       status: 200,
+      headers: new Headers(urlStr === '/api/config'
+        ? { 'X-Config-Protection': 'scoped-v1', 'X-Config-Revision': 'test-form' } : {}),
       json: async () => (urlStr.includes('/api/config') ? cfgStub : {})
     };
   };
@@ -753,7 +755,7 @@ test('真实 DOM 冒烟：数字字段填 0 要存成 0（不被 `|| 默认值` 
         return { ok: true, status: 200, json: async () => ({ config: shape }) };
       }
       if (url === '/api/config') {
-        return { ...await orig(url, options), headers: { get: () => 'initial' } };
+        return orig(url, options);
       }
       return orig(url, options);   // GET 照旧：换掉会让设置页读不到 state.config
     };

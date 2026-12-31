@@ -18,15 +18,52 @@ function configRevision(config) {
   return configRevisions.get(config) || '';
 }
 
+configRevision.protection = 'scoped-v1';
+api.protection = configRevision.protection;
+api.configRevision = configRevision;
+
+// Only a stored, current probe can advance the mounted draft's ownership.
+// Hold both sides weakly. A late result cannot adopt a newer draft.
+const probeRevisions = new WeakMap();
+api.acceptProbe = (snapshot, response) => {
+  const binding = probeRevisions.get(response);
+  if (!binding || binding.snapshot !== snapshot || configRevision(snapshot) !== binding.before) return false;
+  probeRevisions.delete(response);
+  configRevisions.set(snapshot, binding.after);
+  return true;
+};
+
+function requiresConfigSnapshot(route, request) {
+  if (/^\/api\/(?:providers(?:\/.*)?|api-key|fallback-key|asr-key|tts\/key|imagegen\/key|(?:asr|tts)\/models)$/.test(route)) return true;
+  if (route !== '/api/config' || request.method !== 'POST') return false;
+  // An old cached caller must not silently submit an unversioned sensitive draft.
+  let patch;
+  try { patch = JSON.parse(request.body); } catch { return true; }
+  const has = (obj, keys) => keys.some(k => Object.hasOwn(obj ?? {}, k));
+  return ['api', 'magpie', 'identityPilot', 'incidentPilot', 'livingMemory'].some(k =>
+    has(patch, [k]) && (!patch[k] || typeof patch[k] !== 'object' || Array.isArray(patch[k])))
+    || has(patch, ['__replace__', 'providers', 'providerKeys', 'dshProviderKeys', 'tts', 'asr', 'imageGen'])
+    || has(patch?.api, ['__replace__', 'apiKey', 'provider', 'model', 'baseUrl', 'baseURL', 'fallback'])
+    || has(patch?.magpie, ['__replace__', 'apiKey', 'baseUrl'])
+    || ['identityPilot', 'incidentPilot', 'livingMemory'].some(k => has(patch?.[k], ['__replace__', 'graduated']));
+}
+
 async function api(path, options = {}) {
+  const route = path.split('?')[0];
+  const { configSnapshot, ...request } = options;
+  const ownedRevision = configRevision(configSnapshot);
+  if (!ownedRevision && (Object.hasOwn(options, 'configSnapshot') || requiresConfigSnapshot(route, request))) {
+    throw Object.assign(new Error('页面或配置已更新，请保留草稿并刷新后再操作。'), { status: 409, code: 'CONFIG_STALE' });
+  }
   const res = await fetch(path, {
-    ...options,
+    ...request,
     // headers 必须排在 `...options` **之后**：放前面的话调用方只要传一次 headers，
     // 整个对象就被顶掉，x-console-token 跟着丢（2026-10-01 审查，属埋雷）。
     headers: {
       'content-type': 'application/json',
       ...(BOOT_TOKEN ? { 'x-console-token': BOOT_TOKEN } : {}),
-      ...(options.headers || {})
+      ...(options.headers || {}),
+      ...(ownedRevision ? { 'x-config-revision': ownedRevision } : {})
     }
   });
   if (res.status === 304 && options.headers?.['if-none-match']) return { unchanged: true };
@@ -43,10 +80,17 @@ async function api(path, options = {}) {
     error.data = data;
     throw error;
   }
-  if (path === '/api/config' || path === '/api/config/reload') {
+  if (route === '/api/config' || route === '/api/config/reload' || route === '/api/config/commit') {
     const cfg = options.method === 'POST' ? data?.config : data;
     const revision = res.headers?.get?.('X-Config-Revision');
-    if (cfg && typeof cfg === 'object' && revision) configRevisions.set(cfg, revision);
+    if (cfg && typeof cfg === 'object' && !Array.isArray(cfg) && revision &&
+        res.headers?.get?.('X-Config-Protection') === configRevision.protection) configRevisions.set(cfg, revision);
+  }
+  if (route === '/api/providers/probe-thinking' && data?.result?.persisted === true && ownedRevision) {
+    const after = res.headers?.get?.('X-Config-Revision');
+    if (after && res.headers?.get?.('X-Config-Protection') === configRevision.protection) {
+      probeRevisions.set(data, { snapshot: configSnapshot, before: ownedRevision, after });
+    }
   }
   return data;
 }

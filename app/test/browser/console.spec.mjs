@@ -205,6 +205,8 @@ test('图片生成：自定义请求参数保存后回显', async ({ page }) => 
   const area = page.locator('#cfg-img-extra-body');
   await expect(area).toBeAttached();
   await area.fill('{"output_watermark": {"enabled": false}}');
+  await expect(page.locator('#cfg-tts-service')).not.toHaveAttribute('data-preset-status', 'loading');
+  await expect(page.locator('#cfg-img-service')).toHaveAttribute('data-preset-status', /^(ready|no-key)$/);
   await page.click('#save-cfg-btn');
   await page.click('#cfg-review-confirm');
   await expect(page.locator('#cfg-save-result')).toHaveText('已保存 ✓');
@@ -222,6 +224,8 @@ test('图片生成：自定义请求参数保存后回显', async ({ page }) => 
   // 生成后发送格式（issue #67）：默认表情，可切普通图片；切换后落盘
   await expect(page.locator('#cfg-img-send-as')).toHaveValue('sticker');
   await page.selectOption('#cfg-img-send-as', 'image');
+  await expect(page.locator('#cfg-tts-service')).not.toHaveAttribute('data-preset-status', 'loading');
+  await expect(page.locator('#cfg-img-service')).toHaveAttribute('data-preset-status', /^(ready|no-key)$/);
   await page.click('#save-cfg-btn');
   await page.click('#cfg-review-confirm');
   await expect(page.locator('#cfg-save-result')).toHaveText('已保存 ✓');
@@ -414,13 +418,13 @@ test('设置 → 实验功能：长期记忆卡片显示状态并可进入/取�
   await expect(page.locator('#tabs .tab[data-tab="living-memory"]')).toHaveClass(/hidden/);
 
   // 还原，避免影响同一服务器上的后续用例。
-  await page.request.post('/api/config', { data: { livingMemory: { enabled: true, graduated: true } } });
+  await page.request.post('/api/config', { headers: await formRevision(page), data: { livingMemory: { enabled: true, graduated: true } } });
 });
 
 test('语音服务切换：豆包/MiMo 各自恢复上次保存的音色', async ({ page }) => {
   await login(page);
   const setTts = async (data) => {
-    const response = await page.request.post('/api/config', { data: { tts: { enabled: true, ...data } } });
+    const response = await page.request.post('/api/config', { headers: await formRevision(page), data: { tts: { enabled: true, ...data } } });
     expect(response.ok(), await response.text()).toBeTruthy();
   };
   await setTts({
@@ -455,7 +459,7 @@ test('语音服务切换：豆包/MiMo 各自恢复上次保存的音色', async
 
 test('图片生成切换预设：没有内置模型的预设不能沿用上一家的模型名', async ({ page }) => {
   await login(page);
-  const saved = await page.request.post('/api/config', {
+  const saved = await page.request.post('/api/config', { headers: await formRevision(page),
     data: {
       imageGen: {
         enabled: true,
@@ -662,12 +666,12 @@ test('见闻分享目标：弹窗里勾选私聊保存后回写 private:<QQ>，�
 test('见闻手动分享下拉：白名单里的私聊也能选', async ({ page }) => {
   await login(page);
   const before = (await (await page.request.get('/api/config')).json()).allow.private;
-  await page.request.post('/api/config', { data: { allow: { private: ['2001'] } } });
+  await page.request.post('/api/config', { headers: await formRevision(page), data: { allow: { private: ['2001'] } } });
   await page.goto('/');
   await switchTo(page, 'settings');
   await page.click('.settings-menu-item[data-section="life-feed"]');
   await expect(page.locator('#cfg-lifefeed-chat option[value="private:2001"]')).toHaveCount(1);
-  await page.request.post('/api/config', { data: { allow: { private: before } } });
+  await page.request.post('/api/config', { headers: await formRevision(page), data: { allow: { private: before } } });
 });
 
 test('生活层候选卡片：真实长文/多标签在 390px 下不溢出，操作条不出卡', async ({ page }) => {
@@ -730,6 +734,12 @@ test('好友设置保存：改入站待批上限后落盘，再还原', async ({
   await page.goto('/');
   await switchTo(page, 'friends');
 
+  const writes = [];
+  page.on('request', request => {
+    if (request.method() !== 'POST' || new URL(request.url()).pathname !== '/api/config') return;
+    const patch = request.postDataJSON();
+    writes.push([!!request.headers()['x-config-revision'], Object.keys(patch), Object.keys(patch.identityPilot).sort()]);
+  });
   const input = page.locator('#cfg-identity-incoming-max-pending');
   await expect(input).toBeVisible();
   await input.fill('51');
@@ -744,6 +754,7 @@ test('好友设置保存：改入站待批上限后落盘，再还原', async ({
   await page.locator('#cfg-identity-incoming-max-pending').fill('50');
   await page.click('#friend-feature-save');
   await expect.poll(read).toBe(50);
+  expect(writes).toEqual(Array(2).fill([true, ['identityPilot'], ['friendProposal', 'incomingFriendRequest']]));
 });
 
 test('插件目录：索引超过一页时分页', async ({ page }) => {
@@ -925,3 +936,10 @@ test('设置表单：同一行的控件顶边对齐（标签换行不能把输�
     }
   }
 });
+
+async function formRevision(page) {
+  const headers = (await page.request.get('/api/config')).headers();
+  expect(headers['x-config-protection']).toBe('scoped-v1');
+  expect(headers['x-config-revision']).toBeTruthy();
+  return { 'x-config-revision': headers['x-config-revision'] };
+}

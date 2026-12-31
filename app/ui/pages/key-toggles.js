@@ -33,14 +33,14 @@ async function fetchRealKey(inputId) {
   if (inputId === 'cfg-apikey') {
     const pid = state.config?.api?.provider;
     if (pid) {
-      const r = await api(`/api/providers/key?providerId=${encodeURIComponent(pid)}`);
+      const r = await api(`/api/providers/key?providerId=${encodeURIComponent(pid)}`, { configSnapshot: state.config });
       return String(r.apiKey || '');
     }
-    const r = await api('/api/api-key');
+    const r = await api('/api/api-key', { configSnapshot: state.config });
     return String(r.apiKey || '');
   }
   if (inputId === 'cfg-fallback-apikey') {
-    const r = await api('/api/fallback-key');
+    const r = await api('/api/fallback-key', { configSnapshot: state.config });
     return String(r.apiKey || '');
   }
   if (inputId === 'cfg-asr-key' || inputId === 'cfg-asr-secretid' || inputId === 'cfg-asr-secretkey') {
@@ -49,7 +49,7 @@ async function fetchRealKey(inputId) {
     // 服务端按已保存配置解析会把上一家的明文显示在新服务名下（2026-10-02 全量审查）。
     const item = ASR_SERVICES.find((x) => x.id === String($('#cfg-asr-service')?.value || ''));
     const slot = item ? asrSlotOf(item.provider, $('#cfg-asr-baseurl')?.value || '') : '';
-    const r = await api(`/api/asr-key?field=${encodeURIComponent(field)}${slot ? `&slot=${encodeURIComponent(slot)}` : ''}`);
+    const r = await api(`/api/asr-key?field=${encodeURIComponent(field)}${slot ? `&slot=${encodeURIComponent(slot)}` : ''}`, { configSnapshot: state.config });
     return String(r.apiKey || '');
   }
   if (inputId === 'cfg-obtoken' || inputId === 'cfg-obhttptoken') {
@@ -60,13 +60,13 @@ async function fetchRealKey(inputId) {
   if (inputId === 'cfg-img-key') {
     // 同款：把表单里当前填的地址主机带上（空 = 跟随聊天模型，服务端按"当前这家"回显）
     const host = hostOfUrl($('#cfg-img-baseurl')?.value || '');
-    const r = await api(`/api/imagegen/key${host ? `?host=${encodeURIComponent(host)}` : ''}`);
+    const r = await api(`/api/imagegen/key${host ? `?host=${encodeURIComponent(host)}` : ''}`, { configSnapshot: state.config });
     return String(r.apiKey || '');
   }
   if (inputId === 'cfg-tts-key') {
     // 语音合成的 Key 按服务分家（火山/豆包/MiniMax 各一把），所以要把当前选中的那家带上
     const service = String($('#cfg-tts-service')?.value || '').trim();
-    const r = await api(`/api/tts/key?service=${encodeURIComponent(service)}`);
+    const r = await api(`/api/tts/key?service=${encodeURIComponent(service)}`, { configSnapshot: state.config });
     return String(r.apiKey || '');
   }
   const field = SEARCH_KEY_FIELDS[inputId];
@@ -117,10 +117,46 @@ const KEY_TOGGLES = [
 function enteredCredential(selector) {
   const input = $(selector);
   const raw = String(input?.value || '').trim();
+  if (raw && raw !== '******' && boundCredentials.get(input)?.current() === false) {
+    // An asynchronously resolved keyless preset rejects the same draft,
+    // but the user should clear the field, never re-enter the credential.
+    const message = input.id === 'cfg-img-key' && $('#cfg-img-service')?.dataset?.presetStatus === 'no-key'
+      ? '当前图片服务不需要密钥，请清空图片密钥或切换服务。'
+      : '服务地址已变化，请核对凭据后重新输入。';
+    throw Object.assign(new Error(message), { reviewHint: message });
+  }
   return !raw || raw === '******' || raw === revealedValues.get(input)?.trim() ? '' : raw;
 }
 
 const pendingReveals = new WeakMap();
+const boundCredentials = new WeakMap();
+const guardedCredential = id => /^(?:cfg-(?:asr-(?:key|secretid|secretkey)|tts-key|img-key|fallback-apikey))$/.test(id);
+
+function credentialAddress(url) {
+  return String(url || '').trim().replace(/\/+$/, '');
+}
+
+function sameSavedCredential(id) {
+  const config = state.config;
+  const value = name => $('#' + name)?.value;
+  const same = (input, saved) => credentialAddress(value(input)) === credentialAddress(saved);
+  if (id.startsWith('cfg-asr-')) {
+    const service = ASR_SERVICES.find(item => item.id === value('cfg-asr-service'));
+    return value('cfg-asr-mode') !== 'local' && service?.provider === config?.asr?.provider
+      && same('cfg-asr-baseurl', config?.asr?.baseUrl);
+  }
+  if (id === 'cfg-tts-key') {
+    const selected = value('cfg-tts-service');
+    const saved = config?.tts?.currentService || config?.tts?.service;
+    return !!selected && (!saved || selected === saved) && same('cfg-tts-baseurl', config?.tts?.baseUrl);
+  }
+  if (id === 'cfg-img-key') return same('cfg-img-baseurl', config?.imageGen?.baseUrl);
+  if (id === 'cfg-fallback-apikey') {
+    const fallback = config?.api?.fallback?.baseUrl;
+    return same('cfg-fallback-baseurl', fallback) && (fallback || same('cfg-baseurl', config?.api?.baseUrl));
+  }
+  return true;
+}
 function keyTargets(id) {
   if (id.startsWith('cfg-asr-')) return ['cfg-asr-mode', 'cfg-asr-service', 'cfg-asr-baseurl'];
   if (id === 'cfg-tts-key') return ['cfg-tts-service', 'cfg-tts-baseurl'];
@@ -180,26 +216,39 @@ function bindProviderOwner(field, toggle) {
     toggle.textContent = '显示';
     alert(refill);
   }
+  const original = state.config;
+  let revision = api.configRevision?.(original);
+  function snapshot() {
+    return mounted() && state.config === original && revision === api.configRevision?.(original)
+      && api.protection === 'scoped-v1' && !state.providerCatalogUnavailable;
+  }
   function savedTarget() {
     const pid = state.config?.api?.provider || '';
     const saved = pid && (state.providers || []).find(p => p.id === pid);
-    return mounted() && String(provider?.value || '') === pid
+    return snapshot() && String(provider?.value || '') === pid
       && clean(base()) === clean(state.config?.api?.baseUrl)
       && (!pid || (saved && clean(saved.baseURL) === clean(base())));
   }
   function begin(button) {
     reconcile();
     if (!mounted() || active.has(button)) return null;
+    if (!snapshot()) { alert(refresh); return null; }
     const baseUrl = base();
     if (!clean(baseUrl)) { alert('请填写完整的服务地址。'); return null; }
     const epoch = generation;
+    const baseline = revision;
     const scope = state.settingsScope();
     const apiKey = enteredCredential('#cfg-apikey');
     const label = button.textContent;
     const model = $('#cfg-model')?.value;
     const task = {
+      configSnapshot: state.config,
       body: { baseUrl, apiKey, ...(apiKey ? { keyTarget: baseUrl } : {}) },
-      current: () => epoch === generation && mounted() && scope.current()
+      acceptProbe(response) {
+        if (!this.current() || !api.acceptProbe?.(original, response)) return;
+        revision = api.configRevision(original);
+      },
+      current: () => epoch === generation && snapshot() && baseline === revision && scope.current()
         && previous === target() && apiKey === enteredCredential('#cfg-apikey') && model === $('#cfg-model')?.value,
       finish() {
         if (active.get(button) !== task) return;
@@ -227,7 +276,7 @@ function bindProviderOwner(field, toggle) {
       alert(refresh);
     }, true);
   }
-  field.providerOwner = { begin, reconcile, savedTarget, issue, accepts, clean, refresh };
+  field.providerOwner = { begin, snapshot, reconcile, savedTarget, issue, accepts, clean, refresh };
 }
 
 function bindKeyToggles() {
@@ -239,10 +288,27 @@ function bindKeyToggles() {
     btn.dataset.keyToggleBound = '1';
     const field = $('#' + entry.input);
     if (field) {
-      field.addEventListener('input', () => pendingReveals.delete(field));
+      const guarded = guardedCredential(entry.input);
+      const snapshot = state.config;
+      const target = () => JSON.stringify(keyTargets(entry.input).map(id => {
+        const value = $('#' + id)?.value;
+        return id.endsWith('baseurl') ? credentialAddress(value) : value;
+      }));
+      let prior;
+      if (guarded) boundCredentials.set(field, {
+        current: () => state.config === snapshot && (prior === undefined || prior === target())
+      });
+      field.addEventListener('input', () => {
+        pendingReveals.delete(field);
+        if (guarded) prior = target();
+      });
       if (entry.input === 'cfg-apikey') bindProviderOwner(field, btn);
       const invalidate = () => {
         pendingReveals.delete(field);
+        if (guarded && prior !== undefined && prior !== target()) {
+          if (field.value !== '******') field.value = '';
+          prior = undefined;
+        }
         if (btn.dataset.revealed !== '1') return;
         if (field.value === revealedValues.get(field)) field.value = '';
         field.type = 'password';
@@ -333,7 +399,9 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
     // 先把明文取回来**再**翻按钮状态（2026-10-01 审查）：原来是先翻再 await，端点 401 /
     // 网络失败时按钮已经写着「隐藏」、框里却还是掩码，用户会以为"显示成功了但没值"，
     // 再点一下走的是隐藏分支、更莫名其妙。取不到就什么都不动，只把原因写进提示。
-    if (inputId === 'cfg-apikey' && !input.providerOwner?.savedTarget()) {
+    if ((inputId === 'cfg-apikey' && !input.providerOwner?.savedTarget())
+        || (guardedCredential(inputId) && (api.protection !== 'scoped-v1'
+          || !sameSavedCredential(inputId) || !boundCredentials.get(input)?.current()))) {
       if (noteEl) noteEl.textContent = '读取失败：当前地址没有保存过可显示的密钥，请重新输入。';
       return;
     }
@@ -341,19 +409,23 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
     pendingReveals.set(input, pending);
     const config = state.config;
     const provider = config?.api?.provider;
+    const scope = state.settingsScope?.();
+    const revision = api.configRevision?.(config);
     const targets = keyTargets(inputId).map(id => $('#' + id));
     const values = targets.map(node => node?.value);
     const currentRequest = () => pendingReveals.get(input) === pending && input.isConnected !== false
       && input === $('#' + inputId) && btn === $('#' + btnId) && (input.value || '') === before
       && (inputId !== 'cfg-apikey' || input.providerOwner?.savedTarget())
       && config === state.config && provider === config?.api?.provider
+      && scope?.current() !== false && revision === api.configRevision?.(config)
       && targets.every((node, index) => node?.value === values[index]);
     let real;
     try {
       real = await fetchRealKey(inputId);
       if (!currentRequest()) return;
-    } catch {
-      if (currentRequest() && noteEl) noteEl.textContent = '读取失败，请核对权限后重试。';
+    } catch (error) {
+      if (currentRequest() && noteEl) noteEl.textContent = error?.status === 409
+        ? '配置已变化，请保留草稿并刷新后再试。' : '读取失败，请核对权限后重试。';
       return;
     } finally {
       if (pendingReveals.get(input) === pending) pendingReveals.delete(input);

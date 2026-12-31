@@ -1218,12 +1218,23 @@ try {
   imgOk ? pass++ : fail++;
   console.log('  ' + (imgOk ? 'OK   ' : 'FAIL ') + '设置页：图片生成区块齐全（默认关、含闸门、显示按钮与试画按钮）');
 
+  // Simulate an actual config read and a freshly mounted settings form.
+  const revisionHeaders = { get: k => ({ 'x-config-revision': 'fixture', 'x-config-protection': 'scoped-v1' })[k.toLowerCase()] };
+  async function mountRevision(view) {
+    const fetchBefore = sandbox.fetch;
+    sandbox.fetch = async () => ({ ok: true, status: 200, headers: revisionHeaders, json: async () => structuredClone(view) });
+    try { await vm.runInContext("api('/api/config').then(c => { state.config = c; })", ctx); }
+    finally { sandbox.fetch = fetchBefore; }
+  }
   // 「显示」按钮必须是活的（2026-09-30 审查：控件在、却没有任何绑定，点了没反应）。
   // 与 tts 那把同款：点一下要向后端专用端点取明文（/api/imagegen/key），不是读已脱敏的 state.config。
   {
     vm.runInContext("state.settingsSection = 'asr';", ctx);
     const imgCfg = { ...cfg, imageGen: { ...cfg.imageGen, enabled: true, model: 'gpt-image-1', hasApiKey: true } };
-    vm.runInContext(`state.config = ${JSON.stringify(imgCfg)};`, ctx);
+    await mountRevision(imgCfg);
+    store.delete('#cfg-img-key');
+    store.delete('#cfg-img-reveal-key-btn');
+    document.querySelector('#cfg-img-baseurl').value = imgCfg.imageGen.baseUrl || '';
     ctx.bindSettingsEvents(imgCfg);   // 重新绑一次（每次 renderSettings 都会绑）
     // Let the preset selector settle before revealing a key for that service.
     await new Promise(resolve => setImmediate(resolve));
@@ -1287,7 +1298,14 @@ try {
   // 刚切换预设、还没保存时，不带参数的端点按"已保存配置"回显 —— 会把上一家的明文显示在新服务名下，
   // 用户点一下「显示」再保存就把那家 Key 绑给了新服务。
   {
+    await mountRevision({ ...cfg,
+      asr: { ...cfg.asr, provider: 'openai', baseUrl: 'https://api.groq.com/openai/v1' },
+      imageGen: { ...cfg.imageGen, baseUrl: 'https://img.example.com/v1' }
+    });
+    for (const id of ['cfg-img-key', 'cfg-img-reveal-key-btn', 'cfg-asr-key', 'cfg-asr-key-toggle']) store.delete('#' + id);
     ctx.bindSettingsEvents(cfg);
+    await new Promise(resolve => setImmediate(resolve));
+    document.querySelector('#cfg-asr-mode').value = 'api';
     const cases = [
       {
         btn: '#cfg-asr-key-toggle',
@@ -1401,6 +1419,9 @@ try {
   //  · 「隐藏」不许把用户刚输入（或刚粘上）的新 Key 盖成 ****** —— 服务端把 ****** 当
   //    "保持不变"，盖下去等于静默丢弃（旧的双按钮实现就是这么干的）。
   {
+    await mountRevision({ ...cfg, tts: { ...cfg.tts, service: 'volc', currentService: 'volc', baseUrl: '' } });
+    store.delete('#cfg-tts-key');
+    store.delete('#tts-reveal-key-btn');
     ctx.bindSettingsEvents(cfg);
     // Let the preset selector settle before revealing a key for that service.
     await new Promise(resolve => setImmediate(resolve));
@@ -1409,6 +1430,7 @@ try {
     const ttsInput = document.querySelector('#cfg-tts-key');
     const svcStub = document.querySelector('#cfg-tts-service');
     if (svcStub) svcStub.value = 'volc';
+    document.querySelector('#cfg-tts-baseurl').value = '';
     const before = sandbox.fetch;
     let fetched = null;
     sandbox.fetch = async (url) => {
@@ -1542,12 +1564,16 @@ try {
   ];
   let mapOk = true;
   const mapNotes = [];
+  for (const id of ['cfg-asr-key', 'cfg-asr-key-toggle', 'cfg-asr-secretid', 'cfg-asr-secretid-toggle',
+    'cfg-asr-secretkey', 'cfg-asr-secretkey-toggle', 'cfg-img-key', 'cfg-img-reveal-key-btn']) store.delete('#' + id);
+  ctx.bindKeyToggles();
   for (const item of saveCases) {
     vm.runInContext("state.settingsSection = 'asr';", ctx);
     // 实际选中后先触发当前表单的 change，再输入模型及凭据，不能静默换主机。
     const service = document.querySelector('#cfg-asr-service');
+    document.querySelector('#cfg-asr-mode').value = item.values['#cfg-asr-mode'];
     service.value = item.values['#cfg-asr-service'];
-    service._listeners.change.at(-1)();
+    for (const change of [...service._listeners.change]) change();
     for (const [sel, value] of Object.entries(item.values)) document.querySelector(sel).value = value;
     document.querySelector('#cfg-asr').checked = true;
     const posted = ctx.collectConfigDraft().patch;
@@ -1572,7 +1598,7 @@ try {
     document.querySelector('#conversation-group-json').value = '{}';
     document.querySelector('#tier-group-json').value = '{}';
     vm.runInContext("state.settingsSection = 'chat';", ctx);
-    vm.runInContext(`state.config = ${JSON.stringify(view)};`, ctx);
+    await mountRevision(view);
     for (const [value, want] of [['只收干净卡通和梗图', '只收干净卡通和梗图'], ['   ', '']]) {
       document.querySelector('#cfg-sticker-collect-criteria').value = value;
       let posted = null;
@@ -1580,7 +1606,7 @@ try {
       sandbox.fetch = async (url, options) => {
         if (String(url).includes('/api/config') && options?.method === 'POST') {
           posted = JSON.parse(options.body);
-          return { ok: true, status: 200, json: async () => ({ config: view }), text: async () => '' };
+          return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ ok: true, config: view }), text: async () => '' };
         }
         return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
       };
@@ -1652,7 +1678,7 @@ try {
     vm.runInContext(`state.config = ${JSON.stringify({ ...cfg, asr: { ...cfg.asr, provider: 'volc', maxPerHour: 20 } })};`, ctx);
     document.querySelector('#cfg-asr-mode').value = 'api';
     document.querySelector('#cfg-asr-service').value = 'volc';
-    document.querySelector('#cfg-asr-service')._listeners.change.at(-1)();
+    for (const change of [...document.querySelector('#cfg-asr-service')._listeners.change]) change();
     document.querySelector('#cfg-asr-max').value = '';
     const posted = ctx.collectConfigDraft().patch;
     const emptyOk = posted?.asr?.maxPerHour === 20;
@@ -1666,7 +1692,7 @@ try {
   {
     let posted = null;
     vm.runInContext("state.settingsSection = 'memory';", ctx);
-    vm.runInContext(`state.config = ${JSON.stringify({ ...cfg, memory: { ...(cfg.memory || {}), discoverMinMessages: 20, discoverMaxMembers: 3 } })};`, ctx);
+    await mountRevision({ ...cfg, memory: { ...(cfg.memory || {}), discoverMinMessages: 20, discoverMaxMembers: 3 } });
     document.querySelector('#cfg-mem-discover-min').value = '8';
     document.querySelector('#cfg-mem-discover-max').value = '5';
     document.querySelector('#cfg-mem-private-shared').checked = true;
@@ -1675,7 +1701,7 @@ try {
     sandbox.fetch = async (url, options) => {
       if (String(url).includes('/api/config') && options?.method === 'POST') {
         posted = JSON.parse(options.body);
-        return { ok: true, status: 200, json: async () => ({ config: { ...cfg, memory: posted.memory } }), text: async () => '' };
+        return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ config: { ...cfg, memory: posted.memory } }), text: async () => '' };
       }
       return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
     };
@@ -1704,14 +1730,14 @@ try {
       && onebotRender.includes('value="45"');
     let posted = null;
     vm.runInContext("state.settingsSection = 'onebot';", ctx);
-    vm.runInContext(`state.config = ${JSON.stringify({ ...cfg, onebot: { ...cfg.onebot, wsHeartbeat: 'auto', catchupReplyWindowMs: 30 * 60 * 1000 } })};`, ctx);
+    await mountRevision({ ...cfg, onebot: { ...cfg.onebot, wsHeartbeat: 'auto', catchupReplyWindowMs: 30 * 60 * 1000 } });
     document.querySelector('#cfg-wsheartbeat').value = 'off';
     document.querySelector('#cfg-catchup-window').value = '45';
     const before = sandbox.fetch;
     sandbox.fetch = async (url, options) => {
       if (String(url).includes('/api/config') && options?.method === 'POST') {
         posted = JSON.parse(options.body);
-        return { ok: true, status: 200, json: async () => ({ config: { ...cfg, onebot: posted.onebot } }), text: async () => '' };
+        return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ config: { ...cfg, onebot: posted.onebot } }), text: async () => '' };
       }
       return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
     };
@@ -1741,13 +1767,11 @@ try {
         try { posts.push(JSON.parse(opts.body || '{}')); } catch { /* 忽略 */ }
       }
       const cfgNow = JSON.parse(vm.runInContext('JSON.stringify(state.config || {})', ctx));
-      return { ok: true, status: 200, json: async () => ({ ok: true, config: cfgNow }), text: async () => '{}' };
+      return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ ok: true, config: cfgNow }), text: async () => '{}' };
     };
     const setVal = (sel, value) => { document.querySelector(sel).value = value; };
     const setChk = (sel, value) => { document.querySelector(sel).checked = value; };
-    const useCfg = (patch) => {
-      vm.runInContext(`state.config = ${JSON.stringify({ ...cfg, ...patch })};`, ctx);
-    };
+    const useCfg = patch => mountRevision({ ...cfg, ...patch });
     const saveIn = async (sec) => {
       vm.runInContext(`state.settingsSection = ${JSON.stringify(sec)};`, ctx);
       posts.length = 0;
@@ -1784,7 +1808,7 @@ try {
     } catch { /* 失败落到下面的断言 */ }
     checks.push(['targetUins 坏形状', targetRenderOk, '非数组 targetUins 没有按空数组渲染']);
 
-    useCfg({ allow: { groups: ['1'], private: [] }, deny: { groups: ['2'], private: ['3'] } });
+    await useCfg({ allow: { groups: ['1'], private: [] }, deny: { groups: ['2'], private: ['3'] } });
     setVal('#cfg-allowgroups', '1');
     setVal('#cfg-allowprivate', '');
     setVal('#cfg-denygroups', '2,4');
@@ -1792,7 +1816,7 @@ try {
     const allow = await saveIn('allow');
     checks.push(['deny 名单', JSON.stringify(allow.deny) === '{"groups":["2","4"],"private":["3","5"]}', JSON.stringify(allow.deny)]);
 
-    useCfg({
+    await useCfg({
       failureNotice: { enabled: true, cooldownMinutes: 8 },
       proactive: { ...(cfg.proactive || {}), followUpDelayMinutes: 10, followUpCooldownMinutes: 20 },
       humanize: { ...(cfg.humanize || {}), personaState: { enabled: true, sleepStart: '00:00', sleepEnd: '07:00' }, shape: { maxBubbles: 3 }, actions: { maxPerRun: 4 } },
@@ -1831,13 +1855,13 @@ try {
     checks.push(['每会话收藏上限', chat.sticker?.maxCollectPerHourPerChat === 7, String(chat.sticker?.maxCollectPerHourPerChat)]);
     checks.push(['直接互动/攒批窗口', chat.directWakeDelayMs === 450 && chat.maxBatchWaitMs === 15000, JSON.stringify([chat.directWakeDelayMs, chat.maxBatchWaitMs])]);
 
-    useCfg({ api: { ...(cfg.api || {}), timeoutMs: 60000, runTimeoutMs: 180000 } });
+    await useCfg({ api: { ...(cfg.api || {}), timeoutMs: 60000, runTimeoutMs: 180000 } });
     setVal('#cfg-api-timeout', '75');
     setVal('#cfg-run-timeout', '200');
     const api = await saveIn('api');
     checks.push(['请求/整轮超时', api.api?.timeoutMs === 75000 && api.api?.runTimeoutMs === 200000, JSON.stringify([api.api?.timeoutMs, api.api?.runTimeoutMs])]);
 
-    useCfg({ dailyMoments: { ...(cfg.dailyMoments || {}), visibility: 4, targetUins: [], maxPromptChars: 120000 } });
+    await useCfg({ dailyMoments: { ...(cfg.dailyMoments || {}), visibility: 4, targetUins: [], maxPromptChars: 120000 } });
     setVal('#cfg-moments-visibility', '16');
     setVal('#cfg-moments-target-uins', '123456,987654');
     setVal('#cfg-moments-max-prompt', '150000');
@@ -1845,7 +1869,7 @@ try {
     checks.push(['空间部分可见', moments.dailyMoments?.visibility === 16 && JSON.stringify(moments.dailyMoments?.targetUins) === '[123456,987654]', JSON.stringify([moments.dailyMoments?.visibility, moments.dailyMoments?.targetUins])]);
     checks.push(['空间素材上限', moments.dailyMoments?.maxPromptChars === 150000, String(moments.dailyMoments?.maxPromptChars)]);
 
-    useCfg({ qzoneInteractions: { ...(cfg.qzoneInteractions || {}), maxDecisionRounds: 3 } });
+    await useCfg({ qzoneInteractions: { ...(cfg.qzoneInteractions || {}), maxDecisionRounds: 3 } });
     setVal('#cfg-qzi-decision-rounds', '4');
     setVal('#cfg-qzi-active-start', '08:00');
     setVal('#cfg-qzi-active-end', '02:00');
@@ -1854,72 +1878,72 @@ try {
     checks.push(['空间互动活跃时段', qzone.qzoneInteractions?.activeHours?.start === '08:00'
       && qzone.qzoneInteractions?.activeHours?.end === '02:00', JSON.stringify(qzone.qzoneInteractions?.activeHours)]);
     // 清空/半填/起止相同都在保存层回退或清空：先模拟服务端已保存一份非空值。
-    useCfg({ qzoneInteractions: { ...(cfg.qzoneInteractions || {}), maxDecisionRounds: 4, activeHours: { start: '08:00', end: '02:00' } } });
+    await useCfg({ qzoneInteractions: { ...(cfg.qzoneInteractions || {}), maxDecisionRounds: 4, activeHours: { start: '08:00', end: '02:00' } } });
     setVal('#cfg-qzi-active-start', '');
     setVal('#cfg-qzi-active-end', '');
     const qzoneAllDay = await saveIn('qzone-interactions');
     checks.push(['空间互动时段留空=全天', qzoneAllDay.qzoneInteractions?.activeHours === null,
       JSON.stringify(qzoneAllDay.qzoneInteractions?.activeHours)]);
-    useCfg({ qzoneInteractions: { ...(cfg.qzoneInteractions || {}), maxDecisionRounds: 4, activeHours: { start: '09:00', end: '18:00' } } });
+    await useCfg({ qzoneInteractions: { ...(cfg.qzoneInteractions || {}), maxDecisionRounds: 4, activeHours: { start: '09:00', end: '18:00' } } });
     setVal('#cfg-qzi-active-start', '10:00');
     setVal('#cfg-qzi-active-end', '');
     const qzoneHalf = await saveIn('qzone-interactions');
     checks.push(['空间互动时段半填保留', qzoneHalf.qzoneInteractions?.activeHours?.start === '09:00'
       && qzoneHalf.qzoneInteractions?.activeHours?.end === '18:00', JSON.stringify(qzoneHalf.qzoneInteractions?.activeHours)]);
-    useCfg({ qzoneInteractions: { ...(cfg.qzoneInteractions || {}), maxDecisionRounds: 4, activeHours: { start: '09:00', end: '18:00' } } });
+    await useCfg({ qzoneInteractions: { ...(cfg.qzoneInteractions || {}), maxDecisionRounds: 4, activeHours: { start: '09:00', end: '18:00' } } });
     setVal('#cfg-qzi-active-start', '10:00');
     setVal('#cfg-qzi-active-end', '10:00');
     const qzoneSame = await saveIn('qzone-interactions');
     checks.push(['空间互动起止相同保留', qzoneSame.qzoneInteractions?.activeHours?.start === '09:00'
       && qzoneSame.qzoneInteractions?.activeHours?.end === '18:00', JSON.stringify(qzoneSame.qzoneInteractions?.activeHours)]);
 
-    useCfg({ groupDigest: { ...(cfg.groupDigest || {}), maxChars: 300 } });
+    await useCfg({ groupDigest: { ...(cfg.groupDigest || {}), maxChars: 300 } });
     setVal('#cfg-digest-max', '450');
     const digest = await saveIn('moments');
     checks.push(['群日报最长字符', digest.groupDigest?.maxChars === 450, String(digest.groupDigest?.maxChars)]);
 
-    useCfg({ lifeFeed: { ...(cfg.lifeFeed || {}), cooldownDays: 7 } });
+    await useCfg({ lifeFeed: { ...(cfg.lifeFeed || {}), cooldownDays: 7 } });
     setVal('#cfg-lifefeed-cooldown', '14');
     const life = await saveIn('life-feed');
     checks.push(['见闻冷却天数', life.lifeFeed?.cooldownDays === 14, String(life.lifeFeed?.cooldownDays)]);
-    useCfg({ lifeFeed: { ...(cfg.lifeFeed || {}), cooldownDays: 21 } });
+    await useCfg({ lifeFeed: { ...(cfg.lifeFeed || {}), cooldownDays: 21 } });
     setVal('#cfg-lifefeed-cooldown', '');
     const lifeEmpty = await saveIn('life-feed');
     checks.push(['见闻冷却清空保留', lifeEmpty.lifeFeed?.cooldownDays === 21, String(lifeEmpty.lifeFeed?.cooldownDays)]);
-    useCfg({ groupDigest: { ...(cfg.groupDigest || {}), maxChars: 300 } });
+    await useCfg({ groupDigest: { ...(cfg.groupDigest || {}), maxChars: 300 } });
     setVal('#cfg-digest-max', '');
     const digestEmpty = await saveIn('moments');
     checks.push(['群日报长度清空保留', digestEmpty.groupDigest?.maxChars === 300, String(digestEmpty.groupDigest?.maxChars)]);
 
-    useCfg({ memory: { ...(cfg.memory || {}), handoffTtlMinutes: 1440, handoffMaxChars: 4000 } });
+    await useCfg({ memory: { ...(cfg.memory || {}), handoffTtlMinutes: 1440, handoffMaxChars: 4000 } });
     setVal('#cfg-mem-handoff-ttl', '60');
     setVal('#cfg-mem-handoff-max', '3000');
     const memory = await saveIn('memory');
     checks.push(['交接有效期/上限', memory.memory?.handoffTtlMinutes === 60
       && memory.memory?.handoffMaxChars === 3000, JSON.stringify([memory.memory?.handoffTtlMinutes, memory.memory?.handoffMaxChars])]);
-    useCfg({ memory: { ...(cfg.memory || {}), handoffTtlMinutes: 90, handoffMaxChars: 2500 } });
+    await useCfg({ memory: { ...(cfg.memory || {}), handoffTtlMinutes: 90, handoffMaxChars: 2500 } });
     setVal('#cfg-mem-handoff-ttl', '');
     setVal('#cfg-mem-handoff-max', '');
     const memoryEmpty = await saveIn('memory');
     checks.push(['交接清空保留', memoryEmpty.memory?.handoffTtlMinutes === 90
       && memoryEmpty.memory?.handoffMaxChars === 2500, JSON.stringify([memoryEmpty.memory?.handoffTtlMinutes, memoryEmpty.memory?.handoffMaxChars])]);
 
-    useCfg({ onebot: { ...(cfg.onebot || {}), catchupHistoryCount: 100 } });
+    await useCfg({ onebot: { ...(cfg.onebot || {}), catchupHistoryCount: 100 } });
     setVal('#cfg-catchup-count', '250');
     const onebot = await saveIn('onebot');
     checks.push(['补课拉取条数', onebot.onebot?.catchupHistoryCount === 250, String(onebot.onebot?.catchupHistoryCount)]);
 
-    useCfg({ messageTypes: { ...(cfg.messageTypes || {}), enrichTimeoutMs: 5000 } });
+    await useCfg({ messageTypes: { ...(cfg.messageTypes || {}), enrichTimeoutMs: 5000 } });
     setVal('#cfg-mt-enrich-timeout', '7000');
     const mt = await saveIn('messageTypes');
     checks.push(['富化预算', mt.messageTypes?.enrichTimeoutMs === 7000, String(mt.messageTypes?.enrichTimeoutMs)]);
     // 清空输入 = 保持原值，不能静默夹成最小值 200。
-    useCfg({ messageTypes: { ...(cfg.messageTypes || {}), enrichTimeoutMs: 5000 } });
+    await useCfg({ messageTypes: { ...(cfg.messageTypes || {}), enrichTimeoutMs: 5000 } });
     setVal('#cfg-mt-enrich-timeout', '');
     const mtEmpty = await saveIn('messageTypes');
     checks.push(['富化清空保持', mtEmpty.messageTypes?.enrichTimeoutMs === 5000, String(mtEmpty.messageTypes?.enrichTimeoutMs)]);
 
-    useCfg({
+    await useCfg({
       asr: { ...(cfg.asr || {}), maxPerHourPerChat: 4 },
       tts: { ...(cfg.tts || {}), maxPerHour: 30, maxPerHourPerChat: 6 },
       imageGen: { ...(cfg.imageGen || {}), responseFormat: '', timeoutMs: 120000 }
@@ -1935,7 +1959,7 @@ try {
     checks.push(['TTS 双闸', voice.tts?.maxPerHour === 40 && voice.tts?.maxPerHourPerChat === 8, JSON.stringify([voice.tts?.maxPerHour, voice.tts?.maxPerHourPerChat])]);
     checks.push(['生图格式/超时', voice.imageGen?.responseFormat === 'b64_json' && voice.imageGen?.timeoutMs === 150000, JSON.stringify([voice.imageGen?.responseFormat, voice.imageGen?.timeoutMs])]);
 
-    useCfg({ webSearch: { ...(cfg.webSearch || {}), maxResults: 6, deepseek: { needContent: false }, tavily: { searchDepth: 'basic' } } });
+    await useCfg({ webSearch: { ...(cfg.webSearch || {}), maxResults: 6, deepseek: { needContent: false }, tavily: { searchDepth: 'basic' } } });
     setVal('#cfg-searchprovider', 'bing');
     setVal('#cfg-search-maxresults', '9');
     setChk('#cfg-ds-needcontent', true);
@@ -1962,14 +1986,14 @@ try {
     ];
     for (const item of cases) {
       vm.runInContext("state.settingsSection = 'memory';", ctx);
-      vm.runInContext(`state.config = ${JSON.stringify({ ...cfg, memory: { ...(cfg.memory || {}), discoverMinMessages: 20, discoverMaxMembers: 3 } })};`, ctx);
+      await mountRevision({ ...cfg, memory: { ...(cfg.memory || {}), discoverMinMessages: 20, discoverMaxMembers: 3 } });
       document.querySelector('#cfg-mem-discover-min').value = item.min;
       document.querySelector('#cfg-mem-discover-max').value = item.max;
       const before = sandbox.fetch;
       sandbox.fetch = async (url, options) => {
         if (String(url).includes('/api/config') && options?.method === 'POST') {
           posted = JSON.parse(options.body);
-          return { ok: true, status: 200, json: async () => ({ config: { ...cfg, memory: posted.memory } }), text: async () => '' };
+          return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ config: { ...cfg, memory: posted.memory } }), text: async () => '' };
         }
         return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
       };
@@ -1999,6 +2023,7 @@ try {
       vm.runInContext(`state.config = ${JSON.stringify({ ...cfg, asr: { ...cfg.asr, provider: 'volc', maxPerHour: 12 } })};`, ctx);
       document.querySelector('#cfg-asr-mode').value = 'api';
       document.querySelector('#cfg-asr-service').value = 'volc';
+      for (const change of [...document.querySelector('#cfg-asr-service')._listeners.change]) change();
       document.querySelector('#cfg-asr-max').value = item.input;
       document.querySelector('#cfg-asr').checked = true;
       const posted = ctx.collectConfigDraft().patch;
@@ -2024,7 +2049,7 @@ try {
     })};`, ctx);
     document.querySelector('#cfg-asr-mode').value = 'api';
     document.querySelector('#cfg-asr-service').value = 'groq';
-    document.querySelector('#cfg-asr-service')._listeners.change.at(-1)();
+    for (const change of [...document.querySelector('#cfg-asr-service')._listeners.change]) change();
     document.querySelector('#cfg-asr-key').value = '';       // 输入框是空的（不再显示 ******）
     document.querySelector('#cfg-asr').checked = true;
     const posted2 = ctx.collectConfigDraft().patch;
@@ -3878,7 +3903,7 @@ try {
         try { posts.push(JSON.parse(opts.body || '{}')); } catch { /* 忽略 */ }
       }
       const cfgNow = JSON.parse(vm.runInContext('JSON.stringify(state.config || {})', ctx));
-      return { ok: true, status: 200, json: async () => ({ ok: true, config: cfgNow }), text: async () => '{}' };
+      return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ ok: true, config: cfgNow }), text: async () => '{}' };
     };
     // 每个页面允许写出的键：asr 页同时管 tts 与 imageGen（都是"语音/生成"这类按量计费项）；
     // 其余页各自一个。多写 = 越界（读不到 DOM 会写成空值/清空配置）。
@@ -3897,6 +3922,7 @@ try {
       ['chat', ['wakeDelayMinMs', 'wakeDelayMaxMs', 'wakeDelayMs', 'drainDelayMs', 'maxConcurrentRuns',
         'conversation', 'send', 'proactive', 'failureNotice', 'sticker', 'store']]
     ];
+    await mountRevision(vm.runInContext('state.config || {}', ctx));
     const allKeys = [...new Set(cases.flatMap(([, keys]) => keys))];
     const results = [];
     for (const [sec, keys] of cases) {
@@ -3926,7 +3952,7 @@ try {
         try { posts.push(JSON.parse(opts.body || '{}')); } catch { /* 忽略 */ }
       }
       const cfgNow = JSON.parse(vm.runInContext('JSON.stringify(state.config || {})', ctx));
-      return { ok: true, status: 200, json: async () => ({ ok: true, config: cfgNow }), text: async () => '{}' };
+      return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ ok: true, config: cfgNow }), text: async () => '{}' };
     };
     vm.runInContext(
       'state.settingsSection = "chat";'
@@ -4008,8 +4034,9 @@ try {
         try { posts2.push(JSON.parse(opts.body || '{}')); } catch { /* 忽略 */ }
       }
       const cfgNow = JSON.parse(vm.runInContext('JSON.stringify(state.config || {})', ctx));
-      return { ok: true, status: 200, json: async () => ({ ok: true, config: cfgNow }), text: async () => '{}' };
+      return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ ok: true, config: cfgNow }), text: async () => '{}' };
     };
+    await mountRevision(vm.runInContext('state.config || {}', ctx));
     const gbox = document.querySelector('#cfg-game-chats-box');
     const dbox = document.querySelector('#cfg-digest-chats-box');
     const checks = [];

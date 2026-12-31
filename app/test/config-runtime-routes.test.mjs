@@ -54,7 +54,13 @@ function harness(extra = {}) {
   };
   registerConfigRoutes({ add: (verb, url, fn) => routes.set(verb + ' ' + url, fn) }, deps);
   const send = (url, body) => routes.get('POST ' + url)({ url, body }, {});
-  const save = (body) => send('/api/config', body);
+  const save = async (body) => {
+    if (!body.api?.baseUrl && !body.providers && !body.api?.__replace__
+      && !Object.hasOwn(body.api || {}, 'provider')) return send('/api/config', body);
+    const headers = {};
+    await routes.get('GET /api/config')({}, { setHeader(k,v) { headers[k.toLowerCase()] = v; } });
+    return routes.get('POST /api/config')({ url: '/api/config', headers, body }, {});
+  };
   const reload = (body) => {
     writeDisk({ ...getConfig(), ...body });
     return send('/api/config/reload', {});

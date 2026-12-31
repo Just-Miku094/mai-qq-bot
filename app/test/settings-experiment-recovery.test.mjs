@@ -37,6 +37,8 @@ function setup(t, { owner = admin, enabled = false, count = 1 } = {}) {
     posts.push({ ...gate, body: JSON.parse(options.body) });
     return gate.promise;
   };
+  w.api.protection = 'scoped-v1';
+  w.api.configRevision = w.configRevision;
   Object.assign(config, {
     allowAllWhenEmpty: false, allow: { private: [admin] },
     identityPilot: { enabled, graduated: false },

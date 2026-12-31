@@ -1,3 +1,4 @@
+import { formHeaders } from './helpers/config-form.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -18,12 +19,13 @@ async function freePort() {
   return port;
 }
 
-function request(port, pathname, { method = 'GET', body } = {}) {
+async function request(port, pathname, { method = 'GET', body } = {}) {
+  const headers = pathname === '/api/config' ? await formHeaders(port) : {};
   return new Promise((resolve) => {
     const payload = body === undefined ? null : JSON.stringify(body);
     const req = http.request({
       host: '127.0.0.1', port, path: pathname, method,
-      headers: payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : undefined
+      headers: payload ? { ...headers, 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : undefined
     }, (res) => {
       let text = '';
       res.setEncoding('utf8');

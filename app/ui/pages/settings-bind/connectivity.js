@@ -33,6 +33,7 @@ function bindProviderRequests({ api, $, openModelAddModal, setProviderHint }) {
     if (out) out.textContent = '';
     const model = $('#cfg-model')?.value.trim() || '';
     const r = await api('/api/providers/test-chat', {
+      configSnapshot: task.configSnapshot,
       method: 'POST', body: JSON.stringify({ ...task.body, model })
     });
     if (!task.current() || !out) return;
@@ -44,6 +45,7 @@ function bindProviderRequests({ api, $, openModelAddModal, setProviderHint }) {
 
   bind('#fetch-current-models-btn', '拉取中…', async (owner, task) => {
     const r = await api('/api/providers/fetch-models', {
+      configSnapshot: task.configSnapshot,
       method: 'POST', body: JSON.stringify(task.body)
     });
     if (!task.current()) return;

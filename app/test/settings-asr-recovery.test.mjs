@@ -49,6 +49,8 @@ async function page(t, kind, paused) {
     unexpected.push(url.split('?')[0]);
     throw new Error('unexpected request');
   };
+  w.api.protection = 'scoped-v1';
+  w.api.configRevision = w.configRevision;
   t.after(() => assert.deepEqual(unexpected, []));
   Object.assign(state, {
     tab: 'settings', settingsSection: 'asr', settingsDirty: false,
@@ -206,16 +208,16 @@ for (const kind of ['stored', 'empty', 'multi', 'custom']) {
   });
 }
 
-test('ASR credentials follow provider and origin, never a different port, host or protocol', appDom, async t => {
+test('ASR credentials follow exact targets including path, port, host and protocol', appDom, async t => {
   const { w, $, edit, choose, config, click, seen } = await page(t, 'stored');
   const key = $('#cfg-asr-key');
   const draft = () => w.collectConfigDraft().patch.asr;
   const clear = () => assert.ok(!draft().apiKey && !draft().apiKeyHost && !draft().apiKeyProvider);
   clear();
   edit('cfg-asr-key', canary);
-  edit('cfg-asr-baseurl', A + '/path');
+  edit('cfg-asr-baseurl', A + '/');
   assert.ok(draft().apiKey === canary && draft().apiKeyHost === 'a.example.invalid');
-  for (const address of [A.replace('a.', 'b.'), A.replace('/v1', ':8443/v1'), A.replace('https:', 'http:')]) {
+  for (const address of [A + '/path', A.replace('v1', 'V1'), A.replace('a.', 'b.'), A.replace('/v1', ':8443/v1'), A.replace('https:', 'http:')]) {
     edit('cfg-asr-baseurl', address);
     assert.ok(key.value === '');
     clear();
@@ -254,6 +256,8 @@ test('ASR revealed value stays display-only and a late reveal cannot repopulate 
     assert.match(path, /slot=openai%7Ca\.example\.invalid/);
     return ++reads === 1 ? { apiKey: canary } : gate.promise;
   };
+  w.api.protection = 'scoped-v1';
+  w.api.configRevision = w.configRevision;
   await click('#cfg-asr-key-toggle');
   assert.ok($('#cfg-asr-key').value === canary);
   assert.ok(!w.collectConfigDraft().patch.asr.apiKey);

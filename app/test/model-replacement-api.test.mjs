@@ -1,3 +1,4 @@
+import { formHeaders } from './helpers/config-form.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
@@ -26,7 +27,7 @@ test('authenticated model replacement config/catalog API: validation, no secrets
   await app.start();
   const request = async (route, body, authenticated = true) => {
     const r = await fetch(`http://127.0.0.1:${port}${route}`, {
-      method: body ? 'POST' : 'GET', headers: { 'content-type': 'application/json', ...(authenticated ? { 'x-console-token': 'test-console-token' } : {}) },
+      method: body ? 'POST' : 'GET', headers: { ...await formHeaders(port, 'test-console-token'), 'content-type': 'application/json', ...(authenticated ? { 'x-console-token': 'test-console-token' } : {}) },
       body: body ? JSON.stringify(body) : undefined
     });
     return { status: r.status, body: await r.json() };

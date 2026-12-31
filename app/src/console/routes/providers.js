@@ -1,3 +1,4 @@
+import { deviceGuard, stale } from '../config/device-guard.js';
 import { speechModels, speechUpload } from '../config/speech-list.js';
 import { replacementCatalog } from '../../core/model-replacement-targets.js';
 import { REPLACEMENT_CHANNELS } from '../../core/model-replacement-config.js';
@@ -13,9 +14,10 @@ import {
   addModelsToProvider, removeModelFromProvider
 } from '../../core/providers.js';
 import { fetchLiveMagpieProvider, MAGPIE_PROVIDER_ID } from '../../core/magpie-provider.js';
-import { browserRequest, catalogEntry, keyCommandAllowed, matchesEndpoint, providerSubmission, providerTarget } from '../../core/provider-credentials.js';
+import { catalogEntry, keyCommandAllowed, matchesEndpoint, providerSubmission, providerTarget } from '../../core/provider-credentials.js';
 
 export function registerProviderRoutes(router, deps = {}) {
+  const guard = deviceGuard(router, deps);
   const json = deps.json;
   const readBody = deps.readBody;
   const getConfig = deps.getConfig;
@@ -39,9 +41,13 @@ export function registerProviderRoutes(router, deps = {}) {
   });
 
   router.add('GET', '/api/providers', async (req, res, _params, url) => {
+    const blocked = guard.check(req, res, false);
+    if (blocked) return blocked.response;
     const cfgNow = getConfig();
     const force = url?.searchParams?.get('refresh') === '1';
     const liveMagpie = await fetchLiveMagpieProvider(cfgNow, { force });
+    const late = guard.check(req, res, false);
+    if (late) return late.response;
     const providers = currentProviders().map((p) => ({
       id: p.id,
       displayName: p.displayName,
@@ -63,7 +69,10 @@ export function registerProviderRoutes(router, deps = {}) {
     if (!keyEndpointAllowed(req)) {
       return json(res, 403, { error: '请求来源不被信任，已拒绝读取明文密钥。' });
     }
+    const blocked = guard.check(req, res);
+    if (blocked) return blocked.response;
     const pid = String(url.searchParams.get('providerId') || '');
+    if (!catalogEntry(getConfig(), pid) || pid === MAGPIE_PROVIDER_ID) return stale(json, res);
     const p = currentProviders().find((x) => x.id === pid);
     return json(res, 200, { apiKey: p?.apiKey || '' });
   });
@@ -71,7 +80,9 @@ export function registerProviderRoutes(router, deps = {}) {
     const current = speechUpload(req, res);
     try {
       const body = await readBody(req);
-      if (!current()) return json(res, 409, { ok: false, code: 'CONFIG_STALE', error: '配置已变化，请重新加载' });
+      const blocked = guard.check(req, res);
+      if (blocked) return blocked.response;
+      if (!current()) return stale(json, res);
       const cfgNow = getConfig();
       const all = await speechModels(cfgNow, 'asr', body);
       // 用户要求：只取语音模型。列表里通常混着几百个 LLM，全给出来等于找不到东西。
@@ -141,9 +152,11 @@ export function registerProviderRoutes(router, deps = {}) {
     if (!keyEndpointAllowed(req)) {
       return json(res, 403, { error: '请求来源不被信任，已拒绝读取明文密钥。' });
     }
+    const blocked = guard.check(req, res);
+    if (blocked) return blocked.response;
     const field = String(url.searchParams.get('field') || 'apiKey');
     const allowed = { apiKey: 'apiKey', secretId: 'secretId', secretKey: 'secretKey' };
-    if (!Object.hasOwn(allowed, field)) return json(res, 400, { error: `未知字段：${field}` });
+    if (!Object.hasOwn(allowed, field)) return json(res, 400, { error: '未知字段' });
     const cfgNow = getConfig();
     const cred = asrCredentials(cfgNow);
     // 表单里刚切换、还没保存时，「显示」要回显**目标槽位**那把（与界面上的掩码同源）：
@@ -161,28 +174,34 @@ export function registerProviderRoutes(router, deps = {}) {
   router.add('POST', '/api/providers/fetch-models', async (req, res) => {
     try {
       const body = await readBody(req);
+      const blocked = guard.check(req, res);
+      if (blocked) return blocked.response;
       const { baseUrl, apiKey } = providerTarget(getConfig(), body, req.headers, { defaultCurrent: true });
       const models = await fetchProviderModels(baseUrl, apiKey);
       return json(res, 200, { ok: true, models });
     } catch (error) {
       if (error?.httpStatus === 409) return json(res, 409, { ok: false, error: '服务或密钥归属已变化，请刷新页面并重新填写。' });
-      return json(res, 502, { ok: false, error: String(error?.message ?? error) });
+      return json(res, 502, { ok: false, error: '请求失败，请检查当前服务设置' });
     }
   });
   router.add('POST', '/api/providers/test-one', async (req, res) => {
     try {
       const body = await readBody(req);
+      const blocked = guard.check(req, res);
+      if (blocked) return blocked.response;
       const target = providerTarget(getConfig(), body, req.headers);
       const result = await testOneProvider(target);
       return json(res, 200, { ok: true, result });
     } catch (error) {
       if (error?.httpStatus === 409) return json(res, 409, { ok: false, error: '服务或密钥归属已变化，请刷新页面并重新填写。' });
-      return json(res, 500, { ok: false, error: String(error?.message ?? error) });
+      return json(res, 500, { ok: false, error: '请求失败，请检查当前服务设置' });
     }
   });
   router.add('POST', '/api/providers/test-chat', async (req, res) => {
     try {
       const body = await readBody(req);
+      const blocked = guard.check(req, res);
+      if (blocked) return blocked.response;
       const result = await testModelChat({
         ...providerTarget(getConfig(), body, req.headers),
         model: String(body.model ?? '')
@@ -190,12 +209,14 @@ export function registerProviderRoutes(router, deps = {}) {
       return json(res, 200, { ok: true, result });
     } catch (error) {
       if (error?.httpStatus === 409) return json(res, 409, { ok: false, error: '服务或密钥归属已变化，请刷新页面并重新填写。' });
-      return json(res, 400, { ok: false, error: String(error?.message ?? error) });
+      return json(res, 400, { ok: false, error: '请求失败，请检查当前服务设置' });
     }
   });
   router.add('POST', '/api/providers/probe-thinking', async (req, res) => {
     try {
       const body = await readBody(req);
+      const blocked = guard.check(req, res);
+      if (blocked) return blocked.response;
       // 支持用"未保存的当前选择"实测：thinking 传字符串或按用途对象；
       // extraBody 传对象。类型不合法一律忽略（回落到已保存配置）。
       const thinkingInput = (typeof body.thinking === 'string'
@@ -207,81 +228,82 @@ export function registerProviderRoutes(router, deps = {}) {
         ...providerTarget(getConfig(), body, req.headers, { defaultCurrent: true }),
         model: String(body.model ?? ''),
         thinking: thinkingInput,
-        extraBody: extraInput
+        extraBody: extraInput,
+        // Queue only the local write. Never hold the write queue during I/O.
+        finalize: guard.serialize((complete, verdict) => {
+          if (!guard.current(req, res)) return { ...verdict, persisted: false };
+          const outcome = complete();
+          if (outcome.persisted) guard.header(res, peekInitializedConfig());
+          return outcome;
+        })
       });
       return json(res, 200, { ok: true, result });
     } catch (error) {
       if (error?.httpStatus === 409) return json(res, 409, { ok: false, error: '服务或密钥归属已变化，请刷新页面并重新填写。' });
-      return json(res, 400, { ok: false, error: String(error?.message ?? error) });
+      return json(res, 400, { ok: false, error: '请求失败，请检查当前服务设置' });
     }
   });
-  router.add('POST', '/api/providers', async (req, res) => {
-    try {
-      const body = await readBody(req);
-      const r = upsertProvider({
-        ...providerSubmission(getConfig(), body, req.headers),
-        models: body.models || [],
-        preset: String(body.preset ?? '')
-      });
-      auditWrite('providers.upsert', String(r.provider?.id ?? ''), { req, after: sanitizeProvider(r.provider) });
-      return json(res, 200, { ok: true, ...r, provider: sanitizeProvider(r.provider) });
-    } catch (error) {
-      if (error?.httpStatus === 409) return json(res, 409, { ok: false, error: '服务或密钥归属已变化，请刷新页面并重新填写。' });
-      auditWrite('providers.upsert', '', { req, ok: false, error: String(error?.message ?? error) });
-      return json(res, 400, { ok: false, error: String(error?.message ?? error) });
-    }
-  });
-  router.add('POST', '/api/providers/models', async (req, res) => {
-    try {
-      const body = await readBody(req);
-      if ((browserRequest(req.headers) || Object.hasOwn(body, 'baseUrl')) && (typeof body.baseUrl !== 'string'
-        || !matchesEndpoint(catalogEntry(getConfig(), body.providerId), body.baseUrl))) {
-        return json(res, 409, { ok: false, error: '模型目录已变化，请重新获取列表。' });
+  // Read uploads before queueing. No await between validation and atomic commit.
+  function catalogWrite(method, path, operation, mutate) {
+    router.add(method, path, guard.uploaded(readBody, (req, res, body) => {
+      const entry = catalogEntry(peekInitializedConfig(), body?.providerId);
+      if (operation === 'providers.key.set' && (!entry || entry.id === MAGPIE_PROVIDER_ID)) {
+        return json(res, 404, { ok: false, error: '提供商不存在' });
       }
-      const p = addModelsToProvider(String(body.providerId ?? ''), body.models || []);
-      if (!p) return json(res, 404, { ok: false, error: '提供商不存在' });
-      auditWrite('providers.models.add', String(body.providerId ?? ''), { req, after: sanitizeProvider(p) });
-      return json(res, 200, { ok: true, provider: sanitizeProvider(p) });
-    } catch (error) {
-      auditWrite('providers.models.add', '', { req, ok: false, error: String(error?.message ?? error) });
-      return json(res, 400, { ok: false, error: String(error?.message ?? error) });
-    }
-  });
-  router.add('DELETE', '/api/providers/models', async (req, res) => {
-    try {
-      const body = await readBody(req);
-      const pid = String(body.providerId ?? '');
-      if (pid === MAGPIE_PROVIDER_ID) {
-        return json(res, 400, { ok: false, error: 'Magpie 网关模型由 Magpie 动态管理，请在 Magpie 中增删暴露的模型' });
+      const blocked = guard.check(req, res);
+      if (blocked) return blocked.response;
+      let result;
+      try {
+        const cfg = peekInitializedConfig();
+        if ((cfg.providers || []).some(p => !catalogEntry(cfg, p?.id) || p.id === MAGPIE_PROVIDER_ID)) return stale(json, res);
+        if (operation !== 'providers.upsert' && (!entry || entry.id === MAGPIE_PROVIDER_ID)) return stale(json, res);
+        result = mutate(body, req, entry, { protectedWrite: true });
+      } catch (error) {
+        if (error?.httpStatus === 409) return stale(json, res);
+        if (error?.httpStatus === 503) return guard.unavailable(res);
+        const code = error?.httpStatus === 400 ? 400 : 500;
+        return json(res, code, { ok: false, error: '目录操作未完成，请重新检查配置' });
       }
-      const p = removeModelFromProvider(pid, String(body.modelId ?? ''));
-      if (!p) return json(res, 404, { ok: false, error: '提供商或模型不存在' });
-      auditWrite('providers.models.remove', String(body.providerId ?? ''), { req, after: sanitizeProvider(p) });
-      return json(res, 200, { ok: true, provider: sanitizeProvider(p) });
-    } catch (error) {
-      auditWrite('providers.models.remove', '', { req, ok: false, error: String(error?.message ?? error) });
-      return json(res, 400, { ok: false, error: String(error?.message ?? error) });
-    }
+      if (!result) return json(res, 404, { ok: false, error: '提供商或模型不存在' });
+      try {
+        auditWrite(operation, '', { req, ok: true });
+        if (operation === 'providers.key.set') return json(res, 200, { ok: true, hasKey: !!result.apiKey });
+        guard.header(res, peekInitializedConfig());
+        return json(res, 200, { ok: true, created: result.created, provider: sanitizeProvider(result.provider || result) });
+      } catch {
+        return json(res, 500, { ok: false, committed: true, code: 'CONFIG_RUNTIME', error: '目录已更新，请刷新核实' });
+      }
+    }));
+  }
+  function requireEndpoint(entry, value) {
+    if (typeof value !== 'string' || !matchesEndpoint(entry, value)) throw Object.assign(new Error('stale'), { httpStatus: 409 });
+  }
+  catalogWrite('POST', '/api/providers', 'providers.upsert', (body, req, entry, options) =>
+    upsertProvider({
+      ...providerSubmission(getConfig(), body, req.headers), models: body.models || [], preset: String(body.preset ?? '')
+    }, options));
+  catalogWrite('POST', '/api/providers/models', 'providers.models.add', (body, req, entry, options) => {
+    requireEndpoint(entry, body.baseUrl);
+    return addModelsToProvider(entry.id, body.models || [], options);
   });
-  router.add('POST', '/api/providers/set-key', async (req, res) => {
-    const body = await readBody(req);
-    const entry = catalogEntry(peekInitializedConfig(), body.providerId);
-    if (!entry || entry.id === MAGPIE_PROVIDER_ID) return json(res, 404, { ok: false, error: '提供商不存在' });
-    if (!keyCommandAllowed(entry, body, req.headers)) {
-      return json(res, 409, { ok: false, error: '服务目录已变化，请刷新后重新填写。' });
-    }
-    const updated = setProviderKey(entry.id, body.apiKey ?? '');
-    if (!updated) return json(res, 404, { ok: false, error: '提供商不存在' });
-    // 只记 hasKey（明文 Key 由 core 的脱敏链兜底，即使误传也不会落盘）
-    auditWrite('providers.key.set', String(body.providerId ?? ''), { req, after: { hasKey: !!updated.apiKey } });
-    return json(res, 200, { ok: true, hasKey: !!updated.apiKey });
+  catalogWrite('DELETE', '/api/providers/models', 'providers.models.remove', (body, req, entry, options) => {
+    requireEndpoint(entry, body.baseUrl);
+    if (typeof body.modelId !== 'string') return null;
+    return removeModelFromProvider(entry.id, body.modelId, options);
+  });
+  catalogWrite('POST', '/api/providers/set-key', 'providers.key.set', (body, req, entry, options) => {
+    if (!keyCommandAllowed(entry, body, req.headers)) throw Object.assign(new Error('stale'), { httpStatus: 409 });
+    return setProviderKey(entry.id, body.apiKey ?? '', options);
   });
   router.add('POST', '/api/providers/test-all', async (req, res) => {
+    const blocked = guard.check(req, res);
+    if (blocked) return blocked.response;
     const cfg = getConfig();
     if ((cfg.providers || []).some(p => !p?.id || p.id === MAGPIE_PROVIDER_ID || !catalogEntry(cfg, p.id))) {
       return json(res, 409, { ok: false, error: '服务编号不明确，请先检查服务目录。' });
     }
-    const results = await testAllProviders(currentProviders());
+    const results = await testAllProviders(currentProviders(), 4, () => guard.current(req, res));
+    if (!guard.current(req, res)) return stale(json, res);
     const okCount = Object.values(results).filter((r) => r.ok).length;
     return json(res, 200, { ok: true, results, okCount, total: Object.keys(results).length });
   });

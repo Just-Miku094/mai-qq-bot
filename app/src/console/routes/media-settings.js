@@ -1,3 +1,4 @@
+import { deviceGuard, stale } from '../config/device-guard.js';
 import { speechModels, speechUpload } from '../config/speech-list.js';
 // 语音（TTS）与图片生成（ImageGen）设置/试听/试画路由
 // （从 console/app.js 拆出，2026-10-31 结构整治 M3）。
@@ -11,6 +12,7 @@ import { resolveApiKey } from '../../llm/llm.js';
 import { imageType } from '../../core/image-type.js';
 
 export function registerMediaSettingsRoutes(router, deps = {}) {
+  const guard = deviceGuard(router, deps);
   const json = deps.json;
   const readBody = deps.readBody;
   const getConfig = deps.getConfig;
@@ -20,9 +22,11 @@ export function registerMediaSettingsRoutes(router, deps = {}) {
   }
 
   router.add('GET', '/api/tts/key', async (req, res) => {
-    const cfgNow = getConfig();
     // 显示当前这家的明文 Key（与模型 API 的「显示密钥」同一道守卫：本机控制台或带令牌）
     if (!keyEndpointAllowed(req)) return json(res, 403, { ok: false, error: '只能在控制台里查看密钥' });
+    const blocked = guard.check(req, res);
+    if (blocked) return blocked.response;
+    const cfgNow = getConfig();
     const svcId = String(new URL(req.url, 'http://127.0.0.1').searchParams.get('service') || '');
     const key = ttsKeyFor(cfgNow.tts, svcId);
     return json(res, 200, { ok: true, apiKey: key });
@@ -31,7 +35,9 @@ export function registerMediaSettingsRoutes(router, deps = {}) {
     const current = speechUpload(req, res);
     try {
       const body = await readBody(req);
-      if (!current()) return json(res, 409, { ok: false, code: 'CONFIG_STALE', error: '配置已变化，请重新加载' });
+      const blocked = guard.check(req, res);
+      if (blocked) return blocked.response;
+      if (!current()) return stale(json, res);
       const cfgNow = getConfig();
       const provider = String(body.provider || cfgNow.tts?.provider || 'openai').trim().toLowerCase();
       if (provider !== 'openai') {
@@ -73,6 +79,8 @@ export function registerMediaSettingsRoutes(router, deps = {}) {
 
   router.add('GET', '/api/imagegen/key', async (req, res, params, url) => {
     if (!keyEndpointAllowed(req)) return json(res, 403, { ok: false, error: '只能在控制台里查看密钥' });
+    const blocked = guard.check(req, res);
+    if (blocked) return blocked.response;
     const cfgNow = getConfig();
     // 同 /api/asr-key：表单里换到**别的主机**（还没保存）时，回显那个主机存过的那把；
     // 按已保存配置解析会把当前那家的明文显示在新选的主机名下（2026-10-02 全量审查）。
@@ -99,9 +107,11 @@ export function registerMediaSettingsRoutes(router, deps = {}) {
   });
 
   router.add('POST', '/api/imagegen/test', async (req, res) => {
-    const cfgNow = getConfig();
+    const current = speechUpload(req, res);
     try {
       const body = await readBody(req);
+      if (!current()) return stale(json, res);
+      const cfgNow = getConfig();
       const prompt = String(body.prompt ?? '').trim().slice(0, 200) || '一只橘猫戴着草帽坐在海边，卡通风格';
       if (cfgNow.imageGen?.enabled !== true) return json(res, 400, { ok: false, error: '图片生成未启用（勾上并保存后再试）' });
       if (!imageGenAvailable(cfgNow)) return json(res, 400, { ok: false, error: '还没配好：至少要填模型；地址留空表示与聊天模型同域' });
@@ -121,8 +131,8 @@ export function registerMediaSettingsRoutes(router, deps = {}) {
         mime,
         image: `data:${mime};base64,${buffer.toString('base64')}`
       });
-    } catch (error) {
-      return json(res, 400, { ok: false, error: String(error?.message ?? error) });
+    } catch {
+      return json(res, 400, { ok: false, error: '试画失败，请检查图片模型配置' });
     }
   });
 

@@ -1,3 +1,4 @@
+import { formHeaders } from './helpers/config-form.mjs';
 // #5 端到端：写接口埋点 → data/audit-log 落盘 → GET /api/audit 查得到；密钥不落盘、tokenFp 可对账。
 // 复用 asr-config-api 的脚手架（临时 DATA_DIR + 真实 createApp + 随机端口）。
 // 变异对照：把 /api/config 的 auditWrite 摘掉（本文件必红）；把 tokenFp 摘掉（指纹断言必红）。
@@ -42,7 +43,7 @@ test('写接口留痕：POST /api/config 落审计（无明文 Key）、GET /api
   const request = async (route, { method = 'GET', body, withToken = true } = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
       method,
-      headers: { 'content-type': 'application/json', ...(withToken ? { 'x-console-token': token } : {}) },
+      headers: { ...await formHeaders(port, token), 'content-type': 'application/json', ...(withToken ? { 'x-console-token': token } : {}) },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     return { status: response.status, body: await response.json() };

@@ -2,10 +2,12 @@ import { $, esc } from '../core/dom.js';
 import { api } from '../core/api.js';
 
 function readSettingsBundle() {
+  const config = api('/api/config');
   return Promise.all([
-    api('/api/config'),
+    config,
     api('/api/persona-templates').catch(() => ({ templates: [], failed: true })),
-    api('/api/providers').catch(() => ({ providers: [] })),
+    config.then(configSnapshot => api('/api/providers', { configSnapshot }))
+      .catch(() => ({ providers: [], failed: true })),
     api('/api/vision/results').catch(() => ({ results: {}, scanning: false })),
     api('/api/model-prices').catch(() => ({ prices: [], current: null }))
   ]);
@@ -26,8 +28,9 @@ function showSettingsBundle([cfg, tplData, provData, visionData, priceData], {
   //    其余轴按服务端，mode 用当前本地偏好，theme 传 undefined 防止它再覆盖一次。
   applyAppearance({ ...(cfg?.ui || {}), mode: getThemePref(), theme: undefined });
   syncGraduatedFeatureNavigation(cfg);
-  state.providers = provData.providers || [];
-  state.magpieStatus = provData.magpie || null;
+  state.providerCatalogUnavailable = provData?.failed === true || !Array.isArray(provData?.providers);
+  state.providers = state.providerCatalogUnavailable ? [] : provData.providers;
+  state.magpieStatus = provData?.magpie || null;
   state.visionResults = visionData.results || {};
   state.visionScanning = !!visionData.scanning;
   state.modelPrices = priceData || { prices: [], current: null };

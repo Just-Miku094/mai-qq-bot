@@ -7,7 +7,7 @@ test('replacement editor: four independent queues, 3 empty slots, all-model pick
   await login(page);
   const initial = await (await page.request.get('/api/config')).json();
   const providers = ['A','B','C','D'].map((id) => ({ id: `chain_${id}`, displayName: `测试服务 ${id}`, baseURL: `https://${id.toLowerCase()}.example/v1`, models: [`model-${id}`, `extra-${id}`] }));
-  const seeded = await page.request.post('/api/config', { data: {
+  const seeded = await page.request.post('/api/config', { headers: await formRevision(page), data: {
     providers, providerKeys: Object.fromEntries(providers.map((p) => [p.id, `fake-key-${p.id}`])),
     api: { provider: 'chain_D', model: 'model-D', baseUrl: 'https://d.example/v1' }
   } });
@@ -56,7 +56,7 @@ test('replacement editor: four independent queues, 3 empty slots, all-model pick
     const current = await (await page.request.get('/api/config')).json();
     const modelReplacement = Object.fromEntries(Object.entries(current.modelReplacement).map(([key, c]) => [key, { enabled: false, entries: [null,null,null], revision: c.revision }]));
     for (const [channel, chain] of Object.entries(modelReplacement)) await page.request.post('/api/model-replacement', { data: { channel, ...chain } });
-    await page.request.post('/api/config', { data: { providers: initial.providers || [], api: { provider: initial.api.provider || '', model: initial.api.model, baseUrl: initial.api.baseUrl } } });
+    await page.request.post('/api/config', { headers: await formRevision(page), data: { providers: initial.providers || [], api: { provider: initial.api.provider || '', model: initial.api.model, baseUrl: initial.api.baseUrl } } });
   }
 });
 
@@ -68,7 +68,7 @@ test('independent saves: general save excludes chains, each queue saves only its
   const read = async () => (await page.request.get('/api/config')).json();
   const initial = await read();
   const entry = (model) => ({ source: 'catalog', providerId: 'isolated_chain', model });
-  const seeded = await page.request.post('/api/config', { data: {
+  const seeded = await page.request.post('/api/config', { headers: await formRevision(page), data: {
     providers: [{ id: 'isolated_chain', displayName: '独立保存测试', baseURL: 'https://isolated.example/v1', models: ['A', 'B', 'C'] }],
     providerKeys: { isolated_chain: 'fake-key' },
     api: { provider: 'isolated_chain', baseUrl: 'https://isolated.example/v1', model: 'A' }
@@ -162,7 +162,7 @@ test('independent saves: general save excludes chains, each queue saves only its
     expect(errors.filter((e) => !/409 \(Conflict\)/.test(e))).toEqual([]);
   } finally {
     for (const channel of channels) await saveViaApi(channel, [null, null, null]);
-    await page.request.post('/api/config', { data: {
+    await page.request.post('/api/config', { headers: await formRevision(page), data: {
       providers: initial.providers || [], api: { provider: initial.api.provider || '', model: initial.api.model,
         baseUrl: initial.api.baseUrl, temperature: initial.api.temperature }
     } });
@@ -178,7 +178,7 @@ test('one trigger editor: channel dropdown, isolated saves, preserved drafts and
   const channels = ['chat', 'asr', 'tts', 'imageGen'];
   const defaults = { http402: true, http403: true, quota429: true, http401: false };
   const entry = (model) => ({ source: 'catalog', providerId: 'trigger-test', model });
-  await page.request.post('/api/config', { data: {
+  await page.request.post('/api/config', { headers: await formRevision(page), data: {
     providers: [{ id: 'trigger-test', displayName: '触发条件测试', baseURL: 'https://trigger.example/v1', models: ['A', 'B', 'C'] }],
     providerKeys: { 'trigger-test': 'fake-trigger-key' }
   } });
@@ -279,6 +279,13 @@ test('one trigger editor: channel dropdown, isolated saves, preserved drafts and
         channel, enabled: false, entries: [null, null, null], revision: (await read()).modelReplacement[channel].revision
       } });
     }
-    await page.request.post('/api/config', { data: { providers: initial.providers || [], api: { temperature: initial.api.temperature } } });
+    await page.request.post('/api/config', { headers: await formRevision(page), data: { providers: initial.providers || [], api: { temperature: initial.api.temperature } } });
   }
 });
+
+async function formRevision(page) {
+  const headers = (await page.request.get('/api/config')).headers();
+  expect(headers['x-config-protection']).toBe('scoped-v1');
+  expect(headers['x-config-revision']).toBeTruthy();
+  return { 'x-config-revision': headers['x-config-revision'] };
+}

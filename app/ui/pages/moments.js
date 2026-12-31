@@ -171,7 +171,10 @@ async function launchExperimentalFeature(feature, source) {
   if (button) button.disabled = true;
   if (result) result.textContent = '正在上线…';
   try {
+    if (api.protection !== 'scoped-v1') throw Object.assign(new Error('配置已变化，请刷新。'), { status: 409 });
+    const configSnapshot = state.config;
     const send = () => api('/api/config', {
+      configSnapshot,
       method: 'POST',
       body: JSON.stringify(experimentalFeatureLaunchPatch({}, feature, ownerUin))
     });
@@ -192,7 +195,10 @@ async function cancelLivingMemoryGraduation(source) {
   button.disabled = true;
   if (result) result.textContent = '正在取消固化…';
   try {
+    if (api.protection !== 'scoped-v1') throw Object.assign(new Error('配置已变化，请刷新。'), { status: 409 });
+    const configSnapshot = state.config;
     const send = () => api('/api/config', {
+      configSnapshot,
       method: 'POST',
       body: JSON.stringify({ livingMemory: { enabled: false, graduated: false } })
     });

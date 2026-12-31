@@ -55,7 +55,7 @@ export function withProviderKeyIntent(current, patch, intent) {
 }
 
 /** 给指定提供商设置 API Key（密钥与公开目录元数据分开存储）。 */
-export function setProviderKey(providerId, apiKey) {
+export function setProviderKey(providerId, apiKey, options = {}) {
   // Unknown, ambiguous or reserved id: no loading, deferred saves, or writes.
   const cfg = peekInitializedConfig();
   const provider = catalogEntry(cfg, providerId);
@@ -63,7 +63,7 @@ export function setProviderKey(providerId, apiKey) {
   const key = String(apiKey ?? '').trim();
   if (key === '******') return withResolvedKey(provider, cfg);
   if (key && cfg.api?.provider === providerId && !matchesEndpoint(provider, cfg.api.baseUrl)) rejectKey();
-  const updated = updateConfig(catalogKeyPatch(cfg, provider, key));
+  const updated = updateConfig(catalogKeyPatch(cfg, provider, key), options);
   return withResolvedKey(catalogEntry(updated, providerId), updated);
 }
 
@@ -111,7 +111,7 @@ function withResolvedKey(p, cfg = getConfig()) {
  * ⚠️ `******`（掩码）算**没有**，必须与 providerKeyValue 一致（2026-10-04 复审 P3）：
  * 两边口径反了会丢 Key —— 目录里是掩码时读取会回退内联（还能用），而归档却因"目录非空"
  * 跳过；随后重建把内联剥掉，目录只剩掩码、读取又当它不存在 → 真值彻底消失。
- * 返回是否需要写回。
+ * 仅返回补丁，与目录变更一起提交。
  *
  * 注：两份都在时**内联那份会在重建时被丢掉**（成了死数据，不再被使用）——能保住的是目录那份。
  */
@@ -127,8 +127,7 @@ function archiveInlineProviderKeys(providers) {
     keys[id] = inline;
     changed = true;
   }
-  if (changed) updateConfig({ providerKeys: keys });
-  return changed;
+  return changed ? { providerKeys: keys } : {};
 }
 
 /** OpenCode Go 路由头：omen alpha 等模型缺 x-opencode-session 直接 400。
@@ -221,7 +220,7 @@ export async function testModelChat({ baseUrl, apiKey, model }) {  assertTimeAll
  *   - 档位接受度：400 报错里若列出合法枚举（如 Command Code 的 "expected one of low|medium|high|xhigh|max"），解析出来缓存。
  * 结果落盘到 provider.thinkingProbe，控制台据此显示「已实测」标记。
  */
-export async function probeThinking({ providerId = '', baseUrl = '', apiKey = '', model = '', thinking = undefined, extraBody = undefined } = {}) {
+export async function probeThinking({ providerId = '', baseUrl = '', apiKey = '', model = '', thinking = undefined, extraBody = undefined, finalize } = {}) {
   assertTimeAllowed('');
   const cfg = getConfig();
   const p = catalogEntry(cfg, providerId);
@@ -264,7 +263,8 @@ export async function probeThinking({ providerId = '', baseUrl = '', apiKey = ''
   if (body.stream === true) body.stream = false;
   // User-specified extra fields may override model. Preserve the outbound
   // request, but do not record its verdict under a model we never probed.
-  const finish = startProbe(cfg, p, { baseUrl: base, providerId, modelId, key, effectiveModel: body.model });
+  const complete = startProbe(cfg, p, { baseUrl: base, providerId, modelId, key, effectiveModel: body.model, protectedWrite: !!finalize });
+  const finish = result => finalize ? finalize(() => complete(result), result) : complete(result);
   const startedAt = Date.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('超时')), 25000);
@@ -337,7 +337,7 @@ export async function probeThinking({ providerId = '', baseUrl = '', apiKey = ''
 // address, selected model or credential. Reject superseded completions even
 // when a later configuration switches back to the original endpoint.
 const probeRuns = new WeakMap();
-function startProbe(cfg, provider, { baseUrl, providerId, modelId, key, effectiveModel }) {
+function startProbe(cfg, provider, { baseUrl, providerId, modelId, key, effectiveModel, protectedWrite }) {
   const generation = getConfigGeneration();
   const ticket = {};
   probeRuns.set(cfg, ticket);
@@ -347,7 +347,7 @@ function startProbe(cfg, provider, { baseUrl, providerId, modelId, key, effectiv
       if (effectiveModel === modelId && getConfig() === cfg && generation === getConfigGeneration() && probeRuns.get(cfg) === ticket) {
         const owner = providerTarget(cfg, { baseUrl, providerId });
         if (owner.apiKey === key && owner.providerId === providerId) {
-          persisted = saveProbe(cfg, provider, result, baseUrl, providerId, modelId);
+          persisted = saveProbe(cfg, provider, result, baseUrl, providerId, modelId, { protectedWrite });
         }
       }
     } catch { /* A persistence failure cannot change the upstream verdict. */ }
@@ -355,7 +355,7 @@ function startProbe(cfg, provider, { baseUrl, providerId, modelId, key, effectiv
   };
 }
 
-function saveProbe(cfg, provider, result, probedBase, providerId, modelId) {
+function saveProbe(cfg, provider, result, probedBase, providerId, modelId, options) {
   const snapshot = {
     checkedAt: Date.now(),
     ok: result.ok === true,
@@ -371,10 +371,10 @@ function saveProbe(cfg, provider, result, probedBase, providerId, modelId) {
     // Update only the matching record. Avoid rebuilding the key directory
     // or issuing a second config write after the ownership check.
     const providers = cfg.providers.map(p => p === provider ? { ...p, thinkingProbe: snapshot } : p);
-    updateConfig({ providers });
+    updateConfig({ providers }, options);
   } else {
     if (!current) return false;
-    updateConfig({ api: { thinkingProbe: { ...snapshot, baseUrl: probedBase } } });
+    updateConfig({ api: { thinkingProbe: { ...snapshot, baseUrl: probedBase } } }, options);
   }
   return true;
 }
@@ -390,7 +390,7 @@ export async function testOneProvider({ providerId = '', baseUrl = '', apiKey = 
 /** 新建提供商；若同 baseURL 已存在则合并模型。返回 { provider, created }。
  *  preset = 渠道预设 id（provider-presets.js），用于把"关思考"翻译成该渠道认识的参数形状；
  *  留空时运行期按 baseURL 主机名自动推断。 */
-export function upsertProvider({ baseUrl, apiKey, models = [], preset = '' }) {
+export function upsertProvider({ baseUrl, apiKey, models = [], preset = '' }, options = {}) {
   const base = normalizeBaseUrl(baseUrl);
   if (!base) throw new Error('Base URL 不能为空');
   const presetId = String(preset || '').trim().toLowerCase();
@@ -399,7 +399,7 @@ export function upsertProvider({ baseUrl, apiKey, models = [], preset = '' }) {
   //（2026-10-04 复审 P3）。入口收一次，比在每个分支各写一遍判据更不容易再漏。
   const submittedKey = String(apiKey ?? '').trim() === '******' ? '' : String(apiKey ?? '').trim();
   const resolved = currentProviders();
-  archiveInlineProviderKeys(resolved);   // 内联 Key 先归档，再重建列表
+  const archived = archiveInlineProviderKeys(resolved);
   const providers = resolved.map((p) => { const { apiKey: _ak, ...rest } = p; return { ...rest, models: [...(p.models || [])] }; });
   const existing = providers.find((p) => normalizeBaseUrl(p.baseURL) === base);
   const entries = normalizeModelInput(models);
@@ -413,11 +413,11 @@ export function upsertProvider({ baseUrl, apiKey, models = [], preset = '' }) {
     for (const m of entries) existing.modelNames[m.id] = m.name;
     if (presetId && existing.preset !== presetId) existing.preset = presetId;
     if (submittedKey) {
-      const keys = { ...(getConfig().providerKeys || {}) };
+      const keys = { ...(archived.providerKeys || getConfig().providerKeys || {}) };
       keys[existing.id] = submittedKey;
-      updateConfig({ providers, providerKeys: keys });
+      updateConfig({ providers, providerKeys: keys }, options);
     } else {
-      updateConfig({ providers });
+      updateConfig({ providers, ...archived }, options);
     }
     return { provider: withResolvedKey(existing), created: false };
   }
@@ -438,7 +438,7 @@ export function upsertProvider({ baseUrl, apiKey, models = [], preset = '' }) {
     ...(presetId ? { preset: presetId } : {})
   };
   providers.push(provider);
-  const keys = { ...(getConfig().providerKeys || {}) };
+  const keys = { ...(archived.providerKeys || getConfig().providerKeys || {}) };
   if (submittedKey) keys[id] = submittedKey;
   // 新建的提供商自动切换为当前模型（控制台"确认添加"的文案一直这么承诺，
   // 此前却只建目录不切换 —— 用户添加完看到「尚未选择模型」+ 空的模型目录框）。
@@ -446,14 +446,14 @@ export function upsertProvider({ baseUrl, apiKey, models = [], preset = '' }) {
   // "界面显示旧地址、思考设置写到旧 host"（审查 2026-09-28）。
   updateConfig({
     providers,
-    ...(apiKey ? { providerKeys: keys } : {}),
+    ...(submittedKey ? { providerKeys: keys } : archived),
     api: { provider: id, model: entries[0]?.id || '', baseUrl: base }
-  });
+  }, options);
   return { provider: withResolvedKey(provider), created: true };
 }
 
 /** 给指定提供商追加模型（合并 modelNames）。 */
-export function addModelsToProvider(providerId, models = []) {
+export function addModelsToProvider(providerId, models = [], options = {}) {
   const entries = normalizeModelInput(models);
   const providers = currentProviders().map((p) => ({ ...p, models: [...(p.models || [])] }));
   const p = providers.find((x) => x.id === providerId);
@@ -463,24 +463,25 @@ export function addModelsToProvider(providerId, models = []) {
     if (!p.models.includes(m.id)) p.models.push(m.id);
     p.modelNames[m.id] = m.name;
   }
-  archiveInlineProviderKeys(providers);   // 内联 Key 先归档，别被下面的重建剥掉
-  updateConfig({ providers: providers.map((x) => { const { apiKey, ...rest } = x; return rest; }) });
+  const archived = archiveInlineProviderKeys(providers);   // 内联 Key 先归档，别被下面的重建剥掉
+  updateConfig({ ...archived, providers: providers.map((x) => { const { apiKey, ...rest } = x; return rest; }) }, options);
   return p;
 }
 
 /** 从提供商移除一个模型。 */
-export function removeModelFromProvider(providerId, modelId) {
+export function removeModelFromProvider(providerId, modelId, options = {}) {
   const providers = currentProviders().map((p) => ({ ...p, models: [...(p.models || [])] }));
   const p = providers.find((x) => x.id === providerId);
   if (!p) return null;
+  if (!modelId || p.models.filter(id => id === modelId).length !== 1) return null;
   p.models = p.models.filter((id) => id !== modelId);
   if (p.modelNames) {
     const modelNames = { ...p.modelNames };
     delete modelNames[modelId];
     p.modelNames = modelNames;
   }
-  archiveInlineProviderKeys(providers);   // 内联 Key 先归档，别被下面的重建剥掉
-  updateConfig({ providers: providers.map((x) => { const { apiKey, ...rest } = x; return rest; }) });
+  const archived = archiveInlineProviderKeys(providers);   // 内联 Key 先归档，别被下面的重建剥掉
+  updateConfig({ ...archived, providers: providers.map((x) => { const { apiKey, ...rest } = x; return rest; }) }, options);
   return p;
 }
 
@@ -532,11 +533,11 @@ export async function testProvider(p, timeoutMs = 12000) {
 }
 
 /** 并发测试全部提供商（限 4 并发）。 */
-export async function testAllProviders(providers, limit = 4) {
+export async function testAllProviders(providers, limit = 4, current = () => true) {
   const results = {};
   const queue = [...providers];
   const workers = Array.from({ length: Math.min(limit, queue.length) }, async () => {
-    while (queue.length) {
+    while (queue.length && current()) {
       const p = queue.shift();
       results[p.id] = { ...(await testProvider(p)), displayName: p.displayName };
     }

@@ -30,6 +30,8 @@ function setup(t) {
     requests.push({ ...gate, signal: options.signal, body: JSON.parse(options.body) });
     return gate.promise;
   };
+  w.api.protection = 'scoped-v1';
+  w.api.configRevision = w.configRevision;
   w.bindImageGenPreset = w.bindTtsControls = w.bindVoicePreview = () => {};
   function mount() {
     form.innerHTML = w.renderAsrSection(state.config);

@@ -438,8 +438,9 @@ import { bindInlineConfirm, setStatusLabel } from './core/dom-util.js';
     const persistRouterPatch = async (apiPatch, successMsg) => {
       setBayNote('热更新分流配置中…');
       try {
-        const freshCfg = await api('/api/config');
-        const curApi = freshCfg?.api || state.config?.api || {};
+        const freshCfg = state.config;
+        if (api.protection !== 'scoped-v1') throw new Error('请保留草稿并刷新后再试。');
+        const curApi = freshCfg?.api || {};
         const curAcp = curApi.acp && typeof curApi.acp === 'object' ? curApi.acp : {};
         const curCr = curAcp.cognitiveRouter && typeof curAcp.cognitiveRouter === 'object' ? curAcp.cognitiveRouter : {};
         const curThinking = curApi.thinking && typeof curApi.thinking === 'object' ? curApi.thinking : {};
@@ -455,7 +456,8 @@ import { bindInlineConfirm, setStatusLabel } from './core/dom-util.js';
             }
           }
         };
-        const saved = await api('/api/config', { method: 'POST', body: JSON.stringify(nextPatch) });
+        const saved = await api('/api/config', { configSnapshot: freshCfg, method: 'POST', body: JSON.stringify(nextPatch) });
+        if (freshCfg !== state.config || !card.isConnected) return;
         if (saved?.config) state.config = saved.config;
         const modelInput = card.querySelector('#cfg-acp-model');
         if (modelInput) modelInput.value = nextModel;
@@ -690,11 +692,13 @@ import { bindInlineConfirm, setStatusLabel } from './core/dom-util.js';
     });
     card.querySelector('#maibot-acp-enable')?.addEventListener('click', async () => {
       const d = acpDraft(card);
+      const configSnapshot = state.config;
       if (!window.confirm('确定把机器人的模型通道切到官方 agy acp？切换后建议先点「测试 ACP」确认连通。')) return;
       say('保存中…');
       try {
+        if (api.protection !== 'scoped-v1' || state.config !== configSnapshot) throw new Error('请保留草稿并刷新后再试。');
         await api('/api/config', {
-          method: 'POST',
+          configSnapshot, method: 'POST',
           body: JSON.stringify({
             api: {
               apiFormat: 'acp',
@@ -727,13 +731,16 @@ import { bindInlineConfirm, setStatusLabel } from './core/dom-util.js';
         timeoutMs: 2800,
         onConfirm: async () => {
           try {
-            const data = await api('/api/providers');
+            const configSnapshot = state.config;
+            if (api.protection !== 'scoped-v1') throw new Error('请保留草稿并刷新后再试。');
+            const data = await api('/api/providers', { configSnapshot });
+            if (configSnapshot !== state.config || !card.isConnected) return;
             const list = (Array.isArray(data) ? data : (data?.providers || []))
               .filter((p) => p && p.id !== 'magpie' && p.baseURL && Array.isArray(p.models) && p.models.length);
             if (!list.length) { say('没有可切换的 HTTP 提供商，请先在下方添加。'); return; }
             const pick = list.find((p) => p.hasKey) || list[0];
             await api('/api/config', {
-              method: 'POST',
+              configSnapshot, method: 'POST',
               body: JSON.stringify({
                 api: {
                   apiFormat: pick.anthropicOrigin ? 'anthropic' : 'openai',

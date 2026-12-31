@@ -1,3 +1,4 @@
+import { formHeaders } from './helpers/config-form.mjs';
 // 图片生成 Key 的归属（2026-10-01 审查 P1 + P2）：
 //
 //  P1：存过的 Key 要记着"是给哪家的地址存的"（imageGen.apiKeyHost）。不记的话，
@@ -42,7 +43,8 @@ async function freePort() {
   return port;
 }
 
-function request(port, method, urlPath, body) {
+async function request(port, method, urlPath, body) {
+  const headers = await formHeaders(port);
   return new Promise((resolve) => {
     const req = http.request(
       {
@@ -50,7 +52,7 @@ function request(port, method, urlPath, body) {
         port,
         path: urlPath,
         method,
-        headers: { host: `127.0.0.1:${port}`, 'content-type': 'application/json' }
+        headers: { ...headers, host: `127.0.0.1:${port}`, 'content-type': 'application/json' }
       },
       (res) => {
         let text = '';

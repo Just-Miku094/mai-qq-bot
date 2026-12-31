@@ -55,6 +55,7 @@ function bindProviderModelRows({ api, $, esc, state, setProviderHint }) {
       if (!models.length) { setProviderHint('请至少添加一个模型（先点「获取列表」勾选，或手动填一行）'); return; }
       const preset = $('#new-service-preset')?.value || '';
       const r = await api('/api/providers', {
+        configSnapshot: task.configSnapshot,
         method: 'POST', body: JSON.stringify({ ...task.body, models, preset })
       });
       if (!task.current()) return;

@@ -38,6 +38,7 @@ function bindThinkingProbe({ api, $, state, syncThinkingUi }) {
         if (current && raw) extraNow = JSON.parse(raw);
       } catch { /* 输入框 JSON 非法：忽略，探测按已保存值走 */ }
       const r = await api('/api/providers/probe-thinking', {
+        configSnapshot: task.configSnapshot,
         method: 'POST',
         body: JSON.stringify({
           // providerId 只在"实测地址就是该 provider 存的地址"时带上：否则结论会记到
@@ -55,6 +56,7 @@ function bindThinkingProbe({ api, $, state, syncThinkingUi }) {
       // 只把探测结论并入本地状态，再就地刷新思考区（提示/摘要/档位条）。
       const persisted = !apiKey && current && owner.savedTarget() && r.persisted !== false && res.persisted !== false;
       if (persisted && state.config?.api) {
+        task.acceptProbe?.(r);
         state.config.api.thinkingProbe = {
           checkedAt: Date.now(),
           ok: res.ok === true,

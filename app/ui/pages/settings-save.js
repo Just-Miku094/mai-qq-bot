@@ -187,8 +187,10 @@ async function saveConfig({ quiet = false } = {}) {
   const body = JSON.stringify(collectConfigDraft().patch);
   const { ownConfigWrite } = createDraftReaders();
   if (!ownConfigWrite) throw new Error('页面资源刚刚更新，请保留改动，刷新后再试。');
+  if (api.protection !== 'scoped-v1') throw new Error('页面版本已变化，请保留草稿并刷新后再试。');
+  const configSnapshot = state.config;
   const owner = ownConfigWrite(state, body, collectConfigDraft, $, configRevision);
-  const post = (path, payload = body) => api(path, { method: 'POST', body: payload });
+  const post = (path, payload = body) => api(path, { configSnapshot, method: 'POST', body: payload });
   let data;
   try {
     try {

@@ -1,3 +1,4 @@
+import { formHeaders } from './helpers/config-form.mjs';
 // 语音转写的配置接口：/api/config 里带的服务端判定（configured / available / keySource / keyProvider）
 // 与 /api/asr-key 的明文回读。前端只负责显示这些结论，界面与后端判定不能各算一套
 // （2026-09-26 审查：此前界面按"有没有 Key"说"在生效"，而后端对 OpenAI 兼容还要求地址+模型名）。
@@ -38,7 +39,7 @@ test('ASR 状态由服务端判定，并随配置即时变化', async (t) => {
   const request = async (route, { method = 'GET', body } = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
       method,
-      headers: { 'content-type': 'application/json' },
+      headers: { ...await formHeaders(port), 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     return { status: response.status, body: await response.json() };
@@ -130,7 +131,7 @@ test('模型列表从服务商官网拉，且保存的 Key 只发给配置里的
   await app.start();
   const post = async (body) => {
     const response = await fetch(`http://127.0.0.1:${port}/api/asr/models`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+      method: 'POST', headers: { ...await formHeaders(port), 'content-type': 'application/json' }, body: JSON.stringify(body)
     });
     return { status: response.status, body: await response.json() };
   };
@@ -180,7 +181,7 @@ test('这家全是 LLM 时退回全量并说明（不让人以为"拉不到"）'
   });
   await app.start();
   const response = await fetch(`http://127.0.0.1:${port}/api/asr/models`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({})
+    method: 'POST', headers: { ...await formHeaders(port), 'content-type': 'application/json' }, body: JSON.stringify({})
   });
   const body = await response.json();
   assert.equal(body.speechOnly, false);
@@ -225,7 +226,7 @@ test('语音模型筛选：名字里没有 asr 的转写模型也要留下，TTS
   });
   await app.start();
   const response = await fetch(`http://127.0.0.1:${port}/api/asr/models`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({})
+    method: 'POST', headers: { ...await formHeaders(port), 'content-type': 'application/json' }, body: JSON.stringify({})
   });
   const body = await response.json();
   assert.equal(body.speechOnly, true);
@@ -260,7 +261,7 @@ test('切换语音服务预设：凭据按服务记忆（存过取回 / 没存�
   const request = async (route, { method = 'GET', body } = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
       method,
-      headers: { 'content-type': 'application/json' },
+      headers: { ...await formHeaders(port), 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     return { status: response.status, body: await response.json() };
@@ -402,7 +403,7 @@ test('设置页回传：自定义搜索服务的 Key 不被清空；整节替换
   await app.start();
   const request = async (route, { method = 'GET', body } = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
-      method, headers: { 'content-type': 'application/json' },
+      method, headers: { ...await formHeaders(port), 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     return { status: response.status, body: await response.json() };

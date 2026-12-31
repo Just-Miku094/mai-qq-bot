@@ -1,3 +1,4 @@
+import { formHeaders } from './helpers/config-form.mjs';
 // TTS 配置接口的 Key 归属与脱敏（2026-09-29 审查 P0/P1 的回归）：
 //  - 「自定义/自建」预设的 Key 必须落 keys.custom（之前落 keys.openai，运行时读不到，
 //    还会把硅基流动的 Key 发给自建地址）；
@@ -43,7 +44,7 @@ test('自建网关的 Key 存进 keys.custom，运行时也按 custom 取；/api
   const request = async (route, { method = 'GET', body } = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
       method,
-      headers: { 'content-type': 'application/json' },
+      headers: { ...await formHeaders(port), 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     return { status: response.status, body: await response.json() };
@@ -81,6 +82,7 @@ test('自建网关的 Key 存进 keys.custom，运行时也按 custom 取；/api
   assert.equal(calls[0].auth, 'Bearer sk-selfhosted');
 
   // 4) 切到自定义且地址为空：不能把这次保存归到上一家（voice/Key 都会存错）
+  const previousCustom = getConfig().tts.keys.custom;
   const emptyCustom = await request('/api/config', {
     method: 'POST',
     body: {
@@ -90,9 +92,11 @@ test('自建网关的 Key 存进 keys.custom，运行时也按 custom 取；/api
       }
     }
   });
-  assert.equal(emptyCustom.status, 200, JSON.stringify(emptyCustom.body));
-  assert.equal(getConfig().tts.voices.custom, 'custom-voice');
-  assert.equal(getConfig().tts.keys.custom, 'sk-custom-empty');
+  // Without a target, saving the new key could authorize a later, unrelated
+  // custom gateway. No part of this draft may replace the existing binding.
+  assert.equal(emptyCustom.status, 400);
+  assert.notEqual(getConfig().tts.voices.custom, 'custom-voice');
+  assert.equal(getConfig().tts.keys.custom, previousCustom);
 });
 
 test('TTS 单槽 Key 的归属：切到没存过 Key 的服务会清掉它，切回来能用自己那把（2026-10-03）', async (t) => {
@@ -110,7 +114,7 @@ test('TTS 单槽 Key 的归属：切到没存过 Key 的服务会清掉它，切
   await app.start();
   const request = async (route, { method = 'GET', body } = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
-      method, headers: { 'content-type': 'application/json' },
+      method, headers: { ...await formHeaders(port), 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     return { status: response.status, body: await response.json() };

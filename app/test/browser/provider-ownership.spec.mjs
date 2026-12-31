@@ -1,4 +1,6 @@
 /* global window, document, EventTarget, requestAnimationFrame, MutationObserver */
+import fs from 'node:fs';
+import pathModule from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { login, switchTo } from './helpers.mjs';
@@ -11,7 +13,7 @@ const presetUrl = 'https://api.deepseek.com/v1';
 const actions = ['test-chat', 'fetch-models', 'probe-thinking'];
 const listButton = '#fetch-current-models-btn';
 
-async function prepare(page, baseURL, width, theme, reduced, holdFirstList = false) {
+async function prepare(page, baseURL, width, theme, reduced, holdFirstList = false, variant = 'current') {
   const origin = new URL(baseURL).origin;
   expect(['localhost', '127.0.0.1', '[::1]']).toContain(new URL(origin).hostname);
   await page.setViewportSize({ width, height: 900 });
@@ -73,7 +75,11 @@ async function prepare(page, baseURL, width, theme, reduced, holdFirstList = fal
       return route.abort();
     }
     const path = url.pathname;
+    if (variant === 'legacy-client' && path === '/core/api.js') {
+      return route.fulfill({ contentType: 'text/javascript', body: fs.readFileSync(pathModule.join(process.env.QQ_AGENT_CONFIG_BASE_UI, 'core/api.js')) });
+    }
     if (req.method() === 'POST' && actions.some(op => path === '/api/providers/' + op)) {
+      if (req.headers()['x-config-revision'] !== 'form-read') counters.unexpected++;
       const { baseUrl, apiKey, providerId, ...other } = req.postDataJSON();
       inspect(JSON.stringify([baseUrl, providerId, other]));
       // Never put submitted credentials in an assertion diff, attachment or log.
@@ -95,8 +101,13 @@ async function prepare(page, baseURL, width, theme, reduced, holdFirstList = fal
       return route.fulfill({ status: 405, json: {} });
     }
     if (!path.startsWith('/api/')) return route.continue();
+    if (path === '/api/config') return route.fulfill({
+      json: records[path], headers: variant === 'legacy-server' ? { 'X-Config-Revision': 'form-read' } : { 'X-Config-Revision': 'form-read', 'X-Config-Protection': 'scoped-v1' }
+    });
     return route.fulfill({ json: records[path] || {} });
   });
+  const notices = [];
+  page.on('dialog', dialog => { notices.push(dialog.message()); return dialog.dismiss(); });
   await page.goto('/');
   await switchTo(page, 'settings');
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
@@ -115,7 +126,7 @@ async function prepare(page, baseURL, width, theme, reduced, holdFirstList = fal
       return values.some(value => view.includes(value));
     }, keys)).toBe(false);
   }
-  return { enter, check, requests, barrier, keyBox };
+  return { enter, check, requests, barrier, keyBox, notices };
 }
 
 async function queryAll(page, requests, target, owner) {
@@ -180,3 +191,26 @@ test('late provider list never opens a modal after switching targets', async ({ 
   expect(f.requests.slice(1)).toEqual([['fetch-models', 'B', 'B', false]]);
   await f.check();
 });
+
+for (const width of [320, 390, 1280, 1920]) {
+  const modes = ['current', 'legacy-server'];
+  if (process.env.QQ_AGENT_CONFIG_BASE_UI) modes.push('legacy-client');
+  for (const mode of modes) {
+    test('form revision / ' + mode + ' / ' + width, async ({ page, baseURL }) => {
+      const f = await prepare(page, baseURL, width, 'light', true, false, mode);
+      await f.enter(0);
+      const button = page.locator('#test-provider-btn');
+      await button.focus();
+      await button.press('Enter');
+      if (mode === 'current') await expect(page.locator('#provider-test-result')).toContainText('核验完成-1');
+      else await expect.poll(async () => f.notices.some(s => s.includes('刷新')) || (await page.locator('#provider-action-hint, #new-service-note').allTextContents()).some(s => s.includes('刷新'))).toBe(true);
+      await expect(button).toBeEnabled();
+      if (mode !== 'current') await button.click();
+      await expect(button).toBeEnabled();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      expect(f.requests.length).toBe(mode === 'current' ? 1 : 0);
+      expect((await f.keyBox.inputValue()).length).toBe(36);
+      await f.check();
+    });
+  }
+}

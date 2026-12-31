@@ -1,3 +1,4 @@
+import { formHeaders } from './helpers/config-form.mjs';
 // 2026-10-04 推前复审的回归用例（对应未发版提交 v0.7.7..HEAD 的审查结论）。
 //
 // 这一批全是"上一轮加固自己引入的漏洞"与"两套口径不一致"，逐条钉住：
@@ -45,7 +46,7 @@ async function withConsole(t, seedConfig = () => {}) {
   await app.start();
   const request = async (route, { method = 'GET', body } = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
-      method, headers: { 'content-type': 'application/json' },
+      method, headers: { ...await formHeaders(port), 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     return { status: response.status, body: await response.json().catch(() => ({})) };
@@ -111,11 +112,15 @@ test('② asr.keys 里被手改成标量的槽位，归档时不摊成字符索�
   const corrupted = disk();
   corrupted.asr.keys = { tencent: 'SCALAR' };
   fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify(corrupted, null, 2));
+  // Install the edited file as the current baseline. A stale force request
+  // must never authorize overwriting the file (config-device-version).
+  const { reloadConfig } = await import('../src/core/config.js');
+  reloadConfig();
   getConfig().asr.keys = { tencent: 'SCALAR' };
 
   // 保存一次（换服务、不带凭据）→ 归档循环要往 tencent 槽写
-  // 磁盘是故意手改坏的，模拟管理员确认“用当前页面覆盖”。
-  const res = await request('/api/config?force=1', {
+  // 用刚读取的基线提交。
+  const res = await request('/api/config', {
     method: 'POST',
     body: { asr: { enabled: true, provider: 'openai', baseUrl: 'https://api.groq.com/openai/v1' } }
   });
@@ -156,8 +161,11 @@ test('④ 合并路径不再给"归属未知"的 imageGen Key 补钉（读盘那
   const diskPath = path.join(root, 'config.json');
   const seedOnDisk = disk();
   seedOnDisk.imageGen.apiKeyHost = '';
+  // The legacy file predates endpoint pins as well as the host field.
+  delete seedOnDisk.imageGen.apiKeyTargets;
   fs.writeFileSync(diskPath, JSON.stringify(seedOnDisk, null, 2));
-  assert.equal(loadConfig().imageGen.apiKeyHost, 'api.openai.com',
+  const { reloadConfig } = await import('../src/core/config.js');
+  assert.equal(reloadConfig().imageGen.apiKeyHost, 'api.openai.com',
     '读盘要给"有 Key 没归属"的老配置补上归属（migrateConfig 合并路径不做这件事）');
 
   // ⚠️ 落点断言：一次保存里既带新地址、又没带新 Key 时，那把"没记归属"的旧 Key **不许被补钉**
@@ -351,8 +359,8 @@ test('⑧ F3：老配置内联在 providers[].apiKey 的 Key，「加/删模型�
 test('⑨ F4：非对象的 __replace__ 当"这一项没给"，不许静默清空整段（2026-10-04 P3）', async (t) => {
   const { request, disk } = await withConsole(t, (cfg) => {
     cfg.asr = { ...cfg.asr, provider: 'tencent', secretId: 'AKID', secretKey: 'SECRET', secretIdProvider: 'tencent', secretKeyProvider: 'tencent' };
-    cfg.tts = { ...cfg.tts, enabled: true, apiKey: 'SK-TTS' };
-    cfg.imageGen = { ...cfg.imageGen, enabled: true, apiKey: 'SK-IMG' };
+    cfg.tts = { ...cfg.tts, enabled: true, baseUrl: 'https://speech.invalid/v1', apiKey: 'SK-TTS' };
+    cfg.imageGen = { ...cfg.imageGen, enabled: true, baseUrl: 'https://fixture.invalid/v1', apiKeyHost: 'fixture.invalid', apiKey: 'SK-IMG' };
   });
   const res = await request('/api/config', {
     method: 'POST',

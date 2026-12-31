@@ -3,6 +3,7 @@
 // 一次查询及其返回的选项只属于这份表单。服务 A → B → A 即使值相同也必须重新查询。
 function watchTranscriptionList({ $, state, button, hint, pick, field, url, invalidate }) {
   const controller = new AbortController();
+  const config = state?.config;
   const epoch = state?.settingsFormEpoch;
   const mode = $('#cfg-asr-mode');
   const service = $('#cfg-asr-service');
@@ -13,7 +14,7 @@ function watchTranscriptionList({ $, state, button, hint, pick, field, url, inva
   const inputs = ['mode', 'service', 'baseurl', 'key', 'appid', 'secretid', 'secretkey']
     .map(name => ['#cfg-asr-' + name, $('#cfg-asr-' + name)]);
   const current = () => !controller.signal.aborted && button.isConnected
-    && (!state || (state.tab === 'settings' && state.settingsSection === 'asr' && state.settingsFormEpoch === epoch))
+    && (!state || (state.tab === 'settings' && state.settingsSection === 'asr' && state.settingsFormEpoch === epoch && state.config === config))
     && !view?.hidden && !view?.inert && mode?.value === modeValue && service?.value === serviceValue
     && $('#asr-fetch-models-btn') === button && $('#cfg-asr-model') === field
     && $('#cfg-asr-model-pick') === pick && $('#asr-models-hint') === hint
@@ -52,6 +53,7 @@ function transcriptionKeyStamp(value) {
 }
 
 function bindTranscriptionModels({ api, enteredCredential, $, esc, state }) {
+  const snapshot = state?.config;
   const button = $('#asr-fetch-models-btn');
   if (!button) return;
   const hint = $('#asr-models-hint');
@@ -74,6 +76,10 @@ function bindTranscriptionModels({ api, enteredCredential, $, esc, state }) {
         hint.hidden = false;
         hint.textContent = '识别服务或地址已变化，请重新选择服务并核对凭据。';
       }
+      return;
+    }
+    if (snapshot !== state?.config || api.protection !== 'scoped-v1') {
+      if (hint) { hint.hidden = false; hint.textContent = '配置已变化，请保留草稿并刷新后再试。'; }
       return;
     }
     const url = address?.value?.trim() || '';
@@ -111,6 +117,7 @@ function bindTranscriptionModels({ api, enteredCredential, $, esc, state }) {
     try {
       submitted = enteredCredential('#cfg-asr-key');
       const res = await api('/api/asr/models', {
+        configSnapshot: state?.config,
         method: 'POST', signal: owner.signal,
         body: JSON.stringify({ baseUrl: url, apiKey: submitted === '******' ? '' : submitted })
       });
@@ -147,7 +154,7 @@ function bindTranscriptionModels({ api, enteredCredential, $, esc, state }) {
       if (submitted !== undefined && enteredCredential('#cfg-asr-key') !== submitted) return invalidate();
       const denied = error?.status === 401 || error?.status === 403 || /401|403|invalid|Forbidden|Token/i.test(String(error?.message ?? error));
       if (hint) {
-        hint.textContent = denied
+        hint.textContent = error?.status === 409 ? '配置已变化，请保留草稿并刷新后再试。' : denied
           ? '服务商拒绝了这次请求。请核对所选服务与 Key 后再试。'
           : '拉取失败。请稍后重试，也可以直接在上面的输入框里填写模型名。';
       }
