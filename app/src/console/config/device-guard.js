@@ -7,6 +7,13 @@ import { createRevisions } from './revisions.js';
 const instances = new WeakMap();
 // Each independently deployable route group opts in to its own capability.
 const protectedAreas = new Map();
+const validators = new Map();
+function validate(body) {
+  for (const [name, check] of validators) {
+    if (protectedAreas.get(name)(body) && !check(body)) return false;
+  }
+  return true;
+}
 
 
 export function protectedDeviceChange(body) {
@@ -111,7 +118,14 @@ function createGuard(json) {
       if (equal(snap.config, current)) res.setHeader('X-Config-Revision', revisions.issue(snap));
     } catch { /* Keep reads available during a disk conflict. */ }
   }
-  const guard = { stopping: () => false, revisions, header, serialize, uploaded,
+  // A recent token alone is insufficient: an older widget can borrow it from
+  // a background refresh. Each independent editor must prove it owns the edit.
+  function accepts(req, body) {
+    if (!browserRequest(req.headers) && !req.headers?.['sec-fetch-site']) return true;
+    const allowed = new Set(String(req.headers?.['x-config-operation'] || '').split(' '));
+    return ['notes', 'prices', 'feeds'].every(name => !protectedAreas.get(name)?.(body) || allowed.has(name));
+  }
+  const guard = { accepts, validate, stopping: () => false, revisions, header, serialize, uploaded,
     sent, current, check, unavailable, explicitPair };
   return guard;
 }

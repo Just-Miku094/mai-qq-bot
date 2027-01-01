@@ -25,6 +25,79 @@ const deviceCapabilities = new WeakMap();
 api.deviceReady = (snapshot, capability) => Boolean(configRevision(snapshot)
   && deviceCapabilities.get(snapshot)?.includes(capability));
 const deviceChecks = new Map();
+const priceBindings = new WeakMap();
+const editReceipts = new WeakMap();
+function scopedMismatch() {
+  return Object.assign(new Error('回执版本无法核对，请保留草稿并刷新，未自动重试。'), { code: 'CONFIG_RECEIPT' });
+}
+
+// A write receipt owns its own short-lived revision. Never promote a fresh GET
+// after a missing or malformed receipt to a successful write.
+api.readReceipt = async (data, capability, signal) => {
+  const signed = api.deviceReady(data, capability);
+  const cfg = await api('/api/config', {
+    cache: 'no-store', signal, ...(signed ? { configSnapshot: data } : {})
+  });
+  if (!signed || data.ok !== true || !api.deviceReady(cfg, capability) || !cfg?.api
+      || (Object.hasOwn(data, 'config') && JSON.stringify(data.config) !== JSON.stringify(cfg))) throw scopedMismatch();
+  const edit = editReceipts.get(data);
+  if (edit) editReceipts.set(cfg, edit);
+  return cfg;
+};
+
+// Keep unrelated inputs attached to the mounted settings object. A conditional
+// read may only advance its own edit and must not silently rebase other fields.
+api.adoptPriceEdit = (snapshot, next, prices, keys) => {
+  const owner = editReceipts.get(next);
+  if (!owner || owner.snapshot !== snapshot || owner.revision !== configRevision(snapshot)
+      || !api.pricesMatch(next, prices) || !Array.isArray(keys) || !keys.length) return false;
+  const allowed = owner.action === 'feeds' ? ['channelPriceFeeds'] :
+    ['modelPrices', 'costMode', 'costMultiplier', 'costMonthlyFee', 'costGuideDismissed'];
+  if (!keys.every(key => allowed.includes(key) && Object.hasOwn(next.api, key))) return false;
+  const changed = new Set([...Object.keys(snapshot.api), ...Object.keys(next.api)]);
+  for (const key of changed) {
+    if (!keys.includes(key) && JSON.stringify(snapshot.api[key]) !== JSON.stringify(next.api[key])) return false;
+  }
+  editReceipts.delete(next);
+  for (const key of keys) snapshot.api[key] = next.api[key];
+  const revision = configRevision(next);
+  configRevisions.set(snapshot, revision);
+  priceBindings.set(prices, { snapshot, revision });
+  return true;
+};
+
+api.saveScoped = async (snapshot, capability, patch) => {
+  let receipt;
+  try {
+    receipt = await api('/api/config', { method: 'POST', configSnapshot: snapshot,
+      deviceAction: capability, body: JSON.stringify(patch) });
+  } catch (error) {
+    if (!error?.status || error.status >= 500 || error.data?.committed) {
+      await api('/api/config', { cache: 'no-store' }).catch(() => null);
+    }
+    throw error;
+  }
+  const cfg = await api.readReceipt(receipt, capability);
+  if (!api.deviceReady(receipt.config, capability)) throw scopedMismatch();
+  return cfg;
+};
+
+api.readPrices = async snapshot => {
+  const scoped = ['prices', 'feeds'].some(k => api.deviceReady(snapshot, k));
+  const revision = configRevision(snapshot);
+  const data = await api('/api/model-prices', { cache: 'no-store', ...(scoped ? { configSnapshot: snapshot } : {}) });
+  if (scoped) {
+    if (!revision || revision !== configRevision(snapshot) || !configRevision(data)
+        || !Array.isArray(data?.prices) || !Array.isArray(data.channelFeeds) || !data.currentDetail
+        || !data.remote || !data.aliases) throw scopedMismatch();
+    priceBindings.set(data, { snapshot, revision });
+  }
+  return data;
+};
+api.pricesMatch = (snapshot, data) => {
+  const owner = priceBindings.get(data);
+  return !!owner && owner.snapshot === snapshot && owner.revision === configRevision(snapshot);
+};
 
 deviceChecks.set('keys', (route, method, patch) => route === '/api/search-key' || route === '/api/onebot-key'
   || Object.hasOwn(patch ?? {}, 'onebot') || Object.hasOwn(patch ?? {}, 'webSearch')
@@ -108,9 +181,10 @@ function requiresConfigSnapshot(route, request) {
 
 async function api(path, options = {}) {
   const route = path.split('?')[0];
-  const { configSnapshot, credentialForm, ...request } = options;
+  const { configSnapshot, credentialForm, deviceAction, ...request } = options;
   const ownedRevision = configRevision(configSnapshot);
-  if (requiresDeviceUpdate(route, request, configSnapshot, credentialForm)
+  if ((deviceAction && !api.deviceReady(configSnapshot, deviceAction))
+    || requiresDeviceUpdate(route, request, configSnapshot, credentialForm)
     || (!ownedRevision && (Object.hasOwn(options, 'configSnapshot') || requiresConfigSnapshot(route, request)))) {
     throw Object.assign(new Error('页面或配置已更新，请保留草稿并刷新后再操作。'), { status: 409, code: 'CONFIG_STALE' });
   }
@@ -122,6 +196,7 @@ async function api(path, options = {}) {
       'content-type': 'application/json',
       ...(BOOT_TOKEN ? { 'x-console-token': BOOT_TOKEN } : {}),
       ...(options.headers || {}),
+      ...(deviceAction ? { 'x-config-operation': deviceAction } : {}),
       ...(ownedRevision ? { 'x-config-revision': ownedRevision } : {}),
       ...(deviceCapabilities.has(configSnapshot) ? { 'x-config-device-client': 'mounted-v1' } : {})
     }
@@ -139,6 +214,17 @@ async function api(path, options = {}) {
     error.code = data.code || '';
     error.data = data;
     throw error;
+  }
+  if ((deviceAction || route === '/api/model-prices' || route === '/api/config/commit')
+      && res.status === 200 && data && typeof data === 'object' && !Array.isArray(data)) {
+    const revision = res.headers?.get?.('X-Config-Revision');
+    if (revision && res.headers?.get?.('X-Config-Protection') === configRevision.protection) {
+      configRevisions.set(data, revision);
+      if (deviceAction && ownedRevision) editReceipts.set(data, {
+        snapshot: configSnapshot, revision: ownedRevision, action: deviceAction
+      });
+      deviceCapabilities.set(data, String(res.headers?.get?.('X-Config-Device') || '').split(' '));
+    }
   }
   const searchReceipt = route === '/api/search-providers' && ['POST', 'DELETE'].includes(request.method);
   if (route === '/api/config' || route === '/api/config/reload' || route === '/api/config/commit' || searchReceipt) {

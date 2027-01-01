@@ -137,6 +137,8 @@ function bindConfigReview(button, collect, render) {
       reviewMessage(error.reviewHint || '请检查当前分区的输入。');
       return;
     }
+    const signed = section === 'api' && ['prices', 'feeds'].filter(key => api.deviceReady?.(initial, key));
+    const proof = signed.length ? { configSnapshot: initial, headers: { 'x-config-operation': signed.join(' ') } } : {};
     const controller = new AbortController();
     const { signal } = controller;
     let disposed = false;
@@ -181,7 +183,7 @@ function bindConfigReview(button, collect, render) {
         let result;
         try {
           timer = setTimeout(() => controller.abort(), 30000);
-          result = await api('/api/config/commit', {
+          result = await api('/api/config/commit', { ...proof,
             method: 'POST', signal, body: JSON.stringify({ ...JSON.parse(draft), revision: plan.revision })
           });
           if (result?.committed !== true || !result.ok) throw new Error();
@@ -201,12 +203,19 @@ function bindConfigReview(button, collect, render) {
         if (disposed || !current()) return;
         // Always read back after a possible commit. Never rebase a stale form
         // after a lost response or a concurrent edit, even if GET succeeded.
-        let fresh;
+        let fresh, prices;
         try {
-          fresh = await api('/api/config', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+          const timeout = AbortSignal.timeout(10000);
+          if (signed.length && applied) {
+            fresh = await api.readReceipt(result, signed[0], timeout);
+            if (disposed || !current() || !unchanged()) return;
+            prices = await api.readPrices(fresh);
+          } else {
+            fresh = await api('/api/config', { cache: 'no-store', signal: timeout });
+          }
         } catch { /* keep the visible draft and require an explicit reload */ }
         if (disposed || !current()) return;
-        if (!applied || !unchanged() || !configRevision(fresh) || !fresh?.api) {
+        if (!applied || (signed.length && !api.pricesMatch?.(fresh, prices)) || !unchanged() || !configRevision(fresh) || !fresh?.api) {
           uncertain = true;
           reviewMessage(applied ? '已写入，当前草稿未覆盖，请重读配置核对。' : message);
           return;
@@ -215,6 +224,7 @@ function bindConfigReview(button, collect, render) {
           const provider = state.providers?.find(item => item.id === initial.api?.provider);
           if (provider) provider.hasKey = true;
         }
+        if (prices) state.modelPrices = prices;
         refreshReviewedForm(fresh, render, message);
       } finally {
         publishing = false;
@@ -238,7 +248,7 @@ function bindConfigReview(button, collect, render) {
     }, 10000);
     let plan;
     try {
-      plan = await api('/api/config/preview', {
+      plan = await api('/api/config/preview', { ...proof,
         method: 'POST', signal, body: JSON.stringify({ ...JSON.parse(draft), revision })
       });
       if (signal.aborted) return;

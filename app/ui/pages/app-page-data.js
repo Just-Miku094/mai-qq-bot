@@ -10,7 +10,7 @@ function readSettingsBundle() {
       .catch(() => ({ providers: [], failed: true })),
     config.then(configSnapshot => api('/api/vision/results', { configSnapshot, cache: 'no-store' }))
       .catch(() => ({ results: {}, scanning: false })),
-    api('/api/model-prices').catch(() => ({ prices: [], current: null }))
+    (api.readPrices ? config.then(cfg => api.readPrices(cfg)) : api('/api/model-prices')).catch(() => ({ prices: [], current: null }))
   ]);
 }
 

@@ -86,6 +86,7 @@ export function registerConfigRoutes(router, deps = {}) {
   }));
   router.add('POST', '/api/config', guard.uploaded(readBody, async (req, res, body) => {
     // 读取大请求期间其他接口可能已写入配置。用读完后的同一份快照处理表单、审计与运行时差异。
+    if (!guard.accepts(req, body)) return stale(json, res);
     const device = protectedDeviceChange(body);
     const sensitive = sensitiveChange(body);
     // The previous UI may attach a valid revision taken from a background read.
@@ -95,6 +96,7 @@ export function registerConfigRoutes(router, deps = {}) {
     const guarded = sensitive || guard.sent(req);
     const blocked = guard.check(req, res, sensitive && !guard.explicitPair(req, body));
     if (blocked) return blocked.response;
+    if (!guard.validate(body)) return json(res, 400, { ok: false, code: 'CONFIG_INVALID', error: '请核对提交的配置字段' });
     const raw = sensitive ? structuredClone(body) : null;
     const auditBefore = structuredClone(getConfig());
     const { patch, error } = prepareConfigPatch(body, auditBefore, { stableJson, getBoundServerHost });

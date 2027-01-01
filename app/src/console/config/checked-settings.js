@@ -63,6 +63,8 @@ export function createCheckedSettings(deps, { applyRuntime, guard }) {
     try {
       snap = readConfigSnapshot();
       if (!revisions.matches(body.revision, snap, commit ? draft : null)) return reject(res, 'STALE');
+      if (!guard.accepts(req, draft.patch)) return reject(res, 'STALE');
+      if (!guard.validate(draft.patch)) return reject(res, 'INVALID');
       if (isRemoteBinding(getBoundServerHost()) && !String(snap.config.server?.token || '').trim()) {
         return reject(res, 'REMOTE');
       }

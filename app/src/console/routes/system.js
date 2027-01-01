@@ -415,8 +415,15 @@ function registerSystemRoutes({
     });
     return json(res, result.ok ? 200 : 500, result);
   });
-  router.add('GET', '/api/channel-prices', async (req, res) => json(res, 200, { ok: true, feeds: channelPriceStatus() }));
-  router.add('GET', '/api/model-prices', async (req, res, params, url) => json(res, 200, modelPricesPayload(url.searchParams.get('model'))));
+  const priceRead = project => async (req, res, params, url) => {
+    const guard = deviceGuard(router, { json });
+    const blocked = guard.check(req, res, false);
+    if (blocked) return blocked.response;
+    if (guard.sent(req)) guard.header(res, getConfig());
+    return json(res, 200, project(url));
+  };
+  router.add('GET', '/api/channel-prices', priceRead(() => ({ ok: true, feeds: channelPriceStatus() })));
+  router.add('GET', '/api/model-prices', priceRead(url => modelPricesPayload(url.searchParams.get('model'))));
   router.add('GET', '/api/vision/results', visionResultHandler(router, { json, visionScan }));
   router.add('GET', '/api/daily-moments/status', async (req, res) => json(res, 200, dailyMoments.status()));
   router.add('GET', '/api/qzone-interactions/status', async (req, res) => json(res, 200, qzoneInteractions.status()));
