@@ -14,7 +14,19 @@ function collectModelDraft({
   const hasChannelPrice = Boolean(
     vendorNow && curModel && hasOwnPrice((c.api?.modelPrices || {})[`${vendorNow}：${curModel}`])
   );
-  const priceEditable = !officialOn && !hasChannelPrice;
+  const fields = ['#cfg-price-in', '#cfg-price-out', '#cfg-price-cached'].map(sel => $(sel));
+  const original = state.priceCardFields;
+  // 即时定价与未提交的卡片草稿碰撞后，新增渠道价也可能已经停用了三个框。
+  if (original?.stale && original.input === fields[0]) {
+    throw reviewInputError('当前模型的价格已变化，请保留单价草稿并刷新后重新核对。');
+  }
+  const unlocked = !!curModel && !officialOn && !hasChannelPrice && fields.every(el => el && !el.disabled);
+  // 别把卡片上的兜底值或已有的明确免费条目，在保存其他设置时改写成一条新价格。
+  const priceEditable = unlocked && fields.some((el, i) => Number(el.value) !== Number(original?.values[i]));
+  if (priceEditable && (!original?.scope?.ready() || original.input !== fields[0]
+      || original.scope.config !== c || curModel !== original.model || vendorNow !== original.vendor)) {
+    throw reviewInputError('价格或模型已变化，请保留输入并刷新后重新核对。');
+  }
   const priceIn = priceEditable ? (Number(val('#cfg-price-in', 0)) || 0) : (Number(c.api.priceInputPerM) || 0);
   const priceOut = priceEditable ? (Number(val('#cfg-price-out', 0)) || 0) : (Number(c.api.priceOutputPerM) || 0);
   const priceCached = priceEditable ? (Number(val('#cfg-price-cached', 0)) || 0) : (Number(c.api.priceCachedPerM) || 0);
@@ -130,11 +142,17 @@ function collectModelDraft({
     const nextMap = { ...(c.api?.modelPrices || {}) };
     const i = Number(val('#cfg-price-in', 0)) || 0;
     const o = Number(val('#cfg-price-out', 0)) || 0;
-    const ca = Number(val('#cfg-price-cached', 0)) || 0;
+    const cached = val('#cfg-price-cached', '');
+    const ca = String(cached).trim() === '' ? i : Number(cached);
+    if (![i, o, ca].every(v => Number.isFinite(v) && v >= 0)) throw reviewInputError('单价必须是非负数。');
     // 输入/输出才是"按 token 定价"的表达：只填缓存命中不算一条价（写进去会变成
     // in:0/out:0 的"明确免费价"，把官方价直接算成 0 元）。
     if (i || o) {
-      nextMap[curModel] = { in: i, out: o, cached: ca || i };
+      const next = { ...nextMap[curModel], in: i, out: o, cached: ca };
+      delete next.billing;
+      delete next.amount;
+      delete next.period;
+      nextMap[curModel] = next;
     } else if (!String(nextMap[curModel]?.billing || '').trim()) {
       delete nextMap[curModel];   // 全 0（且不是包月/不计费）= 清除自定义，回落到官方表
     }

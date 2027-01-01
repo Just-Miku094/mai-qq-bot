@@ -3459,6 +3459,9 @@ try {
     const overlay = document.body.children[document.body.children.length - 1];
     const leftHtml = String(overlay.querySelector('#bp-left').innerHTML || '');
     const rightHtml = String(overlay.querySelector('#bp-right').innerHTML || '');
+    const locked = overlay.querySelector('#bp-save').disabled && String(overlay.querySelector('#bp-hint').textContent).includes('刷新');
+    locked ? pass++ : fail++;
+    console.log('  ' + (locked ? 'OK   ' : 'FAIL ') + '未取得原版时只展示价格，不可整表覆盖');
     const okProv = leftHtml.includes('A6API中转站') && leftHtml.includes('OpenRouter');
     okProv ? pass++ : fail++;
     console.log('  ' + (okProv ? 'OK   ' : 'FAIL ') + '左列展示供应商列表' + (okProv ? '' : ' -> ' + leftHtml.slice(0, 120)));

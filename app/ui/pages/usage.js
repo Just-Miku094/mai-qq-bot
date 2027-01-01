@@ -4,7 +4,7 @@
 'use strict';
 
 
-import { closeModelModal, loadSettings, modelModalShell } from '../app.js';
+import { closeModelModal, modelModalShell } from '../app.js';
 import { api } from '../core/api.js';
 import { TOOL_CAT_ORDER, TOOL_META, USAGE_RANGES } from '../core/constants.js';
 import { $, $$, esc } from '../core/dom.js';
@@ -14,6 +14,7 @@ import {
   matchPriceTable, mulOf, priceTxt
 } from '../core/format.js';
 import { state } from '../core/state.js';
+import { priceEditScope } from './settings-price-dialog.js';
 import { openPriceDialog } from './settings.js';
 
 const FEATURE_LABELS = {
@@ -53,25 +54,65 @@ function renderChannelFeeds() {
   }).join('');
 }
 
-/** 探测渠道价：只预览，不写配置。 */
+/** 探测和确认分属两个操作。探测只要求 feeds，价格编辑还需单独支持 prices。 */
 async function runChannelProbe() {
-  const statusEl = $('#probe-status');
-  const resultEl = $('#probe-result');
-  const btn = $('#probe-btn');
-  const url = String($('#probe-url')?.value || '').trim();
-  if (btn) btn.disabled = true;
-  if (resultEl) { resultEl.classList.add('hidden'); resultEl.innerHTML = ''; }
-  if (statusEl) { statusEl.textContent = '探测中…（读渠道的 /api/pricing）'; statusEl.className = 'hint'; }
+  const status = $('#probe-status'), result = $('#probe-result'), button = $('#probe-btn');
+  const scope = priceEditScope(state);
+  if (!status || !result || !button) return;
+  state.channelProbe?.release();
+  const fields = ['#probe-url', '#cfg-baseurl', '#cfg-model'].map(sel => [sel, $(sel), $(sel)?.value]);
+  const url = String(fields[0][2] || '').trim();
+  const current = () => state.channelProbe === probe && scope.current()
+    && $('#probe-status') === status && $('#probe-result') === result && $('#probe-btn') === button
+    && fields.every(([sel, node, value]) => $(sel) === node && node?.value === value);
+  const release = () => {
+    for (const [, node] of fields) {
+      node?.removeEventListener('input', changed);
+      node?.removeEventListener('change', changed);
+    }
+  };
+  function changed() {
+    if (state.channelProbe !== probe) return;
+    release();
+    state.channelProbe = null;
+    if ($('#probe-btn') !== button) return;
+    button.disabled = false;
+    result.classList.add('hidden');
+    result.innerHTML = '';
+    status.textContent = '地址或模型已修改，请重新探测。';
+    status.className = 'hint';
+  }
+  const probe = state.channelProbe = { scope, release, current, status, result, invalidate: changed };
+  result.classList.add('hidden');
+  result.innerHTML = '';
+  if (!scope.ready('feeds') || !fields[0][1]) {
+    button.disabled = true;
+    status.textContent = '价格或配置版本不可用，请刷新后重新探测。';
+    status.className = 'hint error';
+    return;
+  }
+  for (const [, node] of fields) {
+    node?.addEventListener('input', changed);
+    node?.addEventListener('change', changed);
+  }
+  button.disabled = true;
+  status.textContent = '探测中…（读渠道的 /api/pricing）';
+  status.className = 'hint';
   try {
-    const res = await api('/api/model-prices/probe', { method: 'POST', body: JSON.stringify({ url }) });
-    state.probeResult = res;
-    renderProbeResult(res);
+    const data = await api('/api/model-prices/probe', {
+      method: 'POST', deviceAction: 'feeds', configSnapshot: scope.config, body: JSON.stringify({ url })
+    });
+    if (!current()) return;
+    await renderProbeResult(probe, structuredClone(data));
   } catch (error) {
-    if (statusEl) { statusEl.textContent = `探测失败：${error.message}`; statusEl.className = 'hint error'; }
+    if (!current()) return;
+    status.textContent = `探测失败：${priceEditError(error)}`;
+    status.className = 'hint error';
   } finally {
-    if (btn) btn.disabled = false;
+    if (current()) button.disabled = false;
   }
 }
+runChannelProbe.protectedProbe = true;
 
 /** 添加/更新一个渠道价目表并立即拉取。 */
 async function addChannelFeed() {
@@ -174,7 +215,7 @@ function renderPriceFeedStatus() {
  * 匹配判断在本地用 state.modelPrices.prices 算，不读 state.modelPrices.current
  * —— 后者是后端按「当时请求的模型」算的，切换模型后不重新请求就会拿到旧值。
  */
-function refreshModelPriceCard() {
+function refreshModelPriceCard({ preserveDraft = false } = {}) {
   const modelEl = $('#pc-model');
   const noteEl = $('#pc-note');
   const effEl = $('#pc-effective');
@@ -205,7 +246,8 @@ function refreshModelPriceCard() {
   const ownPrice = (model && hasOwnPrice(customMap[model])) ? customMap[model] : null;
   const channelKey = model && vendor ? `${vendor}：${model}` : '';
   const hasChannelPrice = Boolean(channelKey && hasOwnPrice(customMap[channelKey]));
-  const editable = !useOfficial && !hasChannelPrice;
+  const scope = priceEditScope(state);
+  const editable = !useOfficial && !hasChannelPrice && scope.ready();
 
   if (!model) {
     if (effEl) effEl.textContent = '—';
@@ -285,15 +327,29 @@ function refreshModelPriceCard() {
   // 不再把生效价填进来 —— 那正是过去"一个控件兼两种含义"的根源。
   const savedIn = ownPrice ? ownPrice.in : api.priceInputPerM;
   const savedOut = ownPrice ? ownPrice.out : api.priceOutputPerM;
-  const savedCached = ownPrice ? ownPrice.cached : api.priceCachedPerM;
+  const savedCached = ownPrice ? (ownPrice.cached ?? savedIn) : api.priceCachedPerM;
+  // 即时定价不重绘设置表单。三个输入若已有未保存的单价，也不应被回执覆盖。
+  const fields = [inEl, outEl, cachedEl];
+  const original = state.priceCardFields;
+  const keep = preserveDraft && original?.input === inEl && fields.some((el, i) => el?.value !== original.values[i]);
+  const draft = keep && fields.map(el => el?.value);
+  // 即时保存会在原配置对象上替换 modelPrices。只比较这张卡涉及的两条价格，
+  // 防止之前的单价草稿借用新版本覆盖刚保存的套餐，也不误拦其他模型的变动。
+  const target = [customMap[model], channelKey ? customMap[channelKey] : undefined];
+  const stale = keep && (original.stale || original.model !== model || original.vendor !== vendor
+    || !samePriceValue(original.target, target));
   if (inEl) { inEl.value = Number(savedIn) || 0; inEl.disabled = !editable; }
   if (outEl) { outEl.value = Number(savedOut) || 0; outEl.disabled = !editable; }
   if (cachedEl) { cachedEl.value = Number(savedCached) || 0; cachedEl.disabled = !editable; }
+  state.priceCardFields = stale ? { ...original, stale: true }
+    : { input: inEl, values: fields.map(el => el?.value), model, vendor, scope, target };
+  if (keep) fields.forEach((el, i) => { if (el) el.value = draft[i]; });
   const card = $('#model-price-card');
   if (card) card.classList.toggle('locked', !editable);
   if (inputNoteEl) {
-    inputNoteEl.textContent = editable
+    inputNoteEl.textContent = stale ? '当前模型的价格已变化。旧单价草稿已保留，请刷新并重新核对。' : editable
       ? '填你的实付价，保存后覆盖上面的价格表；三项全 0 = 清除自定义。'
+      : !scope.ready() ? '价格或配置版本不可用，当前仅可查看。请保留输入并刷新。'
       : hasChannelPrice
         ? `这个模型用的是「${vendor}」的渠道价（只对该渠道生效），所以这三个框停用；要改就用下面的「给这个模型定价」另存一条。`
         : '「用内置官方价格表估算」开着，这三个框保存时会被忽略；走中转站要自填，先关掉上面那个开关。';
@@ -301,88 +357,117 @@ function refreshModelPriceCard() {
   if (noteEl) noteEl.textContent = sourceTxt;
 }
 
-/** 保存定价弹窗：只写 modelPrices 的一条（键 = 渠道：模型 或 模型）。 */
-async function savePriceDialog() {
+// 条目中可以有备注等扩展字段。只清理与计费类型相关的旧值，普通深合并规则保持不动。
+function replaceBilling(previous, billing) {
+  const next = { ...previous };
+  for (const field of ['billing', 'amount', 'period', 'in', 'out', 'cached']) delete next[field];
+  if (billing.billing === 'flat' || billing.billing === 'none') delete next.peak;
+  return { ...next, ...billing };
+}
+
+function samePriceValue(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && samePriceValue(a[k], b[k]));
+}
+
+// saveScoped 已核对回执及其条件读回。这里再对照发出时的完整目标，并重取同版的生效价。
+async function commitPriceEdit(scope, patch, active) {
+  if (!active() || !scope.ready()) throw new Error('价格或配置版本不可用，请保留输入并刷新。');
+  const sent = structuredClone(patch);
+  const expected = { ...sent };
+  if (sent.modelPrices) {
+    const next = { ...scope.config.api.modelPrices };
+    if (Object.hasOwn(sent.modelPrices, '__replace__')) expected.modelPrices = sent.modelPrices.__replace__;
+    else {
+      for (const [key, update] of Object.entries(sent.modelPrices)) next[key] = update.__replace__;
+      expected.modelPrices = next;
+    }
+  }
+  const config = await api.saveScoped(scope.config, 'prices', { api: sent });
+  if (!active()) return false;
+  if (!config?.api || !api.deviceReady(config, 'prices')
+      || !Object.keys(expected).every(k => samePriceValue(config.api[k], expected[k]))) {
+    throw new Error('保存结果与提交内容不一致，请保留输入并刷新核对。');
+  }
+  const prices = await api.readPrices(config).catch(() => null);
+  if (!active()) return false;
+  if (!api.pricesMatch(config, prices)) throw new Error('配置已保存，未能核对生效价。请刷新后查看。');
+  if (state.tab === 'settings' && api.adoptPriceEdit) {
+    // 保持正式表单的配置对象。只有其余字段一致时才允许同步本次已核对的价目。
+    if (!api.adoptPriceEdit(scope.config, config, prices, Object.keys(sent))) {
+      throw new Error('价格已保存，其他配置需要重新核对。请保留输入并刷新。');
+    }
+  } else state.config = config;
+  state.modelPrices = prices;
+  if (state.tab === 'settings') refreshModelPriceCard({ preserveDraft: true });
+  else if (state.tab === 'usage') loadUsageView({ force: true });
+  return true;
+}
+
+// 版本冲突及回执不确定时只让用户核对，不允许在同一份草稿上再次发出写操作。
+function priceEditNeedsRefresh(error) {
+  return !error?.status || error.status === 409 || error.status >= 500 || !!error.data?.committed;
+}
+
+function priceEditError(error) {
+  if (error?.code === 'CONFIG_STALE' || error?.status === 409) return '配置已变化，请保留输入并刷新后核对。';
+  if (error?.data?.committed) return '配置已保存，运行时更新未完成。请刷新核对。';
+  return error?.message || '保存结果未知，请保留输入并刷新核对。';
+}
+
+async function submitPriceDialog(remove) {
   const st = state.priceDialogState;
   const result = $('#price-dialog-result');
-  if (!st?.model) return;
-  const vendor = String($('#price-dialog-channel')?.value || '');
-  const billing = String($('#price-dialog-billing')?.value || 'token');
-  const num = (sel) => Number(String($(sel)?.value ?? '').trim()) || 0;
-  const key = vendor ? `${vendor}：${st.model}` : st.model;
-  let entry;
-  if (billing === 'flat') {
-    const amount = num('#price-dialog-amount');
-    if (!(amount > 0)) {
-      if (result) { result.textContent = '包月要填金额（元）。'; result.className = 'control-result error'; }
-      return;
-    }
-    entry = { billing: 'flat', amount, period: String($('#price-dialog-period')?.value || 'month') };
-  } else if (billing === 'none') {
-    entry = { billing: 'none' };
+  if (!st?.sync || !st.dlg.open || st.dlg.dataset.closing === '1' || !st.sync()) return;
+  const { scope, key, edit, dlg, vendor } = st;
+  const active = () => state.priceDialogState === st && dlg.open && dlg.dataset.closing !== '1'
+    && dlg === $('#price-dialog') && st.edit === edit && $('#price-dialog-channel')?.value === vendor && scope.current();
+  const custom = scope.config.api.modelPrices || {};
+  const fail = message => {
+    if (result) { result.textContent = message; result.className = 'control-result error'; }
+  };
+  let modelPrices;
+  if (remove) {
+    if (!Object.hasOwn(custom, key)) return fail(`没有找到 ${key} 这条自定义价。`);
+    const next = { ...custom };
+    delete next[key];
+    modelPrices = { __replace__: next };
   } else {
-    const inV = num('#price-dialog-in');
-    const outV = num('#price-dialog-out');
-    if (!inV && !outV) {
-      if (result) { result.textContent = '输入/输出至少要填一个非 0 的数。'; result.className = 'control-result error'; }
-      return;
-    }
-    entry = { in: inV, out: outV, cached: num('#price-dialog-cached') };
+    const billing = $('#price-dialog-billing')?.value;
+    const num = sel => Number($(sel)?.value);
+    let entry;
+    if (billing === 'flat') {
+      const amount = num('#price-dialog-amount');
+      if (!Number.isFinite(amount) || amount <= 0) return fail('包月要填正数金额（元）。');
+      entry = { billing, amount, period: $('#price-dialog-period')?.value === 'day' ? 'day' : 'month' };
+    } else if (billing === 'none') {
+      entry = { billing };
+    } else if (billing === 'token') {
+      entry = { in: num('#price-dialog-in'), out: num('#price-dialog-out'), cached: num('#price-dialog-cached') };
+      if (!Object.values(entry).every(v => Number.isFinite(v) && v >= 0)) return fail('单价必须是非负数。');
+      if (!entry.in && !entry.out) return fail('输入/输出至少要填一个非 0 的数。');
+    } else return fail('请选择计费方式。');
+    modelPrices = { [key]: { __replace__: replaceBilling(custom[key], entry) } };
   }
+  st.busy = true;
+  st.sync();
   try {
-    const res = await api('/api/config', {
-      method: 'POST',
-      body: JSON.stringify({ api: { modelPrices: { [key]: entry } } })
-    });
-    if (res?.config) state.config = res.config;
-    else {
-      // 接口没回整体配置时，本地也要记上，否则卡片/重算还在用旧价
-      state.config = state.config || {};
-      state.config.api = state.config.api || {};
-      state.config.api.modelPrices = { ...(state.config.api.modelPrices || {}), [key]: entry };
-    }
-    if (result) { result.textContent = `已保存：${key}`; result.className = 'control-result success'; }
-    closeDialog($('#price-dialog'));
-    refreshModelPriceCard();
-    // 用量页正在看的话，让它重算（价格变了）
-    if (state.tab === 'usage') loadUsageView({ force: true });
+    if (!await commitPriceEdit(scope, { modelPrices }, active)) return;
+    if (result) { result.textContent = `${remove ? '已删除' : '已保存'}：${key}`; result.className = 'control-result success'; }
+    closeDialog(dlg);
   } catch (error) {
-    if (result) { result.textContent = `保存失败：${error.message}`; result.className = 'control-result error'; }
+    if (!active()) return;
+    st.busy = false;
+    st.locked = priceEditNeedsRefresh(error);
+    st.sync();
+    fail(priceEditError(error));
   }
 }
 
-/** 删除当前正在生效的那条自定义/渠道价。 */
-async function deletePriceDialog() {
-  const st = state.priceDialogState;
-  const result = $('#price-dialog-result');
-  if (!st?.model) return;
-  const vendor = String($('#price-dialog-channel')?.value || '');
-  const key = vendor ? `${vendor}：${st.model}` : st.model;
-  const next = { ...((state.config?.api?.modelPrices) || {}) };
-  if (!(key in next)) {
-    if (result) { result.textContent = `没有找到 ${key} 这条自定义价。`; result.className = 'control-result error'; }
-    return;
-  }
-  delete next[key];
-  try {
-    const res = await api('/api/config', {
-      method: 'POST',
-      body: JSON.stringify({ api: { modelPrices: { __replace__: next } } })
-    });
-    if (res?.config) state.config = res.config;
-    else {
-      state.config = state.config || {};
-      state.config.api = state.config.api || {};
-      state.config.api.modelPrices = next;
-    }
-    if (result) { result.textContent = `已删除：${key}`; result.className = 'control-result success'; }
-    closeDialog($('#price-dialog'));
-    refreshModelPriceCard();
-    if (state.tab === 'usage') loadUsageView({ force: true });
-  } catch (error) {
-    if (result) { result.textContent = `删除失败：${error.message}`; result.className = 'control-result error'; }
-  }
-}
+async function savePriceDialog() { return submitPriceDialog(false); }
+async function deletePriceDialog() { return submitPriceDialog(true); }
 
 /**
  * 批量自定义价格编辑：左列选供应商 → 右列该供应商的模型 →
@@ -398,10 +483,12 @@ async function deletePriceDialog() {
  *      保证旧条目永远能找到、能清除
  */
 function openBatchPriceModal() {
-  const cfg = state.config || {};
+  const scope = priceEditScope(state);
+  const cfg = scope.config || {};
   const customMap = cfg.api?.modelPrices || {};
   // 编辑暂存：以已保存的自定义价为起点，用户的每一次输入都先落在这里
-  const edits = {};
+  const edits = Object.create(null);
+  const drafts = new Map();
   for (const [k, v] of Object.entries(customMap)) edits[k] = { ...(v || {}) };
 
   // 左列数据：供应商目录 + 虚拟供应商（目录外已自定义的模型）
@@ -448,6 +535,21 @@ function openBatchPriceModal() {
   const left = overlay.querySelector('#bp-left');
   const right = overlay.querySelector('#bp-right');
   const hintEl = overlay.querySelector('#bp-hint');
+  const save = overlay.querySelector('#bp-save');
+  state.batchPriceOverlay = overlay;
+  const mounted = () => state.batchPriceOverlay === overlay && overlay.isConnected && overlay.dataset.closing !== '1';
+  let busy = false, edit = 0;
+  const edited = () => {
+    edit++;
+    if (busy) hintEl.textContent = '保存期间又有修改。请保留新输入并刷新核对。';
+  };
+  const editable = () => {
+    if (scope.ready()) return true;
+    save.disabled = true;
+    hintEl.textContent = '价格或配置版本不可用。请保留输入并刷新后重新核对。';
+    return false;
+  };
+  editable();
 
   function renderLeft() {
     left.innerHTML = lefts.map((p) =>
@@ -459,8 +561,8 @@ function openBatchPriceModal() {
 
   function rowHtml(p, m) {
     if (kw && !m.toLowerCase().includes(kw) && !String(p.names[m] || '').toLowerCase().includes(kw)) return '';
-    const off = matchPriceTable(m, state.modelPrices?.prices || []);
-    const c = edits[m] || {};
+    const off = matchPriceTable(m, scope.modelPrices?.prices || []);
+    const c = drafts.get(m) || edits[m] || {};
     // 官方价不占列（太挤）：placeholder 里有，模型名悬停也有
     const offTitle = off ? `官方价：输入 ${off.in} / 输出 ${off.out} / 缓存 ${off.cached ?? '—'}（元/百万）` : '官方价格表未收录';
     // 计费方式在这里看不到就会"静默变味"：包月/本地条目必须自己标出来，
@@ -494,26 +596,24 @@ function openBatchPriceModal() {
     // 输入实时落进 edits：切换供应商/搜索重渲染后不丢未保存的修改
     right.querySelectorAll('#bp-body tr[data-model]').forEach((tr) => {
       const m = tr.dataset.model;
-      const sync = () => {
-        const num = (sel) => {
-          const v = String(tr.querySelector(sel)?.value ?? '').trim();
-          return v === '' ? null : (Number(v) || 0);
+      const sync = event => {
+        edited();
+        const num = sel => {
+          const value = String(tr.querySelector(sel)?.value ?? '').trim();
+          return value === '' ? null : Number(value);
         };
         const i = num('.bp-in'), o = num('.bp-out'), c = num('.bp-cached');
-        if (i === null && o === null && c === null) {
-          delete edits[m];
+        // 单独记录空列，避免切换供应商后把显示时补出的 0 当成用户的按量定价意图。
+        const prev = edits[m] || {};
+        drafts.set(m, { ...prev, in: i, out: o, cached: c });
+        // 旧配置可能同时残留套餐和按量字段，仅改缓存不能激活历史单价。
+        if (['flat', 'none'].includes(prev.billing) && event.currentTarget.matches('.bp-cached')) return;
+        if (i === null && o === null) {
+          if (!['flat', 'none'].includes(prev.billing)) delete edits[m];
           return;
         }
-        // 计费方式不在这张表里编辑：只动缓存列不该把"包月/本地"静默变成按 token 计价。
-        // 只有在输入/输出列写了数字（= 明确要按 token 定价）时才转成 token 口径。
-        const prev = edits[m] || {};
-        const tokenIntent = i !== null || o !== null;
-        // 输入/输出空着、只填了缓存命中：这不算"要按 token 定价"。写进去会得到
-        // in:0/out:0 的"明确免费价"，把官方价变成 0 元 —— 按"清掉自定义价"处理。
-        if (!tokenIntent && !String(prev.billing || '').trim()) { delete edits[m]; return; }
-        const next = { ...prev, in: i ?? 0, out: o ?? 0, cached: c ?? (i ?? 0) };
-        if (tokenIntent) { delete next.billing; delete next.amount; delete next.period; }
-        edits[m] = next;
+        edits[m] = replaceBilling(prev, { in: i ?? 0, out: o ?? 0, cached: c ?? i ?? 0 });
+        drafts.set(m, { in: i, out: o, cached: c });
       };
       tr.querySelectorAll('input').forEach((inp) => inp.addEventListener('input', sync));
     });
@@ -521,6 +621,8 @@ function openBatchPriceModal() {
       el.addEventListener('click', () => {
         const tr = el.closest('tr[data-model]');
         if (!tr) return;
+        edited();
+        drafts.delete(tr.dataset.model);
         delete edits[tr.dataset.model];
         tr.querySelectorAll('input').forEach((i) => { i.value = ''; });
       });
@@ -536,26 +638,29 @@ function openBatchPriceModal() {
   renderRight();
 
   overlay.querySelector('#bp-cancel').addEventListener('click', () => closeModelModal(overlay));
-  overlay.querySelector('#bp-save').addEventListener('click', async () => {
-    // 保存的就是 edits 本身（输入时已实时同步，不用再扫 DOM）
-    const next = edits;
+  save.addEventListener('click', async () => {
+    if (!mounted() || busy || !editable()) return;
+    for (const row of drafts.values()) {
+      if ([row.in, row.out, row.cached].some(v => v != null && (!Number.isFinite(v) || v < 0))) {
+        hintEl.textContent = '请检查单价，输入、输出和缓存命中均应为非负数。';
+        return;
+      }
+    }
+    const sentEdit = edit;
+    const current = () => mounted() && scope.current() && sentEdit === edit;
+    const next = structuredClone(edits);
+    if (samePriceValue(next, customMap)) { hintEl.textContent = '单价没有变化。'; return; }
+    busy = save.disabled = true;
+    hintEl.textContent = '保存中…';
     try {
-      hintEl.textContent = '保存中…';
-      // 用 __replace__ 整体替换：普通深合并传对象是删不掉旧键的，
-      // 用户点"清除"某行后保存，旧条目会复活。
-      await api('/api/config', {
-        method: 'POST',
-        body: JSON.stringify({ api: { modelPrices: { __replace__: next } } })
-      });
-      // 更新本地状态，避免下次打开还是旧值
-      state.config = state.config || {};
-      state.config.api = state.config.api || {};
-      state.config.api.modelPrices = next;
+      if (!await commitPriceEdit(scope, { modelPrices: { __replace__: next } }, current)) return;
       closeModelModal(overlay);
-      refreshModelPriceCard();
-      $('#provider-action-hint').textContent = `已保存 ${Object.keys(next).length} 个模型的自定义单价。`;
-    } catch (e) {
-      hintEl.textContent = `保存失败：${e.message}`;   // textContent 不吃 HTML，esc() 会把实体原样显示出来
+      const hint = $('#provider-action-hint');
+      if (hint) hint.textContent = `已保存 ${Object.keys(next).length} 个模型的自定义单价。`;
+    } catch (error) {
+      if (!current()) return;
+      busy = save.disabled = priceEditNeedsRefresh(error);
+      hintEl.textContent = priceEditError(error);
     }
   });
 }
@@ -632,7 +737,7 @@ function renderUsagePage(stats, st, prices) {
           <label class="radio-row"><input type="radio" name="guide-mode" value="official" checked />
             <span>按模型官方价估就行（默认；数字是估算，不是账单）</span></label>
           <label class="radio-row"><input type="radio" name="guide-mode" value="multiplier" />
-            <span>我按渠道价：官方价 × <input type="number" id="guide-multiplier" step="0.01" min="0.01" value="1" class="usage-input-small" />（例如 0.5 = 打五折）</span></label>
+            <span>我按渠道价：官方价 × <input type="number" id="guide-multiplier" step="0.01" min="0" value="1" class="usage-input-small" />（例如 0.5 = 打五折）</span></label>
           <label class="radio-row"><input type="radio" name="guide-mode" value="subscription" />
             <span>我按月付 ¥ <input type="number" id="guide-monthly" step="1" min="0" value="0" class="usage-input-wide" /> /月（订阅套餐、本地自建）</span></label>
         </div>
@@ -755,31 +860,59 @@ function renderUsagePage(stats, st, prices) {
     };
     guide.querySelectorAll('input[name="guide-mode"]').forEach((el) => el.addEventListener('change', syncGuide));
     syncGuide();
-    const writeMode = async (patch, doneTxt) => {
-      const result = guide.querySelector('#cost-guide-result');
+    const result = guide.querySelector('#cost-guide-result');
+    const save = guide.querySelector('#cost-guide-save');
+    const later = guide.querySelector('#cost-guide-later');
+    const view = state.usageView;
+    let busy = false, edit = 0, scope;
+    const disabled = message => {
+      save.disabled = later.disabled = true;
+      result.textContent = message;
+      result.className = 'hint error';
+    };
+    const edited = () => {
+      edit++;
+      if (busy || !scope) disabled('请保留新输入并刷新核对后再保存。');
+    };
+    guide.addEventListener('change', edited);
+    guide.addEventListener('input', edited);
+    const mount = () => {
+      if (edit || scope) return;
+      scope = priceEditScope(state);
+      if (!scope.ready()) return disabled('价格或配置版本不可用，请刷新后再保存。');
+      save.disabled = later.disabled = false;
+      result.textContent = '';
+      result.className = 'hint';
+    };
+    if (view && !view.config && !view.priceSettled) {
+      save.disabled = later.disabled = true;
+      result.textContent = '请等待配置和价格读取完成。';
+      view.mountGuide = mount;
+    } else mount();
+    const writeMode = async patch => {
+      if (busy || view !== state.usageView || box.querySelector('[data-block="cost-guide"]') !== guide) return;
+      if (!scope?.ready()) return disabled('价格或配置版本不可用，请保留输入并刷新。');
+      const sentEdit = edit;
+      const current = () => edit === sentEdit && scope.current() && box.querySelector('[data-block="cost-guide"]') === guide;
+      busy = save.disabled = later.disabled = true;
       try {
-        const res = await api('/api/config', { method: 'POST', body: JSON.stringify({ api: patch }) });
-        if (res?.config) state.config = res.config;
-        else {
-          state.config = state.config || {};
-          state.config.api = { ...(state.config.api || {}), ...patch };
-        }
-        if (result) { result.textContent = doneTxt; result.className = 'hint success'; }
-        loadUsageView({ force: true });
+        await commitPriceEdit(scope, patch, current);
       } catch (error) {
-        if (result) { result.textContent = `保存失败：${error.message}`; result.className = 'hint error'; }
+        if (!current()) return;
+        result.textContent = priceEditError(error);
+        result.className = 'hint error';
+        busy = save.disabled = later.disabled = priceEditNeedsRefresh(error);
       }
     };
-    guide.querySelector('#cost-guide-save')?.addEventListener('click', () => {
-      const picked = guide.querySelector('input[name="guide-mode"]:checked')?.value || 'official';
+    save.addEventListener('click', () => {
+      const picked = guide.querySelector('input[name="guide-mode"]:checked')?.value;
+      if (!['official', 'multiplier', 'subscription'].includes(picked)) return;
       const patch = { costMode: picked, costGuideDismissed: true };
       if (picked === 'multiplier') patch.costMultiplier = mulOf(guide.querySelector('#guide-multiplier')?.value);
       if (picked === 'subscription') patch.costMonthlyFee = Number(guide.querySelector('#guide-monthly')?.value) || 0;
-      writeMode(patch, '已按这个口径计算');
+      writeMode(patch);
     });
-    guide.querySelector('#cost-guide-later')?.addEventListener('click', () => {
-      writeMode({ costGuideDismissed: true }, '好的，以后不再问');
-    });
+    later.addEventListener('click', () => writeMode({ costGuideDismissed: true }));
   }
 
   updateUsagePage(stats, st, prices);
@@ -1103,17 +1236,22 @@ async function loadUsageView({ force = false } = {}) {
       }
     }
 
-    // 轮询只读统计和状态。价格或配置读取失败时，使用提交时仍有效的本地值。
-    const requests = [api(`/api/usage/stats?range=${range}`), api('/api/status')];
-    if (force) requests.push(
-      api('/api/model-prices').catch(() => null),
-      api('/api/config').catch(() => null)
-    );
-    const [stats, st, priceData, cfgData] = await Promise.all(requests);
+    // 读取失败保留上次的只读展示。绝不把旧价格与新配置拼成可以编辑的页面。
+    const pricing = async () => {
+      const config = await api('/api/config');
+      if (!current() || !config?.api) return null;
+      const prices = await (api.readPrices ? api.readPrices(config) : api('/api/model-prices'));
+      return prices ? { config, prices } : null;
+    };
+    const [stats, st, pair] = await Promise.all([
+      api(`/api/usage/stats?range=${range}`), api('/api/status'), force ? pricing().catch(() => null) : null
+    ]);
     if (!current()) return;
-
-    if (priceData) state.modelPrices = priceData;
-    if (cfgData) state.config = cfgData;
+    if (pair) {
+      state.modelPrices = pair.prices;
+      state.config = view.config = pair.config;
+    }
+    if (force) { view.priceSettled = true; view.mountGuide?.(); }
     const prices = state.modelPrices || {};
     state.usageStats = stats;
     state.usageLastData = { range, stats, st, prices };
@@ -1253,92 +1391,110 @@ function openUsageBreakdown(dim, key) {
   load();
 }
 
-/** 渲染探测结果：识别方式 + 预览表 + 写入按钮（只写入在用的 / 全部写入）。 */
-async function renderProbeResult(res) {
-  const statusEl = $('#probe-status');
-  const resultEl = $('#probe-result');
-  if (!resultEl) return;
-  if (!res?.ok) {
-    if (statusEl) {
-      statusEl.textContent = res?.error || '探测失败';
-      statusEl.className = 'hint error';
-    }
+// 识别固定/本地条目优先于数字，避免把占位的 0/0 解释为免费按量价。
+function probeBilling(price, previous) {
+  if (!price || typeof price !== 'object') return null;
+  if (price.billing === 'none') return { billing: 'none' };
+  const valid = value => Number.isFinite(value) && value >= 0;
+  if (price.billing === 'flat') {
+    if (!valid(price.amount)) return null;
+    return { billing: 'flat', amount: price.amount, period: price.period === 'day' ? 'day' : 'month' };
+  }
+  if ((price.billing && price.billing !== 'token') || !valid(price.in) || !valid(price.out)
+      || !valid(price.cached ?? price.in)) return null;
+  if (['flat', 'none'].includes(previous?.billing) && !price.in && !price.out) return null;
+  return { in: price.in, out: price.out, cached: price.cached ?? price.in };
+}
+
+async function renderProbeResult({ scope, current, status, result }, res) {
+  if (res?.ok !== true) {
+    status.textContent = res?.error || '探测失败';
+    status.className = 'hint error';
     if (Array.isArray(res?.tried) && res.tried.length) {
-      resultEl.classList.remove('hidden');
-      resultEl.innerHTML = `<div class="muted u-sm">试过的地址：<br>${res.tried.map((u) => esc(u)).join('<br>')}</div>`;
+      result.classList.remove('hidden');
+      result.innerHTML = `<div class="muted u-sm">试过的地址：<br>${res.tried.map(u => esc(u)).join('<br>')}</div>`;
     }
     return;
   }
-  const entries = Object.entries(res.prices || {});
-  // 这段最终进 textContent（下面 statusEl.textContent）—— 写 textContent 不需要转义，
-  // esc 会把 & 之类显示成实体（2026-10-09 审查）。
-  const kindTxt = res.kind === 'one-api'
+  const kind = res.kind === 'one-api'
     ? `按 one-api/new-api 倍率换算（分组 ${res.group || 'default'} ×${res.groupRatio} · 汇率 ${res.usdRate}）`
     : '直接读到的价目表（元/百万 token）';
-  const vendor = String(res.vendor || state.modelPrices?.currentVendor || '');
-  if (statusEl) {
-    statusEl.textContent = `识别到 ${res.modelCount} 个模型：${kindTxt}`
-      + `${res.skipped ? `；${res.skipped} 条按次计费已跳过` : ''}`;
-    statusEl.className = 'hint';
+  const vendor = String(res.vendor || '').trim();
+  const matched = vendor && vendor === scope.vendor;
+  const entries = [];
+  for (const [model, price] of Object.entries(res.prices || {})) {
+    if (!model.trim() || model !== model.trim()) continue;
+    const key = `${vendor}：${model}`;
+    const previous = scope.config.api.modelPrices?.[key];
+    const billing = probeBilling(price, previous);
+    if (!billing) continue;
+    const entry = replaceBilling(previous, billing);
+    if (!entry.note && typeof price.note === 'string') entry.note = price.note;
+    entries.push({ model, key, entry });
   }
-
-  // 在用的模型：当前模型 + 最近 30 天用量里出现过的
-  const used = new Set();
-  const current = String(state.config?.api?.model || '').trim();
-  if (current) used.add(current);
+  status.textContent = '正在核对近 30 天用量…';
+  const used = new Set([String(scope.model || '').trim()]);
+  let fallback = false;
   try {
     const stats = await api('/api/usage/stats?range=30');
-    for (const m of (stats?.models || [])) if (m?.model) used.add(String(m.model));
-  } catch { /* 拿不到用量就只按当前模型 */ }
-  const usedHits = entries.filter(([model]) => used.has(model));
-
-  const preview = entries.slice(0, 12).map(([model, p]) => (
-    `<tr><td>${esc(model)}${used.has(model) ? '<span class="uc-chip">在用</span>' : ''}</td>`
-    + `<td class="r">${p.in}</td><td class="r">${p.out}</td><td class="r">${p.cached ?? '-'}</td></tr>`
-  )).join('');
-  resultEl.classList.remove('hidden');
-  resultEl.innerHTML = `
+    if (!current()) return;
+    if (!Array.isArray(stats?.models)) fallback = true;
+    else for (const row of stats.models) {
+      if (matched && row?.vendor === vendor && typeof row.model === 'string') used.add(row.model);
+    }
+  } catch { fallback = true; }
+  if (!current()) return;
+  const hits = entries.filter(({ model }) => used.has(model));
+  const ready = matched && scope.ready();
+  status.textContent = `识别 ${res.modelCount} 个模型，返回可写 ${entries.length} 个，其中在用 ${hits.length} 个。${kind}`
+    + (res.skipped ? `；${res.skipped} 条按次计费已跳过` : '')
+    + (fallback ? '。近 30 天统计读取失败，仅按当前模型筛选。' : '')
+    + (!matched ? '。当前渠道缺失或不匹配，请核对后重新探测。' : !ready ? '。当前版本仅供预览，请刷新。' : '');
+  status.className = ready ? 'hint' : 'hint error';
+  const preview = entries.slice(0, 12).map(({ model, entry: p }) => {
+    const cells = p.billing === 'flat' ? `<td colspan="3">¥${p.amount}/${p.period === 'day' ? '天' : '月'}</td>`
+      : p.billing === 'none' ? '<td colspan="3">不计费</td>'
+        : `<td class="r">${p.in}</td><td class="r">${p.out}</td><td class="r">${p.cached}</td>`;
+    return `<tr><td>${esc(model)}${used.has(model) ? '<span class="uc-chip">在用</span>' : ''}</td>${cells}</tr>`;
+  }).join('');
+  result.classList.remove('hidden');
+  result.innerHTML = `
     <table class="usage-table u-mt-4">
       <thead><tr><th>模型</th><th class="r">输入</th><th class="r">输出</th><th class="r">缓存命中</th></tr></thead>
       <tbody>${preview}</tbody>
     </table>
-    ${entries.length > 12 ? `<div class="muted usage-footnote">…等共 ${entries.length} 个模型</div>` : ''}
+    ${entries.length > 12 ? '<div class="muted usage-footnote">仅展示前 12 项，写入范围以本次返回的可写项为准。</div>' : ''}
     <div class="usage-actions">
-      <button class="btn btn-primary btn-small" id="probe-apply-used"
-        ${usedHits.length ? '' : 'disabled'}>写入在用的 ${usedHits.length} 个</button>
-      <button class="btn btn-small" id="probe-apply-all">全部写入（${entries.length} 个）</button>
+      <button class="btn btn-primary btn-small" id="probe-apply-used">写入在用的 ${hits.length} 个</button>
+      <button class="btn btn-small" id="probe-apply-all">写入全部返回项（${entries.length} 个）</button>
     </div>
-    <div class="hint u-mt-4">写入后价格以「${esc(vendor || '当前渠道')}：模型」为键存进自定义价格，只对该渠道生效；官方表不动。</div>`;
-
-  const write = async (rows) => {
-    if (!rows.length) return;
-    const hx = $('#probe-status');
-    const vendorLabel = vendor || state.modelPrices?.currentVendor || '';
-    if (!vendorLabel) {
-      if (hx) { hx.textContent = '拿不到当前渠道名，无法写成渠道价：请先在「模型 API」里配好渠道。'; hx.className = 'hint error'; }
-      return;
-    }
-    const patch = {};
-    for (const [model, p] of rows) {
-      patch[`${vendorLabel}：${model}`] = { in: p.in, out: p.out, cached: p.cached ?? p.in, note: p.note || '' };
-    }
+    <div class="hint u-mt-4">只写入「${esc(vendor || '渠道未知')}」的自定义价，官方表不动。</div>`;
+  const usedButton = $('#probe-apply-used'), allButton = $('#probe-apply-all');
+  let busy = false;
+  const sync = () => {
+    usedButton.disabled = busy || !ready || !hits.length;
+    allButton.disabled = busy || !ready || !entries.length;
+  };
+  const write = async rows => {
+    if (!current() || busy || !ready || !rows.length || !scope.ready()) return;
+    const modelPrices = Object.fromEntries(rows.map(({ key, entry }) => [key, { __replace__: entry }]));
+    busy = true;
+    sync();
     try {
-      const saved = await api('/api/config', { method: 'POST', body: JSON.stringify({ api: { modelPrices: patch } }) });
-      if (saved?.config) state.config = saved.config;
-      else {
-        state.config = state.config || {};
-        state.config.api = state.config.api || {};
-        state.config.api.modelPrices = { ...(state.config.api.modelPrices || {}), ...patch };
-      }
-      if (hx) { hx.textContent = `已写入 ${rows.length} 条渠道价（${vendorLabel}）。用量页会按新价重算。`; hx.className = 'hint success'; }
-      await loadSettings();
-      if (state.tab === 'usage') loadUsageView({ force: true });
+      if (!await commitPriceEdit(scope, { modelPrices }, current)) return;
+      status.textContent = `已写入 ${rows.length} 条渠道价（${vendor}）。用量页会按新价重算。`;
+      status.className = 'hint success';
     } catch (error) {
-      if (hx) { hx.textContent = `写入失败：${error.message}`; hx.className = 'hint error'; }
+      if (!current()) return;
+      status.textContent = priceEditError(error);
+      status.className = 'hint error';
+      busy = priceEditNeedsRefresh(error);
+      sync();
     }
   };
-  $('#probe-apply-used')?.addEventListener('click', () => write(usedHits));
-  $('#probe-apply-all')?.addEventListener('click', () => write(entries));
+  sync();
+  usedButton.addEventListener('click', () => write(hits));
+  allButton.addEventListener('click', () => write(entries));
 }
 
 /**

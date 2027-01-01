@@ -12,7 +12,8 @@ function page(t) {
   });
   const calls = [], errors = [];
   const statsPath = range => '/api/usage/stats?range=' + range;
-  const extra = ['/api/config', '/api/model-prices'];
+  const extra = ['/api/config'];
+  const pricesFor = new WeakMap();
   w.api = (path, opts = {}) => {
     const paths = [statsPath(state.usageRange), '/api/status', ...extra];
     if ((opts.method ?? 'GET') !== 'GET' || opts.body != null || !paths.includes(path)) {
@@ -22,6 +23,10 @@ function page(t) {
     const gate = Promise.withResolvers();
     calls.push({ path, ...gate });
     return gate.promise;
+  };
+  w.api.readPrices = cfg => {
+    if (!pricesFor.has(cfg)) { errors.push('unknown config'); throw Error('unknown config'); }
+    return pricesFor.get(cfg)();
   };
   t.after(() => {
     assert.deepEqual(errors, []);
@@ -38,6 +43,11 @@ function page(t) {
       ['/api/config', { api: { provider: 'p' + id } }],
       ['/api/model-prices', { source: 'p' + id }]
     ]);
+    let failPrice = false;
+    pricesFor.set(values.get('/api/config'), async () => {
+      if (failPrice) throw Error('price failed');
+      return values.get('/api/model-prices');
+    });
     const expected = [statsPath(range), '/api/status', ...(full ? extra : [])];
     assert.deepEqual(own.map(r => r.path).sort(), expected.sort());
     const release = (path, fail = false) => {
@@ -47,6 +57,7 @@ function page(t) {
       else request.resolve(values.get(path));
     };
     const finish = (...failures) => {
+      failPrice = failures.includes('/api/model-prices');
       for (const { path } of own) release(path, failures.includes(path));
       return pending;
     };
@@ -221,7 +232,6 @@ test('usage / optional replies stay local until the last mandatory GET', appDom,
   const req = load(1);
   const unchanged = snapshot();
   req.release('/api/config');
-  req.release('/api/model-prices');
   req.release('/api/status');
   await Promise.resolve();
   unchanged();
@@ -235,15 +245,15 @@ test('usage / optional replies stay local until the last mandatory GET', appDom,
 
 for (const failure of [['/api/config'], ['/api/model-prices'], ['/api/model-prices', '/api/config']]) {
   test('usage / valid partial refresh keeps live fallback / ' + failure.join('+'), appDom, async t => {
-    const { load, current, state } = page(t);
+    const { load, current, state, $ } = page(t);
     await load(1).finish();
     const next = load(2);
     state.config = { api: { provider: 'edited' } };
     state.modelPrices = { source: 'edited' };
     await next.finish(...failure);
-    const config = failure.includes('/api/config') ? 'edited' : 'p2';
-    const prices = failure.includes('/api/model-prices') ? 'edited' : 'p2';
-    current(2, config, prices);
+    current(2, 'edited');
+    assert.equal(state.usageView.config, undefined);
+    assert.equal($('#cost-guide-save').disabled, true);
   });
 }
 

@@ -133,3 +133,42 @@ function createGuard(json) {
     sent, current, check, unavailable, explicitPair };
   return guard;
 }
+
+const tariffFields = ['modelPrices', 'costMode', 'costMultiplier', 'costMonthlyFee', 'costGuideDismissed',
+  'priceInputPerM', 'priceOutputPerM', 'priceCachedPerM', 'useOfficialPrice', 'fallbackToCurrentModel'];
+protectedAreas.set('prices', body => has(body, ['__replace__']) || (has(body, ['api'])
+  && (body.api == null || has(body.api, ['__replace__', ...tariffFields]))));
+validators.set('prices', body => {
+  if (!isPlainObject(body.api) || has(body, ['__replace__'])) return false;
+  const patch = body.api.__replace__ ?? body.api;
+  if (!isPlainObject(patch)) return false;
+  for (const key of tariffFields) {
+    if (!Object.hasOwn(patch, key)) continue;
+    const value = patch[key];
+    if (key === 'modelPrices') {
+      if (!validTariffMap(value)) return false;
+    } else if (key === 'costMode') {
+      if (!['official', 'subscription', 'multiplier'].includes(value)) return false;
+    } else if (['costGuideDismissed', 'useOfficialPrice', 'fallbackToCurrentModel'].includes(key)) {
+      if (typeof value !== 'boolean') return false;
+    } else if (!Number.isFinite(value) || value < 0) return false;
+  }
+  return true;
+});
+
+function validTariffMap(value) {
+  if (!isPlainObject(value)) return false;
+  const whole = Object.hasOwn(value, '__replace__');
+  const map = whole ? value.__replace__ : value;
+  if (!isPlainObject(map) || (whole && Object.keys(value).length !== 1)) return false;
+  return Object.entries(map).every(([key, row]) => {
+    if (!key.trim() || ['__proto__', 'constructor', 'prototype', '__replace__'].includes(key)
+      || !isPlainObject(row)) return false;
+    const replace = Object.hasOwn(row, '__replace__');
+    if (replace && (whole || Object.keys(row).length !== 1)) return false;
+    const fields = replace ? row.__replace__ : row;
+    return isPlainObject(fields) && !has(fields, ['__replace__', '__proto__', 'constructor', 'prototype'])
+      && ['amount', 'in', 'out', 'cached'].every(k => !Object.hasOwn(fields, k)
+        || (Number.isFinite(fields[k]) && fields[k] >= 0));
+  });
+}

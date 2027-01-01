@@ -24,7 +24,10 @@ async function setup(page, baseURL, width) {
         costGuideDismissed: true, temperature: 0.6 },
       ui: { refreshMs: 60000 }, allow: { groups: ['1'], private: [] }
     });
-    const prices = seq => ({ source: seq, prices: [] });
+    const prices = seq => ({ source: seq, prices: [], aliases: {}, remote: {}, currentDetail: {}, channelFeeds: [] });
+    mock.reply = (path, seq) => Response.json(mock.replies[path]?.(seq) ?? extra[path] ?? {}, { headers: {
+      'X-Config-Revision': 'form-' + seq, 'X-Config-Protection': 'scoped-v1', 'X-Config-Device': 'prices'
+    } });
     const status = seq => ({ usage: { runs: 100 + seq }, cost: { ledgerCost: 99 },
       orchestrator: { mode: 'observe', model: 'fixture' }, onebot: { connected: false } });
     const stats = seq => ({
@@ -48,12 +51,17 @@ async function setup(page, baseURL, width) {
         mock.errors.push('unexpected request');
         throw Error('only local fixture GETs allowed');
       }
+      if (path === '/api/model-prices') {
+        const token = options.headers?.['x-config-revision'] || '';
+        if (!/^form-[0-9]+$/.test(token)) throw Error('unsigned prices');
+        return Promise.resolve(mock.reply(path, Number(token.slice(5))));
+      }
       if (mock.batch && path !== '/api/plugins/pending-count') {
         const gate = Promise.withResolvers();
         mock.batch.push({ url, path, gate });
         return gate.promise;
       }
-      return Promise.resolve(Response.json(mock.replies[path]?.(0) ?? extra[path] ?? {}));
+      return Promise.resolve(mock.reply(path, 0));
     };
   });
   await page.goto('/');
@@ -81,18 +89,24 @@ for (const width of [320, 390, 1280]) {
           else if (action.startsWith('#')) el(action).click();
           else done = loadUsageView({ force: action === 'force' });
         } finally { fake.batch = null; }
+        const token = state.usageLoadToken;
         const paths = mode === 'skip' ? [] : ['/api/usage/stats?range=' + state.usageRange, '/api/status'];
-        if (mode !== 'skip' && mode !== 'poll') paths.push('/api/config', '/api/model-prices');
+        if (mode !== 'skip' && mode !== 'poll') paths.push('/api/config');
         check(batch.map(r => r.url).sort().join() === paths.sort().join(), 'unexpected GET batch ' + seq);
         return async (fail = '') => {
+          // The price request can only begin after this batch's config GET.
           for (const { path, gate } of batch) {
             gate.resolve(path === fail
               ? Response.json({ error: 'failure-' + seq }, { status: 503 })
-              : Response.json(fake.replies[path](seq)));
+              : fake.reply(path, seq));
           }
           // Click handlers don't return their promises. Flush all fetch / JSON microtasks.
           await done;
           await new Promise(resolve => window.setTimeout(resolve, 0));
+          // JSON decoding a second GET may yield to a later browser task.
+          if (mode !== 'skip' && mode !== 'poll' && state.tab === 'usage' && state.usageLoadToken === token) {
+            while (state.usageView?.loading) await new Promise(resolve => window.setTimeout(resolve, 0));
+          }
         };
       }
       function snapshot(seq, range, source, current = source) {
