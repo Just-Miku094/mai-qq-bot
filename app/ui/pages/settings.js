@@ -94,6 +94,7 @@ function resetMenuReveal() {
 function renderSettingsImpl() {
   state.settingsFormEpoch++;
   const c = state.config;
+  state.credentialForm = { config: c, revision: api.configRevision?.(c), epoch: state.settingsFormEpoch, section: state.settingsSection };
   const box = $('#settings-form');
   const previous = box.dataset.section;
   box.dataset.section = state.settingsSection || 'api';

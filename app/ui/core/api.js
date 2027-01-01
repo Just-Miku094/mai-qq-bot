@@ -21,6 +21,26 @@ function configRevision(config) {
 configRevision.protection = 'scoped-v1';
 api.protection = configRevision.protection;
 api.configRevision = configRevision;
+const deviceCapabilities = new WeakMap();
+api.deviceReady = (snapshot, capability) => Boolean(configRevision(snapshot)
+  && deviceCapabilities.get(snapshot)?.includes(capability));
+const deviceChecks = new Map();
+
+function requiresDeviceUpdate(route, request, snapshot, form) {
+  if (!deviceChecks.size) return false;
+  const method = String(request.method || 'GET').toUpperCase();
+  let patch;
+  if (route === '/api/config' && method === 'POST') {
+    try { patch = JSON.parse(request.body); } catch { return true; }
+  }
+  for (const [capability, check] of deviceChecks) {
+    if (!check(route, method, patch)) continue;
+    if (!api.deviceReady(snapshot, capability)) return true;
+    if (patch && capability === 'keys' && (form?.config !== snapshot || form?.revision !== configRevision(snapshot))) return true;
+  }
+  return false;
+}
+
 
 // Only a stored, current probe can advance the mounted draft's ownership.
 // Hold both sides weakly. A late result cannot adopt a newer draft.
@@ -50,9 +70,10 @@ function requiresConfigSnapshot(route, request) {
 
 async function api(path, options = {}) {
   const route = path.split('?')[0];
-  const { configSnapshot, ...request } = options;
+  const { configSnapshot, credentialForm, ...request } = options;
   const ownedRevision = configRevision(configSnapshot);
-  if (!ownedRevision && (Object.hasOwn(options, 'configSnapshot') || requiresConfigSnapshot(route, request))) {
+  if (requiresDeviceUpdate(route, request, configSnapshot, credentialForm)
+    || (!ownedRevision && (Object.hasOwn(options, 'configSnapshot') || requiresConfigSnapshot(route, request)))) {
     throw Object.assign(new Error('页面或配置已更新，请保留草稿并刷新后再操作。'), { status: 409, code: 'CONFIG_STALE' });
   }
   const res = await fetch(path, {
@@ -63,7 +84,8 @@ async function api(path, options = {}) {
       'content-type': 'application/json',
       ...(BOOT_TOKEN ? { 'x-console-token': BOOT_TOKEN } : {}),
       ...(options.headers || {}),
-      ...(ownedRevision ? { 'x-config-revision': ownedRevision } : {})
+      ...(ownedRevision ? { 'x-config-revision': ownedRevision } : {}),
+      ...(deviceCapabilities.has(configSnapshot) ? { 'x-config-device-client': 'mounted-v1' } : {})
     }
   });
   if (res.status === 304 && options.headers?.['if-none-match']) return { unchanged: true };
@@ -84,7 +106,11 @@ async function api(path, options = {}) {
     const cfg = options.method === 'POST' ? data?.config : data;
     const revision = res.headers?.get?.('X-Config-Revision');
     if (cfg && typeof cfg === 'object' && !Array.isArray(cfg) && revision &&
-        res.headers?.get?.('X-Config-Protection') === configRevision.protection) configRevisions.set(cfg, revision);
+        res.headers?.get?.('X-Config-Protection') === configRevision.protection) {
+      configRevisions.set(cfg, revision);
+      const capabilities = res.headers?.get?.('X-Config-Device');
+      if (typeof capabilities === 'string') deviceCapabilities.set(cfg, capabilities.split(' '));
+    }
   }
   if (route === '/api/providers/probe-thinking' && data?.result?.persisted === true && ownedRevision) {
     const after = res.headers?.get?.('X-Config-Revision');

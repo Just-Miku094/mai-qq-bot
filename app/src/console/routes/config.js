@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { modelSwitchAllowed } from '../../core/provider-credentials.js';
-import { deviceGuard, sensitiveChange, stale } from '../config/device-guard.js';
+import { deviceGuard, sensitiveChange, protectedDeviceChange, stale } from '../config/device-guard.js';
 import { checkCredentialScope } from '../config/credential-scope.js';
-import { planConfigUpdate, reloadConfig } from '../../core/config.js';
+import { planConfigUpdate, reloadConfig, getConfigGeneration } from '../../core/config.js';
 import { configureModelReplacement, REPLACEMENT_CHANNELS } from '../../core/model-replacement-config.js';
 import { replacementTargetPatch } from '../../core/model-replacement-targets.js';
 import { isRemoteBinding, prepareConfigPatch } from '../config/prepare-patch.js';
@@ -30,6 +30,10 @@ export function registerConfigRoutes(router, deps = {}) {
   const guard = deviceGuard(router, deps);
   const checked = createCheckedSettings(deps, { applyRuntime, guard });
   router.add('GET', '/api/config', async (req, res) => {
+    if (req.headers?.['x-config-revision'] != null) {
+      const blocked = guard.check(req, res);
+      if (blocked) return blocked.response;
+    }
     const cfgNow = getConfig();
     // 不把任何真实 Key 暴露给前端：递归清空所有密钥类字段，用 hasKey 表示"有密钥"。
     // 注意：不要用手工逐字段列举——之前漏了 5 个搜索 Key 和 2 个 SnowLuma 令牌，
@@ -81,7 +85,12 @@ export function registerConfigRoutes(router, deps = {}) {
   }));
   router.add('POST', '/api/config', guard.uploaded(readBody, async (req, res, body) => {
     // 读取大请求期间其他接口可能已写入配置。用读完后的同一份快照处理表单、审计与运行时差异。
+    const device = protectedDeviceChange(body);
     const sensitive = sensitiveChange(body);
+    // The previous UI may attach a valid revision taken from a background read.
+    // A browser must also know how to bind the edit to its mounted form.
+    if (device && (req.headers?.origin || req.headers?.referer || req.headers?.['sec-fetch-site'])
+        && req.headers?.['x-config-device-client'] !== 'mounted-v1') return stale(json, res);
     const guarded = sensitive || guard.sent(req);
     const blocked = guard.check(req, res, sensitive && !guard.explicitPair(req, body));
     if (blocked) return blocked.response;
@@ -122,16 +131,20 @@ export function registerConfigRoutes(router, deps = {}) {
       // 文件系统/内部错误没有这个标记，按 500 处理并进异常面板。
       throw error;
     }
+    const installed = device ? getConfigGeneration() : null;
     let result;
     try {
       const changed = changedTopKeys(auditBefore, next);
       if (sensitive) {
         const fields = ['api', 'tts', 'asr', 'imageGen', 'magpie', 'providers', 'providerKeys',
-          'livingMemory', 'incidentPilot', 'identityPilot'];
+          'livingMemory', 'incidentPilot', 'identityPilot', 'webSearch', 'onebot', 'blocklist'];
         auditWrite('config.update', 'config', { req, changed: changed.filter(k => fields.includes(k)),
           after: { api: { hasApiKey: !!next.api?.apiKey } } });
       } else auditWrite('config.update', 'config', { req, before: auditBefore, after: next, changed });
       result = await applyRuntime(auditBefore, next, { reload: false, mcpRequested: Boolean(patch.mcp), protectedWrite: guarded });
+      if (device && installed !== getConfigGeneration() && !result.error && !result.warnings?.length) {
+        return json(res, 409, { ok: false, committed: true, code: 'CONFIG_SUPERSEDED', error: '配置已保存，随后又有更新，请刷新核对。' });
+      }
       if (guarded && (result.error || result.warnings?.length)) throw new Error('runtime');
       if (!result.error) emit('status', { configUpdated: true });
     } catch (error) {

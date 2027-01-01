@@ -5,11 +5,21 @@ import { isPlainObject } from '../../core/config-merge.js';
 import { createRevisions } from './revisions.js';
 
 const instances = new WeakMap();
+// Each independently deployable route group opts in to its own capability.
+const protectedAreas = new Map();
+
+
+export function protectedDeviceChange(body) {
+  for (const matches of protectedAreas.values()) if (matches(body)) return true;
+  return false;
+}
+
 const sent = req => Object.hasOwn(req.headers || {}, 'x-config-revision');
 const has = (obj, keys) => keys.some(k => Object.hasOwn(obj ?? {}, k));
 const value = v => typeof v === 'string' && v.trim() && v.trim() !== '******';
 
 export function sensitiveChange(body) {
+  if (protectedDeviceChange(body)) return true;
   return ['api', 'magpie', 'identityPilot', 'incidentPilot', 'livingMemory'].some(k =>
     has(body, [k]) && !isPlainObject(body[k])) || has(body, ['__replace__', 'providers', 'providerKeys', 'dshProviderKeys', 'tts', 'asr', 'imageGen'])
     || has(body?.api, ['__replace__', 'apiKey', 'provider', 'model', 'baseUrl', 'baseURL', 'fallback'])
@@ -83,6 +93,7 @@ function createGuard(json) {
   function header(res, current) {
     if (!res.setHeader || guard.stopping()) return;
     res.setHeader('X-Config-Protection', 'scoped-v1');
+    res.setHeader('X-Config-Device', [...protectedAreas.keys()].join(' '));
     try {
       const snap = readConfigSnapshot();
       if (equal(snap.config, current)) res.setHeader('X-Config-Revision', revisions.issue(snap));
