@@ -1219,7 +1219,7 @@ try {
   console.log('  ' + (imgOk ? 'OK   ' : 'FAIL ') + '设置页：图片生成区块齐全（默认关、含闸门、显示按钮与试画按钮）');
 
   // Simulate an actual config read and a freshly mounted settings form.
-  const revisionHeaders = { get: k => ({ 'x-config-revision': 'fixture', 'x-config-protection': 'scoped-v1', 'x-config-device': 'keys search blocklist' })[k.toLowerCase()] };
+  const revisionHeaders = { get: k => ({ 'x-config-revision': 'fixture', 'x-config-protection': 'scoped-v1', 'x-config-device': 'keys search blocklist notes' })[k.toLowerCase()] };
   function credentialOwner(section) {
     vm.runInContext("state.tab='settings'; state.settingsSection='" + section + "'; state.credentialForm = { config:state.config, epoch:state.settingsFormEpoch, section:state.settingsSection, revision:api.configRevision(state.config) }", ctx);
   }
@@ -1701,6 +1701,7 @@ try {
     let posted = null;
     vm.runInContext("state.settingsSection = 'memory';", ctx);
     await mountRevision({ ...cfg, memory: { ...(cfg.memory || {}), discoverMinMessages: 20, discoverMaxMembers: 3 } });
+    credentialOwner('memory');
     document.querySelector('#cfg-mem-discover-min').value = '8';
     document.querySelector('#cfg-mem-discover-max').value = '5';
     document.querySelector('#cfg-mem-private-shared').checked = true;
@@ -1709,8 +1710,9 @@ try {
     sandbox.fetch = async (url, options) => {
       if (String(url).includes('/api/config') && options?.method === 'POST') {
         posted = JSON.parse(options.body);
-        return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ config: { ...cfg, memory: posted.memory } }), text: async () => '' };
+        return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ ok: true, config: { ...cfg, memory: posted.memory } }), text: async () => '' };
       }
+      if (posted) return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ ...cfg, memory: posted.memory }) };
       return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
     };
     try { await ctx.saveConfig({ quiet: true }); } catch { /* 看 patch */ }
@@ -1779,6 +1781,7 @@ try {
         try { posts.push(JSON.parse(opts.body || '{}')); } catch { /* 忽略 */ }
       }
       const cfgNow = JSON.parse(vm.runInContext('JSON.stringify(state.config || {})', ctx));
+      if (posts.at(-1)?.memory) cfgNow.memory = posts.at(-1).memory;
       return { ok: true, status: 200, headers: revisionHeaders, json: async () => opts.method === 'POST' ? ({ ok: true, config: cfgNow }) : cfgNow, text: async () => '{}' };
     };
     const setVal = (sel, value) => { document.querySelector(sel).value = value; };
@@ -1787,6 +1790,7 @@ try {
     const saveIn = async (sec) => {
       vm.runInContext(`state.settingsSection = ${JSON.stringify(sec)};`, ctx);
       posts.length = 0;
+      if (sec === 'memory') credentialOwner('memory');
       if (ctx.supportsConfigReview(sec)) return ctx.collectConfigDraft().patch;
       try { await ctx.saveConfig({ quiet: true }); } catch (error) { errs.push(`${sec}: ${error?.message || error}`); }
       return posts[posts.length - 1] || {};
@@ -2001,14 +2005,16 @@ try {
     for (const item of cases) {
       vm.runInContext("state.settingsSection = 'memory';", ctx);
       await mountRevision({ ...cfg, memory: { ...(cfg.memory || {}), discoverMinMessages: 20, discoverMaxMembers: 3 } });
+      credentialOwner('memory');
       document.querySelector('#cfg-mem-discover-min').value = item.min;
       document.querySelector('#cfg-mem-discover-max').value = item.max;
       const before = sandbox.fetch;
       sandbox.fetch = async (url, options) => {
         if (String(url).includes('/api/config') && options?.method === 'POST') {
           posted = JSON.parse(options.body);
-          return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ config: { ...cfg, memory: posted.memory } }), text: async () => '' };
+          return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ ok: true, config: { ...cfg, memory: posted.memory } }), text: async () => '' };
         }
+        if (posted) return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ ...cfg, memory: posted.memory }) };
         return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
       };
       try { await ctx.saveConfig({ quiet: true }); } catch { /* 看 patch */ }
@@ -4057,6 +4063,7 @@ try {
     const saveIn = async (sec) => {
       vm.runInContext(`state.settingsSection = '${sec}';`, ctx);
       posts2.length = 0;
+      if (sec === 'memory') credentialOwner('memory');
       if (ctx.supportsConfigReview(sec)) return ctx.collectConfigDraft().patch;
       await vm.runInContext('saveConfig({ quiet: true })', ctx);
       return posts2[posts2.length - 1] || {};
@@ -4121,60 +4128,56 @@ try {
       + `出错提示后退回同样内容能重新渲染（缓存复位=${okRecover}，控制页结构标志归零=${okHub}）`);
   }
 
-  // ── 群友备注的写入形状（2026-09-29 审查 P1；2026-10-10 多写方跟进）──
-  //    备注写回必须走 __replace__ 整体替换：普通深合并删不掉键，"清空/删除备注"会看着成功、实际没变。
-  //    memberNotes 现在有两个写入方（控制台 + 群里让机器人用 set_member_note 记），所以
-  //    saveMemberNote 每次提交前都会重取一次现值再拼整表 —— 用**动态的服务端表**演：
-  //    POST 的 __replace__ 结果会写回"服务端"，GET 返回它的当前值。
+  function noteBackend(posts, notes, person = null) {
+    let version = 1;
+    return async (url, options = {}) => {
+      const method = String(options.method || 'GET').toUpperCase();
+      const body = options.body ? JSON.parse(options.body) : null;
+      const received = options.headers?.['x-config-revision'];
+      posts.push({ url, method, body, received });
+      const reply = (data, status = 200) => ({
+        ok: status === 200, status, json: async () => data,
+        headers: { get: name => ({
+          'X-Config-Revision': String(version), 'X-Config-Protection': 'scoped-v1', 'X-Config-Device': 'notes'
+        })[name] }
+      });
+      if (received && received !== String(version)) return reply({ code: 'CONFIG_STALE' }, 409);
+      if (url === '/api/config' && method === 'GET') return reply({ api: {}, memberNotes: { ...notes } });
+      if (url === '/api/memory-files') return reply({ files: person ? [{ chatKey: 'group:1', impressionCount: 1 }] : [] });
+      if (url === '/api/memory-files/group_1') return reply({ members: [person] });
+      if (url !== '/api/member-note' || method !== 'POST' || !received
+        || options.headers?.['x-config-operation'] !== 'notes') return reply({}, 400);
+      const { userId, note } = body;
+      const hadNote = Boolean(notes[userId]);
+      if (note) notes[userId] = note;
+      else delete notes[userId];
+      version++;
+      return reply({ ok: true, userId, note, hadNote });
+    };
+  }
+
+  // 从编辑时版本单条写入。旧草稿不许借用后台重读结果，更不能整表覆盖工具提交。
   {
     const originalFetch = sandbox.fetch;
     const posts = [];
-    let serverNotes = { '42': '老张', '43': '小李' };
-    sandbox.fetch = async (url, options = {}) => {
-      const method = String(options.method || 'GET').toUpperCase();
-      const body = options.body ? JSON.parse(options.body) : null;
-      posts.push({ url: String(url), method, body });
-      if (method === 'GET') {
-        // /api/config 的 GET 直接返回配置本身（控制台就是这么用的）
-        return { ok: true, status: 200, json: async () => ({ memberNotes: { ...serverNotes } }) };
-      }
-      serverNotes = { ...(body?.memberNotes?.__replace__ || {}) };
-      return { ok: true, status: 200, json: async () => ({ ok: true, config: { memberNotes: { ...serverNotes } } }) };
-    };
-
-    // 群里刚用 set_member_note 记过一条（控制台的旧快照里没有）：写入时必须带上它，
-    // 不许被旧快照整表覆盖（2026-10-10 复核的丢数据场景）
-    serverNotes['77'] = '群里刚记的';
-
-    vm.runInContext("state.config = { memberNotes: { '42': '老张', '43': '小李' } };", ctx);
-    await ctx.saveMemberNote('42', '张三');
-    const setBody = posts.at(-1)?.body;
-    const okSet = setBody?.memberNotes?.__replace__?.['42'] === '张三'
-      && setBody.memberNotes.__replace__['43'] === '小李'
-      && setBody.memberNotes.__replace__['77'] === '群里刚记的'
-      && setBody.memberNotes['42'] === undefined;   // 普通对象形态会让服务端把旧值并回来
-
-    await ctx.saveMemberNote('42', '');              // 传空串 = 删除这条备注
-    const delBody = posts.at(-1)?.body;
-    const okDel = Boolean(delBody?.memberNotes?.__replace__) && !('42' in delBody.memberNotes.__replace__)
-      && delBody.memberNotes.__replace__['43'] === '小李'
-      && delBody.memberNotes.__replace__['77'] === '群里刚记的';
-
-    // state.config 还没拉到（或已过期）也先取一次现值打底：否则 __replace__ 会把服务端已有
-    // 的备注（含群里刚记的）整体清掉
-    vm.runInContext('state.config = null;', ctx);
-    await ctx.saveMemberNote('43', '小李子');
-    const guardBody = posts.at(-1)?.body;
-    const okGuard = guardBody?.memberNotes?.__replace__?.['43'] === '小李子'
-      && guardBody.memberNotes.__replace__['77'] === '群里刚记的';
-
-    // 还原：后面还有用例要按正常配置渲染分区（state.config 为 null 时 renderApiSection 会抛错）
-    vm.runInContext(`state.config = ${JSON.stringify(cfg)};`, ctx);
+    const notes = { '42': '老张', '43': '小李', '77': '群里刚记的' };
+    sandbox.fetch = noteBackend(posts, notes);
+    const snapshot = await vm.runInContext("api('/api/config')", ctx);
+    const edit = ctx.saveMemberNote.capture(snapshot, '42');
+    const saved = await ctx.saveMemberNote('42', ' 张三 ', edit);
+    const okSet = notes['42'] === '张三' && notes['43'] === '小李' && notes['77'] === '群里刚记的'
+      && posts.map(p => p.method).join() === 'GET,POST,GET'
+      && posts[1].received === '1' && posts[2].received === '2'
+      && JSON.stringify(posts[1].body) === JSON.stringify({ userId: '42', note: '张三' });
+    const removed = await ctx.saveMemberNote('42', '', ctx.saveMemberNote.capture(saved.config, '42'));
+    const okDel = removed.hadNote === true && !('42' in notes) && notes['43'] === '小李' && notes['77'] === '群里刚记的';
+    const stale = await ctx.saveMemberNote('42', '旧', edit).then(() => false, e => e.code === 'CONFIG_STALE');
+    const count = posts.length;
+    const missing = await ctx.saveMemberNote('43', '旧').then(() => false, () => true);
+    const ok = okSet && okDel && stale && missing && count === posts.length && !('42' in notes);
     sandbox.fetch = originalFetch;
-    const ok = okSet && okDel && okGuard;
     ok ? pass++ : fail++;
-    console.log('  ' + (ok ? 'OK   ' : 'FAIL ')
-      + `备注写入走 __replace__（新增=${okSet}，删除=${okDel}，未加载/多写方时不误清=${okGuard}）`);
+    console.log('  ' + (ok ? 'OK   ' : 'FAIL ') + '备注写入绑定原版，单条修改、删除、保留其他成员并按回执读回');
   }
 
   // ── 存档页 / 顶栏刷新的合并（2026-09-29 审查 P2）──
@@ -4282,30 +4285,18 @@ try {
 
   // ── 人物记忆页「按 QQ 设备注」（2026-09-29）──
   //    左侧名单只列"进过记忆库的人"（说过话的），没说过话的群友靠这个入口补。
-  //    它必须走同一个写入口（app.js 的 saveMemberNote → __replace__），
-  //    否则"清空备注"又会变成看着成功、实际没变。
   {
     const originalFetch = sandbox.fetch;
     const posts = [];
-    // 迷你服务端：GET /api/config 返回配置本身（控制台就是这么用的），POST 按 __replace__ 真回写。
-    // 不回写的话，"清空一个已存在的备注"这条分支永远走不到。
-    let serverNotes = {};
-    sandbox.fetch = async (url, options = {}) => {
-      const method = String(options.method || 'GET').toUpperCase();
-      const body = options.body ? JSON.parse(options.body) : null;
-      posts.push({ url: String(url), method, body });
-      if (method === 'GET') {
-        return { ok: true, status: 200, json: async () => ({ files: [], memberNotes: { ...serverNotes } }) };
-      }
-      if (body?.memberNotes?.__replace__) serverNotes = { ...body.memberNotes.__replace__ };
-      return { ok: true, status: 200, json: async () => ({ ok: true, config: { memberNotes: { ...serverNotes } } }) };
-    };
+    sandbox.fetch = noteBackend(posts, {});
+    vm.runInContext("state.tab = 'people-memory';", ctx);
     // 这个页面脚本在真实控制台里随 index.html 加载；这里在同一个 vm 里执行它，
     // 然后直接触发"保存"按钮绑定的那个处理器。
     if (typeof sandbox.addEventListener !== 'function') sandbox.addEventListener = () => {};
     const gmCode = toClassicScript(fs.readFileSync(path.join(ROOT, 'ui', 'global-memory.js'), 'utf8'), 'global-memory.js');
     new vm.Script(gmCode, { filename: 'ui/global-memory.js' }).runInContext(ctx);
 
+    await document.getElementById('gm-refresh')._listeners.click[0]();
     const qqInput = document.getElementById('gm-anynote-qq');
     const noteInput = document.getElementById('gm-anynote-text');
     const saveBtn = document.getElementById('gm-anynote-save');
@@ -4317,7 +4308,7 @@ try {
     const statusText = String(document.getElementById('gm-anynote-status')?.textContent || '');
 
     const ok = Boolean(handler)
-      && body?.memberNotes?.__replace__?.['12345'] === '沉默群友'
+      && body?.userId === '12345' && body?.note === '沉默群友' && !body.memberNotes
       && statusText.includes('备注已保存')
       // 只查"已保存"不够：这次修复的要点就是把它和"名单里没有这个 QQ"分开说，
       // 断言不钉住后半句的话，把区分删掉用例照样绿（2026-10-13）。
@@ -4325,7 +4316,7 @@ try {
       && noteInput.value === '';
     ok ? pass++ : fail++;
     console.log('  ' + (ok ? 'OK   ' : 'FAIL ')
-      + `按 QQ 设备注：走 __replace__ 写入口并回报状态（状态="${statusText}"）`
+      + `按 QQ 设备注：单条写入并回报状态（状态="${statusText}"）`
       + (ok ? '' : ' -> ' + JSON.stringify(body) + ' handler=' + Boolean(handler)));
 
     // 清空备注走的是删除分支，状态必须说"已删除"，不能混进上面那两句里的任何一句。
@@ -4367,27 +4358,10 @@ try {
   {
     const originalFetch = sandbox.fetch;
     const posts = [];
-    sandbox.fetch = async (url, options = {}) => {
-      const method = String(options.method || 'GET').toUpperCase();
-      posts.push({ url: String(url), method, body: options.body ? JSON.parse(options.body) : null });
-      const target = String(url);
-      if (method === 'GET' && target.includes('/api/memory-files/group_1')) {
-        return { ok: true, status: 200, json: async () => ({
-          members: [{
-            userId: '54321', name: '老张', updatedAt: 1, sourceChatKeys: ['group:1'],
-            impressions: [{ content: '爱钓鱼', createdAt: 1, lastObservedAt: 1, sourceChatKeys: ['group:1'] }]
-          }],
-          handoff: null
-        }) };
-      }
-      if (method === 'GET') {
-        return { ok: true, status: 200, json: async () => ({
-          files: [{ chatKey: 'group:1', impressionCount: 1, memberCount: 1, hasHandoff: false, handoffExpiresAt: 0, updatedAt: 1 }],
-          memberNotes: {}
-        }) };
-      }
-      return { ok: true, status: 200, json: async () => ({ ok: true, config: { memberNotes: { '54321': '老张' } } }) };
-    };
+    sandbox.fetch = noteBackend(posts, {}, {
+      userId: '54321', name: '老张', updatedAt: 1, sourceChatKeys: ['group:1'],
+      impressions: [{ content: '爱钓鱼', createdAt: 1, lastObservedAt: 1, sourceChatKeys: ['group:1'] }]
+    });
     // 页面脚本是 IIFE，外面拿不到它的 loadGlobalMemory：点「刷新」来让它自己把名单读进来。
     const refreshBtn = document.getElementById('gm-refresh');
     const refreshHandler = (refreshBtn?._listeners?.click || [])[0];
@@ -4404,7 +4378,7 @@ try {
     sandbox.fetch = originalFetch;
 
     const ok = Boolean(refreshHandler) && Boolean(handler)
-      && body?.memberNotes?.__replace__?.['54321'] === '老张'
+      && body?.userId === '54321' && body?.note === '老张' && !body.memberNotes
       // 前半句要**从头匹配**：另一条分支的文案「备注已保存：54321（…）」里也含 "已保存：54321"，
       // 用 includes 会把两条分支混成一条（2026-10-13 审查）。
       && statusText.startsWith('已保存：54321')
@@ -4438,7 +4412,7 @@ try {
         return { ok: true, status: 200, json: async () => ({ files: [{ chatKey: 'group:1', impressionCount: 1, memberCount: 1, hasHandoff: false, handoffExpiresAt: 0, updatedAt: 1 }], memberNotes: {} }) };
       }
       if (method === 'GET') return { ok: true, status: 200, json: async () => ({ files: [], memberNotes: {} }) };
-      return { ok: true, status: 200, json: async () => ({ ok: true, member: { userId: '77777' }, config: { memberNotes: { '77777': '代号老王' } } }) };
+      return { ok: true, status: 200, json: async () => ({ ok: true, member: { userId: '77777', impressions: body.impressions.map(content => ({ content })) }, config: { memberNotes: { '77777': '代号老王' } } }) };
     };
     // 本地缓存**故意不含**备注（模拟"群里刚 set_member_note 改过、控制台还没刷新"）：
     // 保存时若从这里读备注，就会拿空串把服务端那条删掉。
@@ -4484,7 +4458,7 @@ try {
       && emptyStatus.includes('印象内容不能为空')
       && !posts.some((p) => p.method === 'PUT');
 
-    // ② 正常保存：PUT 到来源会话；备注取**服务端现值**（本地缓存里没有）；已知印象要带上
+    // ② 正常保存：PUT 到来源会话；省略备注；已知印象要带上
     textInput.value = '周末常不在';
     posts.length = 0;
     if (saveHandler) await saveHandler({ currentTarget: saveBtn });
@@ -4493,11 +4467,11 @@ try {
     const savedOk = Boolean(put)
       && put.url.includes('/api/memory-files/group_1/members/77777')
       && JSON.stringify(put.body?.impressions) === JSON.stringify(['爱钓鱼', '周末常不在'])
-      && put.body?.note === '代号老王'
+      && !Object.hasOwn(put.body, 'note') && !posts.some(p => p.url === '/api/config')
       && put.body?.name === ''
       && savedStatus.includes('已保存：77777');
 
-    // ③ 读不到服务端配置时中止，不许拿空备注去写（会删掉别人的备注）
+    // ③ 读不到最新印象时中止，不用旧列表覆盖
     //    （注意先补回内容：上一步保存成功后输入框会被清空，否则会先被"内容为空"挡下）
     textInput.value = '再写一条';
     sandbox.fetch = async (url, options = {}) => {
@@ -4559,7 +4533,7 @@ try {
     const ok = filledOk && guardOk && savedOk && abortOk && freshOk && capOk;
     ok ? pass++ : fail++;
     console.log('  ' + (ok ? 'OK   ' : 'FAIL ')
-      + `人物记忆：新建人物印象（下拉已填=${filledOk}，三种早退=${guardOk}，备注取服务端现值+带上已知印象=${savedOk}，读不到配置中止=${abortOk}，写前重取服务端印象=${freshOk}，截断要如实说=${capOk}）`
+      + `人物记忆：新建人物印象（下拉已填=${filledOk}，三种早退=${guardOk}，省略备注+带上已知印象=${savedOk}，读不到印象中止=${abortOk}，写前重取服务端印象=${freshOk}，截断要如实说=${capOk}）`
       + (ok ? '' : ' -> put=' + JSON.stringify(put?.body) + ' status=' + savedStatus + ' abort=' + abortStatus
         + ' fresh=' + JSON.stringify(putFresh?.body?.impressions) + ' cap=' + capStatus));
   }

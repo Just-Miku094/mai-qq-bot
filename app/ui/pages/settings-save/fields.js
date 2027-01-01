@@ -60,7 +60,23 @@ function createDraftReaders() {
     const node = el(sel);
     return node ? node.checked : fallback;
   };
-  return { val, chk, ownConfigWrite, protectCredentialDraft };
+  return { val, chk, ownConfigWrite, protectCredentialDraft, protectMemoryDraft };
+}
+
+function protectMemoryDraft(state, api, body) {
+  const form = state.credentialForm;
+  const patch = JSON.parse(body);
+  const current = () => state.tab === 'settings' && state.credentialForm === form
+    && form?.section === 'memory' && form.config === state.config && form.epoch === state.settingsFormEpoch
+    && form.revision && form.revision === api.configRevision?.(form.config) && api.deviceReady?.(form.config, 'notes');
+  if (!current() || !api.saveScoped) throw new Error('配置已变化，请保留记忆草稿并刷新。');
+  function verify(config) {
+    if (!current() || Object.keys(patch.memory).some(key =>
+      JSON.stringify(config?.memory?.[key]) !== JSON.stringify(patch.memory[key]))) {
+      throw new Error('记忆设置读回不一致，请保留草稿并刷新核对。');
+    }
+  }
+  return { patch, verify };
 }
 
 // Only a successful commit by this form can adopt its returned revision.

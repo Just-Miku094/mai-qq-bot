@@ -1,3 +1,4 @@
+import { prepareNoteChanges, verifyNoteChanges } from '../config/note-scope.js';
 import fs from 'node:fs';
 import { checkSearchProviders } from '../config/search-scope.js';
 import path from 'node:path';
@@ -104,12 +105,18 @@ export function registerConfigRoutes(router, deps = {}) {
     if (!modelSwitchAllowed(auditBefore, patch, req.headers)) {
       return json(res, 409, { ok: false, error: '模型服务与密钥归属不一致，请刷新目录后重新选择。' });
     }
+    let retainMemorySelection;
     if (sensitive) {
       try {
+        prepareNoteChanges(auditBefore, patch);
         const planned = planConfigUpdate(auditBefore, patch);
+        retainMemorySelection = verifyNoteChanges(getConfig(), patch, planned);
         checkCredentialScope(auditBefore, planned, raw);
         if (Object.hasOwn(raw, 'webSearch')) checkSearchProviders(auditBefore, planned, raw);
-      } catch {
+      } catch (problem) {
+        if (['NOTE_INVALID', 'MEMORY_INVALID'].includes(problem?.code)) {
+          return json(res, 400, { ok: false, code: problem.code, error: problem.message });
+        }
         return json(res, 400, { ok: false, code: 'CONFIG_INVALID', error: '请核对服务设置与密钥归属' });
       }
     }
@@ -136,6 +143,7 @@ export function registerConfigRoutes(router, deps = {}) {
       // 文件系统/内部错误没有这个标记，按 500 处理并进异常面板。
       throw error;
     }
+    retainMemorySelection?.(next);
     const installed = device ? getConfigGeneration() : null;
     let result;
     try {

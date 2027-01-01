@@ -76,9 +76,7 @@ function collectConfigDraft() {
   if (sec === 'time-control') {
     collectTimeControlDraft({ patch, chk, state });
   }
-  if (sec === 'memory') {
-    collectMemoryDraft({ patch, c, val, chk, memThreshold, intKeepPositive });
-  }
+  if (sec === 'memory') collectMemoryDraft({ patch, c, val, chk, memThreshold, intKeepPositive });
   if (sec === 'experiments') {
     collectExperimentsDraft({ patch, c, chk, identityPilotSettingsPatch });
     // 固化可能已提交而响应尚未到达。仍持有原快照时，其他保存不能夹带旧固化位。
@@ -177,28 +175,29 @@ async function saveConfig({ quiet = false } = {}) {
   if (state.settingsSection === 'chat' && !state.groupOverrides?.parseGroupOverrideDraft) {
     throw new Error('分群设置组件已更新，请保留改动，刷新后再试。');
   }
-  // Secondary actions (price refresh, publishing) must never submit a reviewed
-  // section silently. When clean they operate on saved settings only.
+  // Secondary actions never submit reviewed drafts silently.
   if (supportsConfigReview(state.settingsSection || 'api')) {
     if (state.settingsDirty) throw new Error('请先检查并保存当前分区的改动。');
     return null;
   }
   if (state.settingsSection === 'time-control') captureTimeControlRule();
   const body = JSON.stringify(collectConfigDraft().patch);
-  const { ownConfigWrite, protectCredentialDraft } = createDraftReaders();
+  const { ownConfigWrite, protectCredentialDraft, protectMemoryDraft } = createDraftReaders();
   if (['onebot', 'search'].includes(state.settingsSection) && (!protectCredentialDraft || !api.commitCredential)) throw new Error('页面已更新，请保留草稿并刷新。');
   const credential = protectCredentialDraft?.(state, api, enteredCredential);
-  if (!ownConfigWrite) throw new Error('页面资源刚刚更新，请保留改动，刷新后再试。');
+  if (!ownConfigWrite || (state.settingsSection === 'memory' && !protectMemoryDraft)) throw new Error('页面资源刚刚更新，请保留改动，刷新后再试。');
   if (api.protection !== 'scoped-v1') throw new Error('页面版本已变化，请保留草稿并刷新后再试。');
   const configSnapshot = state.config;
+  const memory = state.settingsSection === 'memory' ? protectMemoryDraft(state, api, body) : null;
   const owner = ownConfigWrite(state, body, collectConfigDraft, $, configRevision);
   const post = (path, payload = body) => api(path, { configSnapshot, credentialForm: credential?.form, method: 'POST', body: payload });
   let data;
   try {
     try {
-      data = credential ? await api.commitCredential(post, credential.verify) : await post('/api/config');
+      if (memory) data = { config: await api.saveScoped(configSnapshot, 'notes', memory.patch) };
+      else data = credential ? await api.commitCredential(post, credential.verify) : await post('/api/config');
     } catch (error) {
-      if (credential || error?.code !== 'CONFIG_CONFLICT' || quiet) throw error;
+      if (memory || credential || error?.code !== 'CONFIG_CONFLICT' || quiet) throw error;
       owner.check();
       const choice = await askConfigConflict(error.data?.configConflict);
       owner.check();
@@ -212,6 +211,7 @@ async function saveConfig({ quiet = false } = {}) {
       data = await post('/api/config?force=1');
     }
     owner.check(undefined, data);
+    memory?.verify(data.config);
     credential?.verify(data);
   } catch (error) {
     if (error?.code !== 'SETTINGS_SUPERSEDED') owner.check(error);
@@ -220,7 +220,7 @@ async function saveConfig({ quiet = false } = {}) {
     owner.release();
   }
   const form = state.credentialForm;
-  if (form && form.config === configSnapshot && form.epoch === state.settingsFormEpoch && form.section === state.settingsSection
+  if (memory || form && form.config === configSnapshot && form.epoch === state.settingsFormEpoch && form.section === state.settingsSection
     && ['onebot', 'search'].includes(form.section) && (api.deviceReady?.(data.config, 'keys') || api.deviceReady?.(data.config, 'search'))) {
     state.credentialForm = { ...form, config: data.config, revision: api.configRevision(data.config) };
   }

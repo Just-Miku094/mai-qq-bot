@@ -25,6 +25,10 @@ const sent = req => Object.hasOwn(req.headers || {}, 'x-config-revision');
 const has = (obj, keys) => keys.some(k => Object.hasOwn(obj ?? {}, k));
 const value = v => typeof v === 'string' && v.trim() && v.trim() !== '******';
 
+protectedAreas.set('notes', body => has(body, ['memberNotes'])
+  || has(body, ['memory']) && (!isPlainObject(body.memory)
+    || has(body.memory, ['__replace__', 'provider', 'model', 'useChatModel'])));
+
 protectedAreas.set('keys', body => has(body, ['onebot'])
   || has(body, ['webSearch']) && (!isPlainObject(body.webSearch)
     || has(body.webSearch, ['__replace__', 'deepseek', 'zhipu', 'bocha', 'baidu', 'metaso', 'doubao', 'tavily'])));

@@ -10,6 +10,19 @@ import { saveMemberNote } from './pages/memory.js';
   let people = [];
   let selectedKey = '';
   let loadSeq = 0;
+  let noteConfig;
+  let noteRead = 0;
+  let selection = 0;
+  const drafts = new Map();
+  const noteReady = edit => !edit?.stale && Boolean(saveMemberNote.ready?.(edit));
+  const capture = key => saveMemberNote.capture?.(noteConfig, key);
+  const refreshHint = '请保留草稿并刷新后核对备注。';
+  const inPage = page => page === state.memoryPageEpoch && state.tab === 'people-memory';
+  function acceptConfig(config) {
+    noteRead++;
+    noteConfig = config;
+    syncAnyButton();
+  }
 
 
   const fmtTime = (ts) => {
@@ -81,10 +94,11 @@ import { saveMemberNote } from './pages/memory.js';
     return merged;
   }
 
-  async function fetchPeople() {
+  async function fetchPeople(current) {
     // /api/memory-files 仍是兼容入口；每个 detail 返回的是 GlobalPersonMemoryStore
     // 在该 sourceChatKey 可见的人物。这里只按 QQ 合并，sourceChatKeys 仅保留来源。
     const summary = await api('/api/memory-files');
+    if (!current()) return [];
     const stats = summary.stats;
     const statsNode = document.getElementById('gm-memory-stats');
     if (statsNode && stats) {
@@ -94,6 +108,7 @@ import { saveMemberNote } from './pages/memory.js';
     const files = Array.isArray(summary.files) ? summary.files : [];
     const sourceFiles = files.filter((file) => Number(file.impressionCount) > 0);
     const details = await mapLimit(sourceFiles, 6, async (file) => {
+      if (!current()) return null;
       const path = String(file.chatKey || '').replace(':', '_');
       if (!/^(group|private)_\d+$/.test(path)) return null;
       return api(`/api/memory-files/${path}`);
@@ -138,6 +153,7 @@ import { saveMemberNote } from './pages/memory.js';
     if (!rendered) return;
     box.querySelectorAll('[data-gm-key]').forEach((button) => {
       button.addEventListener('click', () => {
+        if (selectedKey !== button.dataset.gmKey) selection++;
         selectedKey = button.dataset.gmKey || '';
         renderList();
         renderDetail();
@@ -171,14 +187,12 @@ import { saveMemberNote } from './pages/memory.js';
     await api(`/api/memory-files/global/members/${userId}`, { method: 'DELETE', body: JSON.stringify({ confirm: true }) });
   }
 
-  let noteDraft = { key: '', value: '' };   // 备注输入中的草稿（见 renderDetail 的说明）
-
   function renderDetail() {
     const box = document.getElementById('global-memory-detail');
     if (!box) return;
     const person = people.find((item) => item.key === selectedKey);
     if (!person) {
-      setHtmlIfChanged(box, '<div class="empty-hint">← 选择人物查看全局长期记忆</div>');
+      setHtmlIfChanged(box, '<div class="empty-hint">← 选择人物查看全局长期记忆</div>', { force: true });
       return;
     }
 
@@ -205,21 +219,24 @@ import { saveMemberNote } from './pages/memory.js';
 
     // 备注编辑放在人物记忆页：memberNotes 是按 QQ 全局的人物级数据，与长期印象同一层级。
     // （会话记忆页那份"拉取群成员列表（编辑备注）"按上游设计被 CSS 隐藏，见 ui/session-memory-view.js。）
-    // 写入口是 app.js 的 saveMemberNote —— 它走 __replace__ 整体替换，清空才真的删得掉。
     const noteKey = /^\d{1,15}$/.test(String(person.userId || '')) ? String(person.userId) : '';
-    const savedNote = noteKey ? String((state.config?.memberNotes || {})[noteKey] || '') : '';
-    // 15 秒轮询会重建整块详情：不保留草稿的话，正在输入的字会被擦掉
-    const noteValue = noteKey && noteDraft.key === noteKey ? noteDraft.value : savedNote;
+    const draft = drafts.get(noteKey);
+    const savedNote = String(noteConfig?.memberNotes?.[noteKey] || '');
+    const noteValue = draft?.value ?? savedNote;
+    // 绑定实际显示的版本。轮询拿到新配置时，焦点保护可能仍把旧输入框留在页面上。
+    let displayedEdit = draft?.edit || capture(noteKey);
+    const ready = noteReady(displayedEdit);
     const noteHtml = noteKey ? `
       <div class="gm-section"><h3>备注（称呼/代号）</h3>
         <div class="gm-note-field">
           <input type="text" id="gm-note-input" maxlength="200" value="${esc(noteValue)}" placeholder="留空 = 不设备注（如 老王）" />
-          <button class="btn btn-small" type="button" id="gm-note-save">保存备注</button>
-          <span class="gm-status" id="gm-note-status"></span>
+          <button class="btn btn-small" type="button" id="gm-note-save" ${ready ? '' : 'disabled'}>保存备注</button>
+          <span class="gm-status" id="gm-note-status">${ready ? '' : refreshHint}</span>
         </div>
         <div class="gm-status">备注用于聊天记录、记忆与提示词里的称呼（与“会话记忆”页共用同一份数据）；在群里让机器人"以后叫他 X"，它记的也是这一份。</div>
       </div>` : '';
 
+    const changedPerson = box.dataset?.gmPerson !== selectedKey;
     const rendered = setHtmlIfChanged(box, `
       <div class="detail-header">
         <h2>${esc(person.name || person.userId || '未知人物')}</h2>
@@ -236,27 +253,53 @@ import { saveMemberNote } from './pages/memory.js';
       </div>
       ${noteHtml}
       <div class="gm-section"><h3>来源会话</h3><div>${sourceHtml}</div></div>
-      <div class="gm-section"><h3>长期印象</h3>${memoryHtml}</div>`);
+      <div class="gm-section"><h3>长期印象</h3>${memoryHtml}</div>`, { force: changedPerson });
     // 同 renderList：内容没变就别重挂监听（备注保存/整理/删除点一次会变成 N 次）。
     if (!rendered) return;
 
     const status = box.querySelector('#gm-action-status');
+    if (box.dataset) box.dataset.gmPerson = selectedKey;
     const noteInput = box.querySelector('#gm-note-input');
+    // 通用渲染器按控件 id 恢复输入，人物详情的同名控件只能取本人草稿。
+    if (noteInput) noteInput.value = noteValue;
     const noteStatus = box.querySelector('#gm-note-status');
-    noteInput?.addEventListener('input', () => { noteDraft = { key: noteKey, value: noteInput.value }; });
-    box.querySelector('#gm-note-save')?.addEventListener('click', async (event) => {
-      const button = event.currentTarget;
-      button.disabled = true;
-      if (noteStatus) noteStatus.textContent = '保存中…';
+    const noteSave = box.querySelector('#gm-note-save');
+    function startDraft() {
+      const previous = drafts.get(noteKey);
+      const entry = { edit: previous?.edit || displayedEdit, value: noteInput.value };
+      drafts.set(noteKey, entry);
+      return entry;
+    }
+    noteInput?.addEventListener('input', () => {
+      const entry = startDraft();
+      noteSave.disabled = !noteReady(entry.edit);
+      noteStatus.textContent = noteSave.disabled ? refreshHint : '尚未保存';
+    });
+    noteSave?.addEventListener('click', async () => {
+      const page = state.memoryPageEpoch;
+      const target = selection;
+      const entry = startDraft();
+      const current = () => inPage(page) && selection === target && selectedKey === noteKey
+        && drafts.get(noteKey) === entry && document.getElementById('global-memory-detail') === box
+        && box.querySelector('#gm-note-input') === noteInput && noteInput.value === entry.value;
+      if (!current() || !noteReady(entry.edit)) return;
+      noteSave.disabled = true;
+      noteStatus.textContent = '保存中…';
       try {
-        const value = String(noteInput?.value || '').trim();
-        await saveMemberNote(noteKey, value);
-        noteDraft = { key: '', value: '' };
-        if (noteStatus) noteStatus.textContent = value ? '已保存' : '已清空';
+        const result = await saveMemberNote(noteKey, entry.value, entry.edit);
+        if (!current()) return;
+        drafts.delete(noteKey);
+        noteInput.value = result.note;
+        noteStatus.textContent = result.note ? '已保存' : result.hadNote ? '已删除' : '本来就没有备注';
+        acceptConfig(result.config);
+        displayedEdit = capture(noteKey);
+        box.__renderedHtml = '';
+        noteSave.disabled = !noteReady(displayedEdit);
       } catch (error) {
-        if (noteStatus) noteStatus.textContent = `保存失败：${error?.message || error}`;
-      } finally {
-        button.disabled = false;
+        if (!current()) return;
+        noteStatus.textContent = error.message;
+        entry.edit.stale = ['CONFIG_STALE', 'CONFIG_RECEIPT'].includes(error.code);
+        noteSave.disabled = entry.edit.stale;
       }
     });
     box.querySelector('#gm-consolidate')?.addEventListener('click', async (event) => {
@@ -307,10 +350,13 @@ import { saveMemberNote } from './pages/memory.js';
     });
   }
 
-  async function loadGlobalMemory(force = false) {
+  async function loadGlobalMemory(force = false, readNotes = true) {
     const ui = viewParts();
-    if (!ui) return;
+    if (!ui || state.tab !== 'people-memory') return;
     const seq = ++loadSeq;
+    const page = state.memoryPageEpoch;
+    const current = () => inPage(page) && seq === loadSeq && ui.items === viewParts()?.items;
+    const read = readNotes ? ++noteRead : 0;
     if (force || !people.length) {
       // 占位符必须走 setBoxError：它会把 __renderedHtml 清掉。直接写 innerHTML 的话，
       // 强制刷新时数据若没变，setHtmlIfChanged 会判成"没变化"跳过重画 —— 占位符就永远
@@ -319,14 +365,24 @@ import { saveMemberNote } from './pages/memory.js';
       setBoxError(ui.items, '<div class="gm-empty">正在读取全局人物记忆…</div>');
     }
     try {
-      const next = await fetchPeople();
-      if (seq !== loadSeq) return;
+      const [next, config] = await Promise.all([
+        fetchPeople(current), readNotes && api('/api/config', { cache: 'no-store' }).catch(() => null)
+      ]);
+      if (!current()) return;
+      if (anyDraft?.pending && anyDraft.page !== page) {
+        anyDraft.pending = false;
+        anyDraft.edit.stale = true;
+      }
+      if (read && read === noteRead) acceptConfig(config);
       people = next;
-      if (selectedKey && !people.some((item) => item.key === selectedKey)) selectedKey = '';
+      if (selectedKey && !people.some((item) => item.key === selectedKey)) {
+        selection++;
+        selectedKey = '';
+      }
       renderList();
       renderDetail();
     } catch (error) {
-      if (seq !== loadSeq) return;
+      if (!current()) return;
       setBoxError(ui.items, `<div class="gm-empty">加载失败：${esc(error?.message || error)}</div>`);
     }
   }
@@ -380,27 +436,87 @@ import { saveMemberNote } from './pages/memory.js';
     if (box) box.innerHTML = '';
   });
 
-  document.getElementById('gm-refresh')?.addEventListener('click', () => loadGlobalMemory(true));
+  // 只有明确核对服务器现值，才可把被拒绝的草稿作为新编辑继续。轮询永远不换版。
+  async function reviewStaleNotes() {
+    const page = state.memoryPageEpoch;
+    const target = selection;
+    const request = loadSeq + 1;
+    await loadGlobalMemory(true);
+    const current = () => inPage(page) && request === loadSeq && target === selection;
+    if (!current() || !noteReady(capture(''))) return;
+    const config = noteConfig;
+    for (const entry of [drafts.get(selectedKey), anyDraft]) {
+      if (!entry || noteReady(entry.edit)) continue;
+      const key = entry.edit?.key || entry.key;
+      if (!/^\d{1,15}$/.test(key || '')) continue;
+      const saved = config.memberNotes?.[key] || '（无）';
+      const accepted = await askForConfirmation(`QQ ${key} 当前备注为“${saved}”。以此为准继续编辑保留的草稿？确认后仍需手动保存。`);
+      if (!current() || config !== noteConfig) return;
+      if (!accepted || (entry !== drafts.get(selectedKey) && entry !== anyDraft)) continue;
+      entry.edit = capture(key);
+      syncAnyButton();
+      if (entry === anyDraft) anyStatus.textContent = '已核对，尚未保存';
+      else renderDetail();
+    }
+  }
+  document.getElementById('gm-refresh')?.addEventListener('click', reviewStaleNotes);
 
   // 按 QQ 设备注：名单里只有"进过记忆库的人"（说过话的），没说过话的群友靠这一行补上。
-  // 写入口仍是 app.js 的 saveMemberNote（__replace__ 整体替换，留空即删除）。
-  document.getElementById('gm-anynote-save')?.addEventListener('click', async (event) => {
-    const button = event.currentTarget;
-    const status = document.getElementById('gm-anynote-status');
-    const qq = String(document.getElementById('gm-anynote-qq')?.value || '').trim();
-    const note = String(document.getElementById('gm-anynote-text')?.value || '').trim();
+  const anyQQ = document.getElementById('gm-anynote-qq');
+  const anyText = document.getElementById('gm-anynote-text');
+  const anyButton = document.getElementById('gm-anynote-save');
+  const anyStatus = document.getElementById('gm-anynote-status');
+  let anyDraft;
+  let anySeq = 0;
+  function syncAnyButton() {
+    if (!anyButton || anyDraft?.pending) return;
+    anyButton.disabled = !noteReady(anyDraft ? anyDraft.edit : capture(''));
+    if (anyButton.disabled) anyStatus.textContent = refreshHint;
+    else if (anyStatus.textContent === refreshHint) anyStatus.textContent = '';
+  }
+  function captureAny() {
+    const key = anyQQ.value.trim();
+    // 换号甚至换回同一号码时也保留整次编辑的原版，避免借用期间轮询的结果。
+    const edit = anyDraft?.edit ? { ...anyDraft.edit, key } : capture(key);
+    anyDraft = { key, edit };
+    anySeq++;
+    const existing = edit?.config?.memberNotes?.[key];
+    anyStatus.textContent = existing ? '尚未保存，原备注：' + existing : '尚未保存';
+    syncAnyButton();
+  }
+  anyText?.addEventListener('input', captureAny);
+  anyQQ?.addEventListener('input', captureAny);
+  syncAnyButton();
+  anyButton?.addEventListener('click', async () => {
+    const status = anyStatus;
+    const qq = anyQQ.value.trim();
+    const value = anyText.value;
+    const note = value.trim();
     if (!/^\d{1,15}$/.test(qq)) {
-      if (status) status.textContent = 'QQ 号要填纯数字';
+      status.textContent = 'QQ 号要填纯数字';
       return;
     }
-    button.disabled = true;
-    if (status) status.textContent = '保存中…';
+    if (!anyDraft) captureAny();
+    if (anyDraft.key !== qq || !noteReady(anyDraft.edit)) {
+      status.textContent = refreshHint;
+      anyButton.disabled = true;
+      return;
+    }
+    const seq = ++anySeq;
+    const page = state.memoryPageEpoch;
+    const current = () => inPage(page) && seq === anySeq && anyQQ.value.trim() === qq && anyText.value === value
+      && document.getElementById('gm-anynote-save') === anyButton;
+    if (!current()) return;
+    anyDraft.page = page;
+    anyDraft.pending = true;
+    anyButton.disabled = true;
+    status.textContent = '保存中…';
     try {
-      // hadNote 用 saveMemberNote 的返回值：它内部在写入**之前**重取过服务端现值；
-      // 这里自己读 state.config 可能是过期缓存（群里刚 set_member_note 改过、或启动时没加载成功）。
-      const result = await saveMemberNote(qq, note);
-      const input = document.getElementById('gm-anynote-text');
-      if (input) input.value = '';
+      const result = await saveMemberNote(qq, note, anyDraft.edit);
+      if (!current()) return;
+      anyDraft = null;
+      anyText.value = '';
+      acceptConfig(result.config);
       // 备注（memberNotes）与长期印象是两回事：设备注不会让人进上面的名单（名单只列有印象的人）。
       // 不分开说的话，给"还没有印象"的人设完备注看起来像操作没生效（2026-10-13 反馈）。
       // 只断言按 QQ 能确定的事：名单里有没有这个 QQ。名单里可能有按名字存的旧条目（没有 QQ，
@@ -411,11 +527,13 @@ import { saveMemberNote } from './pages/memory.js';
           ? (inRoster ? `已保存：${qq}` : `备注已保存：${qq}（上面的名单里没有这个 QQ —— 有长期印象的人按 QQ 列出）`)
           : (result?.hadNote ? `已删除：${qq}` : `本来就没有备注：${qq}`);
       }
-      await loadGlobalMemory(true);   // 名单里有这个人的话，详情里的备注行也要跟着更新
+      renderDetail();
     } catch (error) {
-      if (status) status.textContent = `保存失败：${error?.message || error}`;
-    } finally {
-      button.disabled = false;
+      if (!current()) return;
+      anyDraft.pending = false;
+      anyDraft.edit.stale = ['CONFIG_STALE', 'CONFIG_RECEIPT'].includes(error.code);
+      syncAnyButton();
+      status.textContent = error.message;
     }
   });
   // ── 新建人物印象 ────────────────────────────────────────────────────────
@@ -452,6 +570,19 @@ import { saveMemberNote } from './pages/memory.js';
   // 不补这一下下拉就是空的（点保存只会得到"先选一个来源会话"）。
   if (newImpressionDetails?.open) fillNewImpressionChats();
 
+  const newSave = document.getElementById('gm-newimp-save');
+  const newStatus = document.getElementById('gm-newimp-status');
+  const newFields = ['qq', 'chat', 'text'].map(id => document.getElementById('gm-newimp-' + id));
+  let newSeq = 0;
+  function editImpression() {
+    newSeq++;
+    newSave.disabled = false;
+    newStatus.textContent = '尚未保存';
+  }
+  for (const node of newFields) {
+    node?.addEventListener('input', editImpression);
+    node?.addEventListener('change', editImpression);
+  }
   document.getElementById('gm-newimp-save')?.addEventListener('click', async (event) => {
     const button = event.currentTarget;
     const status = document.getElementById('gm-newimp-status');
@@ -462,49 +593,54 @@ import { saveMemberNote } from './pages/memory.js';
     if (!/^\d{1,15}$/.test(qq)) { if (status) status.textContent = 'QQ 号要填纯数字'; return; }
     if (!/^(group|private):\d+$/.test(chatKey)) { if (status) status.textContent = '先选一个来源会话'; return; }
     if (!lines.length) { if (status) status.textContent = '印象内容不能为空（一行一条）'; return; }
+    const page = state.memoryPageEpoch;
+    const seq = ++newSeq;
+    const values = newFields.map(node => node.value);
+    const current = () => inPage(page) && seq === newSeq && button === document.getElementById('gm-newimp-save')
+      && newFields.every((node, i) => node.value === values[i]);
+    if (!current()) return;
     button.disabled = true;
-    if (status) status.textContent = '保存中…';
+    status.textContent = '保存中…';
     try {
-      // 备注必须带上**服务端现值**：这条写入内部会调 setMemberNote，空串是"删除备注"语义。
-      // state.config 可能过期（群里刚让机器人改过称呼），所以这里自己重取一次；取不到就中止 ——
-      // 宁可这次不写，也不能拿空串去删掉别人的备注。
-      const cfgNow = await api('/api/config').catch(() => null);
-      if (!cfgNow) {
-        if (status) status.textContent = '读取当前备注失败，已中止（避免误删备注）';
-        return;
-      }
-      const note = String(cfgNow?.memberNotes?.[qq] || '');
       // 这条接口是"整体替换"语义，基线必须取**服务端此刻**的印象 —— 不能只信页面上那份名单：
       // 用户填表这几秒里，机器人（memory_append）或自动整理都可能刚写进新印象，拿缓存的名单当基线
       // 会把那条静默删掉，页面还回报"已保存"。与 orchestrator 写回前重读现值是同一口径。
       // 详情接口给的是**该人物的全局印象**（members(chatKey) 返回的是整份成员，不只是本会话的来源）。
       const detail = await api(`/api/memory-files/${chatKey.replace(':', '_')}`).catch(() => null);
+      if (!current()) return;
+      if (!Array.isArray(detail?.members)) throw new Error('无法读取最新印象，已中止。');
       const serverNow = (Array.isArray(detail?.members) ? detail.members : [])
         .find((member) => String(member.userId || '') === qq);
-      // 读不到就退回页面缓存那份（比一条都不带强，也与改动前一致）
+      // 目标会话尚无此人时，保留其他会话中已知的全局印象。
       const base = serverNow ? serverNow.impressions
         : people.find((person) => String(person.userId || '') === qq)?.impressions;
       const known = (base || []).map((entry) => String(entry?.content || '').trim()).filter(Boolean);
       const merged = [...new Set([...known, ...lines])];
       const result = await api(`/api/memory-files/${chatKey.replace(':', '_')}/members/${qq}`, {
         method: 'PUT',
-        body: JSON.stringify({ name: '', note, impressions: merged })
+        body: JSON.stringify({ name: '', impressions: merged })
       });
+      if (!current()) return;
+      if (result?.ok !== true || result.member?.userId !== qq || !Array.isArray(result.member.impressions)) {
+        throw new Error('没有收到完整印象回执，请刷新核对。');
+      }
       // 服务端会截到上限（每位默认最多 50 条）且**截的是尾部**（新加的行排在最后）：不回读就会
       // "输入框清空了 + 提示已保存"，用户以为写进去了（2026-10-14 复审 P2）。
-      const kept = Array.isArray(result?.member?.impressions) ? result.member.impressions.length : merged.length;
+      const kept = result.member.impressions.length;
       if (kept < merged.length) {
         if (status) status.textContent = `只写进去 ${kept} 条（服务端上限 50 条）：这次要加的排在末尾被截掉了，先删几条旧的再试；输入框里还留着`;
         return;
       }
       if (status) status.textContent = `已保存：${qq}（来源 ${chatKey}）`;
-      const input = document.getElementById('gm-newimp-text');
-      if (input) input.value = '';
-      await loadGlobalMemory(true);
-    } catch (error) {
-      if (status) status.textContent = `保存失败：${error?.message || error}`;
-    } finally {
+      newFields[2].value = '';
       button.disabled = false;
+      await loadGlobalMemory(true, false);
+    } catch (error) {
+      if (!current()) return;
+      status.textContent = error.message;
+      button.disabled = false;
+    } finally {
+      if (current()) button.disabled = false;
     }
   });
 

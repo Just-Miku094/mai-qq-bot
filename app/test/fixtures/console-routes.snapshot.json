@@ -768,6 +768,12 @@
     "keyEndpoint": false
   },
   {
+    "method": "POST",
+    "path": "/api/member-note",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
     "method": "PUT",
     "path": "/^\\/api\\/memory-files\\/(group|private)_(\\d+)\\/members\\/(\\d+)$/",
     "auth": true,

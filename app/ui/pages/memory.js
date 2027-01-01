@@ -5,7 +5,7 @@
 
 // ── 记忆视图 ──
 
-import { closeModelModal, loadSettings, modelModalShell } from '../app.js';
+import { closeModelModal, modelModalShell } from '../app.js';
 import { mountMemoryHub } from './memory-hub.js';
 import { api } from '../core/api.js';
 import { askForConfirmation, impressionMetaLabel } from '../core/dom-util.js';
@@ -25,10 +25,15 @@ function relationshipText(rel) {
   return ` · 关系：${label}（${n} 次${when ? `，${when}互动` : ''}）`;
 }
 async function loadMemoryView() {
+  const request = state.memoryViewRequest = {};
+  const page = state.memoryPageEpoch;
+  const current = () => state.memoryViewRequest === request && state.memoryPageEpoch === page && state.tab === 'memory';
   try {
     const [cfg, chats] = await Promise.all([api('/api/config'), api('/api/chats')]);
-    state.config = cfg;
+    if (!current()) return;
     const files = await api('/api/memory-files');
+    if (!current()) return;
+    state.config = cfg;
     state.memoryFiles = files.files || [];
     state.chats = chats.chats || [];
     // 用后端状态校正本地记录：覆盖"页面刚刷新""SSE 断连期间状态变化"两种情况。
@@ -49,6 +54,7 @@ async function loadMemoryView() {
     renderMemoryList();
     if (state.currentMemoryChatKey) loadMemoryDetail(state.currentMemoryChatKey);
   } catch (e) {
+    if (!current()) return;
     console.error('加载记忆视图失败:', e);
     $('#memory-items').innerHTML = '<div class="list-head muted">加载失败</div>';
   }
@@ -90,6 +96,7 @@ function renderMemoryList() {
   }).join('');
   $$('.chat-item', box).forEach((el) => {
     const open = () => {
+      state.memorySelection = {};
       state.currentMemoryChatKey = el.dataset.key;
       renderMemoryList();
       loadMemoryDetail(state.currentMemoryChatKey);
@@ -107,6 +114,7 @@ function renderMemoryList() {
 
 async function loadMemoryDetail(chatKey) {
   const detail = $('#memory-detail');
+  const page = state.memoryPageEpoch;
   // 竞态守卫：快速切群、或"整理 A 群"的推送触发的刷新与用户点击切到 B 群并发时，
   // 先发后到的响应会把右侧详情覆盖成另一个群的内容（2026-09-29 审查 P2）。
   // 与资产页 requestId、会话详情 currentSessionId 的写法同一口径。
@@ -117,7 +125,7 @@ async function loadMemoryDetail(chatKey) {
       api(`/api/memory-files/${chatKey.replace(':', '_')}`),
       api('/api/config')
     ]);
-    if (seq !== state.memoryDetailSeq) return;
+    if (seq !== state.memoryDetailSeq || page !== state.memoryPageEpoch || detail !== $('#memory-detail')) return;
     const notes = cfg.memberNotes || {};
     const kind = chatKey.startsWith('group') ? 'group' : 'private';
     const chatId = chatKey.split(':')[1] || '';
@@ -303,10 +311,10 @@ async function loadMemoryDetail(chatKey) {
         e.preventDefault();
         e.stopPropagation();
         const m = members.find((x) => String(x.userId) === String(el.dataset.qq));
-        openMemberImpressModal(chatKey, m || { userId: el.dataset.qq, name: el.dataset.name, impressions: [] });
+        openMemberImpressModal(chatKey, m || { userId: el.dataset.qq, name: el.dataset.name, impressions: [] }, cfg);
       });
     });
-    $('#mem-add-imp-btn')?.addEventListener('click', () => openMemberImpressModal(chatKey, null));
+    $('#mem-add-imp-btn')?.addEventListener('click', () => openMemberImpressModal(chatKey, null, cfg));
     // 针对单个群友更新记忆：有印象→整理合并；无印象→从聊天记录提炼
     $$('.mem-refresh-imp', detail).forEach((el) => {
       el.addEventListener('click', async (e) => {
@@ -376,18 +384,18 @@ async function loadMemoryDetail(chatKey) {
   } catch (e) {
     // 失败分支也要守：切群后旧请求晚失败，会把新群已经渲染好的详情换成"加载失败"
     // （与资产页的 catch 同一口径，2026-09-29 审查）
-    if (seq !== state.memoryDetailSeq) return;
+    if (seq !== state.memoryDetailSeq || page !== state.memoryPageEpoch || detail !== $('#memory-detail')) return;
     detail.innerHTML = `<div class="empty-hint">加载失败：${esc(e.message)}</div>`;
   }
 }
 
 /** 编辑/添加某个群友的印象（一行一条，保存后整体替换）。 */
-function openMemberImpressModal(chatKey, member) {
+function openMemberImpressModal(chatKey, member, cfg) {
+  const edit = saveMemberNote.capture(cfg, member?.userId);
   const isEdit = !!(member && member.userId);
   const userId = member?.userId || '';
   const name = member?.name || '';
   const imps = (member?.impressions || []).map((e) => e.content).join('\n');
-  const cfg = state.config || {};
   const notes = cfg.memberNotes || {};
   const note = notes[String(userId)] || '';
   const overlay = modelModalShell({
@@ -407,47 +415,108 @@ function openMemberImpressModal(chatKey, member) {
            ${isEdit ? '<button class="btn btn-danger" id="mi-del">删除此人</button>' : ''}
            <button class="btn btn-primary" id="mi-save">保存</button>`
   });
-  overlay.querySelector('#mi-cancel').addEventListener('click', () => closeModelModal(overlay));
-  overlay.querySelector('#mi-save').addEventListener('click', async () => {
-    const qq = ($('#mi-qq')?.value || '').trim();
-    const nm = ($('#mi-name')?.value || $('#mi-nickname')?.value || '').trim();
-    const newNote = ($('#mi-note')?.value || '').trim();
-    const lines = ($('#mi-imps')?.value || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    if (!/^\d{1,15}$/.test(qq)) { alert('QQ 号必须是数字'); return; }
+  const dialog = memoryDialog(overlay, chatKey, '#mi-cancel', '#mi-save', '#mi-del');
+  const field = key => overlay.querySelector(key)?.value ?? '';
+  const noteField = isEdit ? overlay.querySelector('#mi-note') : null;
+  if (noteField && !saveMemberNote.ready(edit)) {
+    noteField.readOnly = true;
+    noteField.insertAdjacentText('afterend', '请刷新后编辑备注。仍可单独保存印象。');
+  }
+  const path = '/api/memory-files/' + chatKey.replace(':', '_');
+  dialog.save.addEventListener('click', async () => {
+    const qq = field('#mi-qq').trim();
+    const nm = (field(isEdit ? '#mi-nickname' : '#mi-name') || '').trim();
+    const newNote = (noteField?.value ?? '').trim();
+    const lines = field('#mi-imps').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (!/^\d{1,15}$/.test(qq) || (isEdit && qq !== String(userId))) { alert('请核对 QQ 号'); return; }
+    const changed = noteField && newNote !== String(note).trim();
+    const current = dialog.begin();
+    if (!current()) return;
+    const payload = { name: nm, impressions: lines };
     try {
-      await api(`/api/memory-files/${chatKey.replace(':', '_')}/members/${qq}`, {
-        method: 'PUT',
-        body: JSON.stringify({ name: nm, note: newNote, impressions: lines })
-      });
+      const url = path + '/members/' + qq;
+      const data = changed
+        ? await saveMemberNote(qq, newNote, edit, { url, path, payload })
+        : await api(url, { method: 'PUT', body: JSON.stringify(payload) });
+      if (!current()) return;
+      if (data?.ok !== true || data.member?.userId !== qq || !Array.isArray(data.member.impressions)) {
+        throw new Error('印象回执不完整，请刷新核对。');
+      }
+      if (data.member.impressions.length < lines.length) throw new Error('部分印象超过上限，请核对已写入的内容。');
       closeModelModal(overlay);
       loadMemoryDetail(chatKey);
     } catch (e) {
-      alert(`保存失败：${e.message}`);
+      if (current()) alert(e.message);
+    } finally {
+      if (current()) dialog.enable();
     }
   });
-  const delBtn = overlay.querySelector('#mi-del');
-  if (delBtn) delBtn.addEventListener('click', async () => {
-    if (!await askForConfirmation(`确定删除 ${note || name || userId} 在本会话里的印象？（其它会话记得的印象不受影响；服务端会留可回滚快照）`)) return;
+  dialog.remove?.addEventListener('click', async () => {
+    const current = dialog.begin();
+    if (!current()) return;
     try {
-      await api(`/api/memory-files/${chatKey.replace(':', '_')}/members/${userId}`, { method: 'DELETE', body: JSON.stringify({ confirm: true }) });
+      if (!await askForConfirmation(`确定删除 ${note || name || userId} 在本会话里的印象？（其它会话记得的印象不受影响；服务端会留可回滚快照）`) || !current()) return;
+      await api(path + '/members/' + userId, { method: 'DELETE', body: JSON.stringify({ confirm: true }) });
+      if (!current()) return;
       closeModelModal(overlay);
       loadMemoryDetail(chatKey);
     } catch (e) {
-      alert(`删除失败：${e.message}`);
+      if (current()) alert(`删除失败：${e.message}`);
+    } finally {
+      if (current()) dialog.enable();
     }
   });
 }
 
+function memoryDialog(overlay, chatKey, cancelId, saveId, removeId) {
+  const save = overlay.querySelector(saveId);
+  const remove = overlay.querySelector(removeId);
+  const selection = state.memorySelection;
+  const page = state.memoryPageEpoch;
+  const active = state.memoryOverlay = overlay;
+  const mounted = () => active === state.memoryOverlay && overlay.isConnected && overlay.dataset.closing !== '1'
+    && state.memoryPageEpoch === page && state.tab === 'memory' && state.currentMemoryChatKey === chatKey
+    && selection === state.memorySelection;
+  let sequence = 0;
+  function busy(value) {
+    save.disabled = value;
+    if (remove) remove.disabled = value;
+  }
+  overlay.addEventListener('input', () => {
+    sequence++;
+    if (mounted()) busy(false);
+  });
+  overlay.querySelector(cancelId).addEventListener('click', () => closeModelModal(overlay));
+  return {
+    save, remove, enable: () => busy(false),
+    begin() {
+      const request = ++sequence;
+      if (mounted()) busy(true);
+      return () => mounted() && sequence === request;
+    }
+  };
+}
+
 async function loadGroupMembers(chatId, chatKey) {
   const status = $('#mem-members-status');
+  const box = $('#mem-members');
+  const page = state.memoryPageEpoch;
+  const selection = state.memorySelection;
+  const request = state.memoryMembersRequest = {};
+  const current = () => state.memoryMembersRequest === request && page === state.memoryPageEpoch
+    && state.tab === 'memory' && state.currentMemoryChatKey === chatKey && state.memorySelection === selection
+    && box && box === $('#mem-members') && status === $('#mem-members-status');
+  if (!current()) return;
   if (status) status.textContent = '拉取中…';
   try {
-    const data = await api(`/api/groups/${chatId}/members`);
+    const [data, cfg] = await Promise.all([
+      api(`/api/groups/${chatId}/members`), api('/api/config', { cache: 'no-store' })
+    ]);
+    if (!current()) return;
     state.groupMembers = data.members || [];
     state.groupMembersLoaded = true;
-    const cfg = state.config || await api('/api/config');
     const notes = cfg.memberNotes || {};
-    const box = $('#mem-members');
+    const ready = saveMemberNote.ready(saveMemberNote.capture(cfg, ''));
     if (box) {
       box.innerHTML = `<div class="collapsible" open><summary>群成员（${state.groupMembers.length} 人）</summary><div class="coll-body"><table class="member-table">
         <tr><th class="u-left">群名片</th><th class="u-left">QQ昵称</th><th class="u-left">QQ号</th><th class="memory-count">备注</th></tr>
@@ -462,43 +531,67 @@ async function loadGroupMembers(chatId, chatKey) {
         }).join('')}
       </table></div></div>`;
       box.querySelectorAll('.member-note-edit').forEach((el) => {
-        el.addEventListener('click', () => openMemberNoteModal(el.dataset.qq, chatKey));
+        el.disabled = !ready;
+        el.addEventListener('click', () => {
+          if (current() && ready) openMemberNoteModal(el.dataset.qq, chatKey, cfg);
+        });
       });
     }
-    if (status) status.textContent = `已拉取 ${state.groupMembers.length} 人`;
+    if (status) status.textContent = !ready ? '请刷新后编辑备注。' : `已拉取 ${state.groupMembers.length} 人`;
   } catch (e) {
-    if (status) status.textContent = `拉取失败：${e.message}`;
+    if (current() && status) status.textContent = `拉取失败：${e.message}`;
   }
 }
 
-/**
- * 群友备注（memberNotes）的唯一写入口。控制台两处会改它：会话记忆页的成员列表，
- * 以及人物记忆页的备注行——都走这里，避免"某个入口漏了 __replace__"再次发生。
- *
- * __replace__ 是必须的：普通深合并只遍历传上去的键，删掉某个键再整体回传是删不掉的
- * （服务端会把已有的备注原样并回来，于是清空/删除备注看着成功、实际没变；2026-09-29 审查 P1）。
- * 传空串表示删除这条备注。
- */
-async function saveMemberNote(userId, note) {
+// 草稿只认开始编辑时的版本，不能用提交前的 GET 或另一个页面的 state.config 替代。
+saveMemberNote.capture = (config, key) => ({ config, key: String(key ?? ''), revision: api.configRevision?.(config) });
+saveMemberNote.ready = edit => Boolean(api.readReceipt && edit?.revision && api.deviceReady?.(edit.config, 'notes')
+  && edit.revision === api.configRevision?.(edit.config));
+
+async function saveMemberNote(userId, note, edit, change) {
   const key = String(userId ?? '').trim();
-  if (!/^\d{1,15}$/.test(key)) throw new Error('缺少可用的 QQ 号');
-  // 提交前**每次都重取现值**再拼整表：memberNotes 现在有两个写入方（控制台 + 群里让机器人
-  // 用 set_member_note 记），拿旧快照拼 __replace__ 会把对方刚写进去的条目整表抹掉
-  //（2026-10-10 复核：群里刚"以后叫他 X"，控制台保存另一条备注就把 X 丢了）。
-  state.config = await api('/api/config') || state.config;
-  const nextNotes = { ...(state.config?.memberNotes || {}) };
-  const text = String(note ?? '').trim();
-  // 「这次写入前有没有备注」只能在这里判断：上面刚取的就是服务端现值，写完之后
-  // state.config 只剩新值，调用方再读就晚了（人物记忆页的"本来就没有备注"要用它）。
-  const hadNote = Boolean(String(nextNotes[key] || '').trim());
-  if (text) nextNotes[key] = text; else delete nextNotes[key];
-  const data = await api('/api/config', { method: 'POST', body: JSON.stringify({ memberNotes: { __replace__: nextNotes } }) });
-  if (data?.config) state.config = data.config;
-  return { ...data, hadNote };
+  if (!/^\d{1,15}$/.test(key) || key !== edit?.key || !saveMemberNote.ready(edit)) {
+    throw new Error('页面或配置已变化，请保留草稿并刷新。');
+  }
+  const text = note.trim();
+  if (text.length > 200) throw new Error('备注限 200 字。');
+  let data;
+  try {
+    data = await api(change?.url || '/api/member-note', {
+      configSnapshot: edit.config, deviceAction: 'notes', method: change ? 'PUT' : 'POST',
+      body: JSON.stringify({ ...(change?.payload || { userId: key }), note: text })
+    });
+    const config = await api.readReceipt(data, 'notes');
+    const table = config?.memberNotes;
+    const before = edit.config.memberNotes || {};
+    if (!table || typeof table !== 'object' || Array.isArray(table) || data.userId !== key
+        || data.hadNote !== !!String(before[key] || '').trim()
+        || data.note !== text
+        || (text ? table[key] !== data.note : Object.hasOwn(table, key))
+        || Object.keys({ ...before, ...table }).some(id => id !== key && before[id] !== table[id])) {
+      throw new Error('备注回执与读回结果不一致，请刷新核对。');
+    }
+    return { ...data, config };
+  } catch (error) {
+    if (!data && error?.status && error.status < 500 && !error.data?.impressionsSaved) throw error;
+    // 已发出的请求不重放。两份文件独立核对，不把读到的新版本授予旧草稿。
+    const [cfg, detail] = await Promise.all([
+      api('/api/config', { cache: 'no-store' }).catch(() => null),
+      change && api(change.path, { cache: 'no-store' }).catch(() => null)
+    ]);
+    const latest = cfg?.memberNotes?.[key] || '';
+    const impression = detail?.members?.find(m => m.userId === key);
+    const same = Array.isArray(impression?.impressions)
+      && JSON.stringify(impression.impressions.map(item => item.content)) === JSON.stringify(change?.payload.impressions);
+    const status = !change ? '' : error.data?.impressionsSaved ? '印象已保存。' : same ? '当前印象与提交内容相同。' : '印象需要核对。';
+    const noteStatus = error.data?.noteSaved === false ? '备注未保存。' : !cfg ? '未能读取备注。'
+      : latest === text ? '当前备注与提交内容相同。' : data ? '备注可能已被再次修改。' : '未确认备注写入。';
+    throw Object.assign(new Error(status + noteStatus + '请刷新核对，未自动重试。'), { code: 'CONFIG_RECEIPT' });
+  }
 }
 
-async function openMemberNoteModal(qq, chatKey) {
-  const cfg = state.config || await api('/api/config');
+function openMemberNoteModal(qq, chatKey, cfg) {
+  const edit = saveMemberNote.capture(cfg, qq);
   const notes = cfg.memberNotes || {};
   const oldNote = notes[String(qq)] || '';
   const member = (state.groupMembers || []).find((m) => String(m.userId) === String(qq));
@@ -513,34 +606,49 @@ async function openMemberNoteModal(qq, chatKey) {
            ${oldNote ? '<button class="btn btn-danger" id="mn-delete">删除备注</button>' : ''}
            <button class="btn btn-primary" id="mn-save">保存</button>`
   });
-  overlay.querySelector('#mn-cancel').addEventListener('click', () => closeModelModal(overlay));
-  overlay.querySelector('#mn-save').addEventListener('click', async () => {
-    const name = $('#mn-note')?.value.trim() || '';
+  const dialog = memoryDialog(overlay, chatKey, '#mn-cancel', '#mn-save', '#mn-delete');
+  async function submit(name) {
+    const current = dialog.begin();
+    if (!current()) return;
     try {
-      await saveMemberNote(qq, name);
+      const result = await saveMemberNote(qq, name, edit);
+      if (!current()) return;
+      if (!name && !result.hadNote) alert('本来就没有备注');
       closeModelModal(overlay);
-      await loadGroupMembers(chatKey.split(':')[1] || '', chatKey);
+      loadGroupMembers(chatKey.split(':')[1], chatKey);
     } catch (e) {
-      alert(`保存失败：${e.message}`);
+      if (current()) alert(e.message);
+    } finally {
+      if (current()) dialog.enable();
     }
-  });
-  const delBtn = overlay.querySelector('#mn-delete');
-  if (delBtn) delBtn.addEventListener('click', async () => {
-    try {
-      await saveMemberNote(qq, '');
-      closeModelModal(overlay);
-      await loadGroupMembers(chatKey.split(':')[1] || '', chatKey);
-    } catch (e) {
-      alert(`删除失败：${e.message}`);
-    }
-  });
+  }
+  dialog.save.addEventListener('click', () => submit(overlay.querySelector('#mn-note').value.trim()));
+  dialog.remove?.addEventListener('click', () => submit(''));
 }
 
 /** 选择记忆整理专用模型：复用模型目录选择器，保存到 config.memory.provider/model。 */
-function openMemoryModelPicker() {
-  const providers = state.providers || [];
-  if (!providers.length) {
-    $('#mem-model-hint').textContent = '模型目录为空：请先到「模型 API」页签选服务预设或填地址添加。';
+async function openMemoryModelPicker() {
+  const form = state.credentialForm;
+  const config = form?.config;
+  const hint = $('#mem-model-hint');
+  const input = $('#cfg-mem-model-pick');
+  const useChat = $('#cfg-mem-usechat');
+  const providerField = $('#cfg-mem-provider');
+  const modelField = $('#cfg-mem-model');
+  const catalog = state.providers;
+  const catalogData = JSON.stringify(catalog);
+  const request = state.memoryPicker = {};
+  const mounted = () => state.memoryPicker === request && input === $('#cfg-mem-model-pick')
+    && state.settingsSection === 'memory' && state.tab === 'settings' && state.credentialForm === form
+    && form?.section === 'memory' && form.epoch === state.settingsFormEpoch;
+  const ready = () => mounted() && !!api.saveScoped && config === state.config && form.revision
+    && form.revision === api.configRevision?.(config) && api.deviceReady?.(config, 'notes')
+    && !state.providerCatalogUnavailable && catalog === state.providers && catalogData === JSON.stringify(catalog)
+    && useChat && providerField && modelField;
+  const unavailable = '配置或目录已变化，请保留草稿并刷新后重试。';
+  if (!ready()) {
+    if (input) input.disabled = true;
+    if (hint) hint.textContent = unavailable;
     return;
   }
   const overlay = modelModalShell({
@@ -552,16 +660,26 @@ function openMemoryModelPicker() {
   });
   const left = overlay.querySelector('#mm-left');
   const right = overlay.querySelector('#mm-right');
-  // 从 DOM 的隐藏字段读当前值（而非 state.config）：
-  // 用户可能刚选过但还没保存，或 state 还没刷新，DOM 才是最新真相。
-  const currentProvider = $('#cfg-mem-provider')?.value || state.config?.memory?.provider || '';
-  const currentModel = $('#cfg-mem-model')?.value || state.config?.memory?.model || '';
-  let activePid = currentProvider || providers[0].id;
+  const active = () => mounted() && overlay.isConnected && overlay.dataset.closing !== '1';
+  overlay.querySelector('#mm-cancel').addEventListener('click', () => closeModelModal(overlay));
+  const currentProvider = providerField.value;
+  const currentModel = modelField.value;
+  right.textContent = '正在读取模型目录…';
+  const data = await api('/api/providers', { configSnapshot: config, cache: 'no-store' }).catch(() => null);
+  if (!active()) return;
+  const providers = Array.isArray(data?.providers) ? data.providers.filter(p =>
+    p?.id && Array.isArray(p.models) && (p.id !== 'magpie' || data.magpie?.ok === true)) : [];
+  if (!ready() || !providers.length) {
+    right.textContent = hint.textContent = '模型目录不可用，请刷新后核对服务商与模型。';
+    return;
+  }
+  let activePid = providers.some(p => p.id === currentProvider) ? currentProvider : providers[0].id;
+  let sequence = 0;
   function renderLeft() {
     left.innerHTML = providers.map((p) =>
       `<div class="mm-prov ${p.id === activePid ? 'active' : ''}" data-pid="${esc(p.id)}">${esc(p.displayName || p.id)}</div>`).join('');
     left.querySelectorAll('.mm-prov').forEach((el) => {
-      el.addEventListener('click', () => { activePid = el.dataset.pid; renderLeft(); renderRight(); });
+      el.addEventListener('click', () => { sequence++; activePid = el.dataset.pid; renderLeft(); renderRight(); });
     });
   }
   function renderRight() {
@@ -578,30 +696,41 @@ function openMemoryModelPicker() {
       el.addEventListener('click', async () => {
         const pid = el.dataset.pid;
         const model = el.dataset.model;
+        if (!active()) return;
+        if (!ready() || providerField.value !== currentProvider || modelField.value !== currentModel
+          || p.id !== activePid || p.id !== pid || !model || !p.models.includes(model)
+          || providers.filter(item => item.id === pid).length !== 1 || !state.settingsScope) {
+          right.textContent = hint.textContent = unavailable;
+          return;
+        }
+        const useChatModel = !!useChat.checked;
+        const memory = { provider: pid, model, useChatModel };
+        const order = ++sequence;
+        const owner = state.settingsScope();
+        const current = () => active() && order === sequence && owner.current() && ready() && activePid === pid
+          && useChat.checked === useChatModel && providerField.value === currentProvider && modelField.value === currentModel;
         try {
-          // 必须把"是否跟随聊天模型"的当前勾选状态一并提交。
-          // 否则：用户取消勾选（→ 只改了 DOM，state.config 仍是 true）后直接点模型，
-          // 这次提交不带 useChatModel，随后 loadSettings() 又按 state.config(true)
-          // 重新渲染 —— 复选框被打回"已勾选"，迫使必须先保存一次才能选模型。
-          const useChatBox = $('#cfg-mem-usechat');
-          const useChatModel = useChatBox ? !!useChatBox.checked
-            : (state.config?.memory?.useChatModel !== false);
-          await api('/api/config', {
-            method: 'POST',
-            body: JSON.stringify({ memory: { provider: pid, model, useChatModel } })
-          });
+          const saved = await api.saveScoped(config, 'notes', { memory });
+          if (!current()) return;
+          if (Object.keys(memory).some(k => saved.memory?.[k] !== memory[k])) throw new Error('读回的记忆模型不一致，请刷新核对。');
+          state.config = saved;
+          state.credentialForm = { ...form, config: saved, revision: api.configRevision(saved) };
+          providerField.value = pid;
+          modelField.value = model;
+          useChat.checked = useChatModel;
+          $('#mem-model-box').hidden = useChatModel;
+          input.value = (p.displayName || pid) + ' · ' + model;
+          hint.textContent = '当前：' + (p.displayName || pid) + ' @ ' + p.baseURL;
           closeModelModal(overlay);
-          loadSettings();
         } catch (e) {
-          $('#mem-model-hint').textContent = `选择失败：${e.message}`;
-          closeModelModal(overlay);
+          if (!current()) return;
+          right.textContent = hint.textContent = e.message;
         }
       });
     });
   }
   renderLeft();
   renderRight();
-  overlay.querySelector('#mm-cancel').addEventListener('click', () => closeModelModal(overlay));
 }
 
 

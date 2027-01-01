@@ -821,9 +821,18 @@ test('真实 DOM 冒烟：人物记忆页 15s 轮询不叠监听（点一次「�
     window.fetch = async (url, options = {}) => {
       const urlStr = String(url);
       const method = (options?.method || 'GET').toUpperCase();
-      if (method === 'POST' && urlStr.includes('/api/config')) {
+      const headers = new Headers({ 'X-Config-Protection': 'scoped-v1',
+        'X-Config-Revision': posts.length || method === 'POST' ? 'updated' : 'initial', 'X-Config-Device': 'notes' });
+      if (method === 'GET' && urlStr === '/api/config') {
+        return { ok: true, status: 200, headers, json: async () => ({
+          api: {}, memberNotes: posts.length ? { '123456': '测试' } : {}
+        }) };
+      }
+      if (method === 'POST' && (urlStr === '/api/config' || urlStr === '/api/member-note')) {
         posts.push({ url: urlStr, body: options?.body });
-        return { ok: true, status: 200, json: async () => ({ config: {} }) };
+        return { ok: true, status: 200, headers, json: async () => ({
+          ok: true, userId: '123456', note: '测试', hadNote: false
+        }) };
       }
       if (urlStr.includes('/api/memory-files')) {
         if (/\/api\/memory-files\/(group|private)_\d+/.test(urlStr)) {
@@ -848,9 +857,14 @@ test('真实 DOM 冒烟：人物记忆页 15s 轮询不叠监听（点一次「�
     window.dispatchEvent(new window.Event('focus'));
     await settle(120);
 
+    const input = doc.getElementById('gm-note-input');
+    input.value = '测试';
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
     doc.getElementById('gm-note-save').click();
     await settle(150);
-    const saves = posts.filter((p) => p.url.includes('/api/config'));
+    const saves = posts;
+    assert.equal(saves[0]?.url, '/api/member-note');
+    assert.deepEqual(JSON.parse(saves[0].body), { userId: '123456', note: '测试' });
     assert.equal(saves.length, 1, `一次点击只能发一个保存请求，实发 ${saves.length} 个（每轮重渲染叠了一份监听）`);
   } finally { window.happyDOM?.abort?.(); }
 });

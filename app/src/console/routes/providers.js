@@ -1,3 +1,4 @@
+import { rememberMemoryCatalog } from '../config/note-scope.js';
 import { deviceGuard, stale } from '../config/device-guard.js';
 import { speechModels, speechUpload } from '../config/speech-list.js';
 import { replacementCatalog } from '../../core/model-replacement-targets.js';
@@ -48,6 +49,7 @@ export function registerProviderRoutes(router, deps = {}) {
     const liveMagpie = await fetchLiveMagpieProvider(cfgNow, { force });
     const late = guard.check(req, res, false);
     if (late) return late.response;
+    rememberMemoryCatalog(cfgNow, liveMagpie);
     const providers = currentProviders().map((p) => ({
       id: p.id,
       displayName: p.displayName,

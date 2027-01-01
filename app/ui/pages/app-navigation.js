@@ -25,6 +25,9 @@ function activateConsoleTab(name, {
   // 每 3 秒打一次 /api/plugins/call，最长打到二维码过期。
   if (state.tab === 'plugins' && name !== 'plugins') stopQrPoll();
   if (state.tab === 'sessions' && name !== 'sessions') leaveSessionView();
+  if (state.tab !== name && ['memory', 'people-memory'].includes(state.tab)) {
+    state.memoryPageEpoch = (state.memoryPageEpoch || 0) + 1;
+  }
   activateView(name, state.tab);
   if (state.tab === 'settings' && name !== 'settings') state.settingsFormEpoch++;
   state.tab = name;
