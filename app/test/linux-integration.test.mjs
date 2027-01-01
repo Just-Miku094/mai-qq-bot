@@ -49,11 +49,31 @@ it('protects console APIs, redacts credentials and blocks all sending in observe
   const cookie = login.headers.get('set-cookie');
   assert.ok(cookie.includes('HttpOnly') && cookie.includes('SameSite=Strict'));
   const headers = { cookie: cookie.split(';')[0] };
-  const saved = await (await request('/api/config', {
+  const draft = {
     runtime: { mode: 'active' },
     ui: { theme: 'light' },
     onebot: { wsUrl: 'ws://127.0.0.1:2' }
-  }, headers)).json();
+  };
+  const configFile = path.join(dir, 'config.json');
+  const before = fs.readFileSync(configFile);
+  const stale = await request('/api/config', draft, headers);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, 'CONFIG_STALE');
+  const opened = await request('/api/config', null, headers);
+  assert.equal(opened.status, 200);
+  const revision = opened.headers.get('x-config-revision');
+  assert.ok(revision && opened.headers.get('x-config-device')?.split(' ').includes('keys'));
+  await opened.body?.cancel();
+  const mounted = { ...headers, 'x-config-revision': revision, 'x-config-device-client': 'mounted-v1' };
+  const moved = await request('/api/config', draft, mounted);
+  assert.equal(moved.status, 400);
+  assert.equal((await moved.json()).code, 'CONFIG_INVALID');
+  assert.ok(before.equals(fs.readFileSync(configFile)));
+  draft.onebot.wsUrl = cfg.onebot.wsUrl;
+  const accepted = await request('/api/config', draft, mounted);
+  assert.equal(accepted.status, 200);
+  const saved = await accepted.json();
+  assert.equal(saved.config.onebot.wsUrl, cfg.onebot.wsUrl);
   assert.equal(saved.config.runtime.mode, 'observe');
   assert.equal(saved.config.server.token, undefined);
   assert.equal(saved.config.api.apiKey, undefined);

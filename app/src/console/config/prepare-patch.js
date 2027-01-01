@@ -1,3 +1,4 @@
+import { restoreServiceCredentials } from './service-credentials.js';
 import { isPlainObject } from '../../core/config-merge.js';
 import { restoreJsonFields, restoreIntegrations, sectionBody } from './form-fields.js';
 import { prepareProviderKeys } from './provider-keys.js';
@@ -62,5 +63,6 @@ export function prepareConfigPatch(body, current, { stableJson, getBoundServerHo
   prepareProviderKeys(patch, current);
   stampPersonas(patch, current);
   restoreIntegrations(patch, current);
+  restoreServiceCredentials(patch, current);
   return { patch };
 }

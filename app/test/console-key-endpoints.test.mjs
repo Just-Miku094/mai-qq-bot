@@ -73,35 +73,52 @@ function get(port, urlPath, headers = {}) {
   return request(port, 'GET', urlPath, { headers });
 }
 
+async function keyHeaders(port) {
+  const host = '127.0.0.1:' + port;
+  const response = await get(port, '/api/config', { host });
+  const revision = response.headers?.['x-config-revision'];
+  assert.ok(revision);
+  return { host, 'x-config-revision': revision };
+}
+
 test('GET /api/onebot-key 按 field 回读 WS / HTTP 令牌明文', async (t) => {
   const { port, get: fetchPath } = await boot(t);
 
-  const ws = await fetchPath(port, '/api/onebot-key?field=ws', { host: `127.0.0.1:${port}` });
-  assert.equal(ws.status, 200, ws.text);
-  assert.equal(ws.body?.token, 'ws-secret-abcdef');
+  const headers = await keyHeaders(port);
+  const ws = await fetchPath(port, '/api/onebot-key?field=ws', headers);
+  assert.equal(ws.status, 200);
+  assert.ok(ws.body?.token === 'ws-secret-abcdef');
 
-  const httpTok = await fetchPath(port, '/api/onebot-key?field=http', { host: `127.0.0.1:${port}` });
-  assert.equal(httpTok.status, 200, httpTok.text);
-  assert.equal(httpTok.body?.token, 'http-secret-ghijkl');
+  const httpTok = await fetchPath(port, '/api/onebot-key?field=http', headers);
+  assert.equal(httpTok.status, 200);
+  assert.ok(httpTok.body?.token === 'http-secret-ghijkl');
 
   // 没填过就是空串（不是 undefined）—— 前端据此把输入框留空
   updateConfig({ onebot: { ...DEFAULT_CONFIG.onebot, wsUrl: 'ws://127.0.0.1:1', httpUrl: 'http://127.0.0.1:1', accessToken: '' } });
-  const empty = await fetchPath(port, '/api/onebot-key?field=ws', { host: `127.0.0.1:${port}` });
-  assert.equal(empty.status, 200, empty.text);
-  assert.equal(empty.body?.token, '');
+  const empty = await fetchPath(port, '/api/onebot-key?field=ws', await keyHeaders(port));
+  assert.equal(empty.status, 200);
+  assert.ok(empty.body?.token === '');
+  for (const path of ['/api/onebot-key?field=http', '/api/search-key?field=deepseek']) {
+    for (const requestHeaders of [{}, headers]) {
+      const denied = await fetchPath(port, path, requestHeaders);
+      assert.equal(denied.status, 409);
+      assert.equal(denied.body.code, 'CONFIG_STALE');
+      assert.ok(!('token' in denied.body || 'apiKey' in denied.body));
+    }
+  }
 });
 
 test('GET /api/onebot-key：未知字段 400；非本机来源读不到令牌', async (t) => {
   const { port, get: fetchPath } = await boot(t);
 
-  const bad = await fetchPath(port, '/api/onebot-key?field=wss', { host: `127.0.0.1:${port}` });
+  const bad = await fetchPath(port, '/api/onebot-key?field=wss', await keyHeaders(port));
   assert.equal(bad.status, 400, bad.text);
   assert.match(String(bad.body?.error || ''), /ws|http/);
 
   // 伪造一个非回环 Host、又不带令牌：正是"控制台暴露到公网且没设令牌"的场景 ——
   // 明文令牌绝不能让这种请求读到。鉴权层先拦（401 未授权），到不了端点。
-  const evil = await fetchPath(port, '/api/onebot-key?field=ws', { host: 'evil.example.com' });
-  assert.equal(evil.status, 401, evil.text);
+  const evil = await fetchPath(port, '/api/onebot-key?field=ws', { ...await keyHeaders(port), host: 'evil.example.com' });
+  assert.equal(evil.status, 401);
   assert.equal(/ws-secret/.test(evil.text), false, '拒绝时不得泄漏令牌');
 
   // 守卫本身用源码断言锁住：这条路由必须声明 keyEndpoint（与 /api/api-key、

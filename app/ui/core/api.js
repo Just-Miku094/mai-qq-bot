@@ -26,6 +26,33 @@ api.deviceReady = (snapshot, capability) => Boolean(configRevision(snapshot)
   && deviceCapabilities.get(snapshot)?.includes(capability));
 const deviceChecks = new Map();
 
+deviceChecks.set('keys', (route, method, patch) => route === '/api/search-key' || route === '/api/onebot-key'
+  || Object.hasOwn(patch ?? {}, 'onebot') || Object.hasOwn(patch ?? {}, 'webSearch')
+    && (!patch.webSearch || typeof patch.webSearch !== 'object' || Array.isArray(patch.webSearch)
+      || ['__replace__','deepseek','zhipu','bocha','baidu','metaso','doubao','tavily'].some(k => Object.hasOwn(patch.webSearch, k))));
+
+api.commitCredential = async (post, verify) => {
+  let data;
+  try {
+    data = await post('/api/config');
+  } catch (error) {
+    if (!error?.status || error.status >= 500 || error.data?.committed) {
+      await api('/api/config', { cache: 'no-store' }).catch(() => null);
+    }
+    throw error;
+  }
+  // Equal masks cannot prove the same secret. Require the POST revision on readback.
+  const options = { cache: 'no-store' };
+  if (api.deviceReady?.(data?.config, 'keys')) options.configSnapshot = data.config;
+  const readback = await api('/api/config', options).catch(() => null);
+  verify(data);
+  verify({ ok: true, config: readback });
+  if (JSON.stringify(readback) !== JSON.stringify(data.config)) {
+    throw new Error('配置已变化，请保留草稿并刷新核对。');
+  }
+  return data;
+};
+
 function requiresDeviceUpdate(route, request, snapshot, form) {
   if (!deviceChecks.size) return false;
   const method = String(request.method || 'GET').toUpperCase();

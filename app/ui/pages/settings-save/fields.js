@@ -60,7 +60,32 @@ function createDraftReaders() {
     const node = el(sel);
     return node ? node.checked : fallback;
   };
-  return { val, chk, ownConfigWrite };
+  return { val, chk, ownConfigWrite, protectCredentialDraft };
+}
+
+// Only a successful commit by this form can adopt its returned revision.
+// A changed target, an old bundle or an incomplete response keeps the draft local.
+function protectCredentialDraft(state, api, enteredCredential) {
+  const section = state.settingsSection;
+  if (section !== 'onebot' && section !== 'search') return null;
+  const key = section === 'onebot' ? 'onebot' : 'webSearch';
+  const form = state.credentialForm;
+  const current = () => state.tab === 'settings' && state.settingsSection === section
+    && form && state.credentialForm === form && form.config === state.config && form.section === section
+    && form.epoch === state.settingsFormEpoch && form.revision && form.revision === api.configRevision?.(form.config)
+    && api.deviceReady?.(form.config, 'keys') === true && enteredCredential.deviceKeys === 1;
+  if (!current()) throw new Error('配置或页面已变化，请保留草稿并刷新核对。');
+  function verify(data) {
+    const config = data?.config;
+    const safe = config?.[key];
+    if (!current() || data?.ok !== true || api.deviceReady?.(config, 'keys') !== true
+      || !safe || typeof safe !== 'object' || Array.isArray(safe)
+      || (key === 'onebot' && (typeof safe.wsUrl !== 'string' || typeof safe.httpUrl !== 'string'))
+      || (key === 'webSearch' && typeof safe.provider !== 'string')) {
+      throw new Error('未能核实保存结果，请保留草稿并刷新核对。');
+    }
+  }
+  return { form, verify };
 }
 
 // 只在本次请求存活期间比较提交体。时间规则的采集会写草稿，复核直接读控件。

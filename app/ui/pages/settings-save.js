@@ -185,18 +185,20 @@ async function saveConfig({ quiet = false } = {}) {
   }
   if (state.settingsSection === 'time-control') captureTimeControlRule();
   const body = JSON.stringify(collectConfigDraft().patch);
-  const { ownConfigWrite } = createDraftReaders();
+  const { ownConfigWrite, protectCredentialDraft } = createDraftReaders();
+  if (['onebot', 'search'].includes(state.settingsSection) && (!protectCredentialDraft || !api.commitCredential)) throw new Error('页面已更新，请保留草稿并刷新。');
+  const credential = protectCredentialDraft?.(state, api, enteredCredential);
   if (!ownConfigWrite) throw new Error('页面资源刚刚更新，请保留改动，刷新后再试。');
   if (api.protection !== 'scoped-v1') throw new Error('页面版本已变化，请保留草稿并刷新后再试。');
   const configSnapshot = state.config;
   const owner = ownConfigWrite(state, body, collectConfigDraft, $, configRevision);
-  const post = (path, payload = body) => api(path, { configSnapshot, method: 'POST', body: payload });
+  const post = (path, payload = body) => api(path, { configSnapshot, credentialForm: credential?.form, method: 'POST', body: payload });
   let data;
   try {
     try {
-      data = await post('/api/config');
+      data = credential ? await api.commitCredential(post, credential.verify) : await post('/api/config');
     } catch (error) {
-      if (error?.code !== 'CONFIG_CONFLICT' || quiet) throw error;
+      if (credential || error?.code !== 'CONFIG_CONFLICT' || quiet) throw error;
       owner.check();
       const choice = await askConfigConflict(error.data?.configConflict);
       owner.check();
@@ -210,6 +212,7 @@ async function saveConfig({ quiet = false } = {}) {
       data = await post('/api/config?force=1');
     }
     owner.check(undefined, data);
+    credential?.verify(data);
   } catch (error) {
     if (error?.code !== 'SETTINGS_SUPERSEDED') owner.check(error);
     throw error;
@@ -222,6 +225,7 @@ async function saveConfig({ quiet = false } = {}) {
     state.credentialForm = { ...form, config: data.config, revision: api.configRevision(data.config) };
   }
   state.config = data.config;
+  if (credential) enteredCredential.resetDeviceKeys?.();
   // 保存成功（含 quiet 的开关/预览类保存）就清掉"有未保存改动"：否则实验功能等入口
   // 存完仍显示未保存，切换分区/离开设置时会误弹确认，用户学会无脑点确认后真改动也拦不住。
   state.settingsDirty = false;

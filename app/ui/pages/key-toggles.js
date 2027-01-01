@@ -29,7 +29,9 @@ const SEARCH_KEY_FIELDS = {
  * 前端点「显示」时向后端要真实 Key。
  * 说明：这些端点都只放行本机控制台请求（服务端校验来源），本地单机使用不受影响。
  */
-async function fetchRealKey(inputId) {
+async function fetchRealKey(inputId, configSnapshot) {
+  if (deviceCredential(inputId) && (!configSnapshot || configSnapshot !== state.credentialForm?.config
+      || api.deviceReady?.(configSnapshot, 'keys') !== true)) throw new Error('请保留草稿并刷新后再试。');
   if (inputId === 'cfg-apikey') {
     const pid = state.config?.api?.provider;
     if (pid) {
@@ -54,7 +56,7 @@ async function fetchRealKey(inputId) {
   }
   if (inputId === 'cfg-obtoken' || inputId === 'cfg-obhttptoken') {
     const field = inputId === 'cfg-obtoken' ? 'ws' : 'http';
-    const r = await api(`/api/onebot-key?field=${encodeURIComponent(field)}`);
+    const r = await api(`/api/onebot-key?field=${encodeURIComponent(field)}`, { configSnapshot });
     return String(r.token || '');
   }
   if (inputId === 'cfg-img-key') {
@@ -71,7 +73,7 @@ async function fetchRealKey(inputId) {
   }
   const field = SEARCH_KEY_FIELDS[inputId];
   if (field) {
-    const r = await api(`/api/search-key?field=${encodeURIComponent(field)}`);
+    const r = await api(`/api/search-key?field=${encodeURIComponent(field)}`, { configSnapshot });
     return String(r.apiKey || '');
   }
   return '';
@@ -81,9 +83,7 @@ async function fetchRealKey(inputId) {
  * 把设置页里所有密钥输入框的「显示 / 隐藏」接上（幂等：同一个按钮只接一次）。
  *
  * hideTo：隐藏时输入框该回到什么值。默认 '******'（服务端把"掩码"当"保持不变"）；
- *   **OneBot 令牌例外**：那两个字段的"保持不变"是**空串**，服务端不认 '******'
- *   （真存进去会把令牌改成字面量 ******，见 ui/pages/settings-save.js 的同款兜底），
- *   所以 hideTo 给空串。
+ *   **OneBot 令牌例外**：这两个字段在表单中的"保持不变"是**空串**。
  * note：取不到明文时把原因写进这个提示元素（例如"这一家还没存过 Key"）。
  *   **不配也有提示位**：没配 note 的开关会在它所在的字段块里现挂一个 `.key-toggle-note`
  *   （见 resolveNoteEl）。原先只有 TTS 配了 note，其余 14 个取明文失败时点一下毫无反应 ——
@@ -117,7 +117,8 @@ const KEY_TOGGLES = [
 function enteredCredential(selector) {
   const input = $(selector);
   const raw = String(input?.value || '').trim();
-  if (raw && raw !== '******' && boundCredentials.get(input)?.current() === false) {
+  const owner = boundCredentials.get(input);
+  if (raw && raw !== '******' && (owner?.current() === false || (deviceCredential(input?.id) && !owner))) {
     // An asynchronously resolved keyless preset rejects the same draft,
     // but the user should clear the field, never re-enter the credential.
     const message = input.id === 'cfg-img-key' && $('#cfg-img-service')?.dataset?.presetStatus === 'no-key'
@@ -128,6 +129,14 @@ function enteredCredential(selector) {
   return !raw || raw === '******' || raw === revealedValues.get(input)?.trim() ? '' : raw;
 }
 
+enteredCredential.deviceKeys = 1;
+enteredCredential.resetDeviceKeys = () => {
+  for (const { input } of KEY_TOGGLES) {
+    if (deviceCredential(input)) boundCredentials.get($('#' + input))?.reset();
+  }
+};
+
+const deviceCredential = id => Object.hasOwn(SEARCH_KEY_FIELDS, id) || id === 'cfg-obtoken' || id === 'cfg-obhttptoken';
 const pendingReveals = new WeakMap();
 const boundCredentials = new WeakMap();
 const guardedCredential = id => /^(?:cfg-(?:asr-(?:key|secretid|secretkey)|tts-key|img-key|fallback-apikey))$/.test(id);
@@ -140,6 +149,13 @@ function sameSavedCredential(id) {
   const config = state.config;
   const value = name => $('#' + name)?.value;
   const same = (input, saved) => credentialAddress(value(input)) === credentialAddress(saved);
+  if (Object.hasOwn(SEARCH_KEY_FIELDS, id)) return value('cfg-searchprovider') === SEARCH_KEY_FIELDS[id];
+  if (id === 'cfg-obtoken' || id === 'cfg-obhttptoken') {
+    return keyTargets(id).every(name => {
+      const saved = name === 'cfg-wsurl' ? config?.onebot?.wsUrl : config?.onebot?.httpUrl;
+      return value(name) === String(saved || '');
+    });
+  }
   if (id.startsWith('cfg-asr-')) {
     const service = ASR_SERVICES.find(item => item.id === value('cfg-asr-service'));
     return value('cfg-asr-mode') !== 'local' && service?.provider === config?.asr?.provider
@@ -163,7 +179,8 @@ function keyTargets(id) {
   if (id === 'cfg-img-key') return ['cfg-img-service', 'cfg-img-baseurl'];
   if (id === 'cfg-apikey') return ['cfg-provider', 'cfg-baseurl', 'new-service-preset'];
   if (id === 'cfg-fallback-apikey') return ['cfg-provider', 'cfg-baseurl', 'cfg-fallback-baseurl'];
-  if (id === 'cfg-obtoken') return ['cfg-wsurl'];
+  if (id === 'cfg-obtoken') return state.credentialForm?.config?.onebot?.hasHttpAccessToken
+    ? ['cfg-wsurl'] : ['cfg-wsurl', 'cfg-httpurl'];
   if (id === 'cfg-obhttptoken') return ['cfg-httpurl'];
   return ['cfg-searchprovider'];
 }
@@ -279,6 +296,53 @@ function bindProviderOwner(field, toggle) {
   field.providerOwner = { begin, snapshot, reconcile, savedTarget, issue, accepts, clean, refresh };
 }
 
+// 只有当前表单确认保存成功才能更新 credentialForm。后台重读不能给旧输入框续期。
+// WS 令牌可能同时发往 HTTP。没有独立 HTTP 令牌时，任一地址变化都要重新输入。
+function bindDeviceCredential(id, field, btn) {
+  const epoch = state.settingsFormEpoch;
+  const section = Object.hasOwn(SEARCH_KEY_FIELDS, id) ? 'search' : 'onebot';
+  const names = id === 'cfg-obtoken' ? ['cfg-wsurl', 'cfg-httpurl'] : keyTargets(id);
+  const targets = names.map(name => $('#' + name));
+  const target = () => JSON.stringify(keyTargets(id).map(name => $('#' + name)?.value));
+  let prior = target();
+  function current() {
+    const form = state.credentialForm;
+    return Boolean(form?.revision) && form.epoch === epoch && epoch === state.settingsFormEpoch && state.tab === 'settings'
+      && form.section === section && section === state.settingsSection && form.config === state.config
+      && form.revision === api.configRevision?.(form.config) && api.deviceReady?.(form.config, 'keys') === true
+      && field === $('#' + id) && field.isConnected !== false && prior === target()
+      && (section !== 'search' || sameSavedCredential(id))
+      && targets.every((node, i) => node && node === $('#' + names[i]));
+  }
+  function cancel() {
+    if (pendingReveals.delete(field)) btn.textContent = '显示';
+  }
+  function reset() {
+    cancel();
+    prior = target();
+    preShowValues.delete(field);
+    revealedValues.delete(field);
+    const name = SEARCH_KEY_FIELDS[id];
+    field.value = name && state.credentialForm?.config?.webSearch?.[name]?.hasApiKey ? '******' : '';
+    const note = field.closest?.('.field')?.querySelector?.('.key-toggle-note');
+    if (note) note.textContent = '';
+    field.type = 'password';
+    btn.dataset.revealed = '0';
+    btn.textContent = '显示';
+  }
+  function edit() { cancel(); prior = target(); }
+  field.addEventListener('input', edit);
+  field.addEventListener('change', edit);
+  function changed() {
+    if (prior !== target()) reset();
+  }
+  for (const node of targets) {
+    node?.addEventListener('input', changed);
+    node?.addEventListener('change', changed);
+  }
+  boundCredentials.set(field, { current, reset });
+}
+
 function bindKeyToggles() {
   for (const entry of KEY_TOGGLES) {
     const btn = $(`#${entry.btn}`);
@@ -287,7 +351,9 @@ function bindKeyToggles() {
     if (!btn || btn.dataset.keyToggleBound === '1') continue;
     btn.dataset.keyToggleBound = '1';
     const field = $('#' + entry.input);
-    if (field) {
+    if (field && deviceCredential(entry.input)) {
+      bindDeviceCredential(entry.input, field, btn);
+    } else if (field) {
       const guarded = guardedCredential(entry.input);
       const snapshot = state.config;
       const target = () => JSON.stringify(keyTargets(entry.input).map(id => {
@@ -325,6 +391,7 @@ function bindKeyToggles() {
     // 监听器本身是 async 并 await 处理函数：渲染测试要 await 这个返回值才看得到结果
     // （写成"发出去不管"的话，用例会读到还没写完的 DOM，表现为"点了没反应"）。
     btn.addEventListener('click', async () => {
+      if (btn !== $('#' + entry.btn) || field !== $('#' + entry.input)) return;
       await handleKeyToggle(entry).catch(() => { /* 取不到就维持原样 */ });
     });
   }
@@ -381,9 +448,17 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
   // （test/render-test.mjs）不把 type="password" 属性映射成 .type 属性，读它永远得到
   // undefined，于是"显示"会走进隐藏分支（2026-10-01 实测踩到）。标记落在按钮上，
   // 设置页重渲染后按钮是新的、标记自然清零。
-  pendingReveals.delete(input);
+  const deviceKey = deviceCredential(inputId);
+  if (pendingReveals.delete(input) && deviceKey) {
+    btn.textContent = '显示';
+    return;
+  }
   const show = btn.dataset.revealed !== '1';
   if (show) {
+    if (deviceKey && !boundCredentials.get(input)?.current()) {
+      if (noteEl) noteEl.textContent = '配置或页面版本已变化，请保留草稿并刷新后再试。';
+      return;
+    }
     const before = input.value || '';
     const known = revealedValues.get(input) ?? '';
     // 用户在这个框里输了一半（既不是空、也不是掩码、也不是上次显示出来的那串明文）时，
@@ -399,7 +474,8 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
     // 先把明文取回来**再**翻按钮状态（2026-10-01 审查）：原来是先翻再 await，端点 401 /
     // 网络失败时按钮已经写着「隐藏」、框里却还是掩码，用户会以为"显示成功了但没值"，
     // 再点一下走的是隐藏分支、更莫名其妙。取不到就什么都不动，只把原因写进提示。
-    if ((inputId === 'cfg-apikey' && !input.providerOwner?.savedTarget())
+    if ((deviceKey && !sameSavedCredential(inputId))
+        || (inputId === 'cfg-apikey' && !input.providerOwner?.savedTarget())
         || (guardedCredential(inputId) && (api.protection !== 'scoped-v1'
           || !sameSavedCredential(inputId) || !boundCredentials.get(input)?.current()))) {
       if (noteEl) noteEl.textContent = '读取失败：当前地址没有保存过可显示的密钥，请重新输入。';
@@ -407,7 +483,8 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
     }
     const pending = {};
     pendingReveals.set(input, pending);
-    const config = state.config;
+    if (deviceKey) btn.textContent = '取消';
+    const config = deviceKey ? state.credentialForm.config : state.config;
     const provider = config?.api?.provider;
     const scope = state.settingsScope?.();
     const revision = api.configRevision?.(config);
@@ -415,20 +492,24 @@ async function handleKeyToggle({ btn: btnId, input: inputId, hideTo = '******', 
     const values = targets.map(node => node?.value);
     const currentRequest = () => pendingReveals.get(input) === pending && input.isConnected !== false
       && input === $('#' + inputId) && btn === $('#' + btnId) && (input.value || '') === before
+      && (!deviceKey || (boundCredentials.get(input)?.current() && sameSavedCredential(inputId)))
       && (inputId !== 'cfg-apikey' || input.providerOwner?.savedTarget())
       && config === state.config && provider === config?.api?.provider
       && scope?.current() !== false && revision === api.configRevision?.(config)
       && targets.every((node, index) => node?.value === values[index]);
     let real;
     try {
-      real = await fetchRealKey(inputId);
+      real = await fetchRealKey(inputId, config);
       if (!currentRequest()) return;
     } catch (error) {
       if (currentRequest() && noteEl) noteEl.textContent = error?.status === 409
         ? '配置已变化，请保留草稿并刷新后再试。' : '读取失败，请核对权限后重试。';
       return;
     } finally {
-      if (pendingReveals.get(input) === pending) pendingReveals.delete(input);
+      if (pendingReveals.get(input) === pending) {
+        pendingReveals.delete(input);
+        if (deviceKey) btn.textContent = '显示';
+      }
     }
     preShowValues.set(input, before);
     revealedValues.set(input, real);

@@ -1,3 +1,4 @@
+import { checkServiceCredentials } from './service-credentials.js';
 import { asrApiKey, asrCredentials, asrProvider } from '../../core/config.js';
 import { asrCredentialForSlot, imageGenKeyOwnedBy } from '../../core/config-credentials.js';
 import { normalizeMagpieConfig } from '../../core/magpie-provider.js';
@@ -171,6 +172,7 @@ function checkFallback(current, planned, fields) {
 export function checkCredentialScope(current, planned, rawPatch) {
   // The adapters convert values to strings. Reject non-string inputs before
   // comparing origins so a singleton array cannot masquerade as an empty URL.
+  checkServiceCredentials(current, planned, rawPatch, refuse);
   const primary = sectionBody(rawPatch.api);
   const fallback = sectionBody(primary?.fallback);
   for (const section of [primary, fallback, ...['tts', 'asr', 'magpie', 'imageGen'].map(k => sectionBody(rawPatch[k]))]) {

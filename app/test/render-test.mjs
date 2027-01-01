@@ -1219,7 +1219,10 @@ try {
   console.log('  ' + (imgOk ? 'OK   ' : 'FAIL ') + '设置页：图片生成区块齐全（默认关、含闸门、显示按钮与试画按钮）');
 
   // Simulate an actual config read and a freshly mounted settings form.
-  const revisionHeaders = { get: k => ({ 'x-config-revision': 'fixture', 'x-config-protection': 'scoped-v1' })[k.toLowerCase()] };
+  const revisionHeaders = { get: k => ({ 'x-config-revision': 'fixture', 'x-config-protection': 'scoped-v1', 'x-config-device': 'keys search blocklist' })[k.toLowerCase()] };
+  function credentialOwner(section) {
+    vm.runInContext("state.tab='settings'; state.settingsSection='" + section + "'; state.credentialForm = { config:state.config, epoch:state.settingsFormEpoch, section:state.settingsSection, revision:api.configRevision(state.config) }", ctx);
+  }
   async function mountRevision(view) {
     const fetchBefore = sandbox.fetch;
     sandbox.fetch = async () => ({ ok: true, status: 200, headers: revisionHeaders, json: async () => structuredClone(view) });
@@ -1261,6 +1264,11 @@ try {
   //    服务端不认这个哨兵，真提交会把令牌改成字面量，见 ui/pages/settings-save.js）；
   //  · 控制台 Token 那三格是"正在输入"的：只做本地明文开关（点一下 type 变 text）。
   {
+    await mountRevision(cfg);
+    credentialOwner('onebot');
+    for (const selector of ['#cfg-obtoken', '#cfg-obtoken-toggle']) store.delete(selector);
+    document.querySelector('#cfg-wsurl').value = cfg.onebot.wsUrl;
+    document.querySelector('#cfg-httpurl').value = cfg.onebot.httpUrl;
     ctx.bindSettingsEvents(cfg);
     const toggleBtn = document.querySelector('#cfg-obtoken-toggle');
     const handlers = toggleBtn?._listeners?.click || [];
@@ -1731,13 +1739,17 @@ try {
     let posted = null;
     vm.runInContext("state.settingsSection = 'onebot';", ctx);
     await mountRevision({ ...cfg, onebot: { ...cfg.onebot, wsHeartbeat: 'auto', catchupReplyWindowMs: 30 * 60 * 1000 } });
+    credentialOwner('onebot');
     document.querySelector('#cfg-wsheartbeat').value = 'off';
     document.querySelector('#cfg-catchup-window').value = '45';
     const before = sandbox.fetch;
     sandbox.fetch = async (url, options) => {
       if (String(url).includes('/api/config') && options?.method === 'POST') {
         posted = JSON.parse(options.body);
-        return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ config: { ...cfg, onebot: posted.onebot } }), text: async () => '' };
+        return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ ok: true, config: { ...cfg, onebot: posted.onebot } }), text: async () => '' };
+      }
+      if (String(url).includes('/api/config') && posted) {
+        return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ ...cfg, onebot: posted.onebot }) };
       }
       return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
     };
@@ -1767,7 +1779,7 @@ try {
         try { posts.push(JSON.parse(opts.body || '{}')); } catch { /* 忽略 */ }
       }
       const cfgNow = JSON.parse(vm.runInContext('JSON.stringify(state.config || {})', ctx));
-      return { ok: true, status: 200, headers: revisionHeaders, json: async () => ({ ok: true, config: cfgNow }), text: async () => '{}' };
+      return { ok: true, status: 200, headers: revisionHeaders, json: async () => opts.method === 'POST' ? ({ ok: true, config: cfgNow }) : cfgNow, text: async () => '{}' };
     };
     const setVal = (sel, value) => { document.querySelector(sel).value = value; };
     const setChk = (sel, value) => { document.querySelector(sel).checked = value; };
@@ -1930,6 +1942,7 @@ try {
 
     await useCfg({ onebot: { ...(cfg.onebot || {}), catchupHistoryCount: 100 } });
     setVal('#cfg-catchup-count', '250');
+    credentialOwner('onebot');
     const onebot = await saveIn('onebot');
     checks.push(['补课拉取条数', onebot.onebot?.catchupHistoryCount === 250, String(onebot.onebot?.catchupHistoryCount)]);
 
@@ -1959,11 +1972,12 @@ try {
     checks.push(['TTS 双闸', voice.tts?.maxPerHour === 40 && voice.tts?.maxPerHourPerChat === 8, JSON.stringify([voice.tts?.maxPerHour, voice.tts?.maxPerHourPerChat])]);
     checks.push(['生图格式/超时', voice.imageGen?.responseFormat === 'b64_json' && voice.imageGen?.timeoutMs === 150000, JSON.stringify([voice.imageGen?.responseFormat, voice.imageGen?.timeoutMs])]);
 
-    await useCfg({ webSearch: { ...(cfg.webSearch || {}), maxResults: 6, deepseek: { needContent: false }, tavily: { searchDepth: 'basic' } } });
+    await useCfg({ webSearch: { ...(cfg.webSearch || {}), provider: 'bing', maxResults: 6, deepseek: { needContent: false }, tavily: { searchDepth: 'basic' } } });
     setVal('#cfg-searchprovider', 'bing');
     setVal('#cfg-search-maxresults', '9');
     setChk('#cfg-ds-needcontent', true);
     setVal('#cfg-tavily-depth', 'advanced');
+    credentialOwner('search');
     const search = await saveIn('search');
     checks.push(['搜索展示/正文/深度', search.webSearch?.maxResults === 9 && search.webSearch?.deepseek?.needContent === true && search.webSearch?.tavily?.searchDepth === 'advanced',
       JSON.stringify([search.webSearch?.maxResults, search.webSearch?.deepseek?.needContent, search.webSearch?.tavily?.searchDepth])]);

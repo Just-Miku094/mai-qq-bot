@@ -1,3 +1,4 @@
+import { SEARCH_CREDENTIAL_FIELDS } from '../config/service-credentials.js';
 import { deviceGuard } from '../config/device-guard.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -290,29 +291,26 @@ function registerSystemRoutes({
   }, { keyEndpoint: true });
 
   router.add('GET', '/api/search-key', async (req, res, params, url) => {
+    const blocked = deviceGuard(router, { json }).check(req, res);
+    if (blocked) return blocked.response;
     const field = String(url.searchParams.get('field') || '');
     // 自定义搜索服务的 Key 不走这里（它们存在 webSearch.providers 数组里，
     // 由 /api/search-providers 管理，且添加时是一次性输入，不提供明文回读）。
-    const allowed = ['deepseek', 'zhipu', 'bocha', 'baidu', 'metaso', 'doubao', 'tavily'];
-    if (!allowed.includes(field)) {
-      return json(res, 400, { error: `未知搜索服务：${field}` });
-    }
+    if (!SEARCH_CREDENTIAL_FIELDS.includes(field)) return json(res, 400, { error: '未知搜索服务' });
     return json(res, 200, { apiKey: String(getConfig().webSearch?.[field]?.apiKey || '') });
   }, { keyEndpoint: true });
 
   // OneBot 的 WS / HTTP 令牌：与聊天模型 Key 一样属"填过就看不见"的密钥
   // （/api/config 按字段名 accessToken/httpAccessToken 统一脱敏），
   // 控制台里因此需要一条回读明文的受守卫端点才能做「显示」。
-  // 注意与别的 Key 的**语义差别**：这两个字段的"保持不变"哨兵是**空串**（不是 ******），
-  // 前端「隐藏」时要把输入框还原成空，保存处也认空串；写成 ****** 会真存进配置。
+  // HTTP 没有独立令牌时读回空串。运行时继承的 WS 令牌不在这里回显。
   router.add('GET', '/api/onebot-key', async (req, res, params, url) => {
+    const blocked = deviceGuard(router, { json }).check(req, res);
+    if (blocked) return blocked.response;
     const field = String(url.searchParams.get('field') || '');
-    const pick = {
-      ws: () => getConfig().onebot?.accessToken,
-      http: () => getConfig().onebot?.httpAccessToken
-    }[field];
-    if (!pick) return json(res, 400, { error: `未知字段：${field}（可选 ws / http）` });
-    return json(res, 200, { token: String(pick() || '') });
+    if (!['ws', 'http'].includes(field)) return json(res, 400, { error: '未知字段（可选 ws / http）' });
+    const key = field === 'ws' ? 'accessToken' : 'httpAccessToken';
+    return json(res, 200, { token: String(getConfig().onebot?.[key] || '') });
   }, { keyEndpoint: true });
 
   router.add('GET', '/api/events', async (req, res) => {

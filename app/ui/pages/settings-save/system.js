@@ -31,9 +31,7 @@ function collectOneBotDraft({ patch, c, val, chk, clampInt, enteredCredential })
       followBaseline: chk('#cfg-snowluma-follow-baseline', c.autoUpdate?.snowluma?.followBaseline !== false)
     }
   };
-  // 这两个令牌的"保持不变"是**留空**（服务端不认 ****** 这个哨兵，真提交会把令牌
-  // 改成字面量 ******），所以掩码一律当"没改"。控制台的「显示/隐藏」在隐藏时
-  // 已把输入框还原成空，这里再兜一层，防别的路径把掩码留在框里。
+  // 空串、掩码和未改动的展示值都不提交，HTTP 沿用 WS 时不生成独立令牌。
   const wsToken = enteredCredential('#cfg-obtoken');
   const httpToken = enteredCredential('#cfg-obhttptoken');
   // 心跳策略：只有三个合法值；界面里是下拉框，兜底仍按 auto（服务端也有一层兜底）。
