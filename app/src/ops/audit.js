@@ -8,7 +8,7 @@ import { listSessionFiles, readSessionFile } from '../core/session-files.js';
 import { modelLabel, resolveModelPrice, setChannelPrices, setRemotePrices } from '../pricing/model-prices.js';
 import { HELP } from './help.js';
 import {
-  REPO_DIR, auditCounts, badWarn, config, envStr, exists, findJsFiles, findRuntimeNode, hasFlag,
+  REPO_DIR, auditCounts, badWarn, config, envStr, exists, SOURCE_EXTENSIONS, visitSourceFiles, findRuntimeNode, hasFlag,
   infoWarn, ngLine, noteLine, okLine, okWarn, openReadOnlyDb, optValue, positionalArgs, readFileNormalized,
   readFileSafe, run, runSh, say, section, skipLine, systemctlUser, text, wantsHelp
 } from './shared.js';
@@ -424,6 +424,32 @@ function checkMarker(name, want, file, pattern) {
   else ngLine(`${name} 期望≥${want} 实际 ${count}（${file}）`);
 }
 
+function reportCoverage(report) {
+  const { root, extensions, discovered, files, excluded, readErrors, skipped, directoryErrors, complete } = report;
+  noteLine(`扫描根 ${root} [${extensions.join(', ')}] ${complete ? '已完成' : '未完成'}`
+    + ` 发现=${discovered} 成功读取=${files} 读取失败=${readErrors.length} 跳过=${skipped.length}`
+    + ` 目录失败=${directoryErrors.length} 非目标扩展名=${excluded}`);
+  for (const { file, code } of directoryErrors) {
+    const reason = code === 'ENOENT' ? '目录不存在' : code === 'ENOTDIR' ? '路径非目录' : '目录枚举失败';
+    noteLine(`${reason}: ${file} (${code})`);
+  }
+  for (const { file, code } of readErrors) noteLine(`读取失败: ${file} (${code})`);
+  for (const { file, code } of skipped) noteLine(`跳过: ${file} (${code})`);
+  if (!complete) ngLine(discovered === 0 && !directoryErrors.length ? '扫描未完成，无目标文件' : '扫描未完成，覆盖不足');
+}
+
+// 语法巡检限后端和 UI。通过 stdin 检查刚读到的 ESM 源码，不执行脚本，也不让子进程再次按路径打开。
+function checkSourceSyntax(appDir, nodeBin) {
+  const errors = [];
+  const reports = ['src', 'ui'].map((name) => {
+    return visitSourceFiles(path.join(appDir, name), SOURCE_EXTENSIONS, (file, source) => {
+      const check = run(nodeBin, ['--check', '--input-type=module'], { timeout: 30000, input: source });
+      if (!check.ok) errors.push(`${name}/${file}${check.stderr ? ` (${check.stderr.trim().split('\n')[0]})` : ''}`);
+    });
+  });
+  return { reports, errors };
+}
+
 async function auditServer(args) {
   auditCounts.ng = 0;
   auditCounts.warn = 0;
@@ -475,55 +501,42 @@ async function auditServer(args) {
     else ngLine(`有 ${missing} 个脚本不可用`);
   }
 
-  section('3. 源码语法（全部 js）');
-  const jsFiles = [...findJsFiles(path.join(cfg.appDir, 'src')), ...findJsFiles(path.join(cfg.appDir, 'ui'))];
-  if (jsFiles.length === 0) skipLine(`没有找到 js 源码（${cfg.appDir}/src、${cfg.appDir}/ui）`);
+  section('3. 源码语法（src、ui 下的 .js 和 .mjs）');
+  const nodeBin = cfg.node || findRuntimeNode(cfg.appDir) || process.execPath;
+  if (!run(nodeBin, ['--version']).ok) ngLine('无法运行 node（设 QQ_AGENT_NODE）');
   else {
-    const nodeBin = cfg.node || findRuntimeNode(cfg.appDir) || process.execPath;
-    const nodeProbe = run(nodeBin, ['--version']);
-    if (nodeProbe.missing) {
-      ngLine(`找不到 node（设 QQ_AGENT_NODE）`);
-    } else {
-      let badFiles = 0;
-      for (const file of jsFiles) {
-        const check = run(nodeBin, ['--check', file], { timeout: 30000 });
-        if (!check.ok) {
-          ngLine(`语法错误: ${file}${check.stderr ? ` (${check.stderr.trim().split('\n')[0]})` : ''}`);
-          badFiles += 1;
-        }
-      }
-      if (badFiles === 0) okLine(`所有 js 文件语法通过（${jsFiles.length} 个）`);
-      else ngLine(`语法错误文件数: ${badFiles}`);
+    const { reports, errors } = checkSourceSyntax(cfg.appDir, nodeBin);
+    for (const report of reports) reportCoverage(report);
+    for (const error of errors) ngLine(`语法错误: ${error}`);
+    if (errors.length) ngLine(`语法错误文件数: ${errors.length}`);
+    else if (reports.every((report) => report.complete)) {
+      okLine(`所有源码语法通过（${reports.reduce((sum, report) => sum + report.files, 0)} 个）`);
     }
   }
 
   section('4. 未定义调用扫描');
   const scanDir = path.join(cfg.appDir, 'src');
-  let scanTotal = 0;
-  if (!exists(scanDir)) skipLine(`未找到 ${scanDir}`);
-  else {
-    const report = scanDirectory(scanDir, scanIgnore);
-    scanTotal = report.total;
-    for (const line of report.lines) noteLine(line);
-    noteLine(`可疑未定义调用点: ${scanTotal}`);
-    if (scanTotal === 0) okLine('未发现可疑未定义调用');
-    else noteLine(`（仅记录，不阻断；已知误报可用 --ignore 过滤）`);
-  }
+  const scan = scanDirectory(scanDir, scanIgnore);
+  const scanTotal = scan.total;
+  reportCoverage(scan);
+  for (const line of scan.lines) noteLine(line);
+  noteLine(`可疑未定义调用点: ${scanTotal}`);
+  if (scanTotal > 0) noteLine('（仅记录，不阻断；已知误报可用 --ignore 过滤）');
+  else if (scan.complete) okLine('未发现可疑未定义调用');
 
   section('5. 关键补丁标记');
   for (const [name, want, relative, pattern] of AUDIT_MARKERS) {
     const file = relative === 'config.json' ? path.join(cfg.dataDir, 'config.json') : path.join(cfg.appDir, relative);
     checkMarker(name, want, file, pattern);
   }
-  const inlineDir = path.join(cfg.appDir, 'src');
+  // 原补丁标记的分母固定为 src 下的 .js，不让新纳入扫描的 .mjs 抵消缺失。
   let inlineFiles = 0;
-  if (exists(inlineDir)) {
-    inlineFiles = findJsFiles(inlineDir)
-      .filter((file) => readFileSafe(file).includes('import { resolveToolCalls }'))
-      .length;
-  }
-  if (inlineFiles >= 5) okLine(`内联工具兜底接入（${inlineFiles} 个文件）`);
-  else ngLine(`内联工具兜底接入 期望≥5 个文件，实际 ${inlineFiles}`);
+  const markers = visitSourceFiles(scanDir, ['.js'], (_file, source) => {
+    if (source.includes('import { resolveToolCalls }')) inlineFiles++;
+  });
+  reportCoverage(markers);
+  if (inlineFiles >= 5 && markers.complete) okLine(`内联工具兜底接入（${inlineFiles} 个文件）`);
+  else if (inlineFiles < 5) ngLine(`内联工具兜底接入 期望≥5 个文件，实际 ${inlineFiles}`);
 
   section('6. 配置');
   if (!cfgJson) skipLine(`未找到 ${path.join(cfg.dataDir, 'config.json')}`);
@@ -711,18 +724,18 @@ async function auditServer(args) {
 
 function cmdScan(args) {
   if (wantsHelp(args)) { say(HELP.scan); return 0; }
-  const positional = positionalArgs(args);
+  const positional = positionalArgs(args.filter((_, index) => !['--ignore', '--log'].includes(args[index - 1])));
+  if (positional.length > 1 || positional[0] === '') {
+    ngLine('扫描未完成，请指定一个有效目录');
+    return hasFlag(args, '--strict') ? 1 : 0;
+  }
   const dir = positional[0] ? path.resolve(positional[0]) : path.join(REPO_DIR, 'src');
   const ignoreRaw = optValue(args, '--ignore', null);
   const ignore = hasFlag(args, '--no-ignore') ? new Set()
     : ignoreRaw === null ? new Set(KNOWN_IGNORE)
       : new Set(ignoreRaw.split(',').map((item) => item.trim()).filter(Boolean));
-  if (!exists(dir)) {
-    // --strict 是 CI 门禁：路径写错时必须让 CI 变红，否则扫了个空气还判绿（2026-10-03 全量审查）
-    ngLine(`目录不存在: ${dir}`);
-    return hasFlag(args, '--strict') ? 1 : 0;
-  }
   const report = scanDirectory(dir, ignore);
+  reportCoverage(report);
   for (const line of report.lines) say(line);
   say();
   say(`可疑未定义调用点: ${report.total}`);
@@ -740,11 +753,11 @@ function cmdScan(args) {
     }
   }
   // 原则：只记录、不阻断（挂在服务启动链上时不能因为扫描结果把服务拦下来）。
-  // CI 或人工把关时用 --strict：有可疑调用就以 1 退出。
-  if (hasFlag(args, '--strict') && report.total > 0) return 1;
+  // CI 或人工把关时用 --strict：扫描未完成或有可疑调用就以 1 退出。
+  if (hasFlag(args, '--strict') && (!report.complete || report.total > 0)) return 1;
   return 0;
 }
 
 export {
-  auditHost, auditServer, cmdScan, configToken, fetchJson, loadConfigJson, onebotToken
+  auditHost, auditServer, checkSourceSyntax, cmdScan, configToken, fetchJson, loadConfigJson, onebotToken
 };

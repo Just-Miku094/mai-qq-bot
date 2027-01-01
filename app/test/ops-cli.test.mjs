@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
+import { checkSourceSyntax } from '../src/ops/audit.js';
+import { KNOWN_IGNORE, scanDirectory } from '../src/ops/source-scan.js';
 
 const repo = path.resolve('.');
 
@@ -152,4 +154,241 @@ test('ops scan 不把属性名、默认值中的调用或其他函数的回调�
   assert.match(result.out, /missingDefault\(第1行\)/);
   assert.match(result.out, /add\(第3行\)/);
   assert.match(result.out, /route\(第4行\)/);
+});
+
+function scanFixture(t) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-scan-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const dir = path.join(base, 'src');
+  fs.mkdirSync(dir);
+  return { base, dir };
+}
+
+function assertIncomplete(dir, reason, env = {}) {
+  for (const strict of [true, false]) {
+    const result = runOps(['scan', dir, ...(strict ? ['--strict'] : [])], env);
+    assert.equal(result.code, strict ? 1 : 0, result.out);
+    assert.match(result.out, /扫描未完成/);
+    assert.match(result.out, reason);
+  }
+}
+
+test('ops scan 分辨目录为空、没有目标、路径非目录和合法零字节文件', (t) => {
+  const { dir } = scanFixture(t);
+  assertIncomplete(dir, /无目标文件/);
+  const other = path.join(dir, 'ignore.txt');
+  fs.writeFileSync(other, 'notJavaScript();');
+  assertIncomplete(dir, /非目标扩展名=1/);
+  assertIncomplete(other, /路径非目录/);
+  fs.writeFileSync(path.join(dir, 'empty.js'), '');
+  const result = runOps(['scan', dir, '--strict']);
+  assert.equal(result.code, 0, result.out);
+  assert.match(result.out, /已完成 发现=1 成功读取=1 读取失败=0 跳过=0 目录失败=0/);
+});
+
+test('ops scan 纯 mjs 支持顶层 await，嵌套文件逐一检查，绝不执行脚本', (t) => {
+  const { dir, base } = scanFixture(t);
+  const marker = path.join(base, 'executed');
+  fs.mkdirSync(path.join(dir, 'nested'));
+  const script = path.join(dir, 'nested', 'run.mjs');
+  fs.writeFileSync(script, `import fs from 'node:fs';\nawait Promise.resolve();\nfs.writeFileSync(${JSON.stringify(marker)}, 'ran');\n`);
+  const good = runOps(['scan', dir, '--strict', '--no-ignore']);
+  assert.equal(good.code, 0, good.out);
+  assert.match(good.out, /已完成 发现=1 成功读取=1/);
+  fs.appendFileSync(script, 'missingScriptCall();\n');
+  const bad = runOps(['scan', dir, '--strict']);
+  assert.equal(bad.code, 1, bad.out);
+  assert.match(bad.out, /nested\/run\.mjs → missingScriptCall\(第4行\)/);
+  assert.equal(runOps(['scan', dir]).code, 0);
+  fs.writeFileSync(path.join(dir, 'run.js'), 'missingBackendCall();');
+  fs.writeFileSync(path.join(dir, 'run.json'), 'mustNotAppear();');
+  const report = scanDirectory(dir, new Set());
+  assert.deepEqual(report.paths, ['nested/run.mjs', 'run.js']);
+  assert.deepEqual(report.lines, ['nested/run.mjs → missingScriptCall(第4行)', 'run.js → missingBackendCall(第1行)']);
+  assert.equal(report.total, 2);
+  assert.equal(report.excluded, 1);
+  assert.equal(fs.existsSync(marker), false);
+});
+
+// 不依赖宿主权限。只给被测 CLI 子进程预加载故障，保留原有的 NODE_OPTIONS。
+for (const fault of ['目录拒读', '文件拒读', '列出后消失']) {
+  test(`ops scan ${fault}即使其余文件都已读也要报告未完成`, (t) => {
+    const { dir } = scanFixture(t);
+    const directory = fault === '目录拒读';
+    const file = path.join(dir, directory ? 'hidden' : 'hidden.mjs');
+    if (directory) fs.mkdirSync(file);
+    fs.writeFileSync(directory ? path.join(file, 'bad.js') : file, 'hiddenCall();');
+    fs.writeFileSync(path.join(dir, 'ok.js'), '');
+    const method = directory ? 'readdirSync' : 'openSync';
+    const preload = `
+      import fs from 'node:fs';
+      const original = fs.${method};
+      fs.${method} = (name, ...args) => {
+        if (name === ${JSON.stringify(file)}) {
+          if (${fault === '列出后消失'}) fs.unlinkSync(name);
+          else throw Object.assign(new Error('denied'), { code: 'EACCES' });
+        }
+        return original(name, ...args);
+      };`;
+    const env = { NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --import=data:text/javascript;base64,${Buffer.from(preload).toString('base64')}` };
+    for (const strict of [true, false]) {
+      if (fault === '列出后消失') fs.writeFileSync(file, 'hiddenCall();');
+      const result = runOps(['scan', dir, ...(strict ? ['--strict'] : [])], env);
+      assert.equal(result.code, strict ? 1 : 0, result.out);
+      assert.match(result.out, /扫描未完成/);
+      assert.match(result.out, directory
+        ? /发现=1 成功读取=1 读取失败=0 跳过=0 目录失败=1/
+        : /发现=2 成功读取=1 读取失败=1 跳过=0 目录失败=0/);
+      assert.match(result.out, fault === '列出后消失' ? /hidden\.mjs \(ENOENT\)/ : /hidden(?:\.mjs)? \(EACCES\)/);
+      assert.doesNotMatch(result.out, /hiddenCall/);
+    }
+  });
+}
+
+test('ops scan 拒绝链接根和子链接，明确跳过，不能读到外部文件', (t) => {
+  const { dir, base } = scanFixture(t);
+  const outside = path.join(base, 'outside');
+  const link = path.join(dir, 'link');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'bad.mjs'), 'outsideCall();');
+  fs.writeFileSync(path.join(dir, 'ok.js'), '');
+  fs.symlinkSync(outside, link, 'junction');
+  if (process.platform !== 'win32') fs.symlinkSync(path.join(outside, 'bad.mjs'), path.join(dir, 'alias.js'));
+  const report = scanDirectory(dir, new Set());
+  assert.deepEqual(report.paths, ['ok.js']);
+  assert.equal(report.total, 0);
+  assert.equal(report.skipped.length, process.platform === 'win32' ? 1 : 2);
+  assert.equal(report.discovered, report.files + report.readErrors.length + report.skipped.length);
+  assertIncomplete(dir, /跳过: link \(SYMLINK\)/);
+  assertIncomplete(link, /目录枚举失败: \. \(SYMLINK\)/);
+});
+
+test('ops scan 识别内建构造器和同块多变量声明，另一作用域的同名调用仍报警', (t) => {
+  const { dir } = scanFixture(t);
+  fs.writeFileSync(path.join(dir, 'calls.js'), [
+    'function first() { let listener, timer, settle; settle(); }',
+    'new DOMException(); new Float32Array(2);',
+    'function second() { settle(); }'
+  ].join('\n'));
+  assert.deepEqual(scanDirectory(dir, new Set()).lines, ['calls.js → settle(第3行)']);
+});
+
+test('ops audit 语法巡检仅检查 src、ui 的 js/mjs，拒绝语法错误且不运行顶层代码', (t) => {
+  const { dir, base } = scanFixture(t);
+  for (const name of ['ui', 'scripts']) fs.mkdirSync(path.join(base, name));
+  fs.writeFileSync(path.join(dir, 'good.mjs'), 'await Promise.resolve(); throw Error("must not run");');
+  fs.writeFileSync(path.join(base, 'ui', 'good.js'), 'export default 1;');
+  fs.writeFileSync(path.join(base, 'ui', 'bad.mjs'), 'export const ;');
+  fs.writeFileSync(path.join(base, 'scripts', 'ignored.mjs'), 'export const ;');
+  const { reports, errors } = checkSourceSyntax(base, process.execPath);
+  assert.deepEqual(reports.map((report) => report.paths), [['good.mjs'], ['bad.mjs', 'good.js']]);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /^ui\/bad\.mjs/);
+});
+
+test('ops scan 后端与发布脚本逐根对照独立清单，门禁分别严格检查', () => {
+  const gate = fs.readFileSync(path.join(repo, 'scripts/release-check.mjs'), 'utf8');
+  assert.match(gate, /\['src\/ops\.js', 'scan', '--strict'\]/);
+  assert.match(gate, /\['src\/ops\.js', 'scan', 'scripts', '--strict'\]/);
+  for (const name of ['src', 'scripts']) {
+    const dir = path.join(repo, name);
+    const expected = fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() && /\.(?:js|mjs)$/.test(entry.name))
+      .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)).split(path.sep).join('/')).sort();
+    const report = scanDirectory(dir, new Set(KNOWN_IGNORE));
+    assert.ok(expected.some((file) => file.endsWith('.mjs')));
+    assert.deepEqual(report.paths, expected);
+    assert.equal(report.complete, true);
+    assert.equal(report.discovered, expected.length);
+    assert.equal(report.total, 0, report.lines.join('\n'));
+    const result = runOps(['scan', ...(name === 'scripts' ? [name] : []), '--strict']);
+    assert.equal(result.code, 0, result.out);
+    assert.ok(result.out.includes(`扫描根 ${dir} [.js, .mjs] 已完成 发现=${expected.length} 成功读取=${expected.length} `), result.out);
+  }
+});
+
+test('ops scan 允许根的父目录别名，但列出后目录被换成外链仍拒绝', (t) => {
+  const { base, dir } = scanFixture(t);
+  const target = path.join(dir, 'nested');
+  const alias = path.join(base, 'alias');
+  const outside = path.join(base, 'outside');
+  fs.mkdirSync(target);
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(target, 'ok.js'), '');
+  fs.writeFileSync(path.join(outside, 'ok.js'), 'outsideCall();');
+  fs.symlinkSync(dir, alias, 'junction');
+  const good = runOps(['scan', path.join(alias, 'nested'), '--strict']);
+  assert.equal(good.code, 0, good.out);
+  const list = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (name, options) => {
+    const entries = list(name, options);
+    if (name === target) {
+      fs.renameSync(target, path.join(base, 'original'));
+      fs.symlinkSync(outside, target, 'junction');
+    }
+    return entries;
+  });
+  const report = scanDirectory(dir, new Set());
+  assert.equal(report.complete, false);
+  assert.equal(report.directoryErrors.length, 1);
+  assert.deepEqual(report.paths, []);
+  assert.equal(report.total, 0);
+});
+
+test('ops scan 打开时核对身份，文件被换掉也不能计入成功读取', (t) => {
+  const { base, dir } = scanFixture(t);
+  const target = path.join(dir, 'ok.js');
+  const replacement = path.join(base, 'replacement.js');
+  fs.writeFileSync(target, '');
+  fs.writeFileSync(replacement, 'replacementCall();');
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, flags, mode) => {
+    if (file === target) {
+      if (fs.constants.O_NONBLOCK) assert.ok(flags & fs.constants.O_NONBLOCK);
+      if (fs.constants.O_NOFOLLOW) assert.ok(flags & fs.constants.O_NOFOLLOW);
+      fs.renameSync(target, path.join(base, 'old'));
+      fs.renameSync(replacement, target);
+    }
+    return open(file, flags, mode);
+  });
+  const report = scanDirectory(dir, new Set());
+  assert.equal(report.complete, false);
+  assert.deepEqual(report.skipped, [{ file: 'ok.js', code: 'REPLACED' }]);
+  assert.equal(report.files, 0);
+  assert.equal(report.total, 0);
+});
+
+test('ops scan 枚举无异常但漏项或重项，独立目录清单仍拒绝', (t) => {
+  const { dir } = scanFixture(t);
+  fs.writeFileSync(path.join(dir, 'good.js'), '');
+  fs.writeFileSync(path.join(dir, 'hidden.mjs'), 'hiddenCall();');
+  for (const duplicate of [true, false]) {
+    const preload = `
+      import fs from 'node:fs';
+      const list = fs.readdirSync;
+      fs.readdirSync = (name, options) => {
+        const entries = list(name, options);
+        if (name !== ${JSON.stringify(dir)}) return entries;
+        const good = entries.find((entry) => entry.name === 'good.js');
+        return ${duplicate} ? [good, good] : [good];
+      };`;
+    assertIncomplete(dir, /INVENTORY_MISMATCH/, {
+      NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --import=data:text/javascript;base64,${Buffer.from(preload).toString('base64')}`
+    });
+  }
+});
+
+test('ops scan 文件已打开但内容读取失败，不得按空文件计入成功', (t) => {
+  const { dir } = scanFixture(t);
+  fs.writeFileSync(path.join(dir, 'denied.mjs'), 'hiddenCall();');
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (fd, ...args) => {
+    if (typeof fd === 'number') throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return read(fd, ...args);
+  });
+  const report = scanDirectory(dir, new Set());
+  assert.equal(report.complete, false);
+  assert.equal(report.discovered, 1);
+  assert.equal(report.files, 0);
+  assert.deepEqual(report.readErrors, [{ file: 'denied.mjs', code: 'EACCES' }]);
 });

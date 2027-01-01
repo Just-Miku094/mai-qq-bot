@@ -1,5 +1,4 @@
-import path from 'node:path';
-import { exists, findJsFiles, readFileNormalized } from './shared.js';
+import { SOURCE_EXTENSIONS, visitSourceFiles } from './shared.js';
 
 // ───────────────────────── 未定义调用扫描（原 scan-undefined-calls.py） ─────────────────────────
 
@@ -8,7 +7,7 @@ process setTimeout clearTimeout setInterval clearInterval setImmediate queueMicr
 parseInt parseFloat isNaN isFinite encodeURIComponent decodeURIComponent fetch URL URLSearchParams
 structuredClone BigInt RegExp Error TypeError RangeError SyntaxError Symbol AbortController AbortSignal
 TextEncoder TextDecoder atob btoa globalThis performance crypto
-Int32Array Uint8Array SharedArrayBuffer ArrayBuffer
+Int32Array Uint8Array Float32Array SharedArrayBuffer ArrayBuffer DOMException
 FormData Blob Headers Response Request
 if for while switch catch return typeof function await new delete void in of do else try throw case instanceof
 yield super this null true false async static get set import export default class const let var new`.split(/\s+/).filter(Boolean));
@@ -138,6 +137,13 @@ function localBindings(src) {
     const token = at(i);
     if (token === '{') blocks.push(i);
     if (token === '}') blocks.pop();
+    if (['let', 'var'].includes(token) && identifier.test(at(i + 1) || '')) {
+      // let listener, timer, settle; 后续绑定只对当前块可见，不全局忽略同名调用。
+      const block = blocks.at(-1);
+      for (let j = i + 2; at(j) === ',' && identifier.test(at(j + 1) || ''); j += 2) {
+        remember(at(j + 1), block ?? 0, pairs.get(block) ?? tokens.length);
+      }
+    }
     if (['const', 'let', 'var'].includes(token) && ['{', '['].includes(at(i + 1))) {
       const block = blocks.at(-1);
       collect(i + 1, block ?? 0, pairs.get(block) ?? tokens.length);
@@ -184,8 +190,8 @@ function makeLineCounter(src) {
   };
 }
 
-function scanSourceFile(file, ignore) {
-  const src = blankSource(readFileNormalized(file));
+function scanSourceFile(source, ignore) {
+  const src = blankSource(source);
   const declared = declaredNames(src);
   const isLocal = localBindings(src);
   const lineAt = makeLineCounter(src);
@@ -201,19 +207,16 @@ function scanSourceFile(file, ignore) {
 function scanDirectory(dir, ignore) {
   const lines = [];
   let total = 0;
-  if (!exists(dir)) return { lines, total, files: 0 };
-  // 递归（src/ 按领域分了子目录）：漏掉子目录会让这个门禁静默只扫一部分代码
-  const files = findJsFiles(dir);
-  for (const name of files) {
-    const missing = scanSourceFile(name, ignore);
-    if (missing.size === 0) continue;
+  const report = visitSourceFiles(dir, SOURCE_EXTENSIONS, (file, source) => {
+    const missing = scanSourceFile(source, ignore);
+    if (missing.size === 0) return;
     total += missing.size;
     const items = [...missing.entries()]
       .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
       .map(([key, line]) => `${key}(第${line}行)`);
-    lines.push(`${path.relative(dir, name).split(path.sep).join('/')} → ${items.join(', ')}`);
-  }
-  return { lines, total, files: files.length };
+    lines.push(`${file} → ${items.join(', ')}`);
+  });
+  return { ...report, lines: lines.sort(), total };
 }
 
 export { KNOWN_IGNORE, scanDirectory };

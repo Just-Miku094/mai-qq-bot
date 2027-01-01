@@ -103,11 +103,12 @@ const infoWarn = (msg) => say(`  [信息] ${msg}`);
 // ───────────────────────────────── 命令执行 ─────────────────────────────────
 
 function run(cmd, args = [], options = {}) {
-  const { timeout = 20000, cwd, env } = options;
+  const { timeout = 20000, cwd, env, input } = options;
   try {
     const result = spawnSync(cmd, args, {
       encoding: 'utf8',
       timeout: timeout > 0 ? timeout : undefined,
+      input,
       maxBuffer: 64 * 1024 * 1024,
       cwd,
       env: env ? { ...process.env, ...env } : process.env,
@@ -189,25 +190,107 @@ function positionalArgs(args) {
 
 // ───────────────────────────────── 只读数据访问 ─────────────────────────────────
 
-function findJsFiles(dir) {
-  const files = [];
-  if (!dir || !exists(dir)) return files;
-  const stack = [dir];
+// 只把成功读取的源码交给调用方。目录枚举失败另计，不能用文件数对平来证明目录完整。
+const SOURCE_EXTENSIONS = ['.js', '.mjs'];
+
+// 独立按目录流核对名称，避免部分清单或同名重复仍凭文件计数通过。
+function entriesMatch(dir, entries) {
+  const names = new Set(entries.map((entry) => entry.name));
+  if (names.size !== entries.length) return false;
+  const handle = fs.opendirSync(dir);
+  try {
+    for (let entry = handle.readSync(); entry; entry = handle.readSync()) {
+      if (!names.delete(entry.name)) return false;
+    }
+    return names.size === 0;
+  } finally {
+    handle.closeSync();
+  }
+}
+
+function readSourceFile(file, expected) {
+  const before = fs.lstatSync(file, { bigint: true });
+  if (!before.isFile() || path.relative(expected, fs.realpathSync(file))) return null;
+  // 若普通文件在打开前变成链接或 FIFO，不跟读、不阻塞。打开后再核对文件类型和身份。
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) return null;
+    return fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function visitSourceFiles(dir, extensions, visit) {
+  const root = path.resolve(dir);
+  const paths = [];
+  const readErrors = [];
+  const skipped = [];
+  const directoryErrors = [];
+  const stack = [root];
+  let canonicalRoot;
+  let discovered = 0;
+  let excluded = 0;
+  const relative = (name) => path.relative(root, name).split(path.sep).join('/') || '.';
   while (stack.length) {
     const current = stack.pop();
-    let entries = [];
+    let entries;
+    let expected;
     try {
+      // 允许父目录有别名（例如 macOS 的 /tmp），拒绝根本身和根内的链接。
+      canonicalRoot ??= path.join(fs.realpathSync(path.dirname(root)), path.basename(root));
+      expected = path.join(canonicalRoot, path.relative(root, current));
+      const stat = fs.lstatSync(current);
+      if (stat.isSymbolicLink() || path.relative(expected, fs.realpathSync(current))) {
+        directoryErrors.push({ file: relative(current), code: 'SYMLINK' });
+        continue;
+      }
       entries = fs.readdirSync(current, { withFileTypes: true });
-    } catch {
+      if (path.relative(expected, fs.realpathSync(current)) || !entriesMatch(current, entries)) {
+        directoryErrors.push({ file: relative(current), code: 'INVENTORY_MISMATCH' });
+        continue;
+      }
+    } catch (error) {
+      directoryErrors.push({ file: relative(current), code: error.code || 'READDIR' });
       continue;
     }
     for (const entry of entries) {
       const full = path.join(current, entry.name);
-      if (entry.isDirectory()) stack.push(full);
-      else if (entry.isFile() && entry.name.endsWith('.js')) files.push(full);
+      if (entry.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      // 不探测链接指向的是文件还是子树，单列跳过，严格检查不能判绿。
+      if (!entry.isSymbolicLink() && !extensions.includes(path.extname(entry.name))) {
+        excluded++;
+        continue;
+      }
+      discovered++;
+      const file = relative(full);
+      if (!entry.isFile()) {
+        skipped.push({ file, code: entry.isSymbolicLink() ? 'SYMLINK' : 'NON_FILE' });
+        continue;
+      }
+      let source;
+      try {
+        source = readSourceFile(full, path.join(expected, entry.name));
+        if (source === null) {
+          skipped.push({ file, code: 'REPLACED' });
+          continue;
+        }
+      } catch (error) {
+        readErrors.push({ file, code: error.code || 'READ' });
+        continue;
+      }
+      visit(file, source.replace(/\r\n/g, '\n'));
+      paths.push(file);
     }
   }
-  return files.sort();
+  const files = paths.length;
+  const complete = files > 0 && !directoryErrors.length && !readErrors.length && !skipped.length
+    && discovered === files && new Set(paths).size === files;
+  return { root, extensions, discovered, files, paths: paths.sort(), excluded, readErrors, skipped, directoryErrors, complete };
 }
 
 function findRuntimeNode(appDir) {
@@ -237,7 +320,7 @@ function openReadOnlyDb(file) {
 }
 
 export {
-  IS_LINUX, IS_WINDOWS, REPO_DIR, auditCounts, badWarn, config, currentUser, envStr, exists, findJsFiles,
+  IS_LINUX, IS_WINDOWS, REPO_DIR, auditCounts, badWarn, config, currentUser, envStr, exists, SOURCE_EXTENSIONS, visitSourceFiles,
   findRuntimeNode, formatStamp, hasFlag, infoWarn, intEnv, intOpt, ngLine, noteLine, numOpt, okLine, okWarn,
   openReadOnlyDb, optValue, positionalArgs, readFileNormalized, readFileSafe, run, runSh, say, section,
   serviceLoaded, skipLine, sleep, systemctlUser, text, wantsHelp

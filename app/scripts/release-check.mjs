@@ -84,6 +84,7 @@ if (args.has('--run-gates')) {
   for (const [label, cmd, cmdArgs] of [
     ['lint', 'npm', ['run', 'lint']],
     ['scan', process.execPath, ['src/ops.js', 'scan', '--strict']],
+    ['scan scripts', process.execPath, ['src/ops.js', 'scan', 'scripts', '--strict']],
     ['unit', 'npm', ['run', 'test:unit']]
   ]) {
     // Windows 上只有 npm（npm.cmd）需要 shell；process.execPath 带空格时走 shell 会被 cmd 拆坏
