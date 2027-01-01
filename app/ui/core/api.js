@@ -88,6 +88,9 @@ api.acceptProbe = (snapshot, response) => {
 
 deviceChecks.set('blocklist', (route, method, patch) => Object.hasOwn(patch ?? {}, 'blocklist'));
 
+api.visionTask = 1;
+deviceChecks.set('vision', (route, method, patch) => route === '/api/vision/scan' || Object.hasOwn(patch ?? {}, 'modelVision'));
+
 function requiresConfigSnapshot(route, request) {
   if (/^\/api\/(?:providers(?:\/.*)?|api-key|fallback-key|asr-key|tts\/key|imagegen\/key|(?:asr|tts)\/models)$/.test(route)) return true;
   if (route !== '/api/config' || request.method !== 'POST') return false;
@@ -148,7 +151,11 @@ async function api(path, options = {}) {
       if (typeof capabilities === 'string') deviceCapabilities.set(cfg, capabilities.split(' '));
     }
   }
-  if (route === '/api/providers/probe-thinking' && data?.result?.persisted === true && ownedRevision) {
+  const visionReceipt = route === '/api/vision/results' && res.status === 200 && data?.ok === true
+    && data.status === 'done' && data.scanning === false && data.total === 1
+    && data.taskId && path === '/api/vision/results?taskId=' + encodeURIComponent(data.taskId);
+  if (route === '/api/vision/scan' && res.status !== 202) throw new Error('未收到扫描任务回执');
+  if ((visionReceipt || (route === '/api/providers/probe-thinking' && data?.result?.persisted === true)) && ownedRevision) {
     const after = res.headers?.get?.('X-Config-Revision');
     if (after && res.headers?.get?.('X-Config-Protection') === configRevision.protection) {
       probeRevisions.set(data, { snapshot: configSnapshot, before: ownedRevision, after });

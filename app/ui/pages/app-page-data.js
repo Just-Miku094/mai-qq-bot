@@ -8,7 +8,8 @@ function readSettingsBundle() {
     api('/api/persona-templates').catch(() => ({ templates: [], failed: true })),
     config.then(configSnapshot => api('/api/providers', { configSnapshot }))
       .catch(() => ({ providers: [], failed: true })),
-    api('/api/vision/results').catch(() => ({ results: {}, scanning: false })),
+    config.then(configSnapshot => api('/api/vision/results', { configSnapshot, cache: 'no-store' }))
+      .catch(() => ({ results: {}, scanning: false })),
     api('/api/model-prices').catch(() => ({ prices: [], current: null }))
   ]);
 }

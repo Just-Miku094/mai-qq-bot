@@ -254,6 +254,7 @@ function bindProviderOwner(field, toggle) {
     if (!clean(baseUrl)) { alert('请填写完整的服务地址。'); return null; }
     const epoch = generation;
     const baseline = revision;
+    const form = state.credentialForm;
     const scope = state.settingsScope();
     const apiKey = enteredCredential('#cfg-apikey');
     const label = button.textContent;
@@ -264,6 +265,8 @@ function bindProviderOwner(field, toggle) {
       acceptProbe(response) {
         if (!this.current() || !api.acceptProbe?.(original, response)) return;
         revision = api.configRevision(original);
+        if (form && form === state.credentialForm && form.config === original && form.epoch === state.settingsFormEpoch
+          && form.revision === baseline && form.section === 'api') form.revision = revision;
       },
       current: () => epoch === generation && snapshot() && baseline === revision && scope.current()
         && previous === target() && apiKey === enteredCredential('#cfg-apikey') && model === $('#cfg-model')?.value,

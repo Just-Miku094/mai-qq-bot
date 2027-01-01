@@ -111,8 +111,8 @@ export function createConsoleRoutes({
     getAsrRunning: () => asrInstall.running, log
   });
 
-  registerVisionProbe(router, { json, readBody, visionScan, emit });
   const previews = new AbortController();
+  registerVisionProbe(router, { json, readBody, visionScan, emit, isStopping, stopSignal: previews.signal });
   registerMediaSettingsRoutes(router, { stopSignal: previews.signal, json, readBody, getConfig, keyEndpointAllowed });
 
   registerPriceRoutes(router, {

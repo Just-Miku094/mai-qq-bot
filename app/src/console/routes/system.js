@@ -6,13 +6,11 @@ import { queryAudit } from '../../core/audit-log.js';
 import { DATA_DIR, getConfig, updateConfig } from '../../core/config.js';
 import { runHealthCheck } from '../../core/health-check.js';
 import { hostStats } from '../../core/host-stats.js';
-import { currentProviders } from '../../core/providers.js';
+import { visionResultHandler } from './console-probes.js';
 import { containerUpdateHint, isContainerRuntime } from '../../core/runtime.js';
 import { todayKey } from '../../core/util.js';
 import { llmRuntimeStats } from '../../llm/llm.js';
-import { builtinVisionResults } from '../../llm/model-vision-docs.js';
 import { TTS_SERVICES } from '../../llm/tts-presets.js';
-import { visionResults } from '../../llm/vision-scan.js';
 import { channelPriceStatus } from '../../pricing/channel-prices.js';
 import {
   costModeOf, listModelAliases, listOfficialPrices, resolveModelPrice, resolveOfficialPrice, vendorOfConfig
@@ -419,7 +417,7 @@ function registerSystemRoutes({
   });
   router.add('GET', '/api/channel-prices', async (req, res) => json(res, 200, { ok: true, feeds: channelPriceStatus() }));
   router.add('GET', '/api/model-prices', async (req, res, params, url) => json(res, 200, modelPricesPayload(url.searchParams.get('model'))));
-  router.add('GET', '/api/vision/results', async (req, res) => json(res, 200, { results: { ...builtinVisionResults(currentProviders()), ...visionResults() }, scanning: visionScan.running }));
+  router.add('GET', '/api/vision/results', visionResultHandler(router, { json, visionScan }));
   router.add('GET', '/api/daily-moments/status', async (req, res) => json(res, 200, dailyMoments.status()));
   router.add('GET', '/api/qzone-interactions/status', async (req, res) => json(res, 200, qzoneInteractions.status()));
   registerSocialTopologyRoutes(router, { json, readBody, socialTopology, memory, onebot, auditWrite, emit });

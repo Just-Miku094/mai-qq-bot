@@ -4,7 +4,9 @@
 // 接受（HTTP 200 且有 choices）即视为支持看图。与图片无关的失败（密钥、模型名、网络）记为
 // unknown，不武断下结论。
 // 结果持久化在 config.modelVision["providerId|||model"]，运行时用它门控看图工具。
-import { getConfig, updateConfig } from '../core/config.js';
+import { isDeepStrictEqual as equal } from 'node:util';
+import { ownsVisionTarget } from '../core/vision-target.js';
+import { getConfig, getConfigGeneration, updateConfig } from '../core/config.js';
 import { builtinVisionResults } from './model-vision-docs.js';
 import { withTimeWindow, assertTimeAllowed } from '../core/time-gate.js';
 import { readJsonBounded } from '../core/http-body.js';
@@ -73,7 +75,7 @@ export function stickerVisionEnabled(cfg = getConfig()) {
  * verdict: 'vision' 接受图片内容；'no-vision' 明确拒绝图片内容；'unknown' 无法判定。
  */
 export function detectModelVision(options, timeoutMs = 25000) {
-  return withTimeWindow((signal) => detectModelVisionRequest(options, timeoutMs, signal));
+  return withTimeWindow((signal) => detectModelVisionRequest(options, timeoutMs, signal), options.signal);
 }
 
 async function detectModelVisionRequest({ baseUrl, apiKey, model }, timeoutMs, signal) {
@@ -84,7 +86,7 @@ async function detectModelVisionRequest({ baseUrl, apiKey, model }, timeoutMs, s
   let res;
   try {
     res = await fetch(joinUrl(baseUrl, '/chat/completions'), {
-      method: 'POST',
+      method: 'POST', redirect: 'error',
       headers: { 'content-type': 'application/json', ...authHeaders(apiKey, baseUrl, model) },
       body: JSON.stringify({
         model,
@@ -101,7 +103,7 @@ async function detectModelVisionRequest({ baseUrl, apiKey, model }, timeoutMs, s
       signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
     });
   } catch (error) {
-    return { ...base, note: error?.name === 'TimeoutError' ? '探测请求超时' : `网络错误：${error?.message ?? error}` };
+    return { ...base, note: error?.name === 'TimeoutError' ? '探测请求超时' : '网络请求失败' };
   }
   const latencyMs = Date.now() - started;
   // 有界读（256KB 足够）：探测响应本应很小，超限/非 JSON 一律按"无细节"处理，
@@ -111,15 +113,14 @@ async function detectModelVisionRequest({ baseUrl, apiKey, model }, timeoutMs, s
   const errText = String(body?.error?.message ?? body?.message ?? body?.detail?.error?.message ?? '');
 
   if (res.ok && Array.isArray(body?.choices) && body.choices.length > 0) {
-    const reply = String(body.choices[0]?.message?.content ?? '').trim();
-    return { verdict: 'vision', note: reply ? `接受图片并回复：「${reply.slice(0, 30)}」` : '接受图片内容', httpStatus: res.status, latencyMs };
+    return { verdict: 'vision', note: '接受图片内容', httpStatus: res.status, latencyMs };
   }
 
   const looksImageRelated = /image|图片|multimodal|multi-modal|visual|vision|modality|图像|看图|多模态/i.test(errText);
   const looksAuthOrModel = /unauthorized|api key|forbidden|quota|billing|余额|权限|密钥|not found|does not exist|不存在|无可用渠道|no available channel/i.test(errText);
 
   if (looksAuthOrModel && !looksImageRelated) {
-    return { verdict: 'unknown', note: `无法判定：${errText.slice(0, 80) || `HTTP ${res.status}`}`, httpStatus: res.status, latencyMs };
+    return { verdict: 'unknown', note: `无法判定：HTTP ${res.status}`, httpStatus: res.status, latencyMs };
   }
   if ([400, 404, 422, 415].includes(res.status)) {
     // 只有错误信息本身指向图片/多模态，才算"这个模型明确不接受图片"。
@@ -127,94 +128,144 @@ async function detectModelVisionRequest({ baseUrl, apiKey, model }, timeoutMs, s
     // 写成 no-vision 会持久化进 config.modelVision，把内置资料表的结论无条件压掉，
     // 而重扫还是同样的 400 —— 表现为"看图能力被永久摘掉"。
     if (looksImageRelated) {
-      return { verdict: 'no-vision', note: `HTTP ${res.status}${errText ? `：${errText.slice(0, 80)}` : ''}`, httpStatus: res.status, latencyMs };
+      return { verdict: 'no-vision', note: `HTTP ${res.status}`, httpStatus: res.status, latencyMs };
     }
     return {
       verdict: 'unknown',
-      note: `HTTP ${res.status}，但错误信息与图片无关，未判定${errText ? `：${errText.slice(0, 60)}` : ''}`,
+      note: `HTTP ${res.status}，但错误信息与图片无关，未判定`,
       httpStatus: res.status,
       latencyMs
     };
   }
-  return { verdict: 'unknown', note: `HTTP ${res.status}${errText ? `：${errText.slice(0, 80)}` : ''}`, httpStatus: res.status, latencyMs };
+  return { verdict: 'unknown', note: `HTTP ${res.status}`, httpStatus: res.status, latencyMs };
 }
 
-/**
- * 扫描目录（providerId 过滤可选）。并发受控，结果逐个写进 config 并通过 emit 汇报进度。
- * 返回 { total, results }。
- */
-export async function scanModelsVision({ providers, emit = null, limit = 3, timeoutMs = 25000, onlyProviderIds = null, onlyModels = null } = {}) {
-  assertTimeAllowed('');
+// Direct callers retain the original filters: omitted means all, [] means
+// none. Console requests always supply a validated, explicit list of tasks.
+function catalogTasks(providers, onlyProviderIds, onlyModels) {
   const tasks = [];
   for (const p of providers || []) {
     if (onlyProviderIds && !onlyProviderIds.includes(p.id)) continue;
-    if (!p.baseURL || !p.apiKey) continue; // 缺端点/密钥的提供商无从探测
+    if (!p.baseURL || !p.apiKey) continue;
     for (const model of p.models || []) {
       if (onlyModels && !onlyModels.includes(model)) continue;
       tasks.push({ providerId: p.id, model, baseURL: p.baseURL, apiKey: p.apiKey });
     }
   }
-  const total = tasks.length;
-  let done = 0;
+  return tasks;
+}
 
-  // 结果先在内存累积，扫描结束（或每满 5 条 / 每 2 秒）统一写一次盘。
-  // 原先每个模型都调一次 updateConfig → 每次 deepMerge + structuredClone 全量配置
-  // + fs.writeFileSync 同步落盘。扫 50 个模型 = 50 次全量序列化 + 50 次阻塞写盘，
-  // 扫描期间主线程被 I/O 拖住，中途崩溃还会留下半写状态。
+const keyOf = task => `${task.providerId}|||${task.model}`;
+
+// Only installed entries from this run count. In particular, neither the
+// builtin table nor a previous scan is evidence of a successful write.
+export async function scanModelsVision({
+  providers, onlyProviderIds = null, onlyModels = null,
+  tasks = catalogTasks(providers, onlyProviderIds, onlyModels),
+  emit, limit = 3, timeoutMs = 25000, signal,
+  current = () => true, serialize = fn => fn, installed = () => {}
+} = {}) {
+  assertTimeAllowed('');
+  const total = tasks.length;
+  let generation = getConfigGeneration();
+  let done = 0;
+  let index = 0;
+  let stopped = false;
   const pending = new Map();
-  // 定时器回调里的异常没有 worker 的 .catch 兜（runTask 里那次有，:171）——磁盘满/无权限时
-  // updateConfig 的 writeFileSync 裸抛会变成 uncaughtException 直接 process.exit(1)，
-  // systemd 反复重启、进行中会话全断（2026-10-06 复审 P2）。这里自己兜住：失败留 pending
-  // 下轮重试，只记日志。
-  const flushPending = () => {
-    if (!pending.size) return;
-    const patch = {};
-    for (const [key, v] of pending) patch[key] = v;
-    try {
-      updateConfig({ modelVision: patch });
-    } catch (error) {
-      emit?.('vision-scan', { error: `结果落盘失败（下轮重试）：${String(error?.message ?? error)}` });
+  const results = {};
+  const notify = payload => {
+    try { emit?.('vision-scan', payload); } catch { /* progress is advisory */ }
+  };
+
+  function valid() {
+    if (!stopped) {
+      try {
+        assertTimeAllowed('');
+        stopped = signal?.aborted || generation !== getConfigGeneration() || !current();
+      } catch { stopped = true; }
+    }
+    return !stopped;
+  }
+
+  // Only this synchronous step enters the shared configuration queue.
+  // Take the batch at the head so a timer and a fifth result cannot race.
+  const commit = serialize(() => {
+    if (!pending.size || !valid()) return;
+    const cfg = getConfig();
+    const batch = {};
+    for (const [key, { task, result }] of pending) {
+      if (!ownsVisionTarget(cfg, task)) {
+        stopped = true;
+        notify({ error: '结果落盘失败，模型归属已变化' });
+        return;
+      }
+      batch[key] = result;
+    }
+    const next = updateConfig({
+      modelVision: { __replace__: { ...cfg.modelVision, ...batch } }
+    }, { protectedWrite: true });
+    // A synchronous installation callback can itself replace the config.
+    if (getConfigGeneration() !== generation + 1
+      || [...pending].some(([key, { task, result }]) =>
+        !ownsVisionTarget(next, task) || !equal(next.modelVision?.[key], result))) {
+      stopped = true;
       return;
     }
+    generation += 1;
     pending.clear();
-  };
-  const flushTimer = setInterval(() => {
-    try {
-      flushPending();
-    } catch { /* flushPending 内部已兜底；这里再兜一层保定时器回调绝不上抛 */ }
-  }, 2000);
-
-  const runTask = async (task) => {
-    const key = `${task.providerId}|||${task.model}`;
-    const r = await detectModelVision({ baseUrl: task.baseURL, apiKey: task.apiKey, model: task.model }, timeoutMs);
-        pending.set(key, {
-          providerId: task.providerId,
-          model: task.model,
-          verdict: r.verdict,
-          note: r.note,
-          httpStatus: r.httpStatus,
-          latencyMs: r.latencyMs,
-          source: 'probe',
-          checkedAt: Date.now()
-        });
-        if (pending.size >= 5) flushPending();
-    done += 1;
-    emit?.('vision-scan', { key, providerId: task.providerId, model: task.model, verdict: r.verdict, done, total });
-  };
-
-  // 简单并发池
-  let index = 0;
-  const workers = Array.from({ length: Math.max(1, Math.min(limit, tasks.length || 1)) }, async () => {
-    while (index < tasks.length) {
-      const task = tasks[index++];
-      await runTask(task).catch((error) => {
-        done += 1;
-        emit?.('vision-scan', { key: `${task.providerId}|||${task.model}`, providerId: task.providerId, model: task.model, verdict: 'unknown', done, total, error: String(error?.message ?? error) });
-      });
-    }
+    Object.assign(results, batch);
+    installed(next, batch);
   });
-  await Promise.all(workers);
-  clearInterval(flushTimer);
-  flushPending();   // 收尾：剩余结果一次写盘，确保不丢
-  return { total, results: { ...builtinVisionResults(providers || []), ...visionResults() } };
+
+  let flushing;
+  function flush() {
+    if (!pending.size || stopped) return;
+    if (!flushing) {
+      flushing = Promise.resolve().then(commit).catch(error => {
+        if (error?.httpStatus === 409 || error?.httpStatus === 503) stopped = true;
+        // Keep entries for another local flush only. Never repeat a probe.
+        notify({ error: '结果落盘失败' });
+      }).finally(() => { flushing = null; });
+    }
+    return flushing;
+  }
+
+  async function worker() {
+    while (index < total && valid()) {
+      const task = tasks[index++];
+      if (!ownsVisionTarget(getConfig(), task)) {
+        stopped = true;
+        return;
+      }
+      let probe;
+      try {
+        probe = await detectModelVision({
+          baseUrl: task.baseURL, apiKey: task.apiKey, model: task.model, signal
+        }, timeoutMs);
+      } catch {
+        if (valid()) notify({ verdict: 'unknown', done: ++done, total, error: '探测失败' });
+        continue;
+      }
+      if (!valid()) return;
+      const { providerId, model } = task;
+      const result = { providerId, model, ...probe, source: 'probe', checkedAt: Date.now() };
+      pending.set(keyOf(task), { task, result });
+      notify({ verdict: probe.verdict, done: ++done, total });
+      if (pending.size >= 5) await flush();
+    }
+  }
+
+  const timer = setInterval(flush, 2000);
+  try {
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, total)) }, worker));
+  } finally {
+    clearInterval(timer);
+    await flushing;
+  }
+  await flush();
+  return {
+    total, results,
+    complete: valid() && total > 0 && Object.keys(results).length === total
+      && Object.values(results).every(row => row.verdict !== 'unknown')
+  };
 }

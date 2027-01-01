@@ -1,3 +1,4 @@
+import { invalidateMovedVision } from './vision-target.js';
 import { planCredentialPins, planFallbackPin } from './credential-pins.js';
 import { credentialTarget } from './credential-target.js';
 import fs from 'node:fs';
@@ -772,7 +773,7 @@ export function planLegacyConfigUpdate(current, patch) {
     groupSliderPos
   };
 
-  return next;
+  return invalidateMovedVision(current, next);
 }
 
 // Always plan again against the live snapshot. Do not install a draft or
@@ -800,13 +801,13 @@ export function updateConfig(patch, options = {}) {
 
 /** 内存态改动（不落盘）——用于运行期覆盖（如自测注入 mock）。 */
 export function setRuntimeConfig(cfg) {
-  currentConfig = cfg;
+  currentConfig = invalidateMovedVision(currentConfig, cfg);
   notifyTimeControlChange();
 }
 
 /** 放弃内存快照，重新读盘（冲突弹窗的“重新加载磁盘配置”）。 */
 export function reloadConfig() {
-  currentConfig = loadConfig();
+  currentConfig = invalidateMovedVision(currentConfig, loadConfig(), { reload: true });
   installedDiskText = lastDiskText || null;
   lastConfigConflict = null;
   pendingExternalDiskText = null;

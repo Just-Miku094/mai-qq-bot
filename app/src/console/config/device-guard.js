@@ -51,6 +51,8 @@ function explicitPair(req, body) {
 
 protectedAreas.set('blocklist', body => has(body, ['blocklist']));
 
+protectedAreas.set('vision', body => has(body, ['modelVision']));
+
 export function stale(json, res) {
   return json(res, 409, { ok: false, code: 'CONFIG_STALE', error: '配置已变化或已过期，请保留草稿并重新加载。' });
 }

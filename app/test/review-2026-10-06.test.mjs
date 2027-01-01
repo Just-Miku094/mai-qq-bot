@@ -120,17 +120,23 @@ test('console：运行中绑非回环时拒绝 server 整节替换，令牌不�
 });
 
 // ── P2-2：vision-scan 落盘失败只记日志，不把进程带崩 ──
+function installVisionFixture(models = ['m1', 'm2']) {
+  // The synthetic catalog and disk baseline must agree so EPERM is reached
+  // at rename, without being preempted by an ownership or disk conflict.
+  const providers = [{ id: 'p1', baseURL: 'https://p1.invalid/v1', apiKey: 'k', models }];
+  updateConfig({ providers, server: { token: 'vision-tok-12345678' } });
+  return providers;
+}
 test('vision-scan：config.json 写不进去时扫描照常完成、进程不崩', async (t) => {
   const { scanModelsVision } = await import('../src/llm/vision-scan.js');
   const cfgFile = path.join(root, 'config.json');
   // 用例自足：自己落一份 config.json，不依赖前面用例写过（单跑/过滤跑也必须能过）。
-  setRuntimeConfig({ ...structuredClone(getConfig()), server: { ...getConfig().server, token: 'vision-tok-12345678' } });
-  fs.writeFileSync(cfgFile, JSON.stringify(getConfig()), { mode: 0o600 });
+  const providers = installVisionFixture();
   // 造"盘写不进去"必须跨平台确定：POSIX 下 rename 覆盖只读文件照样成功 —— chmod 造法在 Linux/CI
   // 上写盘其实完全成功，删掉 flushPending 的兜底也不会红（2026-10-07 复核 P1）。
   // 改为把 renameSync 打成 EPERM：两个平台都真的走失败分支，删兜底必然红。
   const eperm = () => { throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' }); };
-  t.mock.method(fs, 'renameSync', eperm);
+  const rename = t.mock.method(fs, 'renameSync', eperm);
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json(
     { choices: [{ message: { content: '能看到' } }], usage: { total_tokens: 1 } }
@@ -138,11 +144,12 @@ test('vision-scan：config.json 写不进去时扫描照常完成、进程不崩
   t.after(() => { globalThis.fetch = originalFetch; });
   const emitted = [];
   const result = await scanModelsVision({
-    providers: [{ id: 'p1', baseURL: 'https://p1.invalid/v1', apiKey: 'k', models: ['m1', 'm2'] }],
+    providers,
     emit: (kind, payload) => emitted.push({ kind, payload }),
     limit: 2,
     timeoutMs: 5000
   });
+  assert.equal(rename.mock.callCount(), 1);
   assert.equal(result.total, 2, '扫描本身要跑完（落盘失败不许中断扫描/带崩进程）');
   assert.ok(
     emitted.some((e) => typeof e.payload?.error === 'string' && /结果落盘失败/.test(e.payload.error)),
@@ -153,10 +160,8 @@ test('vision-scan：config.json 写不进去时扫描照常完成、进程不崩
 
 test('vision-scan：扫描进行中的定时器那次落盘失败也被兜住（原始 P2 的形态）', async (t) => {
   const { scanModelsVision } = await import('../src/llm/vision-scan.js');
-  const cfgFile = path.join(root, 'config.json');
-  setRuntimeConfig({ ...structuredClone(getConfig()), server: { ...getConfig().server, token: 'vision-tok-12345678' } });
-  fs.writeFileSync(cfgFile, JSON.stringify(getConfig()), { mode: 0o600 });
-  t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('EPERM: rename'), { code: 'EPERM' }); });
+  const providers = installVisionFixture();
+  const rename = t.mock.method(fs, 'renameSync', () => { throw Object.assign(new Error('EPERM: rename'), { code: 'EPERM' }); });
   const originalFetch = globalThis.fetch;
   let calls = 0;
   globalThis.fetch = async () => {
@@ -170,11 +175,12 @@ test('vision-scan：扫描进行中的定时器那次落盘失败也被兜住（
   t.after(() => { globalThis.fetch = originalFetch; });
   const emitted = [];
   const result = await scanModelsVision({
-    providers: [{ id: 'p1', baseURL: 'https://p1.invalid/v1', apiKey: 'k', models: ['m1', 'm2'] }],
+    providers,
     emit: (kind, payload) => emitted.push({ kind, payload }),
     limit: 2,
     timeoutMs: 8000
   });
+  assert.ok(rename.mock.callCount() >= 2);
   assert.equal(result.total, 2, '定时器落盘失败不许中断扫描');
   assert.ok(
     emitted.some((e) => /结果落盘失败/.test(String(e.payload?.error || ''))),
@@ -192,7 +198,7 @@ test('vision-scan：onlyModels 只探测指定模型（控制台按钮的成本�
   };
   t.after(() => { globalThis.fetch = originalFetch; });
   const result = await scanModelsVision({
-    providers: [{ id: 'p1', baseURL: 'https://p1.invalid/v1', apiKey: 'k', models: ['m1', 'm2', 'm3'] }],
+    providers: installVisionFixture(['m1', 'm2', 'm3']),
     onlyModels: ['m2'],
     limit: 3,
     timeoutMs: 5000
