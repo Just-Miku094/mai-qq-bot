@@ -152,7 +152,8 @@ export async function generateImage(args = {}) {
   const initial = { ...current, ...(args.cfg?.imageGen ? args.cfg : {}),
     api: args.apiCfg || args.cfg?.api || current.api,
     imageGen: args.cfg?.imageGen || args.cfg || current.imageGen };
-  return withModelReplacement('imageGen', initial, (cfg) => generateImageOnce({
+  const replace = args.replacement ?? withModelReplacement;
+  return replace('imageGen', initial, (cfg) => generateImageOnce({
     ...args, cfg, apiCfg: cfg.api,
     apiKey: cfg === initial ? args.apiKey : (cfg.providerKeys?.[cfg.api?.provider] || cfg.api?.apiKey || '')
   }), { signal: args.signal });
@@ -166,6 +167,7 @@ async function generateImageOnce({
   referenceImages = [],
   signal = null,
   fetchFn = fetch,
+  beforeDispatch,
   modelscopePollMs = MODELSCOPE_POLL_MS
 } = {}) {
   const g = cfg?.imageGen || cfg || {};
@@ -211,7 +213,7 @@ async function generateImageOnce({
       return await pollinationsImage({ base, body, model, size, controller, fetchFn });
     }
     if (preset?.shape === 'modelscope') {
-      return await modelscopeImage({ base, body, model, size, extra, auth, controller, fetchFn, pollMs: modelscopePollMs });
+      return await modelscopeImage({ base, body, model, size, extra, auth, controller, fetchFn, beforeDispatch, pollMs: modelscopePollMs });
     }
     const res = await fetchFn(`${base}/images/generations`, {
       redirect: 'error',
@@ -253,7 +255,7 @@ async function generateImageOnce({
     // ② url：走内置的 SSRF 防护下载后再返回（调用方只拿到字节，不存会过期的临时链接）
     const url = String(item.url || '').trim();
     if (!url) throw new Error('图片生成既没有 b64_json 也没有 url');
-    const { buffer } = await safeFetchBinary(url, MAX_IMAGE_BYTES, controller.signal);
+    const { buffer } = await safeFetchBinary(url, MAX_IMAGE_BYTES, controller.signal, { beforeDispatch });
     if (!buffer?.length) throw new Error('从生成结果 URL 下载到的图片为空');
     return { buffer, revisedPrompt };
   } finally {
@@ -264,7 +266,7 @@ async function generateImageOnce({
 }
 
 /** ModelScope API-Inference：创建异步任务，完成后从 output_images 下载结果。 */
-async function modelscopeImage({ base, body, model, size, extra, auth, controller, fetchFn, pollMs }) {
+async function modelscopeImage({ base, body, model, size, extra, auth, controller, fetchFn, beforeDispatch, pollMs }) {
   const headers = {
     'content-type': 'application/json',
     'X-ModelScope-Async-Mode': 'true',
@@ -292,6 +294,7 @@ async function modelscopeImage({ base, body, model, size, extra, auth, controlle
   try {
     while (true) {
       if (controller.signal.aborted) throw controller.signal.reason ?? new Error('图片生成超时');
+      beforeDispatch?.();
       await sleepWithSignal(Math.max(0, Number(pollMs) || 0), controller.signal);
       const taskRes = await fetchFn(`${base}/tasks/${encodeURIComponent(taskId)}`, {
         redirect: 'error',
@@ -323,7 +326,7 @@ async function modelscopeImage({ base, body, model, size, extra, auth, controlle
       if (status !== 'SUCCEED') continue;
       const url = String(task?.output_images?.[0] || '').trim();
       if (!url) throw new Error(`魔搭图片生成任务已完成但没有返回 output_images：${String(taskText).slice(0, 300)}`);
-      const { buffer } = await safeFetchBinary(url, MAX_IMAGE_BYTES, controller.signal);
+      const { buffer } = await safeFetchBinary(url, MAX_IMAGE_BYTES, controller.signal, { beforeDispatch });
       if (!buffer?.length) throw new Error('从魔搭生成结果 URL 下载到的图片为空');
       return { buffer, revisedPrompt: '' };
     }

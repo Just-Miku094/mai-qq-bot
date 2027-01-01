@@ -22,6 +22,8 @@ protectedAreas.set('keys', body => has(body, ['onebot'])
   || has(body, ['webSearch']) && (!isPlainObject(body.webSearch)
     || has(body.webSearch, ['__replace__', 'deepseek', 'zhipu', 'bocha', 'baidu', 'metaso', 'doubao', 'tavily'])));
 
+protectedAreas.set('preview', () => false);
+
 export function sensitiveChange(body) {
   if (protectedDeviceChange(body)) return true;
   return ['api', 'magpie', 'identityPilot', 'incidentPilot', 'livingMemory'].some(k =>

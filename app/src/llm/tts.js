@@ -120,7 +120,8 @@ export async function synthesizeMinimax({ cfg, text, signal = null, fetchFn = fe
 export async function synthesizeSpeech(args = {}) {
   const current = getConfig();
   const initial = { ...current, tts: args.cfg || current.tts };
-  return withModelReplacement('tts', initial, (cfg) => synthesizeSpeechOnce({ ...args, cfg: cfg.tts }), { signal: args.signal });
+  const replace = args.replacement ?? withModelReplacement;
+  return replace('tts', initial, (cfg) => synthesizeSpeechOnce({ ...args, cfg: cfg.tts }), { signal: args.signal });
 }
 
 async function synthesizeSpeechOnce(args = {}) {

@@ -214,7 +214,7 @@ function recordFailure(error, signal) {
 // One fetch invocation is the dispatch boundary. Do not follow 307/308
 // redirects: a replayed POST would be a second, unaccounted synthesis.
 export async function requestFishAudio({
-  dataDir, url, key, model, payload, timeoutMs, deadlineAt, signal, fetchFn = fetch, maxBytes = MAX_BYTES
+  dataDir, url, key, model, payload, timeoutMs, deadlineAt, signal, beforeDispatch, fetchFn = fetch, maxBytes = MAX_BYTES
 }) {
   const started = performance.now();
   const timeout = Math.max(5000, Math.min(120000, Number(timeoutMs) || 30000));
@@ -241,9 +241,12 @@ export async function requestFishAudio({
       body: JSON.stringify(payload), signal: combined
     };
     check();
+    beforeDispatch?.();
     settle = fishBudget(dataDir).start(end - Date.now(), check);
     timer = setTimeout(() => controller.abort(timeoutError()), Math.max(1, end - Date.now()));
     check();
+    // A failed ownership check here must still refund the unused ticket.
+    beforeDispatch?.();
     const stopped = new Promise((_, reject) => {
       listener = addAbortListener(combined, () => reject(combined.reason));
     });

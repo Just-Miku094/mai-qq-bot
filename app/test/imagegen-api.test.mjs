@@ -169,6 +169,15 @@ test('POST /api/imagegen/test 的预览 data URL 用实际字节的 MIME（JPEG 
   const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(24, 7)]);
   const calls = [];
   const realFetch = globalThis.fetch;
+  const app = createApp({ log: () => {} });
+  t.after(async () => {
+    globalThis.fetch = realFetch;
+    await app.stop();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  await app.start();
+
+  const headers = await formHeaders(port);
   globalThis.fetch = async (url, init) => {
     calls.push({ url: String(url), method: init?.method });
     return {
@@ -179,17 +188,9 @@ test('POST /api/imagegen/test 的预览 data URL 用实际字节的 MIME（JPEG 
     };
   };
 
-  const app = createApp({ log: () => {} });
-  t.after(async () => {
-    globalThis.fetch = realFetch;
-    await app.stop();
-    fs.rmSync(root, { recursive: true, force: true });
-  });
-  await app.start();
-
   const res = await new Promise((resolve) => {
     const req = http.request(
-      { host: '127.0.0.1', port, path: '/api/imagegen/test', method: 'POST', headers: { 'content-type': 'application/json' } },
+      { host: '127.0.0.1', port, path: '/api/imagegen/test', method: 'POST', headers: { ...headers, 'content-type': 'application/json' } },
       (r) => {
         let text = '';
         r.setEncoding('utf8');

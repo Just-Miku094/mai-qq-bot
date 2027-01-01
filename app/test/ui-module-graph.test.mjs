@@ -713,8 +713,9 @@ test('设置绑定事件、ASR 注册与回收、模型请求和回执等待边�
     if (file === 'pages/settings-bind/connectivity.js') assert.equal(counts.waits - waits, 3);
   }
   assert.deepEqual(counts, {
-    events: { click: 55, change: 28, input: 13, keydown: 2, pagehide: 1 },
-    cleanup: { input: 1, change: 1, pagehide: 1 }, property: 2, timers: 2, requests: 23, waits: 44
+    // 试听和试画共用一组可回收的编辑及页面监听，并等待播放器确认。
+    events: { click: 55, change: 29, input: 14, keydown: 2, pagehide: 2, visibilitychange: 1 },
+    cleanup: { input: 2, change: 2, pagehide: 2, visibilitychange: 1 }, property: 2, timers: 2, requests: 23, waits: 45
   });
 });
 

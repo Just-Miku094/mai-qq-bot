@@ -249,11 +249,15 @@ test('Fish 限流期间聊天不重复回落、预检不扣小时额度，试音
   assert.equal(voiceQuota.snapshot().globalUsed, 1);
   assert.equal(checkVoiceQuota({ provider: 'mimo' }, 'private:other').ok, true);
   let testVoice;
-  registerMediaSettingsRoutes({ add: (_, route, fn) => { if (route === '/api/tts/test') testVoice = fn; } }, {
+  const { deviceGuard } = await import('../src/console/config/device-guard.js');
+  const router = { add: (_, route, fn) => { if (route === '/api/tts/test') testVoice = fn; } };
+  registerMediaSettingsRoutes(router, {
     json: (_, status, body) => ({ status, body }), getConfig, readBody: async () => args, keyEndpointAllowed: () => true
   });
   const headers = {};
-  const preview = await testVoice({}, { setHeader: (k, v) => { headers[k] = v; } });
+  const form = {};
+  deviceGuard(router, {}).header({ setHeader(k, v) { form[k.toLowerCase()] = v; } }, cfg);
+  const preview = await testVoice({ headers: form }, { setHeader: (k, v) => { headers[k] = v; } });
   assert.equal(preview.status, 429);
   assert.ok(Number(headers['Retry-After']) > 0);
   assert.equal(preview.body.ok, false);

@@ -138,6 +138,7 @@ export async function synthesizeFish({
   emotion = '',
   signal = null,
   deadlineAt,
+  beforeDispatch,
   fetchFn = fetch
 } = {}) {
   signal?.throwIfAborted();
@@ -181,7 +182,7 @@ export async function synthesizeFish({
   const releaseTimeGuard = watchTimeWindow(error => guard.abort(error));
   try {
     return await requestFishAudio({
-      dataDir: DATA_DIR, url, key, model, payload, timeoutMs: cfg?.timeoutMs, deadlineAt, fetchFn,
+      dataDir: DATA_DIR, url, key, model, payload, timeoutMs: cfg?.timeoutMs, deadlineAt, fetchFn, beforeDispatch,
       signal: signal ? AbortSignal.any([signal, guard.signal]) : guard.signal
     });
   } finally {

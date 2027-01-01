@@ -33,7 +33,7 @@ export function createModelReplacement(options = {}) {
       } catch (error) {
         // 目标模型/凭据可能在链保存后被删除或轮换。跳过这一项继续找后面的有效项；
         // 绝不能把配置错误当成模型错误抛出去，否则会绕过原有兜底模型。
-        log.warn(`${channel} 替换目标 ${entry.model} 不可用，跳过：${error?.message ?? error}`);
+        if (!options.silent) log.warn(`${channel} 替换目标 ${entry.model} 不可用，跳过：${error?.message ?? error}`);
         continue;
       }
       const candidate = { ...current, ...target };
@@ -43,8 +43,10 @@ export function createModelReplacement(options = {}) {
       const patch = { modelReplacement: { [channel]: updated } };
       for (const [section, value] of Object.entries(target)) patch[section] = { __replace__: value };
       const saved = write(patch);
-      log.info(`${channel}${reason ? ` HTTP ${reason.status}` : ''}：切换到 ${entry.model}${last ? '，已到最后一个模型，替换链自动关闭' : ''}`);
-      if (replacementIdentity(candidate, channel) !== replacementIdentity(current, channel)) return saved;
+      if (!options.silent) log.info(`${channel}${reason ? ` HTTP ${reason.status}` : ''}：切换到 ${entry.model}${last ? '，已到最后一个模型，替换链自动关闭' : ''}`);
+      const duplicate = options.sameDestination?.(current, candidate, channel)
+        ?? (replacementIdentity(candidate, channel) === replacementIdentity(current, channel));
+      if (!duplicate) return saved;
       // Duplicate/current selections consume their position without reissuing
       // the very same failed request. All positions remain bounded.
       if (last) return null;
@@ -53,6 +55,9 @@ export function createModelReplacement(options = {}) {
     write({ modelReplacement: { [channel]: { ...chain, enabled: false, revision: chain.revision + 1 } } });
     return null;
   }
+  // Console previews share the local commit queue. Bot traffic keeps the
+  // original synchronous advancement and concurrent replacement semantics.
+  const queuedAdvance = options.serialize?.(advance);
   async function run(channel, initial, fn, { signal } = {}) {
     let snapshot = initial;
     for (let i = 0; i <= MAX_REPLACEMENT_ENTRIES; i += 1) {
@@ -60,7 +65,7 @@ export function createModelReplacement(options = {}) {
       try { return await fn(snapshot); }
       catch (error) {
         if (signal?.aborted || !isModelReplacementError(error, normalizeModelReplacement(snapshot.modelReplacement)[channel].triggers)) throw error;
-        const next = advance(channel, snapshot, error);
+        const next = queuedAdvance ? await queuedAdvance(channel, snapshot, error) : advance(channel, snapshot, error);
         if (!next) throw error;
         snapshot = next;
       }

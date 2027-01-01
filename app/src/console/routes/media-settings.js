@@ -1,3 +1,4 @@
+import { mediaPreview } from '../config/media-preview.js';
 import { deviceGuard, stale } from '../config/device-guard.js';
 import { speechModels, speechUpload } from '../config/speech-list.js';
 // 语音（TTS）与图片生成（ImageGen）设置/试听/试画路由
@@ -71,7 +72,7 @@ export function registerMediaSettingsRoutes(router, deps = {}) {
       return json(res, 400, { ok: false, error: '获取模型列表失败，请核对服务地址与密钥' });
     }
   });
-  router.add('POST', '/api/tts/test', createVoicePreview(deps));
+  router.add('POST', '/api/tts/test', createVoicePreview({ ...deps, guard }));
 
   // 显示「图片生成」当前生效的明文 Key（与 TTS/模型 API 同一道守卫：本机控制台或带令牌）。
   // 2026-09-30 审查：界面上有「显示」按钮却没有这条路由，点了没反应、已存的 Key 读不回来。
@@ -107,32 +108,65 @@ export function registerMediaSettingsRoutes(router, deps = {}) {
   });
 
   router.add('POST', '/api/imagegen/test', async (req, res) => {
-    const current = speechUpload(req, res);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const gone = () => req.aborted || req.socket?.destroyed || res.destroyed || res.writableEnded;
+    const disconnect = () => { if (!res.writableFinished) controller.abort(); };
+    const shutdown = () => controller.abort();
+    const check = () => {
+      if (gone()) disconnect();
+      if (guard.stopping() || deps.stopSignal?.aborted) shutdown();
+      signal.throwIfAborted();
+    };
+    const preview = mediaPreview(guard, req, check);
+    req.once?.('aborted', disconnect);
+    res.once?.('close', disconnect);
+    deps.stopSignal?.addEventListener('abort', shutdown, { once: true });
     try {
-      const body = await readBody(req);
-      if (!current()) return stale(json, res);
-      const cfgNow = getConfig();
+      check();
+      const stopped = new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+      const body = await Promise.race([readBody(req), stopped]);
+      const cfgNow = preview.read();
       const prompt = String(body.prompt ?? '').trim().slice(0, 200) || '一只橘猫戴着草帽坐在海边，卡通风格';
       if (cfgNow.imageGen?.enabled !== true) return json(res, 400, { ok: false, error: '图片生成未启用（勾上并保存后再试）' });
       if (!imageGenAvailable(cfgNow)) return json(res, 400, { ok: false, error: '还没配好：至少要填模型；地址留空表示与聊天模型同域' });
       // 试画不落库、不占闸门（它是"验证配置对不对"，不是真用）；计费由服务商算，所以提示里写明。
-      const { buffer } = await generateImage({
+      const { buffer } = await Promise.race([generateImage({
+        ...preview.options, signal,
         cfg: cfgNow,
         apiCfg: cfgNow.api,
         apiKey: resolveApiKey(cfgNow),
         prompt
-      });
+      }), stopped]);
+      preview.read();
       // 按实际字节写 MIME：各家回的不一样（智谱 CogView 回 JPEG），写死 png 的话
       // 右键「图片另存为」会存成"扩展名 .png 的 JPEG"。
       const mime = imageType(buffer) || 'image/png';
       return json(res, 200, {
         ok: true,
+        ...preview.changed(),
         bytes: buffer.length,
         mime,
         image: `data:${mime};base64,${buffer.toString('base64')}`
       });
-    } catch {
-      return json(res, 400, { ok: false, error: '试画失败，请检查图片模型配置' });
+    } catch (error) {
+      if (gone()) return;
+      if (deps.stopSignal?.aborted || guard.stopping()) {
+        if (req.complete === false) {
+          res.setHeader('Connection', 'close');
+          res.once?.('finish', () => { if (req.complete === false) req.destroy?.(); });
+        }
+        return json(res, 503, { ok: false, error: '服务正在停止' });
+      }
+      if (signal.aborted) return;
+      if (preview.stale(error)) return stale(json, res);
+      return json(res, 400, { ok: false, ...preview.changed(), error: '试画失败，请检查图片模型配置' });
+    } finally {
+      req.off?.('aborted', disconnect);
+      res.off?.('close', disconnect);
+      deps.stopSignal?.removeEventListener('abort', shutdown);
     }
   });
 

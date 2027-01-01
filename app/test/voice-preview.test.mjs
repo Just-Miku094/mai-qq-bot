@@ -1,3 +1,4 @@
+import { formHeaders } from './helpers/config-form.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter, getEventListeners, once } from 'node:events';
 import fs from 'node:fs';
@@ -11,13 +12,22 @@ process.env.QQ_AGENT_DATA_DIR = dir;
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const { createVoicePreview, voicePreviewStats } = await import('../src/console/routes/voice-preview.js');
 
+const { setRuntimeConfig, DEFAULT_CONFIG } = await import('../src/core/config.js');
+const { deviceGuard } = await import('../src/console/config/device-guard.js');
+
 function fixture(deps = {}) {
   const req = new EventEmitter();
   const res = Object.assign(new EventEmitter(), { setHeader(k, v) { this[k] = v; } });
   const stop = new AbortController();
   const writes = [];
+  const cfg = structuredClone(DEFAULT_CONFIG);
+  cfg.tts = { ...cfg.tts, enabled: true, timeoutMs: 6000 };
+  setRuntimeConfig(cfg);
+  const guard = deviceGuard({}, {});
+  req.headers = {};
+  guard.header({ setHeader(k,v) { req.headers[k.toLowerCase()] = v; } }, cfg);
   const handler = createVoicePreview({
-    stopSignal: stop.signal, getConfig: () => ({ tts: { enabled: true, timeoutMs: 6000 } }),
+    stopSignal: stop.signal, guard, getConfig: () => cfg,
     readBody: async () => ({}), json: (_, status, data) => writes.push({ status, data }),
     synthesize: () => assert.fail('unexpected dispatch'), ...deps
   });
@@ -112,7 +122,7 @@ test('loopback disconnect AFTER upload aborts exactly one pending preview', { ti
   try {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    const client = http.request({ host: '127.0.0.1', port: server.address().port, method: 'POST' });
+    const client = http.request({ host: '127.0.0.1', port: server.address().port, method: 'POST', headers: f.req.headers });
     client.on('error', () => {});
     client.end('{}');
     const signal = await start.promise;
@@ -130,7 +140,6 @@ test('loopback disconnect AFTER upload aborts exactly one pending preview', { ti
 });
 
 test('application drain stops an in-flight Fish preview without invoking QQ or starting background services', { timeout: 8000 }, async t => {
-  const { setRuntimeConfig, DEFAULT_CONFIG } = await import('../src/core/config.js');
   const { createApp } = await import('../src/console/app.js');
   const cfg = structuredClone(DEFAULT_CONFIG);
   cfg.server = { ...cfg.server, token: 'preview-local', host: '127.0.0.1', singleInstanceLock: false };
@@ -138,16 +147,17 @@ test('application drain stops an in-flight Fish preview without invoking QQ or s
   setRuntimeConfig(cfg);
   const app = createApp({ log() {} });
   const gate = Promise.withResolvers();
-  const outbound = t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
-    gate.resolve(signal);
-    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
-  });
   try {
     app.server.listen(0, '127.0.0.1');
     await once(app.server, 'listening');
+    const headers = await formHeaders(app.server.address().port, 'preview-local');
+    const outbound = t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+      gate.resolve(signal);
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    });
     const response = new Promise((resolve, reject) => {
       const req = http.request({ host: '127.0.0.1', port: app.server.address().port, path: '/api/tts/test',
-        method: 'POST', headers: { 'content-type': 'application/json', 'x-console-token': 'preview-local' } },
+        method: 'POST', headers: { ...headers, 'content-type': 'application/json', 'x-console-token': 'preview-local' } },
       res => { res.resume(); resolve(res.statusCode); });
       req.on('error', reject);
       req.end('{}');

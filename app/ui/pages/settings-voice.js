@@ -259,7 +259,7 @@ function renderAsrSection(c) {
         <div class="hint">防止单个群刷爆全局额度，默认 6。</div></div>
     </div>
     <div class="hint u-row-compact">
-      <span>情绪试音台（先保存设置）：</span>
+      <span>按已保存的服务、模型和音色试听，未保存的设置不生效。</span>
       <select id="tts-test-emotion" class="voice-model">
         <option value="">默认自然</option>
         <option value="playful">俏皮轻笑</option>
@@ -323,9 +323,9 @@ function renderAsrSection(c) {
         </div>
         <div class="hint" id="cfg-img-key-hint"></div></div>
     </div>
-    <div class="hint">改完先「保存设置」再试画一张：
+    <div class="hint">按已保存的服务和模型试画，地址留空时沿用已保存的聊天服务。
       <button class="btn btn-small u-ml-8" id="img-test-btn" type="button">试画一张</button>
-      <span id="img-test-result" class="muted"></span></div>`;
+      <span id="img-test-result" class="muted" role="status" aria-live="polite"></span></div>`;
 }
 
 // ── 图片生成：服务预设 ──
@@ -783,7 +783,7 @@ async function bindTtsControls() {
 }
 
 
-function bindVoicePreview() {
+function bindVoicePreview(bindPreview) {
   const button = $('#tts-test-btn');
   const out = $('#tts-test-result');
   const player = $('#tts-test-player');
@@ -797,66 +797,12 @@ function bindVoicePreview() {
     happy: 'ほら、タイミング完璧でしょ？もっと褒めてもいいよ',
     tired: 'ん……もう眠いよ、あと五分だけ寝かせて'
   };
-  let pending;
-  button.addEventListener('click', async () => {
-    if (pending) return pending();
-    const emotion = String($('#tts-test-emotion')?.value || '').trim();
-    const customText = String($('#tts-test-text')?.value || '').trim();
-    const text = customText || ttsEmotionSamples[emotion] || ttsEmotionSamples[''];
-    const controller = new AbortController();
-    const { signal } = controller;
-    const clearAudio = () => {
-      player.pause();
-      player.removeAttribute('src');
-      player.load();
-      player.hidden = true;
-    };
-    const cleanup = () => {
-      observer.disconnect();
-      window.removeEventListener('pagehide', cancel);
-      if (pending !== cancel) return;
-      pending = null;
-      button.textContent = '试听';
-    };
-    const cancel = () => {
-      controller.abort();
-      clearAudio();
-      out.textContent = '已取消试听';
-      cleanup();
-    };
-    const observer = new MutationObserver(() => {
-      if (!button.isConnected || !button.getClientRects().length) cancel();
-    });
-    pending = cancel;
-    clearAudio();
-    window.addEventListener('pagehide', cancel);
-    observer.observe(document.body, { childList: true, subtree: true });
-    for (let el = button; el; el = el.parentElement) {
-      if (el !== document.body) observer.observe(el, { attributes: true, attributeFilter: ['class', 'hidden', 'style', 'data-section'] });
-    }
-    out.textContent = '合成中…';
-    button.textContent = '取消试听';
-    try {
-      const r = await api('/api/tts/test', { method: 'POST', signal, body: JSON.stringify({ text, emotion }) });
-      if (signal.aborted) return;
-      if (!r.ok || !r.audio) throw new Error();
-      const mime = ['wav', 'flac', 'ogg', 'aac'].includes(r.format) ? r.format : 'mpeg';
-      player.src = `data:audio/${mime};base64,${r.audio}`;
-      player.hidden = false;
-      try {
-        await player.play();
-        if (!signal.aborted) out.textContent = '已合成并播放';
-      } catch {
-        if (!signal.aborted) out.textContent = '已合成，请点播放';
-      }
-    } catch (error) {
-      if (signal.aborted) return;
-      const messages = { 429: '语音请求较多，请稍后再试', 503: '服务正在停止', 504: '试听超时' };
-      out.textContent = messages[error.status] || '试听失败，请确认已启用并保存语音设置';
-    } finally {
-      cleanup();
-    }
-  });
+  // Older cached image-test modules do not own the preview revision.
+  if (typeof bindPreview !== 'function') {
+    out.textContent = '请保留草稿并刷新后再试听。';
+    return;
+  }
+  bindPreview({ api, $, state, button, out, player, ttsEmotionSamples });
 }
 
 export { bindImageGenPreset, bindTtsControls, bindVoicePreview, renderAsrSection };

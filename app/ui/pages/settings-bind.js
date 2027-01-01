@@ -124,10 +124,11 @@ function bindSettingsSaveAndSections() {
     momentStatusLabel, renderMomentWindowRow, saveConfig
   });
   if ((state.settingsSection || 'api') === 'asr') {
+    const bindPreview = bindImageGenerationTest({ api, $, state });
     bindTranscriptionService({
-      ASR_SERVICES, $, asrSlotOf, state, bindImageGenPreset, bindTtsControls, bindVoicePreview
+      ASR_SERVICES, $, asrSlotOf, state, bindImageGenPreset, bindTtsControls,
+      bindVoicePreview: () => bindVoicePreview(bindPreview)
     });
-    bindImageGenerationTest({ api, $, state });
     bindTranscriptionModels({ api, enteredCredential, $, esc, state });
     bindLocalTranscriptionActions({ loadSettings, renderSettings, api, askForConfirmation, $, esc });
   }

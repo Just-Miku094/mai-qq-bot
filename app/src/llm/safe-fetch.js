@@ -527,6 +527,7 @@ function requestHttp2(url, ip, { reserveBytes, createSink, asBinary = false, max
 }
 
 async function requestOnce(url, ip, options = {}) {
+  options.beforeDispatch?.();
   const verb = String(options.method || 'GET').toUpperCase();
   if (url.protocol === 'https:' && verb === 'GET') {
     try {
@@ -534,6 +535,7 @@ async function requestOnce(url, ip, options = {}) {
     } catch (error) {
       // 只在响应前连接/流失败时回落；已经拿到响应、被取消或超时都不能重试。
       if (!(error instanceof Http2UnavailableError) || options.signal?.aborted) throw error;
+      options.beforeDispatch?.();
     }
   }
   return requestHttp1(url, ip, options);
@@ -689,12 +691,13 @@ export async function safeFetchRequest(urlString, {
 }
 
 /** 下载二进制（图片，≤maxBytes 字节），返回 { buffer, contentType }。 */
-export async function safeFetchBinary(urlString, maxBytes = 12 * 1024 * 1024, signal, { allowPrivate = undefined, headers = null, allowedDomains = null, reserveBytes, createSink } = {}) {
+export async function safeFetchBinary(urlString, maxBytes = 12 * 1024 * 1024, signal, { allowPrivate = undefined, headers = null, allowedDomains = null, reserveBytes, createSink, beforeDispatch } = {}) {
   if (createSink !== undefined && (typeof createSink !== 'function' || typeof reserveBytes !== 'function'
     || !Number.isSafeInteger(maxBytes) || maxBytes <= 0)) throw new TypeError('缺少流式媒体预算或接收器');
   // 插件媒体走这里时显式传 allowPrivate:false：图片那条隐私例外只属于管理员配的自建图床，
   // 不该被第三方插件继承（否则"允许内网图片"= 插件可以摸内网）。
   const allow = allowPrivate === undefined ? getConfig().security?.allowPrivateImageHosts === true : allowPrivate === true;
+  beforeDispatch?.();
   let { url, ip } = await validateFetchUrl(urlString, { allowPrivate: allow, signal });
   assertAllowedHost(url, allowedDomains, '下载');
   let currentHeaders = headers;
@@ -702,7 +705,7 @@ export async function safeFetchBinary(urlString, maxBytes = 12 * 1024 * 1024, si
     signal?.throwIfAborted();
     let result;
     try {
-      result = await requestOnce(url, ip, { asBinary: true, maxBytes: maxBytes + 1, signal, headers: currentHeaders, reserveBytes, createSink });
+      result = await requestOnce(url, ip, { asBinary: true, maxBytes: maxBytes + 1, signal, headers: currentHeaders, reserveBytes, createSink, beforeDispatch });
     } finally {
       // HTTP/1 可能把取消原因包装成 AbortError，读取或跳转边界也要保留原始原因。
       signal?.throwIfAborted();
@@ -716,6 +719,7 @@ export async function safeFetchBinary(urlString, maxBytes = 12 * 1024 * 1024, si
         && (nextUrl.protocol !== url.protocol || nextUrl.host !== url.host)) {
         currentHeaders = stripCredentialHeaders(currentHeaders);
       }
+      beforeDispatch?.();
       ({ url, ip } = await validateFetchUrl(next, { allowPrivate: allow, signal }));
       assertAllowedHost(url, allowedDomains, '重定向');
       continue;

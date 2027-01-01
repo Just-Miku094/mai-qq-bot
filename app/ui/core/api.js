@@ -53,6 +53,8 @@ api.commitCredential = async (post, verify) => {
   return data;
 };
 
+deviceChecks.set('preview', route => route === '/api/tts/test' || route === '/api/imagegen/test');
+
 function requiresDeviceUpdate(route, request, snapshot, form) {
   if (!deviceChecks.size) return false;
   const method = String(request.method || 'GET').toUpperCase();
