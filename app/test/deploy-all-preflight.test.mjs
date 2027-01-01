@@ -44,6 +44,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 const args = process.argv.slice(2);
 const name = path.basename(process.argv[1]);
+const parent = path.dirname(process.env.QQ_PREFLIGHT_FIXTURE);
+if (['TMPDIR', 'TMP', 'TEMP'].some(key => process.env[key] !== parent)) throw Error('unisolated preflight');
 const state = JSON.parse(fs.readFileSync(process.env.QQ_PREFLIGHT_FIXTURE));
 fs.appendFileSync(process.env.QQ_PREFLIGHT_CALLS, JSON.stringify([name, ...args]) + '\\n');
 const out = (value) => console.log(typeof value === 'string' ? value : JSON.stringify(value));
@@ -97,6 +99,7 @@ else process.exit(90);
       cwd: source,
       env: {
         HOME: home, PATH: `${bin}:/usr/bin:/bin`,
+        TMPDIR: dir, TMP: dir, TEMP: dir,
         // 这组用例用 POSIX 桩替代真实 systemd/包管理器；发行版体检由
         // test/platform-check.test.mjs 单独覆盖，这里不重复跑真实探测。
         QQ_AGENT_PLATFORM_CHECKED: '1',

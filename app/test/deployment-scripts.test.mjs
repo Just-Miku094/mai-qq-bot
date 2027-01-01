@@ -406,7 +406,7 @@ test('installed manage launcher uses the exact deployed Node runtime', { skip: s
   fs.mkdirSync(data, { recursive: true });
   fs.copyFileSync(path.join(repo, 'manage.sh'), path.join(root, 'manage.sh'));
   fs.writeFileSync(path.join(root, 'scripts/manage.mjs'), '');
-  fs.writeFileSync(fakeNode, `#!/bin/sh\nprintf '%s\\n' "$@" > "${capture}"\n`, { mode: 0o700 });
+  fs.writeFileSync(fakeNode, `#!/bin/sh\nprintf '%s\\n' "$TMPDIR" "$TMP" "$TEMP" "$@" > node-invocation.txt\n`, { mode: 0o700 });
 
   const install = runNode(path.join(repo, 'scripts/install-service.mjs'), [], {
     env: {
@@ -452,13 +452,13 @@ test('installed manage launcher uses the exact deployed Node runtime', { skip: s
 
   const manage = spawnSync('/bin/bash', [path.join(root, 'manage.sh'), 'health'], {
     cwd: root,
-    env: { HOME: home, PATH: '/usr/bin:/bin' },
+    env: { HOME: home, PATH: '/usr/bin:/bin', TMPDIR: root, TMP: root, TEMP: root },
     encoding: 'utf8'
   });
   assert.equal(manage.status, 0, manage.stderr);
   assert.deepEqual(
     fs.readFileSync(capture, 'utf8').trim().split('\n'),
-    ['scripts/manage.mjs', 'health']
+    [root, root, root, 'scripts/manage.mjs', 'health']
   );
 });
 

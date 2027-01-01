@@ -1,19 +1,7 @@
 #!/usr/bin/env node
-// 测试临时目录集中清理入口（测试卫生，2026-10-09）。
-//
-// 为什么需要：大量用例用 `fs.mkdtempSync(path.join(os.tmpdir(), 'qq-...-'))` 建工作目录，
-// 用完不删；一轮全量会往系统临时目录里堆上百个 qq-* 目录（本地实测单轮 220 个），CI/
-// 服务器长期跑会把 /tmp 塞满。调用点分散在 123 个文件、共 185 处，逐个改的改动面太大，
-// 所以在唯一入口把**子进程**的 TMPDIR/TMP/TEMP 指到本次运行专属的一个根目录，跑完整体
-// 删除 —— 一次覆盖全部用例，且不改任何测试逻辑。
-//
-// 为什么必须在子进程里设：os.tmpdir() 在进程启动时读环境变量（Node 文档口径），
-// 在本进程里改已经晚了；只有 spawn 出去的子进程才会读到新的值。
-//
-// 安全边界：基础目录仍取当前 os.tmpdir()（即尊重用户已设的 TMPDIR/TMP/TEMP），只删
-// 我们自己 mkdtemp 出来的那一层；绝不删启动时就已存在的临时目录内容。作为兜底，运行期间
-// 新出现在基准目录下、名字以 qq- 开头的目录也会被清掉（见 cleanup 里的说明）。
-// 清理在正常退出、测试失败、以及收到 SIGINT/SIGTERM 时都会执行。
+// 每轮只拥有自己的临时根。所有子进程应继承 TMPDIR/TMP/TEMP，另建最小
+// 环境的测试也要把临时目录指到自己的夹具。绝不扫描父目录或回收其他轮的残留。
+// 正常、失败、INT 和 TERM 都收尾。KILL 后的残留不授权下次清理。
 //
 // 用法：
 //   node scripts/test-suite.mjs             # = npm test（单元 + 提示词/渲染/滚动/用量回归）
@@ -72,60 +60,70 @@ if (!commands) {
   process.exit(2);
 }
 
-// 重定向基准：先取当前 tmpdir（尊重用户已设的 TMPDIR/TMP/TEMP），并记下里面已有的
-// qq-* 目录；启动时就存在的（用户或上一次留下的）一律不动，清理只针对新建的。
-const baseTmp = os.tmpdir();
-const preexisting = new Set(fs.readdirSync(baseTmp).filter((n) => n.startsWith('qq-')));
-// ⚠️ 运行中的服务也会在系统 tmp 下建工作目录（image-downsample 的 qq-ffmpeg-/qq-ffprobe-、
-// 运维脚本的 qq-agent-face-names-/qq-agent-model-key-）。它们和"漏网测试子进程的产物"
-// 从名字上无法区分，只能按已知前缀排除：在部署机上跑 npm test 时误删正在跑的 ffmpeg
-// 工作目录，会让那次图片/GIF 处理直接失败（2026-10-09 审查）。新增运行时 tmp 前缀时同步这里。
-const RUNTIME_TMP_PREFIXES = [
-  'qq-ffmpeg-', 'qq-ffprobe-', 'qq-agent-face-names-', 'qq-agent-model-key-',
-  'qq-diagnose-', 'qq-diagnose-fallback-', 'qq-stack-creds-',
-  'qq-backup-drill-', 'qq-restore-', 'qq-agent-local-'
-];
-const tmpRoot = fs.mkdtempSync(path.join(baseTmp, 'qq-test-root-'));
-let cleaned = false;
-function rmBestEffort(target) {
-  // maxRetries/retryDelay：子进程（尤其是 node --test 拉起的用例孙进程）在被杀后
-  // 可能还短暂持着文件句柄，Windows 上会 EPERM/EBUSY；多等几轮让它们退干净。
-  return fs.rmSync(target, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 });
+// 解析一次基目录，兼容系统临时目录本身是链接的情况。POSIX 保持目录
+// 描述符打开，避免根被删除后 inode 复用。Windows 用文件标识和创建时间。
+function hasIdentity(stat) {
+  return typeof stat.dev === 'bigint' && typeof stat.ino === 'bigint' && stat.ino > 0n;
 }
+
+function createRoot() {
+  try {
+    const base = fs.realpathSync.native(os.tmpdir());
+    const dir = fs.mkdtempSync(path.join(base, 'qq-test-root-'));
+    const fd = process.platform === 'win32' ? null : fs.openSync(dir,
+      fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+    const identity = fd === null
+      ? fs.lstatSync(dir, { bigint: true })
+      : fs.fstatSync(fd, { bigint: true });
+    if (!identity.isDirectory() || !hasIdentity(identity) || fs.realpathSync.native(dir) !== dir) {
+      throw new Error('identity-unknown');
+    }
+    return { base, dir, fd, identity };
+  } catch {
+    console.error('[test-suite] setup: identity-unknown');
+    process.exit(1);
+  }
+}
+const { base, dir: tmpRoot, fd, identity } = createRoot();
+
+function ownershipProblem() {
+  try {
+    const stat = fs.lstatSync(tmpRoot, { bigint: true });
+    if (stat.isSymbolicLink()) return 'root-link';
+    if (!stat.isDirectory()) return 'root-type';
+    if (path.dirname(tmpRoot) !== base || fs.realpathSync.native(tmpRoot) !== tmpRoot) return 'root-outside';
+    if (!hasIdentity(stat)) return 'identity-unknown';
+    if (stat.dev !== identity.dev || stat.ino !== identity.ino ||
+        (fd === null && stat.birthtimeNs !== identity.birthtimeNs)) return 'root-replaced';
+    return null;
+  } catch {
+    return 'identity-unknown';
+  }
+}
+
+let cleaned = false;
 function cleanup() {
   if (cleaned) return;
   cleaned = true;
   try {
-    rmBestEffort(tmpRoot);
-  } catch (err) {
-    // 清理失败不应覆盖测试结果，但要能看见。
-    console.error(`[test-suite] 临时目录清理失败：${tmpRoot} —— ${err.message}`);
-  }
-  // 兜底：个别用例直接 spawn 子进程时没有把 process.env 一起传过去
-  // （例如 test/deployment-*.test.mjs 里的 `env: { HOME, PATH }`），子进程看到的
-  // TMPDIR 是空的，它的 os.tmpdir() 就落回系统默认目录，绕过上面的重定向、把 qq-*
-  // 散在那里。这里只清「本次运行期间新出现的 qq-* 目录」，启动时已存在的绝不动。
-  // 只认目录：避免误删用户重定向到 /tmp 的 qq-*.txt 之类的普通文件。
-  try {
-    for (const entry of fs.readdirSync(baseTmp, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !entry.name.startsWith('qq-')) continue;
-      if (RUNTIME_TMP_PREFIXES.some((p) => entry.name.startsWith(p))) continue;   // 可能是运行中服务的目录，别动
-      if (preexisting.has(entry.name) || entry.name === path.basename(tmpRoot)) continue;
-      // ⚠️ 别的 test-suite 实例的根目录（qq-test-root-*）：它在启动**之后**出现，所以不在
-      // preexisting 里 —— 原来的写法会把**并发跑的另一个实例**的根删掉，那个实例里的用例随后
-      // 报 `mkdtemp ENOENT`（2026-10-17 实测：两个 run 并行，NNP 那轮恰好挂在构建戳用例上）。
-      // 根目录由它自己的 cleanup() 负责；只清超过 6 小时的（确认是死掉的残留）。
-      if (entry.name.startsWith('qq-test-root-')) {
-        let ageMs = 0;
-        try { ageMs = Date.now() - fs.statSync(path.join(baseTmp, entry.name)).mtimeMs; } catch { ageMs = 0; }
-        if (ageMs < 6 * 60 * 60 * 1000) continue;
-      }
-      rmBestEffort(path.join(baseTmp, entry.name));
+    const problem = ownershipProblem();
+    if (problem) {
+      console.error('[test-suite] cleanup: ' + problem);
+      return;
     }
-  } catch (err) {
-    console.error(`[test-suite] 兜底清理失败：${err.message}`);
+    // Windows 上刚退出的子进程可能短暂持有文件句柄。
+    fs.rmSync(tmpRoot, { recursive: true, maxRetries: fd === null ? 25 : 0, retryDelay: 200 });
+  } catch {
+    // 保持原退出码，不输出本机路径和异常内容。
+    console.error('[test-suite] cleanup: remove-failed');
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); }
+      catch { console.error('[test-suite] cleanup: close-failed'); }
+    }
   }
 }
+process.once('exit', cleanup);
 
 // ACP 的账号与历史位于用户目录，单独改 TMP 和 QQ_AGENT_DATA_DIR 无法隔离。
 const testHome = fs.mkdtempSync(path.join(tmpRoot, 'home-'));
@@ -158,8 +156,6 @@ function onSignal(sig) {
 }
 process.on('SIGINT', () => onSignal('SIGINT'));
 process.on('SIGTERM', () => onSignal('SIGTERM'));
-// 兜底：任何路径退出都清一次（cleanup 幂等）。
-process.on('exit', cleanup);
 
 let exitCode = 0;
 for (const [cmd, args] of commands) {
