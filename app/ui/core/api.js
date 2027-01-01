@@ -69,6 +69,10 @@ function requiresDeviceUpdate(route, request, snapshot, form) {
 }
 
 
+deviceChecks.set('search', (route, method, patch) => Object.hasOwn(patch ?? {}, 'webSearch')
+  || (route === '/api/search-providers' && method !== 'GET')
+  || route === '/api/search-providers/test' || route === '/api/web-search/test');
+
 // Only a stored, current probe can advance the mounted draft's ownership.
 // Hold both sides weakly. A late result cannot adopt a newer draft.
 const probeRevisions = new WeakMap();
@@ -129,8 +133,9 @@ async function api(path, options = {}) {
     error.data = data;
     throw error;
   }
-  if (route === '/api/config' || route === '/api/config/reload' || route === '/api/config/commit') {
-    const cfg = options.method === 'POST' ? data?.config : data;
+  const searchReceipt = route === '/api/search-providers' && ['POST', 'DELETE'].includes(request.method);
+  if (route === '/api/config' || route === '/api/config/reload' || route === '/api/config/commit' || searchReceipt) {
+    const cfg = !searchReceipt && options.method === 'POST' ? data?.config : data;
     const revision = res.headers?.get?.('X-Config-Revision');
     if (cfg && typeof cfg === 'object' && !Array.isArray(cfg) && revision &&
         res.headers?.get?.('X-Config-Protection') === configRevision.protection) {

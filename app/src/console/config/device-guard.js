@@ -32,6 +32,8 @@ export function sensitiveChange(body) {
       has(body?.[k], ['__replace__', 'graduated']));
 }
 
+protectedAreas.set('search', body => has(body, ['webSearch']));
+
 // Old direct-mode scripts can set a complete new address and its own key in
 // one request. A missing Origin alone grants no access to any stored secret.
 function explicitPair(req, body) {

@@ -1,5 +1,6 @@
 import { isPlainObject } from '../../core/config-merge.js';
 import { sanitizeConfigSecrets } from '../../core/secret-keys.js';
+import { restoreSearchKey, restoreSearchProviders } from './search-scope.js';
 
 // 整节替换时，只有替换体会进入 deepMerge。普通局部保存仍用原节点。
 export function sectionBody(node) {
@@ -85,30 +86,15 @@ function restoreProcessFields(target, saved) {
 }
 
 export function restoreIntegrations(patch, cfgNow) {
-  // webSearch：自定义搜索服务列表 providers 是**密钥数组**，而 deepMerge 对数组是整体替换 ——
-  // 界面回传的是脱敏副本（apiKey 被删、hasApiKey 被加），直接提交会把每家的 Key 冲掉
-  // （2026-10-03 全量审查）。这里按 id 与服务端对齐：客户端没带新值就沿用服务端那把。
-  if (patch?.webSearch && typeof patch.webSearch === 'object') {
-    const wsBody = sectionBody(patch.webSearch);
-    if (Array.isArray(wsBody.providers)) {
-      const stored = new Map((cfgNow.webSearch?.providers || [])
-        .map((item) => [String(item?.id || ''), item]));
-      wsBody.providers = wsBody.providers
-        .filter((item) => item && typeof item === 'object' && !Array.isArray(item))
-        .map((item) => {
-          const next = { ...item };
-          delete next.hasApiKey;
-          const submitted = String(next.apiKey ?? '').trim();
-          if (!submitted || submitted === '******') {
-            const prev = stored.get(String(next.id || ''));
-            if (prev && String(prev.apiKey || '').trim()) next.apiKey = prev.apiKey;
-            else delete next.apiKey;
-          }
-          return next;
-        });
-    }
-    // 派生位（sanitize 生成的 hasApiKey）由 migrateConfig 统一剔 —— 它是所有写入路径的必经口，
-    // 路由层再剥一遍是冗余（同一语义写两处，反而会让人以为两边口径不同）。
+  const search = sectionBody(patch?.webSearch);
+  if (Array.isArray(search?.providers)) {
+    search.providers = restoreSearchProviders(search.providers, cfgNow.webSearch?.providers);
+  }
+  // 旧单槽仍可由通用表单回传。整节替换不能丢掉同一目标的密钥。
+  const custom = sectionBody(search?.custom);
+  if (isPlainObject(custom)) {
+    const replacing = search !== patch.webSearch || custom !== search.custom;
+    restoreSearchKey(custom, cfgNow.webSearch?.custom, replacing);
   }
   const acp = sectionBody(patch.api)?.acp;
   if (isPlainObject(acp) && cfgNow.api?.acp) restoreProcessFields(acp, cfgNow.api.acp);

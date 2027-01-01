@@ -713,8 +713,8 @@ test('设置绑定事件、ASR 注册与回收、模型请求和回执等待边�
     if (file === 'pages/settings-bind/connectivity.js') assert.equal(counts.waits - waits, 3);
   }
   assert.deepEqual(counts, {
-    events: { click: 55, change: 27, input: 12, keydown: 2, pagehide: 1 },
-    cleanup: { input: 1, change: 1, pagehide: 1 }, property: 2, timers: 2, requests: 24, waits: 47
+    events: { click: 55, change: 28, input: 13, keydown: 2, pagehide: 1 },
+    cleanup: { input: 1, change: 1, pagehide: 1 }, property: 2, timers: 2, requests: 23, waits: 44
   });
 });
 

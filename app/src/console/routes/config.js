@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { checkSearchProviders } from '../config/search-scope.js';
 import path from 'node:path';
 import { modelSwitchAllowed } from '../../core/provider-credentials.js';
 import { deviceGuard, sensitiveChange, protectedDeviceChange, stale } from '../config/device-guard.js';
@@ -103,7 +104,9 @@ export function registerConfigRoutes(router, deps = {}) {
     }
     if (sensitive) {
       try {
-        checkCredentialScope(auditBefore, planConfigUpdate(auditBefore, patch), raw);
+        const planned = planConfigUpdate(auditBefore, patch);
+        checkCredentialScope(auditBefore, planned, raw);
+        if (Object.hasOwn(raw, 'webSearch')) checkSearchProviders(auditBefore, planned, raw);
       } catch {
         return json(res, 400, { ok: false, code: 'CONFIG_INVALID', error: '请核对服务设置与密钥归属' });
       }

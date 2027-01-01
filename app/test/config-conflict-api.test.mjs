@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { formHeaders } from './helpers/config-form.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -42,16 +43,17 @@ test('配置冲突 API：默认 409 不写盘，force 才写，reload 读回磁�
     await app.stop();
     fs.rmSync(root, { recursive: true, force: true });
   });
-  const request = async (route, { method = 'GET', body } = {}) => {
+  const request = async (route, { method = 'GET', body, headers } = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}${route}`, {
       method,
-      headers: { 'content-type': 'application/json' },
+      headers: { ...headers, 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body)
     });
     return { status: response.status, body: await response.json() };
   };
 
   const file = path.join(root, 'config.json');
+  const oldHeaders = await formHeaders(port);
   const external = JSON.parse(fs.readFileSync(file, 'utf8'));
   external.api.model = 'external-api-edit';
   fs.writeFileSync(file, `${JSON.stringify(external, null, 2)}\n`);
@@ -64,13 +66,15 @@ test('配置冲突 API：默认 409 不写盘，force 才写，reload 读回磁�
 
   // 写盘失败时不能就地改内存：搜索渠道更新必须走副本（2026-10-31 复审 P2）。
   const providerConflict = await request('/api/search-providers', {
+    headers: oldHeaders,
     method: 'POST',
     body: {
       name: 'new-name', type: 'openai', baseUrl: 'https://search.example.com/v1', apiKey: 'sk-new'
     }
   });
-  assert.equal(providerConflict.status, 400, JSON.stringify(providerConflict.body));
-  assert.match(String(providerConflict.body.error), /CONFIG_CONFLICT|外部|冲突/i);
+  assert.equal(providerConflict.status, 409);
+  assert.equal(providerConflict.body.code, 'CONFIG_STALE');
+  assert.ok(!providerConflict.body.configConflict);
   const providers = await request('/api/search-providers');
   assert.equal(providers.body.providers[0].name, 'old-name', '失败保存不能改内存里的名称');
   const configAfter = await request('/api/config');

@@ -168,7 +168,7 @@ function bindSettingsListsAndGroups(c) {
     saveConfig
   });
   bindConsoleTokenChange({ api, bindPeekToggle, $, state });
-  bindSearchProviderForm({ loadSettings, api, askForConfirmation, bindPeekToggle, $, bindSearchTest });
+  bindSearchProviderForm({ state, renderSettings, syncSettingsSaveBar, api, askForConfirmation, bindPeekToggle, $, bindSearchTest });
   bindResponseAndCollectionSliders({ $, paramActiveForProbability, segOfProbability, sliderDesc, sliderFillPos });
   bindConversationOptions({ $ });
   const groupTools = state.groupOverrides && { ...state.groupOverrides, editor: groupOverrideEditor };
