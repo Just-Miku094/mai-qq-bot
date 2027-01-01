@@ -84,6 +84,8 @@ api.acceptProbe = (snapshot, response) => {
   return true;
 };
 
+deviceChecks.set('blocklist', (route, method, patch) => Object.hasOwn(patch ?? {}, 'blocklist'));
+
 function requiresConfigSnapshot(route, request) {
   if (/^\/api\/(?:providers(?:\/.*)?|api-key|fallback-key|asr-key|tts\/key|imagegen\/key|(?:asr|tts)\/models)$/.test(route)) return true;
   if (route !== '/api/config' || request.method !== 'POST') return false;
