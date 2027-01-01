@@ -11,9 +11,8 @@
 // 只做"探测 + 预览"：绝不自动写入配置。写入由用户确认（控制台按渠道键写进 api.modelPrices）。
 // 所有失败都以 { ok:false, error } 返回，不抛异常。
 import { normalizePriceFeed } from './price-feed.js';
-import { readJsonBounded } from '../core/http-body.js';
 import { getConfig } from '../core/config.js';
-import { fetchJsonSafe } from './safe-fetch-json.js';
+import { fetchJsonSafe, isPriceTaskCurrent } from './safe-fetch-json.js';
 
 const DEFAULT_USD_RATE = 7.2;
 const DEFAULT_TIMEOUT_MS = 10000;
@@ -125,10 +124,8 @@ export function oneApiPricesToTable(payload, usdRate) {
  */
 export async function probeChannelPrices(options = {}) {
   // 生产路径走 safe-fetch（SSRF 防线）；fetchImpl 只给测试注入本地假实现。
-  const fetchImpl = options.fetchImpl || null;
+  const current = () => isPriceTaskCurrent(options);
   const timeoutMs = Number(options.timeoutMs) || DEFAULT_TIMEOUT_MS;
-  const allowPrivate = options.allowPrivate
-    ?? getConfig().security?.allowPrivatePriceHosts === true;
   const candidates = probeCandidates(options.url);
   const tried = [];
   const result = {
@@ -144,26 +141,24 @@ export async function probeChannelPrices(options = {}) {
     tried,
     error: ''
   };
+  const superseded = () => ({ ...result, superseded: true, error: '本次探测已失效' });
+  if (!current()) return superseded();
   if (!candidates.length) {
     result.error = '请先填写渠道地址（Base URL），例如 https://api.example.com/provider/v1';
     return result;
   }
 
-  const fetchJson = async (url) => {
+  const allowPrivate = options.allowPrivate
+    ?? getConfig().security?.allowPrivatePriceHosts === true;
+  const fetchJson = (url) => {
     tried.push(url);
-    if (!fetchImpl) return fetchJsonSafe(url, { timeoutMs, allowPrivate });
-    const res = await fetchImpl(url, {
-      headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    // 有界读（2MB）：探测目标响应不该无上限（2026-10-09 审查）
-    return readJsonBounded(res, 2 * 1024 * 1024);
+    return fetchJsonSafe(url, { timeoutMs, allowPrivate, current, signal: options.signal, fetchImpl: options.fetchImpl });
   };
 
   let statusPayload = null;
   const failures = [];
   for (const url of candidates) {
+    if (!current()) return superseded();
     let payload;
     try {
       payload = await fetchJson(url);
@@ -172,8 +167,9 @@ export async function probeChannelPrices(options = {}) {
       continue;
     }
 
+    if (!current()) return superseded();
     // ① 我们自己的价目表形状（in/out/cached）——直接采用
-    const norm = normalizePriceFeed(payload);
+    const norm = normalizePriceFeed(payload, { preserveModelCase: options.preserveModelCase === true });
     if (norm && Object.keys(norm.prices).length) {
       result.ok = true;
       result.kind = 'table';
@@ -194,10 +190,12 @@ export async function probeChannelPrices(options = {}) {
         const root = siteRootOf(url);
         const statusUrl = `${root || url}/api/status`;
         try {
+          if (!current()) return superseded();
           statusPayload = await fetchJson(statusUrl);
           rate = pickUsdRate(statusPayload);
         } catch { /* 取不到就用默认值，下面注明 */ }
       }
+      if (!current()) return superseded();
       const { prices, skipped, group, groupRatio } = oneApiPricesToTable(payload, rate || DEFAULT_USD_RATE);
       if (!Object.keys(prices).length) {
         failures.push(`${url}：识别到倍率表，但没有可用条目（可能都是按次计费）`);
@@ -218,6 +216,7 @@ export async function probeChannelPrices(options = {}) {
     failures.push(`${url}：返回的不是可识别的价目表（既没有 in/out 价目，也没有模型倍率）`);
   }
 
+  if (!current()) return superseded();
   result.error = failures.length
     ? `探测失败：${failures.slice(0, 3).join('；')}`
     : '探测失败：没有可用的候选地址';

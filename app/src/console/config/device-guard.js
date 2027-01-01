@@ -45,6 +45,28 @@ export function sensitiveChange(body) {
       has(body?.[k], ['__replace__', 'graduated']));
 }
 
+protectedAreas.set('feeds', body => has(body, ['__replace__'])
+  || (has(body, ['api']) && (body.api == null || has(body.api, ['__replace__', 'priceRemoteUrl', 'channelPriceFeeds'])))
+  || (has(body, ['security']) && (!isPlainObject(body.security) || has(body.security, ['__replace__', 'allowPrivatePriceHosts']))));
+validators.set('feeds', body => {
+  if (has(body, ['__replace__']) || (has(body, ['api']) && !isPlainObject(body.api))) return false;
+  const fields = body.api?.__replace__ ?? body.api;
+  if (has(fields, ['priceRemoteUrl']) && typeof fields.priceRemoteUrl !== 'string'
+      && fields.priceRemoteUrl !== false && fields.priceRemoteUrl !== 0) return false;
+  if (!has(fields, ['channelPriceFeeds'])) return true;
+  const seen = new Set();
+  return Array.isArray(fields.channelPriceFeeds) && fields.channelPriceFeeds.every(row => {
+    if (!isPlainObject(row) || typeof row.vendor !== 'string' || typeof row.url !== 'string') return false;
+    const name = row.vendor.trim();
+    if (!name || seen.has(name) || ['__proto__', 'prototype', 'constructor'].includes(name)) return false;
+    seen.add(name);
+    try {
+      const url = new URL(row.url);
+      return !url.username && !url.password && ['http:', 'https:'].includes(url.protocol);
+    } catch { return false; }
+  });
+});
+
 protectedAreas.set('search', body => has(body, ['webSearch']));
 
 // Old direct-mode scripts can set a complete new address and its own key in

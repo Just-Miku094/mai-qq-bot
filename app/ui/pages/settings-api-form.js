@@ -175,7 +175,7 @@ function apiSettingsHtml(c, {
 
       <div class="field u-mt-6"><label>远程价格表 URL</label>
         <div class="u-row">
-          <input type="text" id="cfg-price-remote-url" placeholder="留空 = 项目默认价格表；none = 关闭" value="${esc(c.api.priceRemoteUrl || '')}" class="u-flex" />
+          <input type="text" id="cfg-price-remote-url" placeholder="留空 = 项目默认价格表；none = 关闭" value="${esc(c.api.priceRemoteUrl ?? '')}" class="u-flex" />
           <button class="btn btn-small" id="price-feed-refresh-btn" title="不等定时，立即拉一次">立即拉取</button>
         </div>
         <div class="hint u-mt-4" id="price-feed-status"></div>

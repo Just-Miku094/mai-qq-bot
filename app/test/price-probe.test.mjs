@@ -163,7 +163,7 @@ test('渠道价目表落盘 + 拉取失败时保留上一次的表', async () =>
   assert.deepEqual(channel.channelPriceCounts()['落盘渠道'], 1, '失败不清表，继续用上一次的价');
 
   // 重启：缓存能读回来（配置里有这个渠道时才注入）
-  channel.initChannelPrices([{ vendor: '落盘渠道', url: 'https://data.example.com/pricing.json' }]);
+  channel.initChannelPrices([{ vendor: '落盘渠道', url: 'https://data.example.com/pricing.json' }], { fetchImpl: bad });
   assert.deepEqual(channel.channelPriceCounts()['落盘渠道'], 1);
 
   // 配置里删掉这个渠道 → 不再注入
@@ -211,14 +211,23 @@ test('自动探测：成功就登记成渠道价目表并生效', async () => {
     '/api/pricing': { data: [{ model_name: 'auto-model', quota_type: 0, model_ratio: 1, completion_ratio: 2 }] }
   });
   let savedPatch = null;
+  const cfg = {
+    api: { baseUrl: 'https://auto.example.com/provider/v1', channelPriceFeeds: [] },
+    providers: [{ baseURL: 'https://auto.example.com/provider/v1', displayName: '自动渠道' }]
+  };
   const res = await channel.maybeAutoProbeChannel({
     baseUrl: 'https://auto.example.com/provider/v1',
     vendor: '自动渠道',
     feedsConfig: [],
     options: {
       fetchImpl: github,
-      getConfig: () => ({ api: { channelPriceFeeds: [] } }),
-      updateConfig: (patch) => { savedPatch = patch; }
+      getConfig: () => cfg,
+      updateConfig: (patch, options) => {
+        assert.deepEqual(options, { protectedWrite: true });
+        savedPatch = patch;
+        Object.assign(cfg.api, patch.api);
+        return cfg;
+      }
     }
   });
   assert.equal(res.probed, true);
@@ -255,7 +264,10 @@ test('自动探测：失败静默、不登记、不抛异常', async () => {
     feedsConfig: [],
     options: {
       fetchImpl: github,
-      getConfig: () => ({ api: { channelPriceFeeds: [] } }),
+      getConfig: () => ({
+        api: { baseUrl: 'https://nope.example.com', channelPriceFeeds: [] },
+        providers: [{ baseURL: 'https://nope.example.com', displayName: '失败的渠道' }]
+      }),
       updateConfig: () => { called += 1; }
     }
   });
@@ -275,6 +287,12 @@ test('自动探测：已配过或刚探过就跳过', async () => {
   });
   assert.equal(configured.probed, false);
   assert.equal(configured.reason, 'configured');
+  const incomplete = await channel.maybeAutoProbeChannel({
+    baseUrl: 'https://x.example.com', vendor: '已有渠道',
+    feedsConfig: [{ vendor: '已有渠道', url: '' }], options: { fetchImpl: github }
+  });
+  assert.equal(incomplete.reason, 'configured');
+  assert.equal(github.calls.length, 0);
 
   const noUrl = await channel.maybeAutoProbeChannel({ baseUrl: '', vendor: '空地址', feedsConfig: [] });
   assert.equal(noUrl.probed, false);
@@ -406,4 +424,17 @@ test('同进程内删掉再加回同一个渠道：拉取不能被 revoked 永�
 
   cfgMod.updateConfig({ api: { ...(cfgMod.getConfig().api || {}), channelPriceFeeds: [] } });
   channel.removeChannelFeed('重生渠道');
+});
+
+test('manual price import preserves exact model ids; automatic lookup remains folded', async () => {
+  const id = 'Example/Demo-Large';
+  const options = { url: 'https://api.example.com', fetchImpl: fakeFetch({
+    '/api/pricing': { prices: { [id]: { in: 1, out: 2 }, [id.toLowerCase()]: { in: 5, out: 6 } } }
+  }) };
+  const manual = await probe.probeChannelPrices({ ...options, preserveModelCase: true });
+  assert.deepEqual(Object.keys(manual.prices), [id, id.toLowerCase()]);
+  assert.equal(manual.prices[id].in, 1);
+  assert.equal(manual.prices[id.toLowerCase()].in, 5);
+  const auto = await probe.probeChannelPrices(options);
+  assert.deepEqual(Object.keys(auto.prices), [id.toLowerCase()]);
 });

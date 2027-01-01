@@ -130,7 +130,6 @@ function buildApp({
   const maintenance = createConsoleMaintenance({ store, sessions, effects, memory, pilots, orchestrator, log });
   const { retentionPruneTargets } = maintenance;
   const { snowlumaBaselineAlign } = protocol;
-  initializePrices(cfg);
 
   const intake = createIngress({
     onebot, log, store, emit, adminServices, groupGame, getIdentityPilot,
@@ -154,6 +153,7 @@ function buildApp({
     effects, visionScan, log, moduleLog, pluginState
   });
   const { server, router, auditWrite } = http;
+  initializePrices(getConfig(), router, http.priceSignal);
   const { start, stop } = createConsoleLifecycle({
     instanceLock, log, shutdownGraceMs, services, features, pilots, protocol, events, asr,
     maintenance, databaseMonitor, intake, http, pluginState, store, memory, sessions, effects

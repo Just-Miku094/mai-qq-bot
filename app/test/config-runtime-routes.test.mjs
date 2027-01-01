@@ -55,7 +55,7 @@ function harness(extra = {}) {
   registerConfigRoutes({ add: (verb, url, fn) => routes.set(verb + ' ' + url, fn) }, deps);
   const send = (url, body) => routes.get('POST ' + url)({ url, body }, {});
   const save = async (body) => {
-    if (!body.api?.baseUrl && !body.providers && !body.api?.__replace__
+    if (!Object.hasOwn(body.api || {}, 'priceRemoteUrl') && !body.api?.baseUrl && !body.providers && !body.api?.__replace__
       && !Object.hasOwn(body.api || {}, 'provider')) return send('/api/config', body);
     const headers = {};
     await routes.get('GET /api/config')({}, { setHeader(k,v) { headers[k.toLowerCase()] = v; } });
@@ -268,7 +268,10 @@ test('the committed price setting applies even when identity refresh fails', asy
   assert.equal(getConfig().api.priceRemoteUrl, 'disabled');
   assert.equal(priceFeedStatus().url, 'disabled');
   assert.equal(priceFeedStatus().enabled, false);
-  assert.deepEqual(r.body.config, { safe: true });
+  assert.equal(r.body.committed, true);
+  assert.equal(r.body.code, 'CONFIG_RUNTIME');
+  assert.equal(Object.hasOwn(r.body, 'config'), false);
+  assert.doesNotMatch(JSON.stringify(r.body), /synthetic failure/);
 });
 
 test('changing only the daily writer does not restart the scheduler or change the global model', async () => {

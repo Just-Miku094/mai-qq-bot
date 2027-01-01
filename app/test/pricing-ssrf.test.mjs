@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import dns from 'node:dns';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -12,7 +13,16 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qq-pricing-ssrf-'));
 process.env.QQ_AGENT_DATA_DIR = root;
 process.on('exit', () => { try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* 忽略 */ } });
 
+// safe-fetch 在模块加载时就固定了解析器。假解析只在本进程有效，绝不访问外部 DNS。
+let onLookup = () => {};
+const savedLookup = dns.promises.lookup;
+dns.promises.lookup = async hostname => {
+  assert.equal(hostname, 'probe.invalid');
+  onLookup();
+  return [{ address: '127.0.0.1', family: 4 }];
+};
 const { probeChannelPrices } = await import('../src/pricing/price-probe.js');
+dns.promises.lookup = savedLookup;
 const { refreshChannelFeed } = await import('../src/pricing/channel-prices.js');
 const { refreshPriceFeed } = await import('../src/pricing/price-feed.js');
 const { updateConfig, getConfig } = await import('../src/core/config.js');
@@ -83,4 +93,83 @@ test('security.allowPrivatePriceHosts 配置键真的接线（不是只有 optio
   const denied = await probeChannelPrices({ url });
   assert.equal(denied.ok, false);
   assert.match(String(denied.error), /禁止访问内网|内网\/本机/);
+});
+
+test('价目抓取在首跳 DNS 前、解析后与重定向前均核对原版', async t => {
+  let current = false, lookups = 0;
+  const hits = [];
+  const server = http.createServer((req, res) => {
+    hits.push(req.url);
+    if (req.url === '/api/pricing') {
+      current = false;
+      res.writeHead(302, { location: '/late' }).end();
+    } else res.end(JSON.stringify(TABLE));
+  });
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const run = () => probeChannelPrices({
+    url: 'http://probe.invalid:' + server.address().port,
+    allowPrivate: true, current: () => current
+  });
+  onLookup = () => { if (++lookups === 1) current = false; };
+  t.after(() => { onLookup = () => {}; });
+  assert.equal((await run()).superseded, true);
+  assert.equal(lookups, 0);
+  current = true;
+  assert.equal((await run()).superseded, true);
+  assert.deepEqual(hits, []);
+  current = true;
+  assert.equal((await run()).superseded, true);
+  assert.deepEqual(hits, ['/api/pricing']);
+  assert.equal(lookups, 2);
+});
+
+test('HTTP/2 不可用后先复核任务，再决定是否允许 HTTP/1 续发', async t => {
+  const { default: http2 } = await import('node:http2');
+  const { default: https } = await import('node:https');
+  let current = true;
+  const h2 = t.mock.method(http2, 'connect', () => {
+    current = false;
+    throw new Error('synthetic transport failure');
+  });
+  const h1 = t.mock.method(https, 'request', () => { throw new Error('unexpected retry'); });
+  const result = await probeChannelPrices({
+    url: 'https://127.0.0.1', allowPrivate: true, current: () => current
+  });
+  assert.equal(h2.mock.callCount(), 1);
+  assert.equal(h1.mock.callCount(), 0);
+  assert.equal(result.superseded, true);
+});
+
+test('停机信号中断未读完的响应体，不再试其他候选地址', { timeout: 5000 }, async t => {
+  const ac = new AbortController();
+  let hits = 0;
+  const server = http.createServer((req, res) => {
+    hits++;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.write('{"prices":', () => ac.abort());
+    const timer = setTimeout(() => res.end('{}}'), 100);
+    res.on('close', () => clearTimeout(timer));
+  });
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const result = await probeChannelPrices({
+    url: 'http://127.0.0.1:' + server.address().port, allowPrivate: true, signal: ac.signal
+  });
+  assert.equal(hits, 1);
+  assert.equal(result.superseded, true);
+});
+
+test('外层取消信号不取代每个请求的大小上限和超时', async t => {
+  const { fetchJsonSafe } = await import('../src/pricing/safe-fetch-json.js');
+  const { signal } = new AbortController();
+  const { server, url } = await startServer(TABLE);
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await assert.rejects(fetchJsonSafe(url, { signal, allowPrivate: true, maxBytes: 8 }), { code: 'BODY_TOO_LARGE' });
+  const fetchImpl = async () => {
+    await new Promise(resolve => setTimeout(resolve, 30));
+    return { ok: true, json: async () => TABLE };
+  };
+  await assert.rejects(fetchJsonSafe(url, { signal, timeoutMs: 5, fetchImpl }), { name: 'TimeoutError' });
+  assert.equal(signal.aborted, false);
 });

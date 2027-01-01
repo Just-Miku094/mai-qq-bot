@@ -116,7 +116,7 @@ export function createConsoleRoutes({
   registerMediaSettingsRoutes(router, { stopSignal: previews.signal, json, readBody, getConfig, keyEndpointAllowed });
 
   registerPriceRoutes(router, {
-    json, readBody, getConfig, updateConfig, auditWrite, modelPricesPayload
+    json, readBody, getConfig, updateConfig, auditWrite, modelPricesPayload, stopSignal: previews.signal, isStopping
   });
 
   registerOnebotRoutes(router, { json, getConfig, onebot });
@@ -165,6 +165,7 @@ export function createConsoleRoutes({
     getSlangPilot: () => pilots.slangPilot, auditWrite, effects, incidentPilotStatus
   });
   return {
+    priceSignal: previews.signal,
     stopVoicePreviews: () => previews.abort(),
     server, router, auditWrite, httpTasks, setBoundServerHost,
     warmPluginIndexForRevocation, startPluginIndexRefresh, stopPluginIndexRefresh

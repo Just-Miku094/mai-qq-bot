@@ -128,7 +128,7 @@ function collectModelDraft({
     // 没有价格的模型按当前模型的价估算（默认开）
     fallbackToCurrentModel: chk('#cfg-fallback-current', c.api.fallbackToCurrentModel !== false),
     // 远程价格表 URL：留空 = 只用内置表
-    priceRemoteUrl: val('#cfg-price-remote-url', c.api.priceRemoteUrl || '').trim(),
+    priceRemoteUrl: val('#cfg-price-remote-url', String(c.api.priceRemoteUrl ?? '')).trim(),
     // 全局兜底单价：仅当没有模型级价格时生效
     priceInputPerM: priceIn,
     priceOutputPerM: priceOut,

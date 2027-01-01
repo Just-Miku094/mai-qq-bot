@@ -23,8 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, getConfig } from '../core/config.js';
 import { setRemotePrices } from './model-prices.js';
-import { readJsonBounded } from '../core/http-body.js';
-import { fetchJsonSafe } from './safe-fetch-json.js';
+import { fetchJsonSafe, isPriceTaskCurrent } from './safe-fetch-json.js';
 
 const CACHE_FILE = path.join(DATA_DIR, 'price-feed-cache.json');
 const FETCH_TIMEOUT_MS = 10000;
@@ -65,9 +64,10 @@ const status = {
   dropped: 0              // 校验被丢弃的条目数
 };
 
-let timer = null;
-/** 正在跑的刷新：{ key, promise }。同一组地址的重复调用复用同一次请求。 */
+// 每次启用、换址或切换网络策略都创建独立对象，地址换回去也不会复用旧任务。
+let cycle = null;
 let inFlight = null;
+let runtime = {};
 
 /**
  * 取一个价格数字：只接受"真的写了非负数字"（数字或数字串）。
@@ -129,7 +129,7 @@ function normEntry(v) {
  * 让别名表也能随远程价格表更新，不必等发版。
  * @returns {{ prices: object, aliases: object, dropped: number } | null} 载荷完全不可用返回 null
  */
-export function normalizePriceFeed(data) {
+export function normalizePriceFeed(data, { preserveModelCase = false } = {}) {
   if (!data || typeof data !== 'object') return null;
 
   // 四种外形 → 统一的 [id, entry] 列表
@@ -152,9 +152,11 @@ export function normalizePriceFeed(data) {
   const prices = {};
   let dropped = 0;
   for (const [id, v] of pairs) {
-    const key = String(id ?? '').trim().toLowerCase();
+    // Global feeds are case-insensitive. An explicit import writes exact custom price keys.
+    const model = String(id ?? '').trim();
+    const key = preserveModelCase ? model : model.toLowerCase();
     const e = normEntry(v);
-    if (!key || !e) { dropped++; continue; }
+    if (!key || !e || ['__proto__', 'constructor', 'prototype'].includes(key)) { dropped++; continue; }
     prices[key] = e;
   }
   // 空表一律判失败：返回 {} / {prices:[]} / 只有元数据键时，若当成成功就会
@@ -190,7 +192,7 @@ function applyPrices(prices, source, aliases = null) {
 function applyDiskCache(targets, tag) {
   try {
     const data = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
-    if (data?.tag !== tag) return false;   // 缓存是另一组地址的，不能用
+    if (data?.tag !== tag || !targets.includes(data.url)) return false;   // 缓存是另一组地址的，不能用
     const norm = normalizePriceFeed({ prices: data.prices, aliases: data.aliases });
     if (!norm) return false;
     applyPrices(norm.prices, 'cache', norm.aliases);
@@ -202,146 +204,130 @@ function applyDiskCache(targets, tag) {
   }
 }
 
-function writeDiskCache(tag, url, prices, aliases = null) {
+function writeDiskCache(tag, url, prices, aliases) {
+  const tmp = `${CACHE_FILE}.${process.pid}.tmp`;
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    const tmp = `${CACHE_FILE}.${process.pid}.tmp`;
-    // 与其他落盘同口径锁 0600（缓存本身不敏感，但避免 umask 波动带来的文件权限漂移）
-    fs.writeFileSync(tmp, JSON.stringify({ tag, url, fetchedAt: Date.now(), prices, aliases: aliases || {} }), { encoding: 'utf8', mode: 0o600 });
+    const data = { tag, url, fetchedAt: status.fetchedAt, prices, aliases };
+    fs.writeFileSync(tmp, JSON.stringify(data), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, CACHE_FILE);
-  } catch { /* 缓存写不进去不影响使用 */ }
+    return true;
+  } catch {
+    try { fs.unlinkSync(tmp); } catch { /* 没有临时文件 */ }
+    return false;
+  }
 }
 
-/**
- * 立即拉取一次远程价格表。
- *
- * 同一组地址已有请求在飞时复用那一次（手动「立即拉取」撞上启动/24h 定时那次时，
- * 后返回的旧结果会把新结果覆盖掉）；地址变了则等前一次结束再跑，
- * 免得新地址的配置被旧地址的结果盖回去。
- *
- * @param {string} configured 配置里的值：URL / ''（用默认地址）/ 'none'（关闭）
- * @returns {Promise<object>} 最新状态
- */
+function stopTimer() {
+  if (cycle?.timer) clearInterval(cycle.timer);
+  runtime.signal?.removeEventListener('abort', stopTimer);
+}
+
+// 配置安装后立即执行。这里没有网络等待，真正的刷新由 initPriceFeed 安排。
+function selectCycle(configured, allowPrivate) {
+  const targets = priceFeedTargets(configured);
+  const key = JSON.stringify(targets);
+  status.url = String(configured ?? '').trim();
+  if (cycle?.key === key && cycle.allowPrivate === allowPrivate && cycle.signal === runtime.signal) return cycle;
+  stopTimer();
+  inFlight?.controller.abort();
+  cycle = { key, targets, allowPrivate, signal: runtime.signal, timer: null, attempted: false };
+  Object.assign(status, { enabled: !!targets.length, tag: targets.join(','), fetchedAt: 0, ok: false, error: '' });
+  if (!targets.length) {
+    // 关闭立即撤掉价格和别名，但保留磁盘缓存供以后同址重启。
+    applyPrices({}, 'builtin');
+    status.sourceUrl = '';
+    status.dropped = 0;
+  }
+  return cycle;
+}
+
+export function invalidatePriceFeed(configured, options = {}) {
+  const next = { ...runtime, ...options };
+  if (next.signal?.aborted) return;
+  if (next.signal !== runtime.signal) stopTimer();
+  runtime = next;
+  selectCycle(configured, runtime.allowPrivate ?? getConfig().security?.allowPrivatePriceHosts === true);
+}
+
+function superseded() {
+  return { ...priceFeedStatus(), ok: false, superseded: true, cacheWritten: null };
+}
+
+/** 同一轮、同一组地址才可复用。换址仍串行，排队时失效的任务不再发请求。 */
 export function refreshPriceFeed(configured, options = {}) {
-  const key = priceFeedTargets(configured).join(',');
-  if (inFlight && inFlight.key === key) return inFlight.promise;
-  // 没有人在飞时**同步启动**（跟以前一样，"调用即发请求"，不额外拖一个微任务）；
-  // 地址换了才排队等前一次结束 —— 不然新地址的结果会被旧地址盖回去。
-  const promise = inFlight
-    ? inFlight.promise.catch(() => {}).then(() => refreshOnce(configured, options))
-    : refreshOnce(configured, options);
-  inFlight = { key, promise };
-  // 结束（无论成败）都要把坑位让出来；这里同时充当 rejection 处理器，避免未捕获的 rejection
-  promise.then(
-    () => { if (inFlight?.promise === promise) inFlight = null; },
-    () => { if (inFlight?.promise === promise) inFlight = null; }
-  );
+  if (!isPriceTaskCurrent(options) || runtime.signal?.aborted) return Promise.resolve(superseded());
+  const allowPrivate = options.allowPrivate ?? runtime.allowPrivate ?? getConfig().security?.allowPrivatePriceHosts === true;
+  const selected = selectCycle(configured, allowPrivate);
+  if (!selected.targets.length) {
+    return Promise.resolve({ ...priceFeedStatus(), superseded: false, cacheWritten: null });
+  }
+  if (inFlight?.cycle === selected && inFlight.current()) {
+    return inFlight.promise.then(result => isPriceTaskCurrent(options) ? result : superseded());
+  }
+  const previous = inFlight;
+  previous?.controller.abort();
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, selected.signal, options.signal].filter(Boolean));
+  const current = () => selected === cycle && !signal.aborted && isPriceTaskCurrent(options);
+  const run = () => refreshOnce(selected, {
+    signal, current, allowPrivate, fetchImpl: options.fetchImpl ?? runtime.fetchImpl,
+    timeoutMs: Number(options.timeoutMs ?? runtime.timeoutMs) || FETCH_TIMEOUT_MS
+  });
+  const promise = previous ? previous.promise.then(run, run) : run();
+  inFlight = { cycle: selected, controller, current, promise };
+  const done = () => { if (inFlight?.promise === promise) inFlight = null; };
+  promise.then(done, done);
   return promise;
 }
 
-async function refreshOnce(configured, options = {}) {
-  // 生产路径走 safe-fetch（SSRF 防线）；fetchImpl 只给测试注入本地假实现。
-  const fetchImpl = options.fetchImpl || null;
-  const timeoutMs = Number(options.timeoutMs) || FETCH_TIMEOUT_MS;
-  const allowPrivate = options.allowPrivate
-    ?? getConfig().security?.allowPrivatePriceHosts === true;
-  const targets = priceFeedTargets(configured);
-  status.url = String(configured ?? '').trim();
-  status.fetchedAt = Date.now();
-  status.tag = targets.join(',');
-  if (!targets.length) {
-    status.enabled = false;
-    status.sourceUrl = '';
-    return priceFeedStatus();
-  }
-  status.enabled = true;
+async function refreshOnce(selected, options) {
   const failures = [];
-  for (const url of targets) {
+  for (const url of selected.targets) {
+    if (!options.current()) return superseded();
     try {
-      let data;
-      if (!fetchImpl) {
-        data = await fetchJsonSafe(url, { timeoutMs, allowPrivate });
-      } else {
-        const res = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        // 有界读（2MB）：超限与非法 JSON 分开报（2026-10-09 审查）
-        try {
-          data = await readJsonBounded(res, 2 * 1024 * 1024);
-        } catch (error) {
-          throw new Error(error?.code === 'BODY_TOO_LARGE' ? '价格文件过大（超过 2MB）' : '返回的不是合法 JSON');
-        }
-      }
+      const data = await fetchJsonSafe(url, options);
       const norm = normalizePriceFeed(data);
       if (!norm) throw new Error('JSON 里没有可用的价格条目');
+      if (!options.current()) return superseded();
+      selected.attempted = true;
       applyPrices(norm.prices, 'remote', norm.aliases);
-      status.ok = true;
-      status.error = '';
-      status.dropped = norm.dropped;
-      status.sourceUrl = url;
-      writeDiskCache(targets.join(','), url, norm.prices, norm.aliases);
-      return priceFeedStatus();
+      Object.assign(status, { ok: true, error: '', fetchedAt: Date.now(), dropped: norm.dropped, sourceUrl: url });
+      const cacheWritten = writeDiskCache(status.tag, url, norm.prices, norm.aliases);
+      return { ...priceFeedStatus(), superseded: false, cacheWritten };
     } catch (error) {
       failures.push(`${url}：${String(error?.cause?.message ?? error?.message ?? error)}`);
     }
   }
-  // 全都失败：不清表，继续用远程缓存/内置表，下次重试
-  status.ok = false;
-  status.error = failures.join('；');
-  return priceFeedStatus();
+  if (!options.current()) return superseded();
+  selected.attempted = true;
+  Object.assign(status, { ok: false, error: failures.join('；'), fetchedAt: Date.now() });
+  return { ...priceFeedStatus(), superseded: false, cacheWritten: null };
 }
 
-/**
- * 初始化远程价格表：吃缓存 → 立即拉 → 起定时检查。
- * 幂等：配置值没变就什么都不做（配置保存时会再次调这里）。
- * 配置值：URL / ''（用项目默认价格表）/ 'none'（关闭）。
- *
- * ⚠️ 所有不带 await 的调用都挂 .catch(() => {})：
- *    refreshPriceFeed 内部已全 catch，这里是第二道保险 ——
- *    这个模块绝不允许以任何方式影响主程序（未捕获的 rejection 也算）。
- */
-export function initPriceFeed(configured) {
-  const targets = priceFeedTargets(configured);
-  const key = targets.join(',') || 'disabled';
-  status.url = String(configured ?? '').trim();
-  if (!targets.length) {
-    if (timer) { clearInterval(timer); timer = null; }
-    status.enabled = false;
-    status.sourceUrl = '';
-    // 切成 `none` 要当场回落到内置表：以前只清 enabled/sourceUrl，进程里生效的还是上一张
-    // 远程表（界面却写着"远程价格表已关闭"），要重启才真的只用内置表。
-    // 磁盘缓存留着不清 —— 那是有意的设计：重新启用时先用缓存顶上，拉到新的再覆盖。
-    status.source = 'builtin';
-    status.ok = false;
-    status.error = '';
-    status.fetchedAt = 0;
-    status.tag = '';
-    setRemotePrices({});
-    return;
+/** 启动注入停机信号。之后热更新只换配置，继续使用同一生命周期和定时器。 */
+export function initPriceFeed(configured, options = {}) {
+  invalidatePriceFeed(configured, options);
+  if (options.signal?.aborted || runtime.signal?.aborted || !cycle?.targets.length || cycle.timer) return;
+  const selected = cycle;
+  const refresh = () => refreshPriceFeed(status.url).catch(() => {});
+  if (!selected.attempted) {
+    if (!selected.targets.includes(status.sourceUrl)) applyDiskCache(selected.targets, status.tag);
+    refresh();
   }
-  // 地址没变就什么都不做 —— 注意要在动定时器**之前**返回：
-  // 配置保存时也会调这里，先 clearInterval 再 return 会让 24h 刷新永久停摆。
-  if (status.tag === key && status.enabled) return;
-  if (timer) { clearInterval(timer); timer = null; }
-  status.tag = key;
-  status.enabled = true;
-  applyDiskCache(targets, key);            // 先用缓存顶上，拉到新的再覆盖
-  refreshPriceFeed(configured).catch(() => {});   // 启动即拉（异步，不阻塞启动）
-  timer = setInterval(() => {
-    const age = Date.now() - (status.fetchedAt || 0);
-    if (status.ok && age < SUCCESS_INTERVAL_MS) return;
-    if (!status.ok && age < FAILURE_RETRY_MS) return;
-    refreshPriceFeed(status.url).catch(() => {});
+  selected.timer = setInterval(() => {
+    if (cycle !== selected || selected.signal?.aborted) return;
+    const age = Date.now() - status.fetchedAt;
+    if (age >= (status.ok ? SUCCESS_INTERVAL_MS : FAILURE_RETRY_MS)) refresh();
   }, TICK_MS);
-  timer.unref?.();   // 别让定时器拖着进程不退出（测试/脚本场景）
+  selected.timer.unref?.();
+  selected.signal?.addEventListener('abort', stopTimer, { once: true });
 }
 
 /** 当前状态（给 /api/model-prices 与设置页展示）。 */
 export function priceFeedStatus() {
-  // 换了地址、新地址又没拉成功时，生效的还是上一组地址拉到的表（status.sourceUrl 是旧地址）：
-  // 界面必须能说出"新地址还没生效"，否则看起来像新地址已经生效了。
-  const targets = priceFeedTargets(status.url);
   return {
     ...status,
-    sourceStale: Boolean(status.sourceUrl) && !targets.includes(status.sourceUrl)
+    sourceStale: Boolean(status.sourceUrl) && !priceFeedTargets(status.url).includes(status.sourceUrl)
   };
 }

@@ -1,18 +1,35 @@
-// 价目类 URL 的安全抓取（2026-10-31 复审 P2）：
-// 价格探测/渠道价目表/远程价格表的目标地址是用户填的 URL，必须与插件索引同一道
-// SSRF 防线（内网/环回/链路本地/重定向逐跳复检）。要拉内网 one-api 的用户可显式打开
-// `security.allowPrivatePriceHosts`，默认关。
+// 生产路径始终经 safeFetch 的逐跳地址校验。fetchImpl 仅供测试注入本地假上游。
 import { safeFetch } from '../llm/safe-fetch.js';
+import { readJsonBounded } from '../core/http-body.js';
+
+export function isPriceTaskCurrent({ signal, current } = {}) {
+  try { return !signal?.aborted && (!current || current() === true); }
+  catch { return false; }
+}
 
 export async function fetchJsonSafe(url, {
-  timeoutMs = 10000, maxBytes = 2 * 1024 * 1024, allowPrivate = false
+  timeoutMs = 10000, maxBytes = 2 * 1024 * 1024, allowPrivate = false,
+  signal, current, fetchImpl
 } = {}) {
-  const res = await safeFetch(String(url), {
-    maxBytes,
-    headers: { accept: 'application/json' },
-    signal: AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || 10000)),
-    allowPrivate
-  });
+  // 每个候选地址有独立的超时。超时仍可试下一个，任务撤销或停机则不能再发请求。
+  const timeout = AbortSignal.timeout(Math.max(fetchImpl ? 1 : 1000, Number(timeoutMs) || 10000));
+  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const headers = { accept: 'application/json' };
+  function beforeDispatch() {
+    deadline.throwIfAborted();
+    if (!isPriceTaskCurrent({ current })) throw new Error('价目表请求已失效');
+  }
+  if (fetchImpl) {
+    beforeDispatch();
+    const res = await fetchImpl(url, { headers, signal: deadline });
+    beforeDispatch();
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await readJsonBounded(res, maxBytes);
+    beforeDispatch();
+    return data;
+  }
+  const res = await safeFetch(String(url), { maxBytes, headers, signal: deadline, allowPrivate, beforeDispatch });
+  beforeDispatch();
   if (res.statusCode < 200 || res.statusCode >= 300) throw new Error(`HTTP ${res.statusCode}`);
   if (res.truncated) {
     throw Object.assign(new Error('价目文件过大（超过 2MB）'), { code: 'BODY_TOO_LARGE' });

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { conversationConfigForChat, getConfigGeneration, identityPilotEnabled } from '../../core/config.js';
-import { initPriceFeed } from '../../pricing/price-feed.js';
-import { initChannelPrices } from '../../pricing/channel-prices.js';
+import { initPriceFeed, invalidatePriceFeed } from '../../pricing/price-feed.js';
+import { initChannelPrices, invalidateChannelPrices } from '../../pricing/channel-prices.js';
 
 // Inspect only the fields each subsystem consumes. Updating a role card, for
 // example, must not re-issue a PRAGMA or invalidate the sessions stats cache.
@@ -103,6 +103,12 @@ export function createConfigRuntime(deps) {
 
     // Finish mode transitions before the first await. A new chat arriving
     // during MCP startup already uses the new mode and must keep its thread.
+    const policy = cfg => cfg.security?.allowPrivatePriceHosts === true;
+    const newPolicy = cfg => policy(before) !== policy(cfg);
+    const remoteChanged = cfg => reload || newPolicy(cfg) || before.api?.priceRemoteUrl !== cfg.api?.priceRemoteUrl;
+    const channelsChanged = cfg => reload || newPolicy(cfg) || !equal(before.api?.channelPriceFeeds, cfg.api?.channelPriceFeeds);
+    if (remoteChanged(next)) invalidatePriceFeed(next.api?.priceRemoteUrl ?? '', { allowPrivate: policy(next) });
+    if (channelsChanged(next)) invalidateChannelPrices(next.api?.channelPriceFeeds || [], { allowPrivate: policy(next) });
     applyStorage(before, next, deps);
     closeChangedThreads(before, next, deps);
     reschedule(before, next, deps);
@@ -128,11 +134,11 @@ export function createConfigRuntime(deps) {
     // latest generation on both exit paths, including after rollback.
     function finish(error) {
       refresh();
-      if (reload || before.api?.priceRemoteUrl !== next.api?.priceRemoteUrl) {
-        initPriceFeed(next.api?.priceRemoteUrl || '');
+      if (remoteChanged(next) && !deps.isStopping?.()) {
+        initPriceFeed(next.api?.priceRemoteUrl ?? '', { allowPrivate: policy(next) });
       }
-      if (reload || !equal(before.api?.channelPriceFeeds, next.api?.channelPriceFeeds)) {
-        initChannelPrices(next.api?.channelPriceFeeds || []);
+      if (channelsChanged(next) && !deps.isStopping?.()) {
+        initChannelPrices(next.api?.channelPriceFeeds || [], { allowPrivate: policy(next) });
       }
       return { config: next, warnings, error };
     }

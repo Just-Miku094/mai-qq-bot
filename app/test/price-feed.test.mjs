@@ -77,7 +77,7 @@ test('切成 none：当场回落到内置表，不再沿用已拉到的远程表
   const url = 'https://none.example.com/prices.json';
   const remote = { prices: { 'demo-model': { in: 111, out: 222 } } };
   await feed.refreshPriceFeed(url, { fetchImpl: fakeFetch(remote, 0) });
-  feed.initPriceFeed(url);
+  feed.initPriceFeed(url, { fetchImpl: fakeFetch(null) });
   const withRemote = resolveModelPrice('demo-model');
   assert.equal(withRemote.in, 111, '先确认远程表确实生效了');
 
@@ -96,6 +96,6 @@ test('none 之后重新启用：磁盘缓存顶上，拉到新的再覆盖', asy
   feed.initPriceFeed('none');
   assert.notEqual(resolveModelPrice('again-model').in, 5);
   // 缓存是有意保留的：重新启用时先用它顶上（离线也不至于没有价）
-  feed.initPriceFeed(url);
+  feed.initPriceFeed(url, { fetchImpl: fakeFetch(null) });
   assert.equal(resolveModelPrice('again-model').in, 5, '缓存里的价要先顶上');
 });

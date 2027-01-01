@@ -1,3 +1,4 @@
+import { retireChangedChannels } from './channel-cache.js';
 import { invalidateMovedVision } from './vision-target.js';
 import { planCredentialPins, planFallbackPin } from './credential-pins.js';
 import { credentialTarget } from './credential-target.js';
@@ -141,6 +142,9 @@ function writeConfigFile(config, { force = false, protectedWrite = false } = {})
     fs.writeFileSync(tmp, text, { mode: 0o600, flag: 'wx', flush: true });
     // An editor may have replaced the file while the temporary copy flushed.
     if (protectedWrite) checkedDiskText();
+    // 普通保存、预检确认和独立渠道操作共用此处。缓存写入可能耗时，
+    // 因此在作废后再核对一次外部编辑；任何一步失败都不提交配置。
+    if (retireChangedChannels(currentConfig, config) && protectedWrite) checkedDiskText();
     fs.renameSync(tmp, CONFIG_FILE);
   } catch (error) {
     if (error?.code !== 'EEXIST') {

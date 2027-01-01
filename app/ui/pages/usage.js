@@ -33,22 +33,26 @@ const FEATURE_LABELS = {
 function renderChannelFeeds() {
   const box = $('#channel-feeds');
   if (!box) return;
-  const feeds = state.modelPrices?.channelFeeds || [];
+  const rows = state.modelPrices?.channelFeeds || [];
+  const feeds = (state.config?.api?.channelPriceFeeds || []).map(row => {
+    const vendor = row.vendor.trim(), url = row.url.trim();
+    return rows.find(r => r.vendor === vendor && r.url === url) || { vendor, url, error: '尚未拉取' };
+  });
   if (!feeds.length) {
     box.innerHTML = '<div class="muted u-sm">还没有配置渠道价目表。用下面的「从渠道自动拉价」探测一次，或直接填 URL。</div>';
     return;
   }
   box.innerHTML = feeds.map((f) => {
     const when = f.fetchedAt ? fmtTime(f.fetchedAt) : '-';
-    const state1 = f.ok
+    const state1 = f.sourceStale ? '新地址尚未生效，仍在使用旧来源' : f.ok
       ? `生效中：${f.count} 条 · 上次拉取 ${when}${f.dropped ? ` · ${f.dropped} 条不合格` : ''}`
       : `拉取失败：${esc(f.error || '未知错误')}${f.count ? ` · 仍在用上次的 ${f.count} 条` : ''}`;
     return `<div class="cf-row">
       <div class="cf-main"><strong>${esc(f.vendor)}</strong><span class="muted">${esc(f.url)}</span></div>
       <div class="cf-state ${f.ok ? 'ok' : 'bad'}">${state1}</div>
       <div class="cf-actions">
-        <button class="btn btn-small" data-feed-refresh="${esc(f.vendor)}">立即拉取</button>
-        <button class="btn btn-small" data-feed-remove="${esc(f.vendor)}">删除</button>
+        <button class="btn btn-small" type="button" data-feed-url="${esc(f.url)}" data-feed-refresh="${esc(f.vendor)}">立即拉取</button>
+        <button class="btn btn-small" type="button" data-feed-url="${esc(f.url)}" data-feed-remove="${esc(f.vendor)}">删除</button>
       </div>
     </div>`;
   }).join('');
@@ -115,59 +119,128 @@ async function runChannelProbe() {
 runChannelProbe.protectedProbe = true;
 
 /** 添加/更新一个渠道价目表并立即拉取。 */
-async function addChannelFeed() {
-  const hint = $('#channel-feed-hint');
-  const vendor = String($('#channel-feed-vendor')?.value || '').trim()
-    || String(state.modelPrices?.currentVendor || '');
-  const url = String($('#channel-feed-url')?.value || '').trim();
-  if (!vendor || !url) {
-    if (hint) { hint.textContent = '渠道名（或先在提供商里配好当前渠道）与价目表 URL 都要填。'; hint.className = 'hint error'; }
-    return;
-  }
-  if (hint) { hint.textContent = `正在拉取 ${vendor} 的价目表…`; hint.className = 'hint'; }
-  try {
-    const res = await api('/api/channel-prices', { method: 'POST', body: JSON.stringify({ vendor, url }) });
-    if (state.modelPrices) state.modelPrices.channelFeeds = res.feeds || [];
-    renderChannelFeeds();
-    const hit = (res.feeds || []).find((f) => f.vendor === vendor);
-    if (hint) {
-      hint.textContent = hit?.ok
-        ? `已生效：${hit.count} 条（${vendor}）`
-        : `配置已保存，但拉取失败：${hit?.error || '未知错误'}`;
-      hint.className = `hint ${hit?.ok ? 'success' : 'error'}`;
-    }
-    if ($('#channel-feed-url')) $('#channel-feed-url').value = '';
-  } catch (error) {
-    if (hint) { hint.textContent = `添加失败：${error.message}`; hint.className = 'hint error'; }
-  }
+function feedRequestOwner(target) {
+  const owner = state.settingsScope();
+  const config = state.config, revision = api.configRevision?.(config);
+  const requests = state.feedRequests ??= new Map();
+  const ticket = {};
+  requests.set(target, ticket);
+  return {
+    config,
+    current: () => owner.current() && requests.get(target) === ticket && revision === api.configRevision?.(config),
+    release() { if (requests.get(target) === ticket) requests.delete(target); }
+  };
 }
 
-/** 渠道价目表行上的「立即拉取」「删除」。 */
-async function onChannelFeedAction(event) {
-  const refreshBtn = event.target.closest('[data-feed-refresh]');
-  const removeBtn = event.target.closest('[data-feed-remove]');
-  if (!refreshBtn && !removeBtn) return;
-  const hint = $('#channel-feed-hint');
-  const vendor = refreshBtn ? refreshBtn.dataset.feedRefresh : removeBtn.dataset.feedRemove;
-  try {
-    const res = refreshBtn
-      ? await api('/api/channel-prices/refresh', { method: 'POST', body: JSON.stringify({ vendor }) })
-      : await api('/api/channel-prices/remove', { method: 'POST', body: JSON.stringify({ vendor }) });
-    if (state.modelPrices) state.modelPrices.channelFeeds = res.feeds || [];
-    renderChannelFeeds();
-    if (hint) {
-      if (removeBtn) { hint.textContent = `已删除 ${vendor} 的价目表`; hint.className = 'hint'; }
-      else {
-        const hit = (res.feeds || []).find((f) => f.vendor === vendor);
-        hint.textContent = hit?.ok ? `${vendor}：拉取成功，${hit.count} 条` : `${vendor}：拉取失败（${hit?.error || '未知错误'}）`;
-        hint.className = `hint ${hit?.ok ? 'success' : 'error'}`;
-      }
-    }
-    if (state.tab === 'usage') loadUsageView({ force: true });
-  } catch (error) {
-    if (hint) { hint.textContent = `操作失败：${error.message}`; hint.className = 'hint error'; }
-  }
+async function refreshFeedView(req, cfg, write) {
+  const read = state.feedRead = {};
+  const prices = await api.readPrices(cfg);
+  if (!req.current() || read !== state.feedRead) return false;
+  if (!api.pricesMatch(cfg, prices) || (write &&
+      !api.adoptPriceEdit(req.config, cfg, prices, ['channelPriceFeeds']))) throw new Error();
+  state.channelProbe?.invalidate?.();
+  state.modelPrices = prices;
+  renderChannelFeeds();
+  renderPriceFeedStatus();
+  refreshModelPriceCard({ preserveDraft: true });
+  return true;
 }
+
+async function changeChannelFeed(kind, vendor, url) {
+  const hint = $('#channel-feed-hint');
+  if (!hint) return;
+  const message = (text, ok = false) => {
+    hint.textContent = text;
+    hint.className = ok ? 'hint success' : 'hint error';
+  };
+  const req = feedRequestOwner(vendor);
+  const config = req.config;
+  const add = kind === 'add';
+  const write = kind !== 'refresh';
+  const input = $('#channel-feed-url');
+  const name = $('#channel-feed-vendor');
+  const unchanged = () => req.current() && $('#channel-feed-hint') === hint
+    && (!add || (input === $('#channel-feed-url') && name === $('#channel-feed-vendor')
+      && input?.value.trim() === url && (name?.value.trim() || state.modelPrices?.currentVendor) === vendor));
+  let posted = false;
+  const operation = state.latestFeedHint = {};
+  try {
+    if (!api.deviceReady?.(config, 'feeds') || !api.pricesMatch?.(config, state.modelPrices)
+        || !api.readReceipt || !api.adoptPriceEdit || !unchanged()) {
+      message('配置与价格版本不一致，请保留输入并刷新。');
+      return;
+    }
+    const rows = config.api.channelPriceFeeds || [];
+    const original = rows.find(row => row.vendor.trim() === vendor);
+    if (!add && (!original || original.url.trim() !== url)) {
+      message('渠道地址已变化，请刷新后核对。');
+      return;
+    }
+    const expected = rows.filter(row => row.vendor.trim() !== vendor);
+    if (add) expected.push({ vendor, url });
+    hint.textContent = '正在核对渠道与价目表…';
+    hint.className = 'hint';
+    posted = true;
+    const result = await api('/api/channel-prices' + (add ? '' : '/' + kind), {
+      method: 'POST', deviceAction: 'feeds', configSnapshot: config, body: JSON.stringify({ vendor, url })
+    });
+    if (!unchanged()) return;
+    const saved = write ? await api.readReceipt(result, 'feeds') : config;
+    if (!unchanged()) return;
+    if (!result?.ok || result.committed !== write || result.vendor !== vendor || result.superseded !== false
+        || !api.deviceReady(result, 'feeds') || (kind !== 'remove' && typeof result.refreshed !== 'boolean')
+        || (write && JSON.stringify(saved.api.channelPriceFeeds) !== JSON.stringify(expected))) throw new Error();
+    if (!await refreshFeedView(req, saved, write) || operation !== state.latestFeedHint) return;
+    const disk = result.cacheWritten === false ? '，本地缓存写入失败' : '';
+    if (kind === 'remove') message('已删除渠道价目表' + disk, !disk);
+    else message((add ? '配置已保存，' : '') + (result.refreshed ? '拉取成功' : '拉取失败') + disk, result.refreshed && !disk);
+    if (add && result.refreshed && input === $('#channel-feed-url') && input.value.trim() === url) input.value = '';
+  } catch (error) {
+    if (posted && write && (!error?.status || error.status >= 500 || error.data?.committed)) {
+      await api('/api/config', { cache: 'no-store' }).catch(() => null);
+    }
+    if (unchanged() && operation === state.latestFeedHint) {
+      message(error?.data?.committed ? '配置已保存，后续操作未确认，请刷新核对。'
+        : error?.status === 409 ? '渠道或配置已变化，请保留输入并刷新。' : '未能确认操作结果，请刷新核对，未自动重试。');
+    }
+  } finally { req.release(); }
+}
+
+async function addChannelFeed() {
+  const vendor = $('#channel-feed-vendor')?.value.trim() || state.modelPrices?.currentVendor || '';
+  const url = $('#channel-feed-url')?.value.trim();
+  if (!vendor || !url) {
+    const hint = $('#channel-feed-hint');
+    if (hint) hint.textContent = '请填写渠道名与价目表地址。';
+    return;
+  }
+  await changeChannelFeed('add', vendor, url);
+}
+
+async function onChannelFeedAction(event) {
+  const button = event.target.closest('[data-feed-refresh],[data-feed-remove]');
+  if (!button || !$('#channel-feeds')?.contains(button)) return;
+  const { feedRefresh, feedRemove, feedUrl } = button.dataset;
+  await changeChannelFeed(feedRefresh ? 'refresh' : 'remove', feedRefresh || feedRemove, feedUrl);
+}
+
+renderChannelFeeds.refreshGlobal = async () => {
+  const hint = $('#price-feed-status');
+  const req = feedRequestOwner(null);
+  const current = () => req.current() && hint === $('#price-feed-status');
+  try {
+    if (!api.deviceReady?.(req.config, 'feeds') || !api.pricesMatch?.(req.config, state.modelPrices)) throw new Error();
+    const result = await api('/api/model-prices/refresh', {
+      method: 'POST', deviceAction: 'feeds', configSnapshot: req.config, body: '{}'
+    });
+    if (!current()) return;
+    if (!api.deviceReady(result, 'feeds') || result.superseded !== false || typeof result.refreshed !== 'boolean') throw new Error();
+    if (!await refreshFeedView(req, req.config, false)) return;
+    if (hint && current() && result.cacheWritten === false) hint.textContent += '（本地缓存写入失败）';
+  } catch {
+    if (hint && current()) hint.textContent = '无法确认拉取结果，请保留输入并刷新核对。';
+  } finally { req.release(); }
+};
 
 function renderPriceFeedStatus() {
   const el = $('#price-feed-status');

@@ -695,7 +695,8 @@ test('设置绑定事件、ASR 注册与回收、模型请求和回执等待边�
         const type = node.arguments[0].value;
         counts.cleanup[type] = (counts.cleanup[type] || 0) + 1;
       }
-      if (callee.name === 'api') counts.requests++;
+      if (callee.name === 'api' || (callee.object?.name === 'renderChannelFeeds'
+          && callee.property?.name === 'refreshGlobal')) counts.requests++;
       if (callee.name === 'setTimeout') counts.timers++;
     }
     if (node.type === 'AssignmentExpression' && node.left.property?.name === 'onchange') counts.property++;

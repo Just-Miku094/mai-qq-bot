@@ -1,91 +1,134 @@
-// 模型价格探测 / 渠道价目表 / 价格表刷新路由
-// （从 console/app.js 拆出，2026-10-31 结构整治 M3）。
-// modelPricesPayload 仍在 app.js（GET /api/model-prices 也用它），通过依赖注入复用。
 import { probeChannelPrices, capPrices } from '../../pricing/price-probe.js';
-import { refreshChannelFeed, removeChannelFeed } from '../../pricing/channel-prices.js';
+import { refreshChannelFeed, removeChannelFeed, invalidateChannelPrices } from '../../pricing/channel-prices.js';
 import { refreshPriceFeed } from '../../pricing/price-feed.js';
 import { vendorOfConfig } from '../../pricing/model-prices.js';
+import { readConfigSnapshot } from '../../core/config.js';
+import { browserRequest } from '../../core/provider-credentials.js';
+import { isPlainObject } from '../../core/config-merge.js';
+import { deviceGuard, stale } from '../config/device-guard.js';
+
+const trim = v => typeof v === 'string' ? v.trim() : '';
+const registered = cfg => Array.isArray(cfg.api?.channelPriceFeeds) ? cfg.api.channelPriceFeeds : [];
+function validUrl(url) {
+  try {
+    const target = new URL(url);
+    return ['http:', 'https:'].includes(target.protocol) && !target.username && !target.password;
+  } catch { return false; }
+}
 
 export function registerPriceRoutes(router, deps = {}) {
-  const json = deps.json;
-  const readBody = deps.readBody;
-  const getConfig = deps.getConfig;
-  const updateConfig = deps.updateConfig;
-  const auditWrite = deps.auditWrite;
-  const modelPricesPayload = deps.modelPricesPayload;
+  const { json, readBody, getConfig, updateConfig, auditWrite, modelPricesPayload, stopSignal } = deps;
   if (!router || !json || !readBody || !getConfig || !updateConfig || !auditWrite || !modelPricesPayload) {
     throw new Error('registerPriceRoutes 需要 router/json/readBody/getConfig/updateConfig/auditWrite/modelPricesPayload');
   }
+  const guard = deviceGuard(router, deps);
+  const driver = { probeChannelPrices, refreshChannelFeed, removeChannelFeed,
+    invalidateChannelPrices, refreshPriceFeed, ...deps.priceDriver };
+  const invalid = res => json(res, 400, { ok: false, code: 'PRICE_INPUT', error: '请检查渠道与价目表地址' });
+  const failed = (res, committed) => json(res, 500, { ok: false, committed,
+    code: 'PRICE_FAILED', error: committed ? '配置已保存，请刷新核对价格状态' : '操作未完成，请刷新核对' });
 
-  router.add('POST', '/api/model-prices/probe', async (req, res) => {
-    const cfgNow = getConfig();
-    const body = await readBody(req);
-    const target = String(body.url || cfgNow.api?.baseUrl || '').trim();
-    const probe = await probeChannelPrices({
-      url: target,
-      usdRate: body.usdRate,
-      fetchImpl: undefined,
-      timeoutMs: Math.min(30000, Math.max(3000, Number(body.timeoutMs) || 12000))
-    });
-    return json(res, 200, {
-      ok: probe.ok,
-      kind: probe.kind,
-      sourceUrl: probe.sourceUrl,
-      usdRate: probe.usdRate,
-      group: probe.group,
-      groupRatio: probe.groupRatio,
-      modelCount: probe.modelCount,
-      skipped: probe.skipped,
-      tried: probe.tried,
-      error: probe.error,
-      vendor: vendorOfConfig(cfgNow) || '',
-      prices: capPrices(probe.prices || {})
-    });
-  });
-  router.add('POST', '/api/channel-prices', async (req, res) => {
-    const body = await readBody(req);
-    const vendor = String(body.vendor || '').trim();
-    const feedUrl = String(body.url || '').trim();
-    if (!vendor) return json(res, 400, { error: '缺少渠道名（vendor）' });
-    if (!/^https?:\/\//i.test(feedUrl)) return json(res, 400, { error: '价目表 URL 必须以 http(s):// 开头' });
-    // 先写配置（意图），再拉一次（结果）
-    const current = getConfig();
-    const feeds = Array.isArray(current.api?.channelPriceFeeds) ? current.api.channelPriceFeeds : [];
-    const auditBeforeFeeds = structuredClone(feeds);   // feeds 是配置里的活引用，先拍审计快照
-    const next = feeds.filter((f) => String(f?.vendor || '').trim() !== vendor);
-    next.push({ vendor, url: feedUrl });
-    updateConfig({ api: { ...(current.api || {}), channelPriceFeeds: next } });
-    const status = await refreshChannelFeed(vendor, feedUrl);
-    auditWrite('channel-prices.save', vendor, { req, before: auditBeforeFeeds, after: next });
-    return json(res, 200, { ok: true, feeds: status });
-  });
-  router.add('POST', '/api/channel-prices/refresh', async (req, res) => {
-    const body = await readBody(req);
-    const vendor = String(body.vendor || '').trim();
-    const current = getConfig();
-    const feeds = Array.isArray(current.api?.channelPriceFeeds) ? current.api.channelPriceFeeds : [];
-    const hit = feeds.find((f) => String(f?.vendor || '').trim() === vendor);
-    if (!hit) return json(res, 404, { error: `没有这个渠道的价目表：${vendor}` });
-    const status = await refreshChannelFeed(vendor, String(hit.url || '').trim());
-    return json(res, 200, { ok: true, feeds: status });
-  });
-  router.add('POST', '/api/channel-prices/remove', async (req, res) => {
-    const body = await readBody(req);
-    const vendor = String(body.vendor || '').trim();
-    if (!vendor) return json(res, 400, { error: '缺少渠道名（vendor）' });
-    const current = getConfig();
-    const feeds = Array.isArray(current.api?.channelPriceFeeds) ? current.api.channelPriceFeeds : [];
-    updateConfig({
-      api: {
-        ...(current.api || {}),
-        channelPriceFeeds: feeds.filter((f) => String(f?.vendor || '').trim() !== vendor)
+  // Only local, synchronous operations run in the configuration queue. Keep the
+  // signed snapshot *after* our own write, before yielding to another request.
+  const prepare = guard.serialize((req, res, kind, body, job) => {
+    const blocked = guard.check(req, res);
+    const refuse = response => ({ response });
+    if (blocked) return refuse(blocked.response);
+    if (job.signal.aborted) return refuse(guard.unavailable(res));
+    const web = browserRequest(req.headers) || req.headers?.['sec-fetch-site'];
+    if (web && (req.headers?.['x-config-operation'] !== 'feeds'
+      || req.headers?.['x-config-device-client'] !== 'mounted-v1')) return refuse(stale(json, res));
+    if (!isPlainObject(body)) return refuse(invalid(res));
+    const cfg = getConfig();
+    const vendor = trim(body.vendor);
+    let url = trim(body.url);
+    const options = { allowPrivate: cfg.security?.allowPrivatePriceHosts === true };
+    let removed;
+    if (kind === 'probe') {
+      if (Object.hasOwn(body, 'url') && typeof body.url !== 'string') return refuse(invalid(res));
+      url ||= trim(cfg.api?.baseUrl);
+      if (!validUrl(url)) return refuse(invalid(res));
+    } else if (kind !== 'global') {
+      if (!vendor || vendor.length > 256 || ['__proto__', 'prototype', 'constructor'].includes(vendor)) {
+        return refuse(invalid(res));
       }
-    });
-    const status = removeChannelFeed(vendor);
-    return json(res, 200, { ok: true, feeds: status });
+      const feeds = registered(cfg);
+      const matches = feeds.filter(f => trim(f?.vendor) === vendor);
+      if (kind !== 'add') {
+        if (matches.length !== 1 || ((web || Object.hasOwn(body, 'url')) && trim(matches[0].url) !== url)) {
+          return refuse(stale(json, res));
+        }
+        url = trim(matches[0].url);
+      }
+      if (kind !== 'remove' && !validUrl(url)) return refuse(invalid(res));
+      if (kind !== 'refresh') {
+        const next = feeds.filter(f => trim(f?.vendor) !== vendor);
+        if (kind === 'add') next.push({ vendor, url });
+        updateConfig({ api: { channelPriceFeeds: next } }, { protectedWrite: true });
+        job.committed = true;
+        if (kind === 'remove') removed = driver.removeChannelFeed(vendor, { receipt: true });
+        else driver.invalidateChannelPrices(next, options);
+        auditWrite(kind === 'add' ? 'channel-prices.save' : 'channel-prices.remove',
+          'channel-prices', { req, changed: ['api'] });
+      }
+    }
+    const revision = job.committed ? guard.revisions.issue(readConfigSnapshot()) : req.headers['x-config-revision'];
+    const current = () => {
+      if (job.signal.aborted || guard.stopping() || req.aborted || res.destroyed || req.socket?.destroyed) return false;
+      try { return guard.revisions.matches(revision, readConfigSnapshot()); } catch { return false; }
+    };
+    return { cfg, url, vendor, removed, options: { ...options, current, signal: job.signal, receipt: true } };
   });
-  router.add('POST', '/api/model-prices/refresh', async (req, res) => {
-    const st = await refreshPriceFeed(getConfig().api?.priceRemoteUrl || '');
-    return json(res, 200, { ok: st.ok, ...modelPricesPayload() });
-  });
+
+  async function dispatch(plan, kind, body) {
+    const { options, vendor, url, cfg } = plan;
+    if (kind === 'remove') return plan.removed;
+    if (kind === 'global') return driver.refreshPriceFeed(cfg.api?.priceRemoteUrl ?? '', options);
+    if (kind !== 'probe') return driver.refreshChannelFeed(vendor, url, options);
+    return driver.probeChannelPrices({ ...options, preserveModelCase: true, url, usdRate: body.usdRate,
+      timeoutMs: Math.min(30000, Math.max(3000, Number(body.timeoutMs) || 12000)) });
+  }
+
+  const handler = kind => async (req, res) => {
+    if (guard.stopping() || stopSignal?.aborted) return guard.unavailable(res);
+    const disconnect = new AbortController();
+    const cancel = () => disconnect.abort();
+    const job = { committed: false, signal: AbortSignal.any([disconnect.signal, stopSignal].filter(Boolean)) };
+    req.once?.('aborted', cancel);
+    res.once?.('close', cancel);
+    try {
+      const body = await readBody(req);
+      const plan = await prepare(req, res, kind, body, job);
+      if ('response' in plan) return plan.response;
+      const result = plan.options.current() ? await dispatch(plan, kind, body) : null;
+      if (guard.stopping() || job.signal.aborted) return guard.unavailable(res);
+      if (!plan.options.current() || !result || result.superseded) {
+        return json(res, 409, { ok: false, code: 'CONFIG_STALE', committed: job.committed, superseded: true,
+          error: job.committed ? '配置已保存，拉取已被取代，请刷新核对' : '操作已被取代，请刷新核对' });
+      }
+      guard.header(res, getConfig());
+      if (kind === 'probe') {
+        const { ok, kind: format, sourceUrl, usdRate, group, groupRatio, modelCount, skipped, tried, error } = result;
+        return json(res, 200, { ok, kind: format, sourceUrl, usdRate, group, groupRatio, modelCount, skipped,
+          tried, error, vendor: vendorOfConfig(plan.cfg) || '', prices: capPrices(result.prices || {}) });
+      }
+      const outcome = { committed: job.committed, refreshed: kind === 'remove' ? null : result.ok === true,
+        cacheWritten: result.cacheWritten ?? null, superseded: false };
+      if (kind === 'global') return json(res, 200, { ...modelPricesPayload(), ok: result.ok, ...outcome });
+      return json(res, 200, { ok: true, ...outcome, feeds: result.feeds, vendor: plan.vendor });
+    } catch (error) {
+      if (job.signal.aborted || guard.stopping() || error?.httpStatus === 503) return guard.unavailable(res);
+      if (!job.committed && error?.httpStatus === 409) return stale(json, res);
+      if (!job.committed && error?.httpStatus === 400) return invalid(res);
+      return failed(res, job.committed);
+    } finally {
+      req.off?.('aborted', cancel);
+      res.off?.('close', cancel);
+    }
+  };
+  router.add('POST', '/api/model-prices/probe', handler('probe'));
+  router.add('POST', '/api/channel-prices', handler('add'));
+  router.add('POST', '/api/channel-prices/refresh', handler('refresh'));
+  router.add('POST', '/api/channel-prices/remove', handler('remove'));
+  router.add('POST', '/api/model-prices/refresh', handler('global'));
 }

@@ -1,7 +1,7 @@
 'use strict';
 
 function bindCostAndPriceControls({
-  api, $, $$, mulOf, state, saveConfig, openBlocklistModal, openPriceDialog, addChannelFeed,
+  $, $$, mulOf, state, saveConfig, openBlocklistModal, openPriceDialog, addChannelFeed,
   onChannelFeedAction, openBatchPriceModal, refreshModelPriceCard, renderChannelFeeds,
   renderPriceFeedStatus, runChannelProbe
 }) {
@@ -28,7 +28,11 @@ function bindCostAndPriceControls({
 
   // ── 从渠道自动拉价（探测）+ 渠道价目表管理 ──
   renderChannelFeeds();
-  $('#probe-btn')?.addEventListener('click', runChannelProbe);
+  $('#probe-btn')?.addEventListener('click', () => {
+    if (runChannelProbe.protectedProbe) return runChannelProbe();
+    const hint = $('#probe-status');
+    if (hint) hint.textContent = '请刷新页面，重新核对探测功能。';
+  });
   $('#channel-feed-add')?.addEventListener('click', addChannelFeed);
   $('#channel-feeds')?.addEventListener('click', onChannelFeedAction);
 
@@ -65,26 +69,11 @@ function bindCostAndPriceControls({
       return;
     }
     if (statusEl) statusEl.textContent = '正在拉取…';
-    try {
-      const r = await api('/api/model-prices/refresh', { method: 'POST', body: '{}' });
-      if (!owner.current()) return;
-      // 合并而不是整体替换：响应里没有的字段（渠道价目表状态等）必须留住，
-      // 否则这一下会把渠道价、别名、渠道价目表清单全部抹掉，卡片当场显示错价。
-      state.modelPrices = {
-        ...(state.modelPrices || {}),
-        prices: r.prices,
-        current: r.current,
-        remote: r.remote,
-        currentVendor: r.currentVendor ?? state.modelPrices?.currentVendor,
-        currentDetail: r.currentDetail ?? state.modelPrices?.currentDetail,
-        aliases: r.aliases ?? state.modelPrices?.aliases,
-        channelFeeds: r.channelFeeds ?? state.modelPrices?.channelFeeds
-      };
-      renderPriceFeedStatus();
-      refreshModelPriceCard();   // 价格可能变了，当前模型卡片跟着刷
-    } catch (e) {
-      if (owner.current() && statusEl) statusEl.textContent = `拉取失败：${e.message}`;
+    if (!renderChannelFeeds.refreshGlobal) {
+      if (statusEl) statusEl.textContent = '请刷新页面，重新核对价目表。';
+      return;
     }
+    await renderChannelFeeds.refreshGlobal();
   });
 }
 
