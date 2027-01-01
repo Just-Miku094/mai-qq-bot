@@ -14,6 +14,30 @@ test/*.test.mjs      # node:test，一个文件管一块（清单看 ls test/*.t
 - 其中 `layout.test.mjs` 是"目录布局不变量"（ROOT 指向仓库根、相对 import 全部可解析、
   硬编码入口没被挪走）——挪文件前后它最先报警。
 
+### 选择发布文件验收范围
+
+默认按完整源码（`source`）检查，CI 和直接运行单个文件也遵守这一规则。
+`QQ_AGENT_TEST_PROFILE` 只接受 `source` 或 `deployment`。缺件不会切换验收类型。
+
+```sh
+# 完整源码
+QQ_AGENT_TEST_PROFILE=source npm run test:unit
+# 公私两版交付树
+QQ_AGENT_TEST_PROFILE=deployment npm run test:unit
+# 单独复核交付清单
+QQ_AGENT_TEST_PROFILE=deployment node --test test/docker-assets.test.mjs test/release-notes.test.mjs test/release-pins.test.mjs
+```
+
+交付树只允许 `Dockerfile` 和 `docker-compose.yml` 预期缺席，在场就检查。
+`.dockerignore`、`docker/entrypoint.sh`、工作流、README 和运维文档等必须保留。
+报告逐件标明适用和预期缺席，环境不可用导致读取失败时验收也会失败。
+`deploy.sh` 的通用同步规则还排除 `.dockerignore` 和 `docker/`，精简安装目录可能不满足这里的交付清单。
+
+两版交付树缺少上述两个打包文件时，`source` 失败表示完整源码发布条件尚未满足。
+交付验收通过不能证明可发版或容器能运行。`node scripts/release-check.mjs --allow-unreleased`
+只放行未发布章节，仍检查源码，`--run-gates` 强制子进程使用 `source`。
+`test/release-profile.test.mjs` 只用临时合成清单验证这些差异，不需要启动 Docker。
+
 ## 2. 独立脚本（不在 test:unit 里，但 CI 会单独跑）
 
 ```

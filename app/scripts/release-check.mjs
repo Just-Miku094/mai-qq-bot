@@ -13,6 +13,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = new Set(process.argv.slice(2));
+// 发版门禁始终验完整源码。外层即使在做交付树回归，也不能让子进程豁免打包文件。
+if (args.has('--run-gates')) process.env.QQ_AGENT_TEST_PROFILE = 'source';
 const inlineTagArg = process.argv.find((arg) => arg.startsWith('--tag='));
 const tagSpecified = args.has('--tag') || inlineTagArg !== undefined;
 const tagArg = (() => {
@@ -25,13 +27,43 @@ const failures = [];
 const notes = [];
 const fail = (msg) => failures.push(msg);
 
-function read(rel) {
-  return fs.readFileSync(path.join(ROOT, rel), 'utf8');
+function stopOnFailure() {
+  if (!failures.length) return;
+  console.error('发版检查未通过：');
+  for (const item of failures) console.error('  ✗ ' + item);
+  process.exit(1);
 }
 
-const pkg = JSON.parse(read('package.json'));
-const version = String(pkg.version || '');
-if (!/^\d+\.\d+\.\d+$/.test(version)) fail(`package.json 版本不合法：${version}`);
+// 先对齐完整源码清单。所有缺项一并报告，在调用 git 或门禁前退出。
+const files = new Map();
+for (const file of [
+  'package.json', 'docs/CHANGES.md', 'README.md', 'README.en.md', 'docs/DOCKER.md',
+  'Dockerfile', 'docker-compose.yml', '.dockerignore', 'docker/entrypoint.sh',
+  '.github/workflows/docker.yml', '.nvmrc', 'deploy.sh', 'docs/BAOTA.md'
+]) {
+  const target = path.join(ROOT, file);
+  try {
+    if (!fs.lstatSync(target).isFile()) {
+      fail(file + ' 不是普通文件');
+      continue;
+    }
+    const text = fs.readFileSync(target, 'utf8').replace(/\r\n/g, '\n');
+    if (!text.trim() || text.includes('\0')) fail(file + ' 内容无效');
+    files.set(file, text);
+  } catch (err) {
+    fail(file + (err.code === 'ENOENT' ? ' 完整源码缺少必需文件' : ' 无法读取 ' + err.code));
+  }
+}
+stopOnFailure();
+const read = (file) => files.get(file);
+let version;
+try {
+  version = JSON.parse(read('package.json')).version;
+} catch {
+  fail('package.json 格式无效');
+}
+if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) fail('package.json 版本不合法');
+stopOnFailure();
 
 // 1) CHANGES：有"未发布"段时，必须先改名成版本章节才能发版
 const changes = read('docs/CHANGES.md');
@@ -50,16 +82,29 @@ if (versionHeadings.length && versionHeadings[0] !== version) {
 }
 
 // 2) 镜像 pin：compose/README/README.en/DOCKER 必须与 package.json 一致
+const nvm = read('.nvmrc').trim();
+const dockerfile = read('Dockerfile');
+const imageNode = /^ARG NODE_IMAGE=.*node:(\d+\.\d+\.\d+)-bookworm-slim\b/m.exec(dockerfile)?.[1];
+if (!/^22\.\d+\.\d+$/.test(nvm) || imageNode !== nvm || !/^FROM \$\{NODE_IMAGE\}/m.test(dockerfile)) {
+  fail('Dockerfile 的 Node 基础镜像与 .nvmrc 不一致');
+}
 const compose = read('docker-compose.yml');
-if (!compose.includes(`wangxinhong/qq-agent-plus:${version}`)) {
-  fail(`docker-compose.yml 的 Agent 镜像 pin 不是 ${version}`);
+if (!/^services:\s*$/m.test(compose) || !compose.includes('127.0.0.1:${QQ_AGENT_PORT:-3210}:3210') ||
+    !compose.includes('read_only: true') || compose.includes('docker.sock')) {
+  fail('docker-compose.yml 缺少服务或不符合控制台绑定与容器隔离要求');
+}
+const images = [...compose.matchAll(/^\s*image: \$\{QQ_AGENT_IMAGE:-[^}\n]*\/wangxinhong\/qq-agent-plus:([^}\n]+)\}/gm)];
+if (images.length !== 1 || images[0][1] !== version) {
+  fail('docker-compose.yml 的默认 Agent 镜像 pin 必须唯一且等于 ' + version);
 }
 for (const rel of ['README.md', 'README.en.md', 'docs/DOCKER.md']) {
-  const tags = [...read(rel).matchAll(/qq-agent-plus:(\d+\.\d+\.\d+)/g)].map((m) => m[1]);
+  const tags = [...read(rel).matchAll(/qq-agent-plus:(\d[\w.-]*)/g)].map((m) => m[1]);
   if (!tags.length) fail(`${rel} 里没有镜像 tag 示例`);
   const stale = [...new Set(tags)].filter((tag) => tag !== version);
   if (stale.length) fail(`${rel} 里还有旧镜像 tag：${stale.join(', ')}`);
 }
+
+stopOnFailure();
 
 // 3) tag 与 package.json 一致；tag 指向的提交不能带 [skip ci]（否则 Release/Docker 都不跑）
 if (tagSpecified && !tagArg) fail('--tag 缺少值（例如 --tag v0.9.14）');
@@ -79,6 +124,8 @@ if (tagArg) {
   }
 }
 
+stopOnFailure();
+
 // 4) 可选：跑门禁
 if (args.has('--run-gates')) {
   for (const [label, cmd, cmdArgs] of [
@@ -95,10 +142,6 @@ if (args.has('--run-gates')) {
 }
 
 notes.push(`版本 ${version}`);
-if (failures.length) {
-  console.error('发版检查未通过：');
-  for (const item of failures) console.error(`  ✗ ${item}`);
-  process.exit(1);
-}
+stopOnFailure();
 console.log('发版检查通过：');
 for (const item of notes) console.log(`  ✓ ${item}`);

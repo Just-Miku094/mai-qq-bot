@@ -1,27 +1,10 @@
 // 镜像/编排的静态契约：这些断言不启动 Docker，但能挡住最容易在评审里漏掉的配置回退
 // （比如把 3210 发布到 0.0.0.0、把 node_modules 打进镜像、入口又以 root 跑应用）。
 import assert from 'node:assert/strict';
-import { test as baseTest } from 'node:test';
-import fs from 'node:fs';
-import path from 'node:path';
+import test from 'node:test';
+import { assetTest, readAsset } from './helpers/release-assets.mjs';
 
-const root = path.resolve(import.meta.dirname, '..');
-// 仓库打包文件（Dockerfile/compose/workflow）在 systemd 部署树里被 deploy.sh 有意剔除：缺文件就整组跳过，
-// 完整仓库里照常校验。
-const REPO_FILES = ['Dockerfile', '.dockerignore', 'docker-compose.yml', 'docker/entrypoint.sh', '.github/workflows/docker.yml', 'docs/DOCKER.md'];
-const SKIP = REPO_FILES.every((file) => fs.existsSync(path.join(root, file))) ? false : '部署树缺少 Docker 打包文件（仅完整仓库校验）';
-const test = (name, fn) => baseTest(name, { skip: SKIP }, fn);
-const read = (file) => (fs.existsSync(path.join(root, file))
-  ? fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n') : '');
-
-const dockerfile = read('Dockerfile');
-const dockerignore = read('.dockerignore');
-const compose = read('docker-compose.yml');
-const entrypoint = read('docker/entrypoint.sh');
-const workflow = read('.github/workflows/docker.yml');
-const docs = read('docs/DOCKER.md');
-
-test('Dockerfile：固定 Node 22、只装生产依赖、带健康检查与入口', () => {
+assetTest('Dockerfile：固定 Node 22、只装生产依赖、带健康检查与入口', 'Dockerfile', (dockerfile) => {
   assert.match(dockerfile, /^ARG NODE_IMAGE=/m);
   assert.match(dockerfile, /^FROM \$\{NODE_IMAGE\}/m);
   assert.match(dockerfile, /npm ci --omit=dev/);
@@ -35,7 +18,7 @@ test('Dockerfile：固定 Node 22、只装生产依赖、带健康检查与入�
   assert.match(dockerfile, /ffmpeg/);
 });
 
-test('.dockerignore：不把 node_modules、数据、测试与构建上下文垃圾打进镜像', () => {
+assetTest('.dockerignore：不把 node_modules、数据、测试与构建上下文垃圾打进镜像', '.dockerignore', (dockerignore) => {
   for (const entry of ['node_modules', 'data', 'test', '.git']) {
     assert.ok(
       dockerignore.split('\n').map((line) => line.trim()).includes(entry),
@@ -64,7 +47,8 @@ test('.dockerignore：不把 node_modules、数据、测试与构建上下文垃
   }
 });
 
-test('compose：控制台只绑 127.0.0.1、根文件系统只读、不挂 docker.sock', () => {
+assetTest('compose：控制台只绑 127.0.0.1、根文件系统只读、不挂 docker.sock', 'docker-compose.yml', (compose) => {
+  assert.match(compose, /^services:\s*$/m);
   assert.match(compose, /image: \$\{SNOWLUMA_IMAGE:-docker\.m\.daocloud\.io\/motricseven7\/snowluma:v1\.14\.22\}/);
   // 应用镜像默认必须是已发布的版本 tag，不能是 latest（首次发布前 latest 不存在）
   assert.match(compose, /image: \$\{QQ_AGENT_IMAGE:-crpi-xejkraqtqkngfp11\.cn-guangzhou\.personal\.cr\.aliyuncs\.com\/wangxinhong\/qq-agent-plus:\d+\.\d+\.\d+\}/);
@@ -97,7 +81,7 @@ test('compose：控制台只绑 127.0.0.1、根文件系统只读、不挂 docke
     'SnowLuma 密码变量名要和 deploy-all 的 .env 一致');
 });
 
-test('入口脚本：chown 后降权，最终 exec 成 node（PID 1 能收 SIGTERM）', () => {
+assetTest('入口脚本：chown 后降权，最终 exec 成 node（PID 1 能收 SIGTERM）', 'docker/entrypoint.sh', (entrypoint) => {
   assert.match(entrypoint, /chown -R node:node/);
   assert.match(entrypoint, /chmod 700 "\$DATA_DIR"/);
   assert.match(entrypoint, /umask 077/);
@@ -110,19 +94,19 @@ test('入口脚本：chown 后降权，最终 exec 成 node（PID 1 能收 SIGTE
   assert.match(entrypoint, /if \[ "\$#" -gt 0 \]; then\n\s+exec "\$@"/);
 });
 
-test('容器启动不再把旧部署标记误报成"部署中断"', () => {
-  const server = read('src/server.js');
+test('容器启动不再把旧部署标记误报成"部署中断"', (t) => {
+  const server = readAsset(t, 'src/server.js');
   assert.match(server, /function reportInterruptedDeploy\(\) \{[\s\S]{0,600}?if \(isContainerRuntime\(\)\) return;/);
 });
 
-test('ops 的宿主部署命令在容器里明确拒绝', () => {
-  const ops = ['deploy', 'timers', 'maintenance'].map((name) => read('src/ops/' + name + '.js')).join('\n');
+test('ops 的宿主部署命令在容器里明确拒绝', (t) => {
+  const ops = ['deploy', 'timers', 'maintenance'].map((name) => readAsset(t, 'src/ops/' + name + '.js')).join('\n');
   for (const fn of ['cmdDeploy', 'cmdInstallTimers', 'cmdGuard']) {
     assert.match(ops, new RegExp(`function ${fn}\\([^)]*\\)\\s*\\{[\\s\\S]{0,200}?isContainerRuntime\\(\\)`));
   }
 });
 
-test('发布工作流：多架构构建并推 GHCR', () => {
+assetTest('发布工作流：多架构构建并推 GHCR', '.github/workflows/docker.yml', (workflow) => {
   assert.match(workflow, /docker\/build-push-action/);
   assert.match(workflow, /linux\/amd64/);
   assert.match(workflow, /linux\/arm64/);
@@ -130,7 +114,7 @@ test('发布工作流：多架构构建并推 GHCR', () => {
   assert.match(workflow, /packages: write/);
 });
 
-test('文档覆盖：只有 Docker 的机器、升级、迁移与安全边界', () => {
+assetTest('文档覆盖：只有 Docker 的机器、升级、迁移与安全边界', 'docs/DOCKER.md', (docs) => {
   assert.match(docs, /只有 Docker|只装了 Docker/);
   assert.match(docs, /docker compose pull/);
   assert.match(docs, /docker compose up -d/);
