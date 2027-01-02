@@ -1,3 +1,4 @@
+import { pendingRuntimeConfig } from './runtime-transition.js';
 import { retireChangedChannels } from './channel-cache.js';
 import { invalidateMovedVision } from './vision-target.js';
 import { planCredentialPins, planFallbackPin } from './credential-pins.js';
@@ -157,14 +158,26 @@ function writeConfigFile(config, { force = false, protectedWrite = false } = {})
   pendingExternalDiskText = null;
 }
 
-export function loadConfig() {
+export function loadConfig({ strict = false } = {}) {
+  const checkpoint = pendingRuntimeConfig();
   let rawText = null;
   try {
+    if (checkpoint) {
+      const file = fs.lstatSync(CONFIG_FILE, { throwIfNoEntry: false });
+      if (file && !file.isFile()) throw invalidConfig('Invalid configuration');
+    }
     rawText = fs.readFileSync(CONFIG_FILE, 'utf8');
     lastDiskText = rawText;
     let text = rawText;
     if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
-    const parsed = migrateConfig(JSON.parse(text));
+    const object = JSON.parse(text);
+    if (checkpoint && (!isPlainObject(object) || (Object.hasOwn(object, 'runtime') && (
+      !isPlainObject(object.runtime)
+      || (Object.hasOwn(object.runtime, 'mode') && !['active', 'observe'].includes(object.runtime.mode))
+      || (Object.hasOwn(object.runtime, 'paused') && typeof object.runtime.paused !== 'boolean')
+    )))) throw invalidConfig('Invalid configuration');
+    if (strict && !isPlainObject(object)) throw invalidConfig('Invalid configuration');
+    const parsed = migrateConfig(object);
     const merged = deepMerge(DEFAULT_CONFIG, parsed);
     // ── provider 迁移（2026-09-26）──
     // 默认 provider 从 local 改成 openai 之后，**没显式存过 provider** 的老配置语义会变：
@@ -196,6 +209,12 @@ export function loadConfig() {
   } catch (error) {
     // 启动时没有文件 = 基线是“空”；之后若外部先放了一份 config.json 进来，
     // 首次保存也要把它当外部修改备份，而不是当成自己的初始文件直接覆盖。
+    // Never install defaults over a broken or unexpectedly missing baseline
+    // while a runtime transition awaits verification, even on the lock read.
+    if (checkpoint && !(checkpoint.allowAbsent && rawText === null && error?.code === 'ENOENT')) {
+      throw Object.assign(new Error('Runtime transition requires verification'), { code: 'RUNTIME_TRANSITION' });
+    }
+    if (strict) throw error;
     if (error?.code === 'ENOENT') lastDiskText = '';
     // 读不动/解析不了就**先把原件留一份**再退回默认值：config.js 的 stabilize 会把结果持久化，
     // 原来这里只是静默返回默认配置 —— 手改坏一个字符，apiKey、白名单、人设就整份被覆盖掉了。
@@ -810,8 +829,22 @@ export function setRuntimeConfig(cfg) {
 }
 
 /** 放弃内存快照，重新读盘（冲突弹窗的“重新加载磁盘配置”）。 */
-export function reloadConfig() {
-  currentConfig = invalidateMovedVision(currentConfig, loadConfig(), { reload: true });
+export function reloadConfig(check = null) {
+  // A rejected hot reload cannot acknowledge an external file as our own.
+  // Check the effective migrated values, including whole-section replacement.
+  const previousText = lastDiskText;
+  let candidate;
+  try {
+    candidate = loadConfig({ strict: Boolean(check) });
+    if (check) {
+      check(candidate, currentConfig);
+      if (fs.readFileSync(CONFIG_FILE, 'utf8') !== lastDiskText) throw configConflict('配置已更改', null);
+    }
+  } catch (error) {
+    lastDiskText = previousText;
+    throw error;
+  }
+  currentConfig = invalidateMovedVision(currentConfig, candidate, { reload: true });
   installedDiskText = lastDiskText || null;
   lastConfigConflict = null;
   pendingExternalDiskText = null;
@@ -853,12 +886,12 @@ export function conversationConfigForChat(chatKey, cfg = getConfig()) {
 }
 
 /** 防抖保存：高频小改动合并写盘。 */
-export function scheduleConfigSave() {
+export function scheduleConfigSave(mayWrite = () => true) {
   clearTimeout(saveTimers.get('cfg'));
   saveTimers.set('cfg', setTimeout(() => {
     try {
       // 与 updateConfig 共用同一落盘路径：外部修改检测、冲突备份、原子写、0600 都只维护一处。
-      writeConfigFile(getConfig());
+      if (mayWrite()) writeConfigFile(getConfig());
     } catch (error) {
       console.error('[config] 保存失败:', error);
     }

@@ -1,4 +1,5 @@
-import { DATA_DIR, getConfig, updateConfig } from '../core/config.js';
+import { recoverRuntimeTransition } from '../core/runtime-transition.js';
+import { DATA_DIR, getConfig, singleInstanceLockEnabled, updateConfig } from '../core/config.js';
 import { EffectLedger } from '../core/effects.js';
 import { acquireInstanceLock } from '../core/instance-lock.js';
 import { createLogger } from '../core/logger.js';
@@ -43,7 +44,7 @@ const defaultConsoleLog = (...args) => consoleLogger.info(...args);
  * 同进程可重入（测试会创建多个 app 对象），跨进程严格互斥。
  */
 export function createApp(options = {}) {
-  const lock = getConfig().server?.singleInstanceLock === false
+  const lock = !singleInstanceLockEnabled()
     ? null
     : acquireInstanceLock(DATA_DIR, { log: options.log ?? defaultConsoleLog });
   try {
@@ -63,6 +64,7 @@ function buildApp({
   sseBacklogLimit = 1 << 20,
   sseHeartbeatMs = 20_000
 } = {}, instanceLock = null) {
+  const recovery = recoverRuntimeTransition();
   const cfg = getConfig();
   // 过宽的可信代理网段等于让同网段任意主机自选限流键；启动时明确告警一次。
   for (const rule of Array.isArray(cfg.server?.trustedProxies) ? cfg.server.trustedProxies : []) {
@@ -122,6 +124,7 @@ function buildApp({
   });
   const { adminServices, groupGame, orchestrator, heartFlow, dailyMoments, lifeFeed,
     qzoneInteractions, socialTopology } = features;
+  if (recovery) orchestrator.pauseReason = 'runtime-transition';
   pilots = createConsolePilots({
     onebot, store, sessions, emit, log, moduleLog, autoUpdateOptions, stickers, memory
   });

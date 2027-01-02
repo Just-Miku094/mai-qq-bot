@@ -6,6 +6,7 @@ import { asrTarget, usableTarget } from './credential-target.js';
 // production invariants: promoted capabilities are not user-switchable,
 // automated slang research is retired, and admin.ownerUin is the sole
 // administrator configuration source.
+import { getRuntimeRecovery } from './runtime-transition.js';
 import * as legacy from './config-legacy.js';
 import { idList } from './list.js';
 import {
@@ -41,7 +42,9 @@ function stabilize(config, { persist = false } = {}) {
   applyStableFeaturePolicy(config);
   if (persist && before !== stableFeatureFingerprint(config)) {
     bumpConfigGeneration();
-    legacy.scheduleConfigSave();
+    // Recovery must leave the installed baseline untouched, including
+    // deferred migration writes after the first status read.
+    if (!getRuntimeRecovery()) legacy.scheduleConfigSave(() => !getRuntimeRecovery() && !runtimePauseHeld);
   }
   lastStabilizedRef = config;
   return config;
@@ -133,18 +136,42 @@ export const DEFAULT_CONFIG = applyStableFeaturePolicy(
   structuredClone(legacy.DEFAULT_CONFIG)
 );
 
+// Emergency stops must still guard canRun() if the protected write fails.
+// Keep this flag independent of a pending transition on disk.
+let runtimePauseHeld = false;
+export function holdRuntimePause(held) {
+  const next = held === true;
+  if (runtimePauseHeld === next) return;
+  runtimePauseHeld = next;
+  bumpConfigGeneration();
+}
+
+// Do not change the disk baseline used by revision checks or schedule a
+// write of the projected pause.
+const pauseViews = new WeakMap();
+function runtimeView(cfg) {
+  if (!(runtimePauseHeld || getRuntimeRecovery()) || cfg?.runtime?.paused === true) return cfg;
+  if (!pauseViews.has(cfg)) pauseViews.set(cfg, { ...cfg, runtime: { ...cfg.runtime, paused: true } });
+  return pauseViews.get(cfg);
+}
+
 export function loadConfig() {
-  return stabilize(legacy.loadConfig());
+  return runtimeView(stabilize(legacy.loadConfig()));
+}
+
+// The lock is taken before loading the interrupted-transition checkpoint.
+// This lookup must not schedule a background save on a legacy config.
+export function singleInstanceLockEnabled() {
+  return legacy.getConfig().server?.singleInstanceLock !== false;
 }
 
 export function getConfig() {
   const cfg = legacy.getConfig();
-  if (cfg === lastStabilizedRef) return cfg;
-  return stabilize(cfg, { persist: true });
+  return runtimeView(cfg === lastStabilizedRef ? cfg : stabilize(cfg, { persist: true }));
 }
 
-export function reloadConfig() {
-  const next = stabilize(legacy.reloadConfig());
+export function reloadConfig(check = null) {
+  const next = runtimeView(stabilize(legacy.reloadConfig(check)));
   bumpConfigGeneration();
   return next;
 }
@@ -350,7 +377,8 @@ export function imageGenMaxPerHour(cfg = getConfig()) {
 // Contains credentials and the exact disk baseline. Only for internal revision
 // binding and planning; never serialize this object into a response or log.
 export function readConfigSnapshot() {
-  return { ...legacy.initializedSnapshot(), generation: configGeneration };
+  const snapshot = legacy.initializedSnapshot();
+  return { ...snapshot, config: runtimeView(snapshot.config), generation: configGeneration };
 }
 
 export function planConfigUpdate(snapshot, patch) {
@@ -404,15 +432,31 @@ export function planConfigUpdate(snapshot, patch) {
   return applyStableFeaturePolicy(legacy.planLegacyConfigUpdate(current, compatiblePatch));
 }
 
+// Runtime control is a single-field operation. A full settings normalization
+// can publish unrelated changes (including a time-rule callback that marks
+// unread rows outside the operator's confirmed selection).
+function planRuntimeControl(current, patch) {
+  const part = patch?.runtime;
+  if (!part || Object.keys(patch).length !== 1 || Object.keys(part).length !== 1
+    || !(Object.hasOwn(part, 'mode') && ['observe', 'active'].includes(part.mode)
+      || Object.hasOwn(part, 'paused') && typeof part.paused === 'boolean')) {
+    throw Object.assign(new Error('Invalid runtime action'), { httpStatus: 400 });
+  }
+  const next = structuredClone(current);
+  if (Object.hasOwn(part, 'mode')) next.runtime.mode = part.mode;
+  else next.runtime.paused = part.paused;
+  return next;
+}
+
 export function updateConfig(patch, options = {}) {
-  return legacy.updateConfig(patch, {
+  return runtimeView(legacy.updateConfig(patch, {
     ...options,
-    plan: planConfigUpdate,
+    plan: options.protectedWrite === true && options.runtimeOnly === true ? planRuntimeControl : planConfigUpdate,
     onInstalled(next) {
       lastStabilizedRef = next;
       bumpConfigGeneration();
     }
-  });
+  }));
 }
 
 export function setRuntimeConfig(config) {
@@ -424,5 +468,5 @@ export function setRuntimeConfig(config) {
 
 export function scheduleConfigSave() {
   applyStableFeaturePolicy(legacy.getConfig());
-  return legacy.scheduleConfigSave();
+  return legacy.scheduleConfigSave(() => !getRuntimeRecovery() && !runtimePauseHeld);
 }
