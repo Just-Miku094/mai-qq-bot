@@ -8,6 +8,7 @@ import { entry } from './store-message.js';
 import * as history from './store-history.js';
 import * as members from './store-members.js';
 import * as inbox from './store-inbox.js';
+import * as backlog from './store-backlog.js';
 import * as writes from './store-writes.js';
 import * as deferred from './store-deferred.js';
 import * as leases from './store-leases.js';
@@ -67,6 +68,9 @@ export class ChatStore {
   outboxStats() { return outbox.outboxStats(this.db); }
 
   queueStats() { return inbox.queueStats(this.db); }
+
+  backlogScope(action) { return backlog.backlogScope(this.db, action); }
+  commitBacklog(action, expected, install) { return backlog.commitBacklog(this, action, expected, install); }
 
   close() { this.db.close(); }
 
