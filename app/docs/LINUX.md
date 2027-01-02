@@ -373,10 +373,45 @@ bash manage.sh start
 bash manage.sh restart
 ```
 
-`activate` does not stop qq-bridge. The chats of the old instance must be stopped
-or excluded first. Rollback consists of `manage.sh observe` or `stop`; the old
-installation is untouched. Multiple processes must not run against one data
-directory.
+Before activation, stop or exclude the old instance from these chats. The command
+leaves qq-bridge running and preserves the current pause setting. By default it
+prints the counts of pending and deferred messages, then marks that exact batch
+as read when switching from observation to active mode. This includes delayed
+retries, but excludes work already leased or held. Use `--with-backlog` to
+keep both queues for processing. Both forms require `--confirm-exclusive`.
+
+Activation requires a compatible console in observation mode. If an earlier
+change was interrupted, review recovery in the console first. A changed
+selection, a stale confirmation or an uncertain receipt causes a nonzero exit.
+After an unconfirmed submission the command only reads the current state. Check
+the console before taking any further action. The current mode alone cannot
+prove which messages were marked as read.
+
+Use `manage.sh observe` or `stop` to stop processing. Observation needs no
+backlog preview and leaves the queues intact. Switching back cannot undo prior
+acknowledgements. The old installation is untouched. Multiple processes must
+not run against one data directory.
+
+### Pauses and recovery
+
+Refresh older tabs before resuming or activating. A preview for skipping
+messages expires after 60 seconds. Even if the count is unchanged, a different
+set of eligible messages invalidates the confirmation. A normal resume keeps
+the backlog. Resume with acknowledgement covers only due, non-self pending
+messages. The two activation options above have a different scope.
+
+If the control panel reports an interrupted transition, check the current
+mode and messages first. Only a fresh ordinary resume can lift that stop.
+In active mode a resume may process unread messages and send replies.
+An emergency stop that failed to save is only effective in the current process.
+Verify the saved state before a restart. A hot reload cannot switch the saved
+mode or pause flag.
+
+Do not downgrade while the data directory contains
+`.runtime-transition.json`. An older build may ignore the stop. Keep the
+latest configuration, history exclusions and messages, resolve the interruption
+on a compatible build, then verify that the checkpoint has cleared. Never
+delete it by hand or restore old queue data to replay a confirmation.
 
 ## Message Lifecycle
 

@@ -1,3 +1,4 @@
+import { runtimeStatus } from '../runtime-control.js';
 // 控制台 /api/status 与用量统计路由（从 console/app.js 拆出，2026-10-31 结构整治 M3）。
 // 状态聚合只做投影：数据来源（onebot/orchestrator/sessions/effects）全部注入，
 // 统计函数 buildUsageStats/buildUsageBreakdown 仍留在 app.js（它们与用量缓存同处一文件）。
@@ -142,6 +143,7 @@ export function registerStatusRoutes(router, deps = {}) {
       ...(cfgNow.timeControl?.enabled ? {
         timeControl: timeControlState(cfgNow.timeControl)
       } : {}),
+      runtimeControl: runtimeStatus(router, orchestrator, cfgNow),
       paused: orchestrator.paused,
       pauseReason: orchestrator.pauseReason ?? null,
       // 留档占用（文件数/字节/压缩数/上限）：总览页"主机资源"用它显示，

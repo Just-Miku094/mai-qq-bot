@@ -304,3 +304,67 @@ test('a stale picker cannot move the catalog key through legacy config save', as
   }
   assert.equal((await h.save({ api: { provider: 'right', baseUrl: last } })).status, 200);
 });
+
+for (const [oldMode, oldPaused, newMode, newPaused] of [
+  ['active', true, 'active', false],
+  ['active', false, 'active', true],
+  ['observe', false, 'active', false],
+  ['active', true, 'observe', true]
+]) {
+  test('reject hot reload changing control axes: ' + [oldMode, oldPaused, newMode, newPaused].join(' '), async () => {
+    updateConfig({ runtime: { mode: oldMode, paused: oldPaused } });
+    const h = harness();
+    const before = getConfig();
+    const reply = await h.reload({ runtime: { mode: newMode, paused: newPaused } });
+    assert.equal(reply.status, 409);
+    assert.equal(reply.body.code, 'CONFIG_RELOAD_REJECTED');
+    assert.equal(getConfig(), before);
+    assert.deepEqual(h.calls, []);
+    assert.throws(() => updateConfig({}, { protectedWrite: true }), { code: 'CONFIG_CONFLICT' });
+    assert.equal(JSON.parse(fs.readFileSync(file)).runtime.paused, newPaused);
+  });
+}
+
+test('hot reload validates the actual replacement and rejects disk races without accepting a new baseline', async t => {
+  const h = harness();
+  const original = getConfig();
+  const malformed = [
+    { __replace__: { mode: 'active', paused: false } }, { paused: 'false' }, { mode: 'auto' }
+  ];
+  for (const runtime of malformed) {
+    const res = await h.reload({ runtime });
+    assert.equal(res.status, 409);
+    assert.deepEqual(h.calls, []);
+    assert.ok(getConfig() === original);
+  }
+  const read = fs.readFileSync;
+  let seen = false;
+  const swap = t.mock.method(fs, 'readFileSync', (name, ...args) => {
+    const raw = read(name, ...args);
+    if (name === file && !seen) {
+      seen = true;
+      writeDisk({ ...original, runtime: { mode: 'active', paused: false } });
+    }
+    return raw;
+  });
+  const result = await h.reload({ api: { ...original.api, temperature: 0.482 } });
+  swap.mock.restore();
+  assert.ok(seen);
+  assert.equal(result.status, 409);
+  assert.ok(getConfig() === original);
+  assert.deepEqual(h.calls, []);
+  assert.throws(() => updateConfig({}, { protectedWrite: true }), { code: 'CONFIG_CONFLICT' });
+  assert.equal((await h.reload({ api: { ...original.api, temperature: 0.482 } })).status, 200);
+  assert.equal(getConfig().api.temperature, 0.482);
+});
+
+test('hot reload never echoes a broken config or invokes the migration backup path', async () => {
+  const h = harness();
+  const before = fs.readdirSync(dir);
+  fs.writeFileSync(file, '{"secret":"sentinel-reload-body",INVALID}');
+  const rejected = await h.send('/api/config/reload', {});
+  assert.equal(rejected.status, 409);
+  assert.doesNotMatch(JSON.stringify(rejected), /sentinel|secret|INVALID|\.json/);
+  assert.deepEqual(fs.readdirSync(dir), before);
+  assert.deepEqual(h.calls, []);
+});

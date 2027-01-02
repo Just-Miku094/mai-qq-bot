@@ -283,6 +283,18 @@
   },
   {
     "method": "POST",
+    "path": "/api/runtime/preview",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
+    "path": "/api/runtime/commit",
+    "auth": true,
+    "keyEndpoint": false
+  },
+  {
+    "method": "POST",
     "path": "/^\\/api\\/chats\\/(group|private)_(\\d+)\\/(retry-failed|resolve-held)$/",
     "auth": true,
     "keyEndpoint": false

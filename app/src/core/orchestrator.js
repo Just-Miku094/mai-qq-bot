@@ -790,23 +790,31 @@ export class Orchestrator {
   }
 
   setPaused(paused, reason = 'manual') {
-    // Persist the end of the owner's manual-use window before accepting any
-    // new messages. Failure leaves the orchestrator paused and fails closed.
-    if (!paused) closeOpenHistoryExclusions(DATA_DIR);
-    this.paused = !!paused;
-    try {
-      updateConfig({ runtime: { paused: this.paused } });
-    } finally {
-      // updateConfig 在 config.json 被外部改过时会抛 CONFIG_CONFLICT（路由返回 409）。
-      // 落盘失败不能只改一半内存：正在跑的 run 仍要中止、状态仍要广播，否则用户看到
-      // "保存失败"但机器人已经半暂停（或恢复后积压没被处理）。
-      if (this.paused) {
-        clearPendingWakes(this, discardWaiting);
-        for (const controller of this.controllers.values()) controller.abort(new Error('Run cancelled'));
-      }
-      this.pauseReason = this.paused ? reason : null;
-      this.emit('status', { paused: this.paused, pauseReason: this.pauseReason });
+    // Direct internal callers retain their synchronous API. The console uses
+    // applyRuntimePause only after its history/config/queue checkpoint.
+    if (!paused) {
+      closeOpenHistoryExclusions(DATA_DIR);
+      updateConfig({ runtime: { paused: false } });
+      this.applyRuntimePause(false);
+      return;
     }
+    try {
+      updateConfig({ runtime: { paused: true } });
+    } finally {
+      this.applyRuntimePause(true, reason);
+    }
+  }
+
+  cancelPendingRuns() {
+    clearPendingWakes(this, discardWaiting);
+    for (const controller of this.controllers.values()) controller.abort(new Error('Run cancelled'));
+  }
+
+  applyRuntimePause(paused, reason = 'manual') {
+    this.paused = !!paused;
+    if (this.paused) this.cancelPendingRuns();
+    this.pauseReason = this.paused ? reason : null;
+    this.emit('status', { paused: this.paused, pauseReason: this.pauseReason });
   }
 
   async abortAll() {

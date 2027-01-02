@@ -1,3 +1,5 @@
+import { runtimeHandler } from '../runtime-control.js';
+import { updateConfig } from '../../core/config.js';
 // 会话快照 / 会话列表 / 暂停恢复 路由（从 console/app.js 拆出，2026-10-31 结构整治 M3）。
 // `/api/models` 也在这个连续块里：它原本就注册在 sessions 前面，保持原位。
 // 注意：`/api/sessions/:id` 在 app.js 更靠后的位置，不在这里，路由顺序不能动。
@@ -122,27 +124,7 @@ export function registerSessionRoutes(router, deps = {}) {
     const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit')) || 20));
     return json(res, 200, { ok: true, chatKey, decisions: orchestrator.decisionsFor(chatKey, limit) });
   });
-  router.add('POST', '/api/pause', async (req, res) => {
-    const body = await readBody(req);
-    const wasPaused = orchestrator.paused;
-    orchestrator.setPaused(!!body.paused);
-    if (body.paused) getSlangPilot()?.abortResearch('机器人已暂停');
-    else getSlangPilot()?.resumeQueued();
-    if (wasPaused && !orchestrator.paused && !body.skipBacklog) {
-      // 恢复时自动补处理暂停期间积压的未读消息
-      orchestrator.drainBacklogAfterResume();
-    }
-    return json(res, 200, { ok: true, paused: orchestrator.paused });
-  });
-  router.add('DELETE', '/api/pause', async (req, res) => {
-    orchestrator.setPaused(false);
-    getSlangPilot()?.resumeQueued();
-    const marked = {};
-    for (const chatKey of store.listChats()) {
-      const n = store.drainUnread(chatKey).length;
-      if (n > 0) marked[chatKey] = n;
-    }
-    emit('chat-update', '*');
-    return json(res, 200, { ok: true, paused: false, marked });
-  });
+  router.add('POST', '/api/pause', runtimeHandler(router, { updateConfig, ...deps }, 'pause'));
+  router.add('DELETE', '/api/pause', (_req, res) =>
+    json(res, 409, { ok: false, error: '请刷新页面，重新核实要标读的消息' }));
 }

@@ -51,16 +51,102 @@ const systemctl = (action) => {
   const r = spawnSync('systemctl', ['--user', action, `${deploy.service}.service`, '--no-pager'], { stdio: 'inherit' });
   process.exitCode = r.status || 0;
 };
-async function api(route, body) {
+async function api(route, body, runtime = false) {
   const res = await fetch(getBase() + route, {
     method: body ? 'POST' : 'GET',
     headers: { 'content-type': 'application/json', 'x-console-token': getCfg().server.token },
     body: body ? JSON.stringify(body) : undefined,
+    ...(runtime ? { redirect: 'error' } : {}),
     signal: AbortSignal.timeout(10000)
   });
+  if (runtime && (!res.ok || res.status !== 200)) throw new Error('runtime');
   const result = await res.json();
   if (!res.ok) throw new Error(result.error || `HTTP ${res.status}`);
   return result;
+}
+function validCounts(data) {
+  return data?.ok === true && [data.pending, data.deferred].every(n => Number.isSafeInteger(n) && n >= 0);
+}
+
+function validOpaque(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function runtimeView(status) {
+  const view = status?.runtimeControl;
+  if (!validOpaque(view?.version) || !['active', 'observe'].includes(view.mode)
+    || typeof view.paused !== 'boolean' || typeof view.recovery !== 'boolean'
+    || ('paused' in status && view.paused !== status.paused)
+    || (status.orchestrator && 'mode' in status.orchestrator && view.mode !== status.orchestrator.mode)) return null;
+  return { mode: view.mode, paused: view.paused, recovery: view.recovery };
+}
+
+// 即使控制操作回执丢失，也只读回一次实际状态。它不能证明本次标读成功。
+async function verifyRuntime() {
+  try {
+    const status = await api('/api/status', undefined, true);
+    const view = runtimeView(status);
+    if (view) {
+      console.error('Current state only ' + JSON.stringify(view));
+      return;
+    }
+  } catch { /* Never echo credentials, tickets, response bodies or transport errors. */ }
+  console.error('Current state is unavailable. Check the console before taking further action.');
+}
+
+async function changeRuntime(active) {
+  const args = process.argv.slice(3);
+  if (active && (!args.includes('--confirm-exclusive')
+    || args.some(arg => !['--confirm-exclusive', '--with-backlog'].includes(arg)))) {
+    console.error('Stop/exclude the old instance first, then use activate --confirm-exclusive [--with-backlog]');
+    process.exitCode = 1;
+    return;
+  }
+  const mode = active ? 'active' : 'observe';
+  let sent = false;
+  try {
+    let route = '/api/runtime';
+    let body = { mode };
+    let view;
+    let pending = 0;
+    let deferred = 0;
+    if (active) {
+      const status = await api('/api/status', undefined, true);
+      view = runtimeView(status);
+      if (!view || view.mode !== 'observe' || view.recovery) {
+        console.error('Activation requires current observe mode, a compatible console and no unresolved recovery.');
+        process.exitCode = 1;
+        return;
+      }
+      const { version } = status.runtimeControl;
+      const skipBacklog = !args.includes('--with-backlog');
+      const action = skipBacklog ? 'activate-skip' : 'activate';
+      route = '/api/runtime/commit';
+      body = { version, action, mode, confirmExclusive: true, skipBacklog };
+      if (skipBacklog) {
+        const preview = await api('/api/runtime/preview', { action, version }, true);
+        if (!validCounts(preview) || preview.action !== action || !validOpaque(preview.ticket)) throw new Error('preview');
+        ({ pending, deferred } = preview);
+        body.ticket = preview.ticket;
+        console.log('Marking as read ' + JSON.stringify({ pending, deferred }));
+      }
+    }
+    sent = true;
+    const receipt = await api(route, body, true);
+    if (!validCounts(receipt) || receipt.mode !== mode || typeof receipt.paused !== 'boolean'
+      || (active && receipt.paused !== view.paused) || receipt.pending !== pending || receipt.deferred !== deferred) {
+      throw new Error('receipt');
+    }
+    console.log(JSON.stringify({ ok: true, mode, paused: receipt.paused, pending, deferred }));
+  } catch {
+    process.exitCode = 1;
+    if (sent) {
+      console.error('Runtime change unconfirmed. No automatic retry.');
+      await verifyRuntime();
+    } else {
+      console.error('Cannot verify activation scope. No change submitted.');
+    }
+  }
 }
 if (['start', 'stop', 'restart', 'status'].includes(command)) {
   systemctl(command);
@@ -69,13 +155,11 @@ if (['start', 'stop', 'restart', 'status'].includes(command)) {
 } else if (command === 'token') {
   console.log(getCfg().server.token);
 } else if (command === 'observe' || command === 'activate') {
-  const active = command === 'activate';
-  const confirm = process.argv.includes('--confirm-exclusive');
-  if (active && !confirm) throw new Error('Stop/exclude the old instance first, then use activate --confirm-exclusive');
-  console.log(await api('/api/runtime', { mode: active ? 'active' : 'observe',
-    confirmExclusive: confirm, skipBacklog: active && !process.argv.includes('--with-backlog') }));
+  await changeRuntime(command === 'activate');
 } else if (command === 'health') {
-  console.log(JSON.stringify(await api('/api/status'), null, 2));
+  const status = await api('/api/status');
+  if (status?.runtimeControl !== undefined) status.runtimeControl = runtimeView(status);
+  console.log(JSON.stringify(status, null, 2));
 } else if (command === 'update-status') {
   console.log(JSON.stringify(await api('/api/auto-update/status'), null, 2));
 } else if (command === 'update-now') {

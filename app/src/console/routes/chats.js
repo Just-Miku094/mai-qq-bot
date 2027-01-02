@@ -1,3 +1,4 @@
+import { runtimeHandler } from '../runtime-control.js';
 // 会话（chats）运行时控制 / 消息 / 导出 / 唤醒 / 线程 / 试发 / 已读 路由
 // （从 console/app.js 拆出，2026-10-31 结构整治 M3）。
 // `/api/runtime` 也放这里：它与"观察/暂停"是同一个运行时开关，和 chats 紧挨着注册。
@@ -26,25 +27,10 @@ export function registerChatRoutes(router, deps = {}) {
     throw new Error('registerChatRoutes 需要 router/json/readBody/emit/log/store/orchestrator/sender/onebot/updateConfig/管理器/getter');
   }
 
-  router.add('POST', '/api/runtime', async (req, res) => {
-    const body = await readBody(req);
-    if (!['observe', 'active'].includes(body.mode)) return json(res, 400, { error: 'Invalid mode' });
-    if (body.mode === 'active' && body.confirmExclusive !== true) {
-      return json(res, 409, { error: 'Confirm that the old instance is disabled for these chats or use a different QQ account.' });
-    }
-    if (body.mode === 'observe') {
-      for (const controller of orchestrator.controllers.values()) controller.abort(new Error('Run cancelled'));
-      getSlangPilot()?.abortResearch('机器人已切换到观察模式');
-    }
-    if (body.skipBacklog === true) for (const key of store.listChats()) store.markAllRead(key, { includeDeferred: true });
-    updateConfig({ runtime: { mode: body.mode } });
-    // 观察/暂停会挡住日报/早报；切回 active 时立刻重排并补跑当天错过的（否则要等重启）。
-    groupDigest.reconfigure();
-    adminBriefing.reconfigure();
-    if (body.mode === 'active') getSlangPilot()?.resumeQueued();
-    emit('status', { mode: body.mode });
-    return json(res, 200, { ok: true, mode: body.mode });
-  });
+  router.add('POST', '/api/runtime', runtimeHandler(router, deps, 'mode'));
+  // A separate URL makes a new confirmation fail safely on an older server.
+  router.add('POST', '/api/runtime/preview', runtimeHandler(router, deps, 'preview'));
+  router.add('POST', '/api/runtime/commit', runtimeHandler(router, deps, 'commit'));
 
   router.add('POST', /^\/api\/chats\/(group|private)_(\d+)\/(retry-failed|resolve-held)$/, async (req, res, params) => {
     const body = await readBody(req);

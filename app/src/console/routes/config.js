@@ -1,7 +1,5 @@
 import { prepareNoteChanges, verifyNoteChanges } from '../config/note-scope.js';
-import fs from 'node:fs';
 import { checkSearchProviders } from '../config/search-scope.js';
-import path from 'node:path';
 import { modelSwitchAllowed } from '../../core/provider-credentials.js';
 import { deviceGuard, sensitiveChange, protectedDeviceChange, stale } from '../config/device-guard.js';
 import { checkCredentialScope } from '../config/credential-scope.js';
@@ -176,32 +174,28 @@ export function registerConfigRoutes(router, deps = {}) {
   // 配置冲突时用户选择“重新加载磁盘配置”：丢内存快照、重新读盘，并按与保存路径相同的
   // 口径重排所有缓存配置的子系统；单个子系统起不来只记警告，不把整次重载判失败。
   router.add('POST', '/api/config/reload', guard.serialize(async (req, res) => {
-    // 只读地看一眼磁盘版本做前置校验：不调用 loadConfig()，避免它更新基线后让后续保存
-    // 把这份被拒绝的配置当成“自己的版本”静默覆盖。
-    let diskToken = '';
-    try {
-      const disk = JSON.parse(fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
-      diskToken = String(disk?.server?.token || '');
-    } catch (error) {
-      if (error?.code !== 'ENOENT') {
-        return json(res, 409, {
-          ok: false,
-          code: 'CONFIG_RELOAD_REJECTED',
-          error: `磁盘 config.json 解析失败，未重载：${String(error?.message ?? error)}`
-        });
-      }
-    }
-    // 运行期套接字固定在 start() 的绑定地址上；重载一份没令牌的配置会让远程控制台立即失联。
-    if (isRemoteBinding(getBoundServerHost()) && !diskToken) {
-      return json(res, 409, {
-        ok: false,
-        code: 'CONFIG_RELOAD_REJECTED',
-        error: '磁盘配置没有控制台令牌，而控制台已绑定在非回环地址；重新加载会让远程控制台全部失联，请先恢复 server.token 再重载'
-      });
-    }
-
+    // A hot reload is not a resume or an exclusive activation. Compare
+    // installed values (not a temporary recovery stop) before committing.
     const previous = structuredClone(getConfig());
-    const { config: next, warnings } = await applyRuntime(previous, reloadConfig(), { reload: true });
+    let loaded;
+    let reason = '磁盘配置无效或已变化，未重载。请检查文件后再试。';
+    try {
+      loaded = reloadConfig((candidate, current) => {
+        if (isRemoteBinding(getBoundServerHost()) && !String(candidate.server?.token || '').trim()) {
+          reason = '磁盘配置没有控制台令牌，远程操作可能失联，请先恢复 server.token 再重载。';
+          throw new Error('token');
+        }
+        const { mode, paused } = candidate.runtime || {};
+        if (!['active', 'observe'].includes(mode) || typeof paused !== 'boolean'
+          || mode !== current?.runtime?.mode || paused !== current?.runtime?.paused) {
+          reason = '磁盘中的运行模式或暂停状态与当前配置不符。请还原这两项，并通过控制页切换。';
+          throw new Error('runtime');
+        }
+      });
+    } catch {
+      return json(res, 409, { ok: false, code: 'CONFIG_RELOAD_REJECTED', error: reason });
+    }
+    const { config: next, warnings } = await applyRuntime(previous, loaded, { reload: true });
     auditWrite('config.reload', 'config', { req, changed: changedTopKeys(previous, next) });
     emit('status', { configUpdated: true });
     checked.revisionHeader(res, next);
