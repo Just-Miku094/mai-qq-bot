@@ -355,7 +355,8 @@ function ac6SyncBottomDock() {
 function ac6QuickControlsHtml() {
   const modeSel = $('#runtime-mode');
   const curMode = modeSel ? modeSel.value : 'active';
-  const modeDisabled = Boolean(modeSel && modeSel.disabled);
+  const modeDisabled = Boolean(state.runtimeAction || !modeSel || modeSel.disabled);
+  const activateDisabled = modeDisabled || !state.runtimeView?.version || state.runtimeView?.recovery;
   const pauseBtn = $('#pause-btn');
   const isPaused = Boolean(state.paused || pauseBtn?.classList.contains('is-paused') || pauseBtn?.textContent?.trim() === '恢复');
   const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
@@ -363,10 +364,10 @@ function ac6QuickControlsHtml() {
   return `
     <div class="ac6-ctrl-strip">
       <div class="ac6-mode-pair" role="group" aria-label="运行模式">
-        <button type="button" class="ac6-ctrl-pill${curMode === 'active' ? ' is-on' : ''}" data-ac6-mode="active" aria-pressed="${curMode === 'active'}"${modeDisabled ? ' disabled' : ''}>启用</button>
+        <button type="button" class="ac6-ctrl-pill${curMode === 'active' ? ' is-on' : ''}" data-ac6-mode="active" aria-pressed="${curMode === 'active'}"${activateDisabled ? ' disabled' : ''}>启用</button>
         <button type="button" class="ac6-ctrl-pill${curMode === 'observe' ? ' is-on' : ''}" data-ac6-mode="observe" aria-pressed="${curMode === 'observe'}"${modeDisabled ? ' disabled' : ''}>观察</button>
       </div>
-      <button type="button" class="ac6-ctrl-pill${isPaused ? ' is-warn' : ''}" data-ac6-action="pause">${isPaused ? '恢复运行' : '暂停回复'}</button>
+      <button type="button" class="ac6-ctrl-pill${isPaused ? ' is-warn' : ''}" data-ac6-action="pause"${state.runtimeAction || pauseBtn?.disabled ? ' disabled' : ''}>${isPaused ? '恢复运行' : '暂停回复'}</button>
       <button type="button" class="ac6-ctrl-pill" data-ac6-action="theme">${isDark ? '切浅色' : '切深色'}</button>
     </div>`;
 }
@@ -376,7 +377,8 @@ function ac6HandleQuickControlClick(target, ev = null) {
   if (modeBtn) {
     const sel = $('#runtime-mode');
     const nextVal = modeBtn.dataset.ac6Mode || '';
-    if (sel && !sel.disabled && nextVal && sel.value !== nextVal) {
+    if (!state.runtimeAction && !modeBtn.disabled && sel && !sel.disabled && nextVal && sel.value !== nextVal) {
+      ac6CloseSheets();
       sel.value = nextVal;
       sel.dispatchEvent(new Event('change', { bubbles: true }));
     }
@@ -386,8 +388,11 @@ function ac6HandleQuickControlClick(target, ev = null) {
   const actBtn = target?.closest('[data-ac6-action]');
   if (actBtn) {
     const act = actBtn.dataset.ac6Action;
-    if (act === 'pause') $('#pause-btn')?.click();
-    else if (act === 'theme') {
+    if (act === 'pause') {
+      if (ev?.detail > 1 || state.runtimeAction || actBtn.disabled || actBtn.classList.contains('is-warn') !== Boolean(state.paused)) return true;
+      ac6CloseSheets();
+      $('#pause-btn')?.click();
+    } else if (act === 'theme') {
       cycleTheme({
         currentTarget: actBtn,
         clientX: ev?.clientX,

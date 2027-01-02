@@ -41,11 +41,29 @@ QARegistry.override('refreshStatus', async function refreshStatus(options = {}) 
     return new Promise((resolve) => pendingFullWaiters.push(resolve));
   }
   statusInFlight = true;
+  const read = state.runtimeRead = (state.runtimeRead || 0) + 1;
+  const syncControls = QARegistry.base('refreshStatus')?.syncRuntimeControls;
   try {
     const priorQuota = state.status?.proTurbo?.quota;
-    state.status = reconcileQuotaPoll(await api('/api/status'), priorQuota);
-    QARegistry.after('proQuota');
+    state.status = reconcileQuotaPoll(await api('/api/status', { cache: 'no-store' }), priorQuota);
     const s = state.status;
+    if (syncControls) syncControls(s, read);
+    else {
+      // 缓存里仍是旧版 status.js，只保留暂停和观察。
+      state.paused = s?.paused === true;
+      const button = $('#pause-btn');
+      button.textContent = state.paused ? '恢复' : '暂停';
+      button.classList.toggle('is-paused', state.paused);
+      button.disabled = Boolean(state.paused || state.runtimeAction);
+      const mode = $('#runtime-mode');
+      if (mode) {
+        mode.value = s?.orchestrator?.mode || '';
+        mode.disabled = Boolean(state.runtimeAction || mode.value !== 'active');
+      }
+      renderBanner();
+      for (const button of document.querySelectorAll('#banner-resume-btn, #banner-resume-read-btn')) button.disabled = true;
+    }
+    QARegistry.after('proQuota');
     await syncModelReplacementStatus(s);
     // 版本号（package.json 的 version）：侧栏一直显示，控制页的版本徽标也用它。
     // 之前只显示部署提交号（sha），用户看不出"这是哪个版本"。
@@ -112,14 +130,6 @@ QARegistry.override('refreshStatus', async function refreshStatus(options = {}) 
     const rateTxt = rate > 0 ? ` · 缓存 ${Math.round(rate * 100)}%` : '';
     setStatusLabel('#usage-label', `今日：${u.runs} 次运行 · ${fmtTokens(u.totalTokens)}${rateTxt}${costTxt}${modeTxt}${unpricedTxt}`);
     setStatusLabel('#search-count-label', `搜索：${s.webSearchCount ?? u.webSearchCount ?? 0} 次`);
-    state.paused = s.paused;
-    $('#pause-btn').textContent = state.paused ? '恢复' : '暂停';
-    $('#pause-btn').classList.toggle('is-paused', Boolean(state.paused));
-    // 与 app.js 的状态处理同一语义：首次状态到达后放开运行模式下拉
-    // （index.html 初始为 disabled，避免把"还没加载"看成"观察模式"）
-    const runtimeMode = $('#runtime-mode');
-    if (runtimeMode && runtimeMode.disabled) runtimeMode.disabled = false;
-    if (runtimeMode) runtimeMode.value = s.orchestrator.mode || 'observe';
     if (s.timeControl?.enabled) {
       setStatusLabel('#model-label', $('#model-label').textContent + (s.timeControl.active ? ' · 活跃时段' : ' · 非活跃时段'));
     }
@@ -134,8 +144,11 @@ QARegistry.override('refreshStatus', async function refreshStatus(options = {}) 
     }
     if (!light && state.tab === 'identity') loadIdentityFeaturePage();
     if (!light && state.tab === 'incidents') loadIncidentFeaturePage();
-    renderBanner();
-  } catch (e) { /* 忽略瞬时错误 */ } finally {
+  } catch {
+    if (syncControls && state.runtimeView?.read !== read) {
+      syncControls(null, read);
+    }
+  } finally {
     statusInFlight = false;
     const currentWaiters = currentRefreshWaiters.splice(0);
     for (const resolve of currentWaiters) resolve();

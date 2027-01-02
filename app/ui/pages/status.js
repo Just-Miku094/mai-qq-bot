@@ -84,17 +84,186 @@ function renderLifecycleOverviewImpl(s) {
     </section>`;
 }
 
-async function resumePause({ skipBacklog = false } = {}) {
-  try {
-    if (skipBacklog) {
-      await api('/api/pause', { method: 'DELETE', body: '{}' });
-    } else {
-      await api('/api/pause', { method: 'POST', body: JSON.stringify({ paused: false }) });
+function runtimeWarning(status, view) {
+  const parts = [];
+  if (view.paused === true && status?.pauseReason === 'runtime-save-failed') {
+    parts.push('当前进程已暂停，停用设置未能确认保存。重启前请先核对配置。');
+  }
+  if (view.recovery) {
+    parts.push('上次操作中断，请先核对消息处理情况。');
+    const checkpoints = {
+      prepared: '操作已准备', history: '已关闭历史排除区间',
+      config: '已保存配置', committed: '已完成提交，待收尾'
+    };
+    const stage = view.recoveryStage;
+    if (typeof stage === 'string' && Object.hasOwn(checkpoints, stage)) {
+      parts.push(`最后确认的进度为“${checkpoints[stage]}”。`);
     }
-    await refreshStatus();
-    if (state.tab === 'chats') loadChats({ quiet: true });
-  } catch (e) {
-    console.error('恢复失败:', e);
+    parts.push('暂不可跳过积压或启用。');
+  }
+  return parts.join(' ');
+}
+
+function paintRuntimeControls() {
+  const view = state.runtimeView;
+  // 旧版横幅不认识回执和中断状态。保留停止入口，独立显示核实结果。
+  let current = false;
+  try { current = renderBanner() === true; } catch { /* 旧横幅可能无法展示字段不全的状态 */ }
+  if (!current && view) {
+    view.version = '';
+    const banner = $('#banner');
+    banner.classList.add('hidden');
+    let fallback = $('#runtime-compat-notice');
+    if (!fallback) {
+      fallback = document.createElement('div');
+      fallback.id = 'runtime-compat-notice';
+      fallback.className = 'banner';
+      fallback.setAttribute('role', 'status');
+      banner.after(fallback);
+    }
+    fallback.textContent = ['控制台版本不一致，请刷新页面后再恢复、标读或启用。',
+      view.warning, state.runtimeNotice, view.description].filter(Boolean).join(' ');
+  }
+  const busy = Boolean(state.runtimeAction);
+  const paused = Boolean(state.paused);
+  const button = $('#pause-btn');
+  button.textContent = paused ? '恢复' : view && !view.known ? '紧急暂停' : '暂停';
+  button.classList.toggle('is-paused', paused);
+  button.disabled = busy || (paused && !view?.version);
+  const mode = $('#runtime-mode');
+  if (mode) {
+    const blocked = !view?.version || view.recovery;
+    mode.value = view?.mode || '';
+    mode.title = blocked ? '请刷新核对运行状态后再启用' : '';
+    mode.disabled = busy || !view || (view.mode === 'observe' && blocked);
+    const active = mode.querySelector('[value="active"]');
+    if (active) active.disabled = blocked;
+  }
+  // 旧横幅忽略运行控制的禁用条件。轮询或忙状态切换后，重新约束它刚生成的按钮。
+  for (const btn of document.querySelectorAll('#banner-resume-btn, #banner-resume-read-btn')) {
+    btn.disabled = Boolean(!paused || button.disabled || (view?.recovery && btn.id === 'banner-resume-read-btn'));
+  }
+  for (const btn of document.querySelectorAll('[data-ac6-mode], [data-ac6-action="pause"]')) {
+    const nextMode = btn.dataset.ac6Mode;
+    btn.disabled = nextMode ? Boolean(mode?.disabled || (nextMode === 'active' && (!view?.version || view.recovery)))
+      : button.disabled || btn.classList.contains('is-warn') !== paused;
+  }
+}
+
+function syncRuntimeControls(status, read) {
+  if (read !== state.runtimeRead) return;
+  const { paused, orchestrator, runtimeControl: info } = status || {};
+  const mode = ['observe', 'active'].includes(orchestrator?.mode) ? orchestrator.mode : '';
+  const known = typeof paused === 'boolean' && Boolean(mode);
+  const valid = known && info?.mode === mode && info.paused === paused && typeof info.recovery === 'boolean'
+    && typeof info.version === 'string' && info.version.trim() && $('#runtime-mode')?.dataset.runtimeGuard === '1';
+  const view = { paused, mode, known, read, version: valid ? info.version : '', recovery: info?.recovery === true,
+    recoveryStage: info?.recovery === true ? info.recoveryStage : undefined };
+  view.description = known ? `当前为${mode === 'active' ? '启用' : '观察'}模式，${paused ? '已暂停' : '未暂停'}。`
+    : '当前状态未核实，请刷新核对。';
+  view.warning = runtimeWarning(status, view);
+  const owner = state.runtimeAction;
+  // 轮询会换发令牌。只有显示状态改变才在本地作废，原令牌的代次始终交给服务端复核。
+  if (owner && (!valid || owner.mode !== mode || owner.paused !== paused || owner.recovery !== view.recovery
+    || owner.recoveryStage !== view.recoveryStage)) {
+    owner.stale = true;
+  }
+  state.runtimeView = view;
+  state.paused = paused === true;
+  paintRuntimeControls();
+}
+
+// 沿用既有入口。新版轮询遇到旧底座时可以关闭恢复，不依赖新增的模块导出。
+refreshStatusImpl.syncRuntimeControls = syncRuntimeControls;
+
+function runtimeCounts(reply) {
+  return reply?.ok === true && [reply.pending, reply.deferred].every(n => Number.isSafeInteger(n) && n >= 0);
+}
+
+function runtimeWrite(path, body) {
+  return api('/api/' + path, { method: 'POST', body: JSON.stringify(body) });
+}
+
+async function resumePause({ skipBacklog = false, action = skipBacklog ? 'resume-skip' : 'resume' } = {}) {
+  if (state.runtimeAction) return;
+  const owner = { ...state.runtimeView };
+  const stopping = action === 'pause' || action === 'observe';
+  const activate = action === 'activate-skip';
+  const skip = activate || action === 'resume-skip';
+  if (!stopping && (!owner.version || (!skip && action !== 'resume')
+    || (skip && owner.recovery) || (activate ? owner.mode !== 'observe' : !owner.paused))) return;
+
+  state.runtimeAction = owner;
+  state.runtimeNotice = '';
+  const owned = () => state.runtimeAction === owner;
+  const version = owner.version;
+  const request = { version, action };
+  let receipt;
+  let pending = 0;
+  let deferred = 0;
+  let sent = false;
+  let confirmed = false;
+  let failed = false;
+  try {
+    paintRuntimeControls();
+    if (skip) {
+      const preview = await runtimeWrite('runtime/preview', request);
+      if (!owned()) return;
+      if (owner.stale || !runtimeCounts(preview) || preview.action !== action
+        || typeof preview.ticket !== 'string' || !preview.ticket.trim() || (!activate && preview.deferred !== 0)) {
+        throw new Error('preview');
+      }
+      const question = activate
+        ? `请确认旧实例已停用这些会话，或新实例使用不同 QQ 账号。启用时将跳过待处理 ${preview.pending} 条、延迟 ${preview.deferred} 条消息，标读后不再处理。确认启用？`
+        : `恢复时将标读当前可处理的未读 ${preview.pending} 条，这些消息不会补处理。未到期、延迟或已领取的消息不在其中。确认恢复？`;
+      if (!await askForConfirmation(question) || !owned()) return;
+      request.ticket = preview.ticket;
+      if (activate) Object.assign(request, { mode: 'active', confirmExclusive: true, skipBacklog: true });
+      pending = preview.pending;
+      deferred = preview.deferred;
+    } else if (action === 'resume') {
+      if (owner.recovery) {
+        const effect = owner.mode === 'active'
+          ? '当前为启用模式，恢复后可能发送回复并补处理尚未标读的消息。'
+          : '当前为观察模式，恢复后仍为观察模式，不会启用回复。';
+        if (!await askForConfirmation(`上次操作中断。${effect}本次不会额外标读积压。已核对消息处理情况，确认恢复？`) || !owned()) return;
+      }
+      request.paused = false;
+    }
+    if (!stopping && owner.stale) throw new Error('stale');
+    sent = true;
+    receipt = await (action === 'pause' ? runtimeWrite('pause', { paused: true })
+      : action === 'observe' ? runtimeWrite('runtime', { mode: 'observe' })
+        : runtimeWrite('runtime/commit', request));
+    confirmed = runtimeCounts(receipt) && receipt.pending === pending && receipt.deferred === deferred
+      && receipt.mode === (activate ? 'active' : action === 'observe' ? 'observe' : owner.mode)
+      && receipt.paused === (action === 'pause' || ((activate || action === 'observe') && owner.paused));
+  } catch {
+    failed = true;
+  } finally {
+    if (owned() && (sent || failed)) {
+      // 必须等提交后新发起的状态读取；不能把同一时刻尚未结束的轮询当回执。
+      const fence = state.runtimeRead || 0;
+      try { await refreshStatus(); } catch { /* 未核实则禁止继续恢复或跳过 */ }
+      if (!owned()) return;
+      const actual = state.runtimeView;
+      if (!actual?.known || !(actual.read > fence)) {
+        state.runtimeView = { ...actual, known: false, version: '', description: '当前状态未核实，请刷新核对。' };
+        state.runtimeNotice = '操作结果待核实。';
+      } else if (!confirmed || receipt.mode !== actual.mode || receipt.paused !== actual.paused) {
+        state.runtimeNotice = !sent ? '确认已失效，未提交。'
+          : stopping ? '未核实停用是否已保存，请核对。' : '操作结果未确认，请核对，未自动重试。';
+      } else if (!stopping) {
+        if (skip) state.runtimeNotice = activate
+          ? `本次已标读待处理 ${receipt.pending} 条、延迟 ${receipt.deferred} 条。`
+          : `本次已标读可处理的未读 ${receipt.pending} 条。`;
+        if (state.tab === 'chats') Promise.resolve().then(() => loadChats({ quiet: true })).catch(() => {});
+      }
+    }
+    if (owned()) {
+      state.runtimeAction = null;
+      paintRuntimeControls();
+    }
   }
 }
 
@@ -250,9 +419,12 @@ async function ignoreUpdateVersion() {
 // ── 状态栏 ──
 // 底座：status-refresh.js 用 QARegistry.override 接管，改动点在它那边。
 async function refreshStatusImpl() {
+  const read = state.runtimeRead = (state.runtimeRead || 0) + 1;
   try {
-    state.status = await api('/api/status');
-    const s = state.status;
+    const s = await api('/api/status', { cache: 'no-store' });
+    if (read !== state.runtimeRead) return;
+    state.status = s;
+    syncRuntimeControls(s, read);
     const dot = $('#onebot-dot');
     const label = $('#onebot-label');
     dot.className = 'dot ' + (s.onebot.connected ? 'dot-on' : (s.onebot.everConnected ? 'dot-wait' : 'dot-off'));
@@ -279,13 +451,6 @@ async function refreshStatusImpl() {
     const rateTxt = rate > 0 ? ` · 缓存 ${Math.round(rate * 100)}%` : '';
     setStatusLabel('#usage-label', `今日：${u.runs} 次运行 · ${fmtTokens(u.totalTokens)}${rateTxt}${costTxt}${modeTxt}${unpricedTxt}`);
     setStatusLabel('#search-count-label', `搜索：${s.webSearchCount ?? u.webSearchCount ?? 0} 次`);
-    state.paused = s.paused;
-    $('#pause-btn').textContent = state.paused ? '恢复' : '暂停';
-    $('#pause-btn').classList.toggle('is-paused', Boolean(state.paused));
-    // 首次状态到达后放开运行模式下拉（此前禁用，避免把"还没加载"看成"观察模式"）
-    const runtimeMode = $('#runtime-mode');
-    if (runtimeMode && runtimeMode.disabled) runtimeMode.disabled = false;
-    if ($('#runtime-mode')) $('#runtime-mode').value = s.orchestrator.mode || 'observe';
     if (s.timeControl?.enabled) {
       setStatusLabel('#model-label', $('#model-label').textContent + (s.timeControl.active ? ' · 活跃时段' : ' · 非活跃时段'));
     }
@@ -301,8 +466,11 @@ async function refreshStatusImpl() {
     if (state.tab === 'identity') loadIdentityFeaturePage();
     if (state.tab === 'friends') loadFriendFeaturePage();
     if (state.tab === 'incidents') loadIncidentFeaturePage();
-    renderBanner();
-  } catch (e) { /* 忽略瞬时错误 */ }
+  } catch {
+    if (state.runtimeView?.read !== read && read === state.runtimeRead) {
+      syncRuntimeControls(null, read);
+    }
+  }
 }
 
 function timeControlTargetOptions() {
